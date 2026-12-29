@@ -138,6 +138,7 @@ from athenaeum.privacy_rules import (
     MATCH,
     UNSURE,
     active_rules,
+    default_rule,
     detect,
 )
 from athenaeum.prompt_safety import fence_untrusted
@@ -158,7 +159,6 @@ from athenaeum.storage import (
     local,
     note_discard,
     read_file,
-    route_for,
 )
 from athenaeum.vault_declaration import require_declared_vault_data
 
@@ -509,7 +509,7 @@ class AttributionContext:
     #: is true for today and which it is not.
     enforced_classes: frozenset[str] = frozenset()
     #: The resolved config this context was built from. Read only to ask
-    #: :func:`athenaeum.storage.route_for` whether a field is discarded
+    #: :func:`athenaeum.storage.discard_setting` whether a field is discarded
     #: (athenaeum#3168); ``None`` for a context built without one.
     config: dict[str, Any] | None = field(default=None, repr=False)
     #: The place the store issued for the contacts surface, when this context was
@@ -704,7 +704,7 @@ def build_attribution_context(
     idx = (
         excluded_index
         if excluded_index is not None
-        else pii.ExcludedRecordIndex(resolved_contacts_root)
+        else pii.ExcludedRecordIndex(resolved_contacts_root, filing=True)
     )
     resolved_wiki_root = store.directory("wiki")
     ent_idx = entity_index
@@ -1555,12 +1555,10 @@ def scrub_compiled_contact_tokens(
       suspect non-shadow because every class is enforced here by
       construction).
     """
-    email_tokens = contact_patterns.find_inline_emails(body)
-    phone_tokens = pii.find_inline_phones(body)
-    tagged_tokens = [(t, "emails") for t in email_tokens] + [
-        (t, "phones") for t in phone_tokens
-    ]
-    if spans is not None:
+    if spans is None:
+        tagged_tokens = [(t, "emails") for t in contact_patterns.find_inline_emails(body)]
+        tagged_tokens += [(t, "phones") for t in pii.find_inline_phones(body)]
+    else:
         tagged_tokens = list(
             dict.fromkeys(
                 (body[start:end], name)
@@ -1587,15 +1585,16 @@ def scrub_compiled_contact_tokens(
         # nothing is attributed, filed, logged or parked for it (each of those
         # carries a key derived from the value). The token is still removed
         # from the compiled body, as for every other token.
-        if target_type is not None:
-            try:
-                decision = route_for(target_type, record_field, config=context.config)
-            except StorageConfigError:
-                decision = None
-            if decision is not None and decision.discarded:
-                note_discard(decision.rule)
-                dropped.append(token)
-                continue
+        try:
+            nowhere = storage.discard_setting(
+                default_rule(), record_field, target_type, context.config
+            )
+        except StorageConfigError:
+            nowhere = None
+        if nowhere is not None:
+            note_discard(nowhere)
+            dropped.append(token)
+            continue
         verdict = check_contact_attribution(
             token,
             target_uid=subject_uid,
@@ -3467,10 +3466,6 @@ class AttributionMergeProposal:
 class EscalationOutcome:
     """What :func:`escalate_contact_attribution_suspect` did for one suspect.
 
-    ``decision`` is the same answer in the words of the default privacy rule
-    (athenaeum#3999): match, clear or unsure, see :func:`outcome_of`. ``None`` when
-    nothing was asked.
-
     ``escalated`` is ``False`` only when the verdict was not ``suspect`` --
     design §6.1's "a ``pass`` or ``non-personal`` verdict makes no model
     call". Everything else (including a fail-closed ``unclear``) escalated.
@@ -3501,7 +3496,6 @@ class EscalationOutcome:
     merge_proposal: AttributionMergeProposal | None = None
     suspect_id: str | None = None
     reason: str = ""
-    decision: str | None = None
 
 
 def outcome_of(judgement: AttributionJudgement, *, settled: bool) -> str:
@@ -3926,7 +3920,6 @@ def escalate_contact_attribution_suspect(
             queue_items=(item,),
             suspect_id=resolved_suspect_id,
             reason="escalation raised; fail-closed to the human queue (design §6.3)",
-            decision=UNSURE,
         )
 
 
@@ -4041,8 +4034,7 @@ def _escalate_suspect_inner(
             f"class's threshold ({threshold:.3f}) (design §8.1)"
         )
 
-    decision = outcome_of(judgement, settled=queue_reason is None)
-    if apply and decision == CLEAR:
+    if apply and outcome_of(judgement, settled=queue_reason is None) == CLEAR:
         _record_clear(context, value, verdict.value_key, judgement, target_uid)
 
     placement: "pii.ContactPlacement | None" = None
@@ -4193,7 +4185,6 @@ def _escalate_suspect_inner(
         merge_proposal=merge_proposal,
         suspect_id=suspect_id,
         reason=queue_reason or "at or above threshold; handed to the placement executor",
-        decision=decision,
     )
 
 

@@ -7,8 +7,9 @@ with the rule's name as its class). The pointer names a card,
 value in its body, or its ``held_in`` names the contact record that holds it, never both.
 
 This module has the format of a card and how one is read. :mod:`athenaeum.storage.cards`
-writes them. :func:`card_location` is the one answer to where a rule's cards are, for
-that writer and for the reader (:meth:`athenaeum.storage.facade.VaultSpace.read`).
+writes them. :func:`card_location` is the one answer to where a card is, for that writer
+and for the reader (:meth:`athenaeum.storage.facade.VaultSpace.read`).
+:func:`discard_setting` is the one answer to whether a value is kept at all.
 
 Layering: the storage seam (tier 3).
 """
@@ -37,8 +38,10 @@ __all__ = [
     "STATE_UNSURE",
     "card_from",
     "card_location",
+    "discard_setting",
     "held_value",
     "is_class",
+    "kept_by_class",
     "read_locations",
     "rule_named",
 ]
@@ -126,34 +129,57 @@ def is_class(name: str, config: dict[str, Any] | None) -> bool:
         return True
 
 
-def card_location(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
-    """The private location the cards of *rule* are kept in; ``None``: stored nowhere.
+def kept_by_class(name: str, config: dict[str, Any] | None) -> bool:
+    """Whether a sensitivity class called *name* says where records under that name are."""
+    return is_class(name, config) and bool(vault_read_targets(name, config))
+
+
+def discard_setting(
+    rule: PrivacyRule, field: str | None, page_type: str | None, config: dict[str, Any] | None
+) -> str | None:
+    """The setting that stores a value of *rule* nowhere on a page of *page_type*, if any.
+
+    *field* is the one the value belongs in (:meth:`PrivacyRule.field_of`). This is the
+    only answer that lets a value be dropped; :func:`card_location` never does.
+    """
+    if rule.page_type is not None:
+        placed = placement_for(config, page_type=rule.page_type)
+    elif field is not None:
+        placed = placement_for(config, page_type=page_type, field=field)
+    else:
+        return None
+    return placed.rule if placed.discarded else None
+
+
+def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] | None) -> str:
+    """The private location that keeps a card of *rule* for a value that belongs in *field*.
 
     A sensitivity class of the same name keeps its own place. Otherwise it is where the
-    rule's field or page type is placed, and the built-in ``excluded`` location when no
-    setting takes that off the page.
+    rule's page type, or *field* on every page type, is placed. A value with no field of
+    its own, or one no setting gives a private place, goes to the built-in ``excluded``
+    location. The page's type does not count, so that a value has one card on all pages.
 
     Raises:
-        StorageConfigError: the location is unknown or is not private.
+        StorageConfigError: the location is unknown, or a class keeps its records in one
+            that is not private.
     """
-    name: str | None
-    if is_class(rule.name, config):
-        name = next(iter(vault_read_targets(rule.name, config)), None)
+    of_class = kept_by_class(rule.name, config)
+    name: str | None = None
+    if of_class:
+        name = vault_read_targets(rule.name, config)[0]
     elif rule.location is not None:
         name = rule.location
-    else:
-        placed = (
-            placement_for(config, page_type=rule.page_type)
-            if rule.page_type is not None
-            else placement_for(config, field=rule.fields[0])
-        )
-        name = EXCLUDED.name if placed.stays_on_page else placed.location
-    if name is None:
-        return None
+    elif rule.page_type is not None:
+        name = placement_for(config, page_type=rule.page_type).location
+    elif field is not None:
+        name = placement_for(config, field=field).location
+    name = name or EXCLUDED.name
     adapter = available_adapters(config).get(name)
     if adapter is None:
         raise StorageConfigError(f"privacy rule {rule.name!r}: unknown location {name!r}")
     if not adapter.sensitive or adapter.corpus_policy.in_corpus:
+        if not of_class:
+            return EXCLUDED.name
         raise StorageConfigError(f"privacy rule {rule.name!r}: location {name!r} is not private")
     return name
 
@@ -161,16 +187,19 @@ def card_location(rule: PrivacyRule, config: dict[str, Any] | None) -> str | Non
 def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
     """The locations the records a pointer names under *name* are read from, primary first.
 
-    *name* is a sensitivity class or a privacy rule; a class comes first.
+    *name* is a sensitivity class or a privacy rule; a class comes first. The cards of a
+    rule can be in one place for each of its fields.
     """
     rule = rule_named(name, config)
-    if rule is None or is_class(name, config):
+    if rule is None or kept_by_class(name, config):
         return vault_read_targets(name, config)
-    try:
-        location = card_location(rule, config)
-    except StorageConfigError:
-        return ()
-    return () if location is None else (location,)
+    found: dict[str, None] = {}
+    for field in (*rule.fields, None):
+        try:
+            found[card_location(rule, field, config)] = None
+        except StorageConfigError:
+            continue
+    return tuple(found)
 
 
 def card_from(text: str, rule: str) -> Card | None:

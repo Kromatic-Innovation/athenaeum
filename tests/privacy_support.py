@@ -105,6 +105,8 @@ class Model:
         self.verdicts = verdicts
         self.merge = merge or {}
         self.answer: Callable[[list[dict[str, Any]]], str] | None = None
+        #: The whole reply of the merge, in place of an edit from ``merge``.
+        self.reply: str | None = None
         self.asked: list[list[dict[str, Any]]] = []
         self.requests: list[dict[str, Any]] = []
         self.client = _FakeClient(self.respond)
@@ -116,6 +118,8 @@ class Model:
         if params.get("system") == PRIVACY_DECIDE_SYSTEM:
             return self._decide(params, user)
         if "## Existing page content" in user:
+            if self.reply is not None:
+                return self.reply
             source = re.search(r"## New observation \(source: (.+?)\)\n(.*)", user, re.S)
             assert source is not None
             text = next(

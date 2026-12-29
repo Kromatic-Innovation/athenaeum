@@ -24,7 +24,6 @@ from athenaeum.storage.backend import ConflictError
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.place import (
     Destination,
-    DiscardedPlacement,
     append_ledger,
     location_destination,
     put_record,
@@ -53,10 +52,9 @@ _ID_TRIES = 8
 
 
 class Cards:
-    """The cards of one rule in one store.
+    """The cards of one rule for values that belong in *field*, which says their location.
 
-    Raises:
-        DiscardedPlacement: a setting stores what the rule matches nowhere.
+    Two fields can have one location, and then the same cards.
     """
 
     def __init__(
@@ -66,6 +64,7 @@ class Cards:
         rule: PrivacyRule,
         key: ValueKey,
         *,
+        field: str | None,
         warned: set[str] | None = None,
     ) -> None:
         #: The damaged cards a warning has named; the caller keeps it for a whole run.
@@ -74,10 +73,8 @@ class Cards:
         self._config = config
         self._rule = rule
         self._key = key
-        location = card_location(rule, config)
-        if location is None:
-            raise DiscardedPlacement(None, f"what privacy rule {rule.name!r} matches")
-        self._dest: Destination = location_destination(store, config, location=location)
+        self.location = card_location(rule, field, config)
+        self._dest: Destination = location_destination(store, config, location=self.location)
         self._folder = f"{VAULT_RECORD_DIR}/{rule.name}"
         self._ids: dict[str, str] | None = None
 

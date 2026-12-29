@@ -23,6 +23,8 @@ from tests.privacy_support import (
     PERSON_UID,
     PRIVATE_EMAIL,
     UNMAPPED,
+    VAULT_ADAPTER,
+    Model,
     compile_store,
     files_holding,
     ledger_rows,
@@ -33,6 +35,7 @@ from tests.privacy_support import (
     two_notes,
     two_page_model,
 )
+from tests.privacy_support import page as page_text
 
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
 
@@ -269,3 +272,130 @@ def test_a_value_written_around_a_pointer_leaves_the_page_and_the_pointer_still_
     with opened(root) as store:
         shown = store.vault.resolve(after).replace("\u2063", "")
     assert f"Salary: 90k, ask {PRIVATE_EMAIL} first." in shown
+
+
+# -- where a value goes, and what is not kept at all -----------------------------------------
+
+PHONE = "555-010-0177"
+PROTESTS = "the 1989 Tiananmen Square protests"
+
+
+def _routes(*routes: tuple[str, str, list[str]], **more: Any) -> dict[str, Any]:
+    """A store with the location ``vault`` and only these ``(page type, field, to)`` routes."""
+    listed = [{"page_type": t, "fields": [f], "to": to} for t, f, to in routes]
+    return {
+        "storage": {"history": "none", "adapters": VAULT_ADAPTER, "routes": listed},
+        **more,
+    }
+
+
+def _detector(monkeypatch: pytest.MonkeyPatch, name: str, pattern: str) -> dict[str, Any]:
+    """A detector called *name* and the rule of that name, whose field is ``<name>_notes``."""
+
+    def detect(*, text: str, frontmatter: Any) -> list[Any]:
+        return [
+            sensitivity.SensitivityMatch(recognizer=name, value=m.group(0), span=m.span())
+            for m in re.finditer(pattern, text)
+        ]
+
+    known = dict(sensitivity._REGISTERED_RECOGNIZERS)
+    monkeypatch.setattr(sensitivity, "_REGISTERED_RECOGNIZERS", known)
+    sensitivity.register_recognizer(SimpleNamespace(name=name, detect=detect))
+    return {
+        "name": name,
+        "description": f"What {name} is.",
+        "detectors": [name],
+        "to": {"field": f"{name}_notes"},
+    }
+
+
+def _about(root: Path, text: str, **verdicts: str) -> Model:
+    """A note about Ada, and a model that adds *text* to her page."""
+    note(root, 0, "Ada Quill was in touch today.\n")
+    return Model(verdicts, merge={"# Ada Quill": text})
+
+
+@TRANSPORTS
+def test_a_value_is_kept_although_another_field_of_its_rule_is_stored_nowhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    routes = _routes(("*", "emails", []), ("*", "phones", ["vault"]))
+    root = seed(tmp_path / "k", routes)
+    street = "123 Maple Street, Springfield, IL 62704"
+    text = f"Ring {PHONE} or come to {street}."
+    model = _about(root, text, **{PHONE: "match", street: "match"})
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+
+    page = text_of(root, PERSON_PAGE)
+    assert PHONE not in page and "Maple" not in page and "not stored" not in page
+    assert {f.split("/")[0] for f in files_holding(root, PHONE)} == {"vault"}
+    assert {f.split("/")[0] for f in files_holding(root, street)} == {"excluded"}
+    with opened(root) as store:
+        assert text in store.vault.resolve(page).replace("\u2063", "")
+
+
+@TRANSPORTS
+def test_undecided_text_stops_no_page_although_a_field_of_its_rule_is_stored_nowhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", _routes(("*", "emails", [])))
+    model = _about(root, f"She wrote about {PROTESTS}.")
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+
+    page = text_of(root, PERSON_PAGE)
+    assert "She wrote about the [sensitive:contact-details:" in page
+    with opened(root) as store:
+        assert PROTESTS in store.vault.resolve(page).replace("\u2063", "")
+    assert len(model.asked) == 1
+    compile_store(root, model, monkeypatch, batch=batch)  # the note is done with
+    assert len(model.asked) == 1
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("case", ["written-rule", "page-type", "untyped-page", "one-of-two-rules"])
+def test_a_discarded_value_is_not_asked_about_and_not_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, case: str
+) -> None:
+    value, other, pages = "gripe", "Maple", None
+    rules = [_detector(monkeypatch, "illness", r"\bgripe\b")]
+    routes = [("*", "illness_notes", [])]
+    if case == "page-type":
+        rules[0]["to"] = {"page_type": "illness"}
+        routes = []
+    elif case == "untyped-page":
+        value, rules, routes = PHONE, [], [("*", "phones", [])]
+        untyped = page_text(PERSON_UID, "person", "Ada Quill").replace("type: person\n", "")
+        pages = {PERSON_PAGE: untyped}
+    elif case == "one-of-two-rules":
+        rules.append({**_detector(monkeypatch, "health", r"\bgripe\b")})
+        routes.append(("*", "health_notes", ["vault"]))
+    config = _routes(*routes, **({"privacy": {"rules": rules}} if rules else {}))
+    if case == "page-type":
+        config["storage"]["routes"] = [{"page_type": "illness", "to": []}]
+    root = seed(tmp_path / "k", config, pages=pages)
+    text = f"She said {value} at 123 {other} Street."
+    model = _about(root, text, **{value: "match"})
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+
+    page = text_of(root, PERSON_PAGE)
+    assert "She said  at [sensitive:contact-details:" in page
+    assert files_holding(root, value) <= {"athenaeum.yaml"}
+    assert len(model.requests) == 1  # about the street
+    assert value not in model.requests[0]["messages"][0]["content"].split("<page>")[1]
+    assert sum(storage.discard_counts().values()) == 1
+
+
+@TRANSPORTS
+def test_a_question_for_a_person_goes_through_the_same_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    model = _about(root, "", **{PRIVATE_EMAIL: "match"})
+    model.reply = f"ESCALATE: is {PRIVATE_EMAIL} still hers?\n---\nWrite to {PRIVATE_EMAIL}."
+    compile_store(root, model, monkeypatch, batch=batch)
+
+    question = text_of(root, "_pending_questions.md")
+    assert "is [sensitive:contact-details:" in question and "still hers?" in question
+    assert "Write to [sensitive:contact-details:" in question
+    assert not {f for f in files_holding(root, PRIVATE_EMAIL) if not f.startswith("vault/")}
+    assert len(model.asked) == 1  # what was decided about the question holds for the text

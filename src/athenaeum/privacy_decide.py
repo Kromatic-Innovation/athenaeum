@@ -16,7 +16,8 @@ be read: each of these is *unsure*.
 
 The compile reaches the model through a context variable (:func:`deciding`), because the
 step sits inside a helper both transports share. Outside such a block no model is asked
-and nothing is withheld here; only recorded clears count.
+and nothing is withheld here; only recorded clears count, and what a setting stores
+nowhere is taken out as always.
 
 *Is it this kind of information?* is decided here. *Whose is it?* stays with
 :mod:`athenaeum.pii_attribution`, which is asked when a match can be filed.
@@ -26,6 +27,7 @@ Layering: tier 6 (routines).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -81,18 +83,17 @@ from athenaeum.storage import (
     ConflictError,
     DiscardedPlacement,
     HeldIn,
-    StorageConfigError,
     ValueKey,
     append_clears,
-    discard_marker,
+    discard_setting,
     field_destination,
+    is_sensitive,
     local,
     note_discard,
     open_value_key,
     placeholder_spans,
     read_clears,
     reconcile_allowlist,
-    route_for,
     rule_revision,
 )
 from athenaeum.verdicts import iter_live_entries
@@ -137,7 +138,8 @@ _SCRUBBED_DETECTORS = frozenset({"email", "phone"})
 class UndecidedText(Exception):
     """A text has something undecided that cannot be kept apart, so it is not written.
 
-    Never carries a value. The raw note stays and the next run tries again.
+    So for a detector that failed. Never carries a value. The raw note stays and the next
+    run tries again.
     """
 
 
@@ -445,20 +447,6 @@ def decide_values(
 # ---------------------------------------------------------------------------
 
 
-def _nowhere(
-    rule: PrivacyRule, detector: str, page_type: str | None, config: dict[str, Any] | None
-) -> str | None:
-    """The setting that stores the contact values of *detector* on this page nowhere, if any."""
-    name = rule.field_of(detector)
-    if detector not in _SCRUBBED_DETECTORS or page_type is None or name is None:
-        return None
-    try:
-        decision = route_for(page_type, name, config=config)
-    except StorageConfigError:
-        return None
-    return (decision.rule or "") if decision.discarded else None
-
-
 @dataclass(frozen=True)
 class _Span:
     """One place a detector flagged. ``rule`` is ``None`` when only the scrubber looks for it.
@@ -514,13 +502,36 @@ def _norm(value: str) -> str:
     return contact_patterns.normalize_identifier(value)
 
 
+def _joined_at(text: str, at: int) -> bool:
+    """Whether the characters on both sides of *at* belong to one word or number.
+
+    A point or comma between two digits is a part of the number. An underscore is not a
+    part of a word: Markdown puts it around one.
+    """
+    if not 0 < at < len(text):
+        return False
+    before, after = text[at - 1], text[at]
+    if before.isalnum() and after.isalnum():
+        return True
+    if after in ".,":
+        return before.isdigit() and text[at + 1 : at + 2].isdigit()
+    return before in ".," and after.isdigit() and text[max(0, at - 2) : at - 1].isdigit()
+
+
+def _everywhere(text: str, part: str) -> Iterator[tuple[int, int]]:
+    at = text.find(part)
+    while at != -1:
+        yield at, at + len(part)
+        at = text.find(part, at + 1)
+
+
 class _Reading:
     """A text as the detectors of *rules* read it, once.
 
     ``spans`` are the places of flagged values and of every address and number, and
-    ``places`` has for each every place its text stands, flagged there or not. With *cut*,
-    the values a setting stores nowhere are taken out: ``text`` and all positions are those
-    of what is left, and ``dropped`` has the setting for each such value.
+    ``places`` has for each the places its text leaves with it (:meth:`_places`). The
+    values a setting stores nowhere are taken out: ``text`` and all positions are those of
+    what is left, and ``dropped`` has the setting for each such value.
     """
 
     def __init__(
@@ -529,8 +540,6 @@ class _Reading:
         text: str,
         page_type: str | None,
         config: dict[str, Any] | None,
-        *,
-        cut: bool,
     ) -> None:
         placeholders = placeholder_spans(text)
         known = _known_names(rules, config) if placeholders else set()
@@ -541,15 +550,17 @@ class _Reading:
             _norm(text[s.start : s.end]): s.dropped for s in found if s.dropped is not None
         }
         found = [replace(s, dropped=nowhere.get(_norm(text[s.start : s.end]))) for s in found]
-        places = {s: self._places(text, s, found) for s in found}
+        places = self._all_places(text, found)
 
         gone = [False] * len(text)
         self.dropped: dict[str, str] = {}
-        for span in found if cut else ():
+        for span in found:
             if span.dropped is not None:
                 self.dropped[text[span.start : span.end]] = span.dropped
                 for a, b in places[span]:
                     gone[a:b] = [True] * (b - a)
+        for a, b in self._kept:  # what a pointer leads to was kept by another decision
+            gone[a:b] = [False] * (b - a)
         at = [0]
         for char_gone in gone:
             at.append(at[-1] + (not char_gone))
@@ -561,7 +572,7 @@ class _Reading:
         self.cut: set[_Span] = set()
         for span in found:
             start, end = at[span.start], at[span.end]
-            if (cut and span.dropped is not None) or not re.search(r"\w", self.text[start:end]):
+            if span.dropped is not None or not re.search(r"\w", self.text[start:end]):
                 continue
             new = replace(span, start=start, end=end)
             self.spans.append(new)
@@ -584,6 +595,11 @@ class _Reading:
         hits = [(hit, by_name[hit.rule]) for hit in detect(rules, text)]
         flagged = {(hit.detector, hit.span) for hit, _ in hits}
         rest = [h for h in detect([_CONTACT], text) if (h.detector, h.span) not in flagged]
+        nowhere = functools.cache(
+            lambda rule, detector: discard_setting(
+                rule, rule.field_of(detector), page_type, config
+            )
+        )
         found: dict[_Span, None] = {}
         for hit, rule in [*hits, *((h, None) for h in rest)]:
             if hit.span is None:
@@ -592,7 +608,7 @@ class _Reading:
             contact = hit.detector in _SCRUBBED_DETECTORS
             span = _widened(*hit.span, contact, placeholders, known)
             if span is not None and span[0] < span[1]:
-                dropped = _nowhere(rule or _CONTACT, hit.detector, page_type, config)
+                dropped = nowhere(rule or _CONTACT, hit.detector)
                 found[_Span(*span, rule.name if rule else None, hit.detector, dropped)] = None
         # The number in ``5550100177@example.com`` is a part of the address, not a value.
         longest = {
@@ -602,31 +618,46 @@ class _Reading:
         }  # fmt: skip
         return [s for s in found if not s.contact or s in longest]
 
-    def _places(self, text: str, span: _Span, found: Sequence[_Span]) -> set[tuple[int, int]]:
-        """Every place the text of *span* stands.
+    def _all_places(
+        self, text: str, found: Sequence[_Span]
+    ) -> dict[_Span, set[tuple[int, int]]]:
+        """The places the text of each span leaves together with it, with its own.
 
-        Not a place inside a pointer, or inside a longer value of the same kind
-        (``ann@...`` inside ``joann@...``): that is the longer value's.
+        A detector may flag a value in one place only, so the others are looked for. For an
+        address or number that is every place. Any other text is left where it is a part of
+        a longer word or number (``flu`` in ``fluent``). Nor is it a place inside a pointer,
+        or inside a longer value of the same kind (``ann@...`` inside ``joann@...``): that
+        is the longer value's.
         """
-        part = text[span.start : span.end]
-        longer = [
-            (o.start, o.end)
-            for o in found
-            if o.end - o.start > len(part)
-            and (o.detector == span.detector or (o.contact and span.contact))
-        ]
-        out = {(span.start, span.end)}
-        for at in re.finditer(f"(?={re.escape(part)})", text):
-            start, end = at.start(), at.start() + len(part)
-            if not any(a <= start and end <= b for a, b in (*self._kept, *longer)):
-                out.add((start, end))
+        same: dict[tuple[str, str], set[tuple[int, int]]] = {}
+        out: dict[_Span, set[tuple[int, int]]] = {}
+        for span in found:
+            part = text[span.start : span.end]
+            kind = "contact" if span.contact else span.detector
+            if (part, kind) not in same:
+                taken = [
+                    *self._kept,
+                    *(
+                        (o.start, o.end)
+                        for o in found
+                        if o.end - o.start > len(part)
+                        and (o.detector == span.detector or (o.contact and span.contact))
+                    ),
+                ]
+                same[part, kind] = {
+                    (start, end)
+                    for start, end in _everywhere(text, part)
+                    if (span.contact or not (_joined_at(text, start) or _joined_at(text, end)))
+                    and not any(a <= start and end <= b for a, b in taken)
+                }
+            out[span] = same[part, kind] | {(span.start, span.end)}
         return out
 
     def _items(self) -> list[Flagged]:
         """The flagged values to decide about; one for each value, rule and detector."""
         slots: dict[tuple[str, str, str, bool], list[tuple[int, int]]] = {}
         for span in self.spans:
-            if span.rule is not None and span.dropped is None:
+            if span.rule is not None:
                 slot = (self.norm(span), span.rule, span.detector, span not in self.cut)
                 slots.setdefault(slot, []).append((span.start, span.end))
         return [
@@ -649,7 +680,7 @@ class _Reading:
         for norm, spans in by_norm.items():
             items = [i for i in self.items if i.norm == norm]
             answers = {decided.get(i.id, UNSURE) for i in items}
-            if any(s.rule is None or s.dropped is not None for s in spans):
+            if any(s.rule is None for s in spans):
                 answers.add(UNSURE)
             decision = MATCH if MATCH in answers else CLEAR if answers == {CLEAR} else UNSURE
             chosen = [i for i in items if decided.get(i.id, UNSURE) == decision] or items
@@ -696,24 +727,26 @@ class _Page:
     key: ValueKey
     #: ``None``: the ledger or the key cannot be used, so no decision is taken from or to it.
     clears: Clears | None
-    _cards: dict[str, Cards] = field(default_factory=dict)
+    _cards: dict[tuple[str, str], Cards] = field(default_factory=dict)
 
     @property
     def store(self) -> StorageFacade:
         assert self.context.store is not None
         return self.context.store
 
-    def cards(self, rule: str) -> Cards:
-        if rule not in self._cards:
-            decider = _DECIDER.get()
-            self._cards[rule] = Cards(
-                self.store,
-                self.context.config,
-                self.rules[rule],
-                self.key,
-                warned=None if decider is None else decider.warned,
-            )
-        return self._cards[rule]
+    def cards(self, item: Flagged) -> Cards:
+        """The cards of the rule of *item* in the place its field has; one object for each."""
+        rule = self.rules[item.rule]
+        decider = _DECIDER.get()
+        cards = Cards(
+            self.store,
+            self.context.config,
+            rule,
+            self.key,
+            field=rule.field_of(item.detector),
+            warned=None if decider is None else decider.warned,
+        )
+        return self._cards.setdefault((rule.name, cards.location), cards)
 
     def _gone(self, uid: str) -> bool:
         index = self.context.entity_index
@@ -725,11 +758,8 @@ class _Page:
         ``"gone"``: no page that carried the pointer exists. A run that stopped between
         filing a value and writing its new page tries again under another uid.
         """
-        try:
-            cards = self.cards(item.rule)
-            card = cards.find(cards.key_of(item.value, exact=item.exact))
-        except DiscardedPlacement:
-            return None
+        cards = self.cards(item)
+        card = cards.find(cards.key_of(item.value, exact=item.exact))
         if card is None or card.state != STATE_MATCHED:
             return None
         if self.uid in card.pages:
@@ -882,6 +912,8 @@ def _decide(
     text: str,
     patterns: list[Any],
     decider: _Decider,
+    *,
+    shown_name: str,
 ) -> tuple[dict[str, str], frozenset[str]]:
     """``{id: decision}`` for every item, and the ids the model was asked about."""
     decided = _recorded(page, items)
@@ -908,7 +940,7 @@ def _decide(
         answers = decide_values(
             open_items,
             text,
-            page_name=page.name,
+            page_name=shown_name,
             page_type=page.page_type,
             rules=page.rules,
             client=decider.client,
@@ -937,18 +969,22 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
     """File a matched contact value on the contact record of whoever has it.
 
     ``None`` when no contact record is its place: no setting takes the field off the
-    page, or it is not clear whose the value is. The card then holds it.
+    page to a private location, or it is not clear whose the value is. The card then
+    holds it.
     """
     context = page.context
-    dest = field_destination(
-        page.store,
-        context.config,
-        uid=page.uid,
-        field=name,
-        page_type=page.page_type,
-        entity_page_type=pii.entity_page_type,
-    )
-    if dest is None or not page.uid:
+    try:
+        dest = field_destination(
+            page.store,
+            context.config,
+            uid=page.uid,
+            field=name,
+            page_type=page.page_type,
+            entity_page_type=pii.entity_page_type,
+        )
+    except DiscardedPlacement:
+        return None
+    if dest is None or not page.uid or not is_sensitive(dest.location, context.config):
         return None
     same_surface = Path(dest.root) == Path(context.contacts_root)
     index = context.excluded_index if same_surface else None
@@ -963,8 +999,8 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
             filed_here=filed_here,
         )
 
-    records = pii.resolve_contact_records(dest.root, item.value, index=index)
-    own = pii.resolve_contact_record_for_uid(dest.root, page.uid)
+    records = pii.resolve_contact_records(dest.root, item.value, index=index, filing=True)
+    own = pii.resolve_contact_record_for_uid(dest.root, page.uid, filing=True)
     for record in [*records, *([own] if own is not None else [])]:
         meta = pii.read_bounce_record(record)
         uid = pii.uid_on_record(record)
@@ -1016,31 +1052,22 @@ def _withhold(page: _Page, item: Flagged, state: str) -> str:
     """Put the value of *item* in its private place; what stands in for it on the page."""
     rule = page.rules[item.rule]
     name = rule.field_of(item.detector)
-    try:
-        cards = page.cards(item.rule)
-        held_in = None
-        if (
-            state == STATE_MATCHED
-            and name in pii.RECORDABLE_CONTACT_FIELDS
-            and cards.find(cards.key_of(item.value, exact=item.exact)) is None
-        ):
-            held_in = _file_contact(page, item, name)
-        card = cards.put(
-            item.value,
-            page=page.uid,
-            rule_field=name or rule.page_type or item.detector,
-            state=state,
-            held_in=held_in,
-            exact=item.exact,
-        )
-    except DiscardedPlacement as exc:
-        if state != STATE_MATCHED:
-            raise UndecidedText(
-                f"a value flagged by privacy rule '{rule.name}' is undecided, and a setting "
-                "stores what that rule matches nowhere"
-            ) from None
-        note_discard(exc.rule)
-        return discard_marker(rule.name)
+    cards = page.cards(item)
+    held_in = None
+    if (
+        state == STATE_MATCHED
+        and name in pii.RECORDABLE_CONTACT_FIELDS
+        and cards.find(cards.key_of(item.value, exact=item.exact)) is None
+    ):
+        held_in = _file_contact(page, item, name)
+    card = cards.put(
+        item.value,
+        page=page.uid,
+        rule_field=name or rule.page_type or item.detector,
+        state=state,
+        held_in=held_in,
+        exact=item.exact,
+    )
     return card.pointer
 
 
@@ -1149,26 +1176,25 @@ def settle_text(
     :attr:`Settled.undecided`; any other undecided value is withheld here.
 
     Raises:
-        UndecidedText: a detector failed, or an undecided value has no place to be kept.
-            Nothing is on the page yet; the note is retried.
+        UndecidedText: a detector failed. Nothing is on the page yet; the note is retried.
     """
     if context.store is None:
         return Settled(text)
     decider = _DECIDER.get()
-    reading = _Reading(
-        awake_rules(context.config), text, page_type, context.config, cut=decider is not None
-    )
+    rules = awake_rules(context.config)
+    reading = _Reading(rules, text, page_type, context.config)
     items = reading.items
-    if decider is None:
-        if reading.failed:
-            return Settled(text)
-        groups = list(reading.groups(_standing_clears(context, page, items) if items else {}))
-        _, aside = _divided(g for g in groups if g.field is not None)
-        return Settled(text, (), _cleared(groups), _rewritten(text, {}, aside)[1])
     if reading.failed:
+        if decider is None:
+            return Settled(text)
         raise UndecidedText("a privacy detector failed, so the page was not written")
     for setting in reading.dropped.values():
         note_discard(setting)
+    if decider is None:
+        groups = list(reading.groups(_standing_clears(context, page, items) if items else {}))
+        _, aside = _divided(g for g in groups if g.field is not None)
+        undecided = _rewritten(reading.text, {}, aside)[1]
+        return Settled(reading.text, (), _cleared(groups), undecided)
     decided: dict[str, str] = {}
     asked: frozenset[str] = frozenset()
     stand_ins: dict[tuple[int, int], str] = {}
@@ -1177,7 +1203,13 @@ def settle_text(
             context, uid=page, page_type=page_type, name=page_name, source_ref=source_ref
         )
         decided, asked = _decide(
-            state, [i for i in items if i.whole], reading.text, patterns, decider
+            state,
+            [i for i in items if i.whole],
+            reading.text,
+            patterns,
+            decider,
+            # The name goes into the question, so it is read like the text.
+            shown_name=_Reading(rules, page_name or "", page_type, context.config).text,
         )
     groups = list(reading.groups(decided))
     withheld, aside = _divided(groups)

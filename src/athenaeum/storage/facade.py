@@ -2420,13 +2420,13 @@ class VaultSpace:
         """The locations one record of *name* is looked for in, in order.
 
         A class has one. A name that is no class came from a privacy rule, which may have
-        moved or gone since: its own location is tried first, then every other private one
-        (athenaeum#3999).
+        moved or gone since: its own locations are tried first, then every other private
+        one (athenaeum#3999).
         """
         facade = self._facade
-        first = [n for n in self.locations(name)[:1] if n in facade._locations]
-        if _withheld.is_class(name, facade._config):
-            return first
+        first = [n for n in self.locations(name) if n in facade._locations]
+        if _withheld.kept_by_class(name, facade._config):
+            return first[:1]
         rest = (
             n
             for n, loc in facade._locations.items()
