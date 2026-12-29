@@ -185,20 +185,11 @@ from typing import Any, Literal, NamedTuple, cast
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.contact_patterns import (
-    BARE_PHONE_MIN_DIGITS,
-    PHONE_RE,
     PII_FLAG,
     find_hard_bounce_code,
     find_inline_emails,
-    has_account_record_id_label_prefix,
-    has_bare_run_id_label_prefix,
-    has_enough_digits,
-    has_labeled_identifier_prefix,
-    is_embedded_bare_digit_run,
-    is_embedded_slug_digit_run,
-    is_excluded_phone_shape,
+    iter_phone_spans,
     normalize_identifier,
-    normalize_phone_token,
 )
 from athenaeum.footnote_markers import parse_footnote_definitions
 from athenaeum.models import (
@@ -408,82 +399,14 @@ NAME_FIELDS: tuple[str, ...] = ("name", "preferred_name")
 def find_inline_phones(text: str) -> list[str]:
     """Return every phone-shaped token found in *text*, in order, deduped.
 
-    Excludes the corpus false positives issue athenaeum#500 documented — ISO dates,
-    year ranges, and bare id/analytics fragments — via
-    :func:`is_excluded_phone_shape`, which normalizes a leading ``+``/``(`` or
-    trailing ``)`` the regex folds into its group (issue athenaeum#683) before applying
-    the checks; every genuine phone fixture (carrying a '+', parens, or
-    separators) still matches and is returned verbatim.
-
-    Additionally excludes a run the surrounding prose already TYPES as a record
-    id via a preceding-token label (:func:`has_labeled_identifier_prefix`,
-    issue athenaeum#732) — ``QBO realm 1008563730``, GA4 ``stream 5139685489``,
-    ``ISBN 978…`` — which needs the match position and so is applied here rather
-    than in the token-only :func:`is_excluded_phone_shape`.
-
-    Also excludes a BARE digit run embedded in a larger identifier token —
-    a GitHub comment/run id inside a URL or filename, or a digit run inside
-    backticks (:func:`is_embedded_bare_digit_run`, issue athenaeum#2006) — which
-    likewise needs the match position.
-
-    Also excludes a hyphen-joined digit-group token glued onto a
-    letter-containing slug segment (:func:`is_embedded_slug_digit_run`,
-    issue athenaeum#2027), an UNFORMATTED run (no ``+``/parens/whitespace)
-    preceded by a receipt/invoice/approval/decision/account label
-    (:func:`has_account_record_id_label_prefix`, issue athenaeum#2031), and
-    a BARE 10-11 digit run preceded — within a few tokens for
-    run/runs/job/workflow, directly adjacent only for comment/id — by one of
-    those labels (:func:`has_bare_run_id_label_prefix`, issues athenaeum#2027 /
-    athenaeum#2031). All three are position-dependent. The token-only
-    :func:`is_excluded_phone_shape` additionally excludes a bare decimal
-    number and an ``NNNN-NNNN`` port range (issue athenaeum#2031).
+    What counts as a phone number, and every exclusion (dates, issue lists,
+    record ids, ISBNs), is :func:`athenaeum.contact_patterns.iter_phone_spans`,
+    which the ``phone`` recogniser of :mod:`athenaeum.sensitivity` shares. Each
+    token is returned verbatim, without the digits beside it in the text
+    (athenaeum#4498).
     """
     source = text or ""
-    seen: list[str] = []
-    for m in PHONE_RE.finditer(source):
-        token = m.group(1)
-        if not has_enough_digits(token):
-            continue
-        if is_excluded_phone_shape(token):
-            continue
-        # A run the surrounding prose already labels as a record id — `QBO realm
-        # 1008563730`, GA4 `stream 5139685489`, `ISBN 978…` — is a self-
-        # identifying identifier, not a phone (issue athenaeum#732).
-        if has_labeled_identifier_prefix(source[: m.start(1)]):
-            continue
-        # A bare digit run glued onto a URL/path/filename identifier, or
-        # sitting inside backticks, is an embedded id, not a phone
-        # (issue athenaeum#2006).
-        if is_embedded_bare_digit_run(source, m.start(1), m.end(1)):
-            continue
-        # A hyphen-joined digit-group token glued onto a letter-containing
-        # slug segment — a lane/job slug id, not a phone (issue athenaeum#2027).
-        if is_embedded_slug_digit_run(source, m.start(1), m.end(1)):
-            continue
-        # An UNFORMATTED run (no '+', parens, or whitespace — so a bare run
-        # or a hyphen-grouped NNN-NNN-NNNN run, but never a plus-prefixed,
-        # parenthesized, or space-grouped phone) labeled as a receipt,
-        # invoice, approval, decision, or account id (issue athenaeum#2031).
-        if (
-            not token.startswith("+")
-            and "(" not in token
-            and ")" not in token
-            and " " not in token
-            and has_account_record_id_label_prefix(source[: m.start(1)])
-        ):
-            continue
-        # A bare 10-11 digit run labeled as a run/comment/job/id with no
-        # joiner between the label and the run (issue athenaeum#2027).
-        candidate = normalize_phone_token(token)
-        if (
-            candidate.isdigit()
-            and BARE_PHONE_MIN_DIGITS <= len(candidate) <= 11
-            and has_bare_run_id_label_prefix(source[: m.start(1)])
-        ):
-            continue
-        if token not in seen:
-            seen.append(token)
-    return seen
+    return list(dict.fromkeys(source[start:end] for start, end in iter_phone_spans(source)))
 
 
 def mask_contact_address(value: str) -> str:

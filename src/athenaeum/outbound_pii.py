@@ -63,9 +63,8 @@ therefore the built-in ``phone`` recogniser) rather than calling
 :func:`athenaeum.contact_patterns.is_excluded_phone_shape` directly, it ALSO inherits the
 athenaeum#2027 second false-positive class whole — not just
 ``is_excluded_phone_shape``'s new epoch-millisecond/date-group-in-token
-checks, but the position-dependent ones too
-(:func:`athenaeum.contact_patterns.is_embedded_slug_digit_run`,
-:func:`athenaeum.contact_patterns.has_bare_run_id_label_prefix`). No code change was
+checks, but the position-dependent one too
+(:func:`athenaeum.contact_patterns.has_bare_run_id_label_prefix`). No code change was
 needed in this module for that fix to take effect. The same is true of
 athenaeum#2031's third false-positive class (run/job/workflow ids separated
 from their label by other tokens, decimal thresholds, port ranges, and

@@ -12,7 +12,9 @@ module that only needs to recognise a value does not import that surface.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 __all__ = [
@@ -40,10 +42,10 @@ __all__ = [
     "has_labeled_identifier_prefix",
     "is_decimal_number",
     "is_embedded_bare_digit_run",
-    "is_embedded_slug_digit_run",
     "is_excluded_phone_shape",
     "is_pii_flagged",
     "is_port_range",
+    "iter_phone_spans",
     "normalize_identifier",
     "normalize_phone_token",
 ]
@@ -490,7 +492,7 @@ def _has_epoch_millis_group(candidate: str) -> bool:
     from starting at the prefix digits when they are themselves preceded by
     whitespace rather than a letter) — same false-positive this issue closes,
     just without the letter that routes ``kromatic5164.1600000000000`` through
-    :func:`has_date_group`'s sibling slug-embedding check instead. Shares
+    :func:`is_embedded_bare_digit_run` instead. Shares
     :func:`has_date_group`'s gate (no ``+``/parens/whitespace) at the call
     site, so a formatted phone is never affected.
     """
@@ -515,66 +517,6 @@ def has_date_group(candidate: str) -> bool:
     """
     groups = re.split(r"[-.]", candidate)
     return any(_is_yyyymmdd(g) for g in groups)
-
-
-def is_embedded_slug_digit_run(source: str, start: int, end: int) -> bool:
-    """True when the digit-group token ``source[start:end]`` is glued via a
-    ``-`` onto a letter-containing slug segment (issue athenaeum#2027).
-
-    Narrower than :func:`is_embedded_bare_digit_run` in two ways, so it adds
-    a new false-positive class without touching that function's existing
-    contract (its docstring promises a URL-embedded *formatted* phone is
-    unaffected, and a test asserts that):
-
-    * Only the ``-`` joiner counts here, not the full
-      :data:`_EMBEDDED_IDENTIFIER_JOINERS` set — so ``example.com/555-123-4567``
-      (joined via ``/``) is untouched.
-    * Only applies when the token itself contains no ``+``, parens, or
-      whitespace — i.e. it is a bare or hyphen/dot-grouped digit run, never a
-      formatted phone (``+1-555-0100``, ``(555) 010-0100``) — so AC(d)'s
-      labeled/parenthesized/plus-prefixed phones can never trip it.
-    * Only applies when the token ITSELF also looks like a slug/id shape —
-      carries a ``YYYYMMDD`` date group (:func:`has_date_group`) or an
-      epoch-millis group (:func:`_has_epoch_millis_group`) — never merely
-      because it sits next to a lettered segment. Without this gate a
-      genuine hyphen-formatted phone (``555-123-4567``) glued onto an
-      ordinary label (``sales-555-123-4567``) would be suppressed outright,
-      a false-NEGATIVE on real PII — the opposite failure from the one
-      athenaeum#2027 closes (caught by Seer finding 17625842 on this PR).
-
-    Catches a lane/job slug (``deploy-alpha-back-709-20250101``): the
-    captured token ``709-20250101`` sits directly against a ``-`` whose other
-    side (``...-back-``) contains letters, AND ``20250101`` is itself a
-    ``YYYYMMDD`` group.
-    """
-    token = source[start:end]
-    if any(ch in token for ch in "+() \t\n\r"):
-        return False
-    if not (has_date_group(token) or _has_epoch_millis_group(token)):
-        return False
-
-    def _segment_has_letter(seg_start: int, seg_end: int) -> bool:
-        return any(ch.isalpha() for ch in source[seg_start:seg_end])
-
-    def _is_slug_char(ch: str) -> bool:
-        return ch.isalnum() or ch in "-_"
-
-    if start > 0 and source[start - 1] == "-":
-        pos = start - 1
-        while pos > 0 and _is_slug_char(source[pos - 1]):
-            pos -= 1
-        if _segment_has_letter(pos, start - 1):
-            return True
-
-    if end < len(source) and source[end] == "-":
-        n = len(source)
-        pos = end + 1
-        while pos < n and _is_slug_char(source[pos]):
-            pos += 1
-        if _segment_has_letter(end + 1, pos):
-            return True
-
-    return False
 
 
 def normalize_phone_token(token: str) -> str:
@@ -760,6 +702,208 @@ def is_excluded_phone_shape(token: str) -> bool:
     if len(groups) >= 2 and not has_plus and total_digits < 10:
         return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# A phone number beside another number (athenaeum#4498)
+# ---------------------------------------------------------------------------
+#
+# PHONE_RE allows whitespace inside a number, so one capture can hold a phone
+# and the digits next to it: `(555) 010-0177 12` from "(555) 010-0177 12
+# Harbour Road". is_excluded_phone_shape says what a WHOLE capture cannot be; a
+# part of a capture needs the opposite test, a shape that is a complete number.
+# Taking any leading part that rule accepts would report `410 414 4160` out of
+# a list and cut `+33 1 23 45 67 89` short. The shapes below start and end at
+# whitespace, so a hyphen or a dot never splits anything.
+
+#: Whitespace that stays on the line (a phone never wraps one).
+_INLINE_SPACE = r"[^\S\r\n\t]"
+_PHONE_SEP = rf"(?:[-.]|{_INLINE_SPACE})"
+
+#: Starts at whitespace or at the start of the capture.
+_PART_START = r"(?<!\S)"
+#: Ends at whitespace or at the end of the capture; closing punctuation may
+#: stand between (``555-010-0177. 12 people``) and is not part of the number.
+_PART_END = r"(?=[-.)]*(?!\S))"
+
+#: A complete +1 number in any grouping.
+_PLUS_ONE = (
+    rf"\+1{_PHONE_SEP}?(?:\(\d{{3}}\)|\d{{3}}){_PHONE_SEP}?\d{{3}}{_PHONE_SEP}?\d{{4}}"
+)
+#: Another country's number whose end is certain: at least eleven digits written
+#: without a space, or a country code and one long run. No country code starts
+#: with 0, and those starting with 1 are +1 (a git time zone, ``+0000``, is not).
+_PLUS_OTHER = (
+    r"\+[2-9](?:[-.]?\d){10,}"
+    rf"|\+[2-9]\d{{0,2}}{_INLINE_SPACE}\d{{9,12}}"
+)
+#: Ten digits with a hyphen, dot or parenthesis to say they belong together.
+_NATIONAL = (
+    r"\d{3}[-.]\d{3}[-.]\d{4}"
+    rf"|\(\d{{3}}\){_PHONE_SEP}?\d{{3}}{_PHONE_SEP}?\d{{4}}"
+)
+
+#: The start of a capture that is a phone shape as a whole, but holds a
+#: complete number and then more digits (``5550100177 48``).
+_LEADING_PHONE_RE = re.compile(
+    rf"(?:{_PLUS_ONE}|{_PLUS_OTHER}|{_NATIONAL}|\d{{{BARE_PHONE_MIN_DIGITS},{_BARE_PHONE_MAX_DIGITS}}})"
+    rf"{_PART_END}"
+)
+
+#: A complete number anywhere in a capture that is not a phone as a whole.
+#: ``plain`` marks the two shapes that only digits and spaces make up. They are
+#: also what ids and table cells look like, so they count only in a short
+#: capture (:data:`_PLAIN_PART_MAX_NUMBERS`); a run must start with 2-9, as an
+#: area code does, and a spaced number must have its line to itself.
+_PHONE_PART_RE = re.compile(
+    rf"{_PART_START}(?:{_PLUS_ONE}|{_PLUS_OTHER}|{_NATIONAL}"
+    rf"|(?P<plain>[2-9]\d{{9}}"
+    rf"|(?<![^\r\n\t])\d{{3}}{_INLINE_SPACE}\d{{3}}{_INLINE_SPACE}\d{{4}}"
+    rf"(?={_INLINE_SPACE}*(?:[\r\n\t]|\Z))))"
+    rf"{_PART_END}"
+)
+
+#: Most numbers a capture may hold beside a plain part. Four or more numbers in
+#: a row are a list, as four or more groups are in
+#: :func:`is_excluded_phone_shape`.
+_PLAIN_PART_MAX_NUMBERS = 2
+
+#: Fewest digits of a number outside +1 that is taken from the front of a
+#: longer capture, country code included, and fewest digits of its last group.
+#: Both keep a number written in short groups (``+33 1 23 45 67 89``) from
+#: being cut in the middle.
+_PLUS_PREFIX_MIN_DIGITS = 11
+_PLUS_PREFIX_MIN_LAST_GROUP = 4
+
+
+def _plus_prefix_end(token: str) -> int | None:
+    """End of the longest part at the front of *token* that is a ``+`` number.
+
+    For a number outside +1 with spaces between its groups, where the length is
+    not known: ``+44 20 7946 0177`` in ``+44 20 7946 0177 48``.
+    """
+    if re.match(r"\+[2-9]", token) is None:
+        return None
+    line_end = re.search(r"[\r\n\t]|\Z", token)
+    assert line_end is not None
+    # Only the first pieces can matter: a number has at most four groups.
+    pieces = islice(re.compile(r"\S+").finditer(token, 0, line_end.start()), 4)
+    for piece in reversed(list(pieces)):
+        part = token[: piece.end()]
+        last_group = re.search(r"\d+$", piece.group())
+        if (
+            last_group is not None
+            and len(last_group.group()) >= _PLUS_PREFIX_MIN_LAST_GROUP
+            and has_enough_digits(part, minimum=_PLUS_PREFIX_MIN_DIGITS)
+            and not is_excluded_phone_shape(part)
+        ):
+            return len(part)
+    return None
+
+
+def _phone_parts(token: str) -> Iterator[tuple[int, int]]:
+    """Spans of the complete phone numbers inside *token*, left to right."""
+    numbers = sum(any(ch.isdigit() for ch in chunk) for chunk in token.split())
+    position = 0
+    if _PHONE_PART_RE.match(token) is None:
+        end = _plus_prefix_end(token)
+        if end is not None:
+            yield 0, end
+            position = end
+    for m in _PHONE_PART_RE.finditer(token, position):
+        plain = m.group("plain")
+        if plain and numbers - len(plain.split()) > _PLAIN_PART_MAX_NUMBERS:
+            continue
+        if not is_excluded_phone_shape(m.group()):
+            yield m.span()
+
+
+def _trimmed_phone_spans(token: str) -> Iterator[tuple[int, int]]:
+    """Spans of the phones in *token*, a capture that is a phone shape as a whole.
+
+    The complete number at the front when digits follow it, then the phones in
+    the rest, read as if a comma stood between. A capture with no part whose end
+    is certain (``+44 7700 900177 48``) is reported whole: a neighbouring number
+    too many is better than half a phone number.
+    """
+    leading = _LEADING_PHONE_RE.match(token)
+    if leading is None or is_excluded_phone_shape(leading.group()):
+        yield 0, len(token)
+        return
+    yield leading.span()
+    rest = re.compile(r"[+(]?\d").search(token, leading.end())
+    if rest is None:
+        return
+    remainder = token[rest.start() :]
+    spans = _phone_parts if is_excluded_phone_shape(remainder) else _trimmed_phone_spans
+    for start, end in spans(remainder):
+        yield rest.start() + start, rest.start() + end
+
+
+#: How much text in front of a number the label rules look at. They read at most
+#: the last 160 characters; copying all of it for each number is quadratic.
+_LABEL_WINDOW = 200
+
+
+def _is_other_identifier(source: str, start: int, end: int) -> bool:
+    """True when the text around ``source[start:end]`` says it is not a phone."""
+    token = source[start:end]
+    preceding = source[max(0, start - _LABEL_WINDOW) : start]
+    # `QBO realm 1008563730`, GA4 `stream 5139685489`, `ISBN 978…` (athenaeum#732).
+    if has_labeled_identifier_prefix(preceding):
+        return True
+    # An UNFORMATTED run (no '+', parens or space) labeled as a receipt, invoice,
+    # approval, decision or account id (athenaeum#2031).
+    if not any(ch in token for ch in "+() ") and has_account_record_id_label_prefix(preceding):
+        return True
+    # A bare 10-11 digit run labeled run/comment/job/id/workflow
+    # (athenaeum#2027, athenaeum#2031).
+    candidate = normalize_phone_token(token)
+    if (
+        candidate.isdigit()
+        and BARE_PHONE_MIN_DIGITS <= len(candidate) <= 11
+        and has_bare_run_id_label_prefix(preceding)
+    ):
+        return True
+    # A bare run glued onto a URL, path or filename, or inside backticks
+    # (athenaeum#2006). A slug segment with a date in it (athenaeum#2027) never
+    # gets here: is_excluded_phone_shape drops it for the date.
+    return is_embedded_bare_digit_run(source, start, end)
+
+
+def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of every phone number in *source*, in text order.
+
+    The one phone detector: :func:`athenaeum.pii.find_inline_phones` and the
+    ``phone`` recogniser of :mod:`athenaeum.sensitivity` (and through it the
+    outgoing-text scan and the privacy-rule detectors) both read it. A span
+    covers the phone number only. Digits beside it in the text, such as a house
+    number, a year or a second phone, are outside it (athenaeum#4498).
+
+    Applies the shape rules (:func:`is_excluded_phone_shape`) and the ones that
+    need the position: a record-id label in front
+    (:func:`has_labeled_identifier_prefix`,
+    :func:`has_account_record_id_label_prefix`,
+    :func:`has_bare_run_id_label_prefix`) and a run inside a longer identifier
+    (:func:`is_embedded_bare_digit_run`).
+    When the whole capture is a phone shape, the position rules judge the whole
+    capture and not the number cut out of it: in ``the job contact is 5550100177
+    48 Maple Street`` the word "job" must not hide the phone. Missing a phone is
+    worse than reporting an id.
+    """
+    for m in PHONE_RE.finditer(source):
+        token = m.group(1)
+        if not has_enough_digits(token):
+            continue
+        offset = m.start(1)
+        if not is_excluded_phone_shape(token):
+            if not _is_other_identifier(source, offset, m.end(1)):
+                for start, end in _trimmed_phone_spans(token):
+                    yield offset + start, offset + end
+            continue
+        for start, end in _phone_parts(token):
+            if not _is_other_identifier(source, offset + start, offset + end):
+                yield offset + start, offset + end
 
 
 def is_pii_flagged(meta: dict[str, Any] | None) -> bool:
