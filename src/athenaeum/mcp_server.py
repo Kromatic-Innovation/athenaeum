@@ -732,13 +732,14 @@ def _refresh_extra_root_index(
         import math
 
         from athenaeum.config import resolve_index_globs
+        from athenaeum.request_context import current_caller
         from athenaeum.search import FTS5_TOOL_LOCK_WAIT_SEC, get_backend
         from athenaeum.storage import resolve_indexed_surfaces
 
         # The build reads the relevance policy from the wiki (athenaeum#4492). A
         # caller who may write a note and not read the wiki still has it indexed,
         # under the policy, by the operator: the index is every caller's.
-        refused = store.read_refusal(location) is not None
+        refused = current_caller() is not None and store.read_refusal(location) is not None
         reader = _acting_as_the_operator() if refused else contextlib.nullcontext()
         with _INDEX_REFRESH_LOCK, reader:
             # Re-resolved INSIDE the lock, not before it: the root list only
