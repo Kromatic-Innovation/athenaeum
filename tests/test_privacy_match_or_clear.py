@@ -220,7 +220,7 @@ def test_an_undecided_value_that_starts_with_a_cleared_one_leaves_the_page(
     root = seed(tmp_path / "k", MAPPED)
     two_notes(root)
     model = two_page_model()
-    longer = f"{GENERAL_EMAIL}.au"
+    longer = f"{GENERAL_EMAIL}.example"
     model.merge["# Larkspur Press"] = f"Write to {GENERAL_EMAIL} or to {longer} instead."
     compile_store(root, model, monkeypatch, batch=batch)
     company = text_of(root, COMPANY_PAGE)

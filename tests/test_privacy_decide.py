@@ -609,8 +609,8 @@ def _rule(name: str, detectors: list[str], **to: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("kept", "undecided"),
     [
-        ("info@larkspur.example.com", "info@larkspur.example.com.au"),
-        ("x@yy.example.co", "x@yy.example.com"),
+        ("info@larkspur.example", "info@larkspur.example.com"),
+        ("x@yy.test", "x@yy.testing.example"),
         ("ann@example.com", "joann@example.com"),
         ("555-010-0177", "555-010-01774"),
     ],
