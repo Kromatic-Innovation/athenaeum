@@ -22,13 +22,28 @@ from athenaeum.storage.backends.files import SURFACE_LAYOUT, NamespaceLayout
 from athenaeum.storage.facade import StorageFacade, _build_location
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, available_adapters
 
+#: Here a raw file or a scratch note counts as a page too, so the check of what a page may
+#: have (athenaeum#4002) would hold files that are none. Its tests open a real store.
+NO_PRIVACY_RULE: dict[str, Any] = {
+    "privacy": {
+        "rules": [
+            {
+                "name": "contact-details",
+                "description": "Off: these files are not pages of a store.",
+                "detectors": [],
+                "to": {"field": "contact_details"},
+            }
+        ]
+    }
+}
+
 
 def facade_over(
     root: Path, layout: Mapping[str, NamespaceLayout] = SURFACE_LAYOUT
 ) -> StorageFacade:
     """A facade whose only location is *root*, every path of which is a readable page
     (in the default *layout*)."""
-    config: dict[str, Any] = {"storage": {"history": "none"}}
+    config: dict[str, Any] = {"storage": {"history": "none"}, **NO_PRIVACY_RULE}
     adapter = available_adapters(config)[DEFAULT_ADAPTER_NAME]
     location = _build_location(
         DEFAULT_ADAPTER_NAME, adapter, Path(root), layout, "none", False

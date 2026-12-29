@@ -3360,7 +3360,9 @@ class StorageFacade:
         targets = self._resolve(ref, None)
         if isinstance(targets, Discard):
             return False
-        page, held = self._uncleared(ref, data, [loc for loc, _ in targets])
+        locations = [loc for loc, _ in targets]
+        self._gate(caller, "put", locations)
+        page, held = self._uncleared(ref, data, locations)
         if held:
             _hold_net.record_hold(page, held, writer=caller.label(), cache_dir=self._cache_dir)
         return bool(held)
@@ -4449,6 +4451,8 @@ class StorageFacade:
         records are written first, as for a put.
         """
         ref = Ref(key.namespace, key.name, None, location)
+        if self._public_page_locations(ref, [location]):
+            self._gate(caller, "put", [location])  # the check below reads the page
         job = self._screen_job(ref, data, [location])
         data = self._screen_apply(caller, ref, data, job, [location])
         if key.namespace == "raw":

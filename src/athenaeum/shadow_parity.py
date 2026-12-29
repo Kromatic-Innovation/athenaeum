@@ -269,15 +269,30 @@ def materialise_members(
     return members
 
 
+_NO_PRIVACY_RULE: dict[str, Any] = {
+    "privacy": {
+        "rules": [
+            {
+                "name": "contact-details",
+                "description": "The cases of this measurement are made up.",
+                "detectors": [],
+                "to": {"field": "contact_details"},
+            }
+        ]
+    }
+}
+
+
 @contextlib.contextmanager
 def _scratch_store(scratch: Path) -> Iterator[StorageFacade]:
     """A store over the run's scratch folder, for the block (athenaeum#3919).
 
     The scratch folder has no settings of its own, and the run's storage settings name
     the operator's real folders, so the store takes none of them: files only, no history.
-    Its verdict ledger is under ``<scratch>/wiki/``.
+    Its verdict ledger is under ``<scratch>/wiki/``. The cases are made up and nobody
+    decides about the numbers in them, so the shipped privacy rule is off (athenaeum#4002).
     """
-    store = open_facade({"storage": {"history": "none"}}, scratch)
+    store = open_facade({"storage": {"history": "none"}, **_NO_PRIVACY_RULE}, scratch)
     try:
         yield store
     finally:

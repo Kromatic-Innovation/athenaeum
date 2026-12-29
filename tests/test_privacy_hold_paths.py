@@ -55,7 +55,6 @@ from tests.privacy_support import (
     two_notes,
     two_page_model,
 )
-from tests.reader_support import reader_over
 from tests.store_support import wiki_index
 from tests.test_page_recompile_apply import _BODY, _simple_plan, _write_page
 from tests.test_privacy_decide import Client, decisions
@@ -468,7 +467,7 @@ def _correction(root: Path, value: str) -> Any:
             "observed_at": "2026-08-06T05:58:40Z",
         },
         _envelope(submitter="enrichment-service"),
-        index=wiki_index(root / "wiki", reader=reader_over(root)),
+        index=wiki_index(root / "wiki", reader=facade_for(root).content_reader()),
         store=facade_for(root),
         registry_entities={},
         config={"librarian": {"corrections": {"fields": fields, "schema_slots": slots}}},
