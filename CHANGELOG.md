@@ -104,6 +104,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Notes taken in as they are and auto-memory pages now go through the librarian's privacy
   decision too, at one model call for each new text with flagged values. A run without a
   model holds those pages (athenaeum#4002).
+- `athenaeum pii-restore --apply` leaves a page as it is, and exits 1, when an address to put
+  back is not cleared. List an address from `pii.restore.safe_email_exact` in
+  `wiki/_pii-allowlist.yml` too (athenaeum#4002).
+- The text of a bounce record no longer repeats its address, which is in the `identifier`
+  field (athenaeum#4002).
 - When the librarian compiles a page, it now decides about each email address, phone
   number and street address on it instead of taking out every address and number. A
   general contact address can stay on a company's page; a private one moves to its
