@@ -18,6 +18,7 @@ import logging
 import os
 import random
 import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -319,6 +320,7 @@ class Expected:
         said: dict[str, set[str]] = {}
         for span in live:
             said.setdefault(_norm(self.rest(span.start, span.end)), set()).add(self._says(span))
+        self.stayed = {value for value, answers in said.items() if answers == {CLEAR}}
         #: Every place of a live value: the characters that are left of it, and its fate.
         fates: list[tuple[frozenset[int], tuple[int, int], str]] = []
         for span in live:
@@ -407,6 +409,10 @@ class _Log(logging.Handler):
         self.text += record.getMessage() + "\n"
 
 
+#: How many cases went all the way: a rule for "new" that lets everything pass shows here.
+TALLY = Counter[str]()
+
+
 def check(case: Case, root: Path) -> None:
     root = seed(root, case.config)
     if case.allowed:
@@ -476,11 +482,11 @@ def check(case: Case, root: Path) -> None:
 
             first = len(asked)
             again = settle(page)
-            # What a detector finds depends on the text around it. A value it did not find
-            # in the original (two parts now side by side, or a sentence without the
-            # address in it) is new, and settled as new; nothing else may be asked.
-            old = {_norm(expected.rest(s.start, s.end)) for s in expected.spans}
-            old |= {_norm(case.text[s.start : s.end]) for s in expected.spans}
+            # What a detector finds depends on the text around it. A value that is not one
+            # of those that were found and stayed is new (two parts now side by side, a
+            # sentence without the address in it, the start of a longer address), and is
+            # settled as new. For a page without one, nothing may change or be asked.
+            old = expected.stayed
             pointers = [m.span() for m in POINTER_RE.finditer(page)]
             new = [
                 page[a:b]
@@ -488,6 +494,7 @@ def check(case: Case, root: Path) -> None:
                 if _norm(page[a:b]) not in old and not any(c <= a and b <= d for c, d in pointers)
             ]
             if not new:
+                TALLY["settled twice"] += 1
                 assert again == page, f"a second time gives:\n{again}\nafter:\n{page}"
                 assert len(asked) == first, "a second time asks again"
     finally:
@@ -509,3 +516,5 @@ def test_nothing_private_stays_and_nothing_else_is_touched(tmp_path: Path) -> No
                 f"rules: {[r['name'] for r in rules]}\nroutes: "
                 f"{case.config['storage']['routes']}\nallowed: {case.allowed}"
             )
+    if SEED == 0 and CASES >= 200:
+        assert TALLY["settled twice"] > 0.8 * CASES
