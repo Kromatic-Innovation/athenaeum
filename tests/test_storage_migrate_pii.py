@@ -1861,6 +1861,34 @@ class TestRenameSliceScopingAndRenameOnly:
         # The body address must be gone from the renamed page too.
         assert "other.person@acme.example" not in renamed.read_text(encoding="utf-8")
 
+    def test_a_rename_is_not_done_for_a_page_with_an_undecided_value(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """athenaeum#4002: nothing of it is written, and the next page is still renamed."""
+        root = tmp_path / "knowledge"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "athenaeum.yaml").write_text(
+            "storage:\n  mapping:\n    pii: excluded\n" + _DECLARED_YAML, encoding="utf-8"
+        )
+        other = "other.person@acme.example"
+        bodies = {"jane.doe": f"Backup contact: {other}.", "mary.poe": "Plain text."}
+        for number, (who, body) in enumerate(bodies.items()):
+            _write_name_email_page(
+                root / "wiki",
+                f"{who}-at-acme.md",
+                uid=f"b{number}",
+                email=f"{who}@acme.example",
+                body=body,
+            )
+        held = root / "wiki" / "jane.doe-at-acme.md"
+        before = held.read_bytes()
+        argv = ["storage", "migrate-pii", "--path", str(root), "--all", "--apply", "--rename-only"]
+        assert main(argv) == 1
+        assert held.read_bytes() == before and not (root / "wiki" / "jane-doe.md").exists()
+        assert (root / "wiki" / "mary-poe.md").is_file()
+        said = capsys.readouterr()
+        assert "1 page(s) were not renamed" in said.out and other not in said.out + said.err
+
     def test_rename_to_names_a_page_athenaeum505_refuses_to_guess(
         self, tmp_path: Path, capsys
     ) -> None:

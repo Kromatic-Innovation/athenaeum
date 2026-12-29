@@ -1015,6 +1015,9 @@ class NameEmailRenameReport:
     links_rewritten: int = 0
     renames: list[tuple[str, str]] = None  # type: ignore[assignment]
     deferred: list[tuple[Path, str]] = None  # type: ignore[assignment]
+    #: Pages left as they are, because the text would take a value nobody cleared to a new
+    #: file name (athenaeum#4002).
+    held: list[Path] = dataclass_field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.renames is None:
@@ -1133,6 +1136,15 @@ def bulk_rename_name_email_pages(
             if not plan.confident:
                 report.residual += 1
                 report.deferred.append((page_path, plan.deferred_reason))
+                continue
+            if (
+                apply
+                and plan.new_page_path is not None
+                and store.would_hold(
+                    plan.new_page_path, (plan.rewritten_page_text or "").encode("utf-8")
+                )
+            ):
+                report.held.append(page_path)  # asked before the first write of the rename
                 continue
             report.renamed += 1
             report.renames.append((page_path.stem, plan.new_slug))
