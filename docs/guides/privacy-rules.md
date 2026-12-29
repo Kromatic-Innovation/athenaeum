@@ -36,7 +36,7 @@ storage:
 ```
 
 Or write one rule per file, as `privacy-rules/<any-name>.yaml` under the knowledge
-root. The file holds the rule itself (`name`, `description`, `to`, ...). A file
+directory. The file holds the rule itself (`name`, `description`, `to`, ...). A file
 that cannot be read, or does not hold a rule, stops athenaeum from loading.
 
 | Key | Meaning |
