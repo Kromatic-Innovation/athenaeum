@@ -35,6 +35,7 @@ __all__ = [
     "field_record_id_for",
     "field_text",
     "missing_rule_message",
+    "placeholder_spans",
     "pointer_pattern",
     "pointer_text",
     "record_id_for",
@@ -68,8 +69,9 @@ POINTER_PREFIX = "sensitive"
 RECORD_ID_NAMESPACE = uuid.UUID("6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a")
 
 #: Matches a pointer of either wording (see :func:`pointer_text`): the class and
-#: record id are captured; everything after the id up to ``]`` is prose.
-POINTER_RE = re.compile(rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):([0-9a-f]{{32}}) [^\]]*\]")
+#: record id are captured; everything after the id up to ``]`` is prose. It holds no ``[``,
+#: so text that only starts like a pointer does not swallow a real one inside it.
+POINTER_RE = re.compile(rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):([0-9a-f]{{32}}) [^\[\]]*\]")
 
 
 def pointer_pattern() -> re.Pattern[str]:
@@ -111,6 +113,36 @@ def pointer_text(sensitivity_class: str, record_id: str) -> str:
         f"[{POINTER_PREFIX}:{sensitivity_class}:{record_id} — value withheld; "
         "read this page with include_sensitive=true to resolve]"
     )
+
+
+def _older_pointer_text(sensitivity_class: str, record_id: str) -> str:
+    """The wording of :func:`pointer_text` before athenaeum#3163. Pages still hold it."""
+    return (
+        f"[{POINTER_PREFIX}:{sensitivity_class}:{record_id} — value withheld; "
+        "resolve via athenaeum.sensitivity_routing.resolve_sensitive_record()]"
+    )
+
+
+def placeholder_spans(text: str) -> list[tuple[int, int]]:
+    """Where *text* has a pointer or a discard marker exactly as this module writes them.
+
+    :data:`POINTER_RE` allows any prose after the record id, so what it matches may hold
+    a value somebody wrote there. What this returns cannot.
+    """
+    pointers = [
+        m.span()
+        for m in POINTER_RE.finditer(text)
+        if m.group(0) in (pointer_text(*m.groups()), _older_pointer_text(*m.groups()))
+    ]
+    markers = [
+        m.span()
+        for m in _DISCARD_MARKER_RE.finditer(text)
+        if m.group(0) == discard_marker(m.group(1))
+    ]
+    return sorted([*pointers, *markers])
+
+
+_DISCARD_MARKER_RE = re.compile(rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+) [^\[\]]*\]")
 
 
 def discard_marker(sensitivity_class: str) -> str:

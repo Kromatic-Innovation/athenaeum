@@ -73,10 +73,24 @@ description and the page, and decides:
   email address or phone number is set aside as before; any other value gets a pointer.
   It is asked about again when it turns up again.
 
+A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
+Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
+it, for example in a run without a model. Nothing is lost: the pointer's record holds the
+exact text, and `include_sensitive=true` shows it. This version does not put such text
+back on the page by itself.
+
 A matched email address or phone number is filed on the person's contact record when a
 setting keeps that field off the page and it is clear whose it is. In every other case it
 is kept in a record of its own, in the rule's private location: where the rule's field or
 page type is kept, or the built-in `excluded` location when no setting names one.
+
+A pointer keeps working when the contact record is renamed or the value moves to another
+contact field, such as `former_emails`. When you take a value off a contact record, older
+pointers to it stop resolving and stay that way. If a note brings the value in again, it is
+kept in a record of its own and gets a new pointer; it is not put back on the contact record.
+
+An email address or number whose owner is not clear is also set aside as a suspect, as
+before, so for now it is stored in two private places.
 
 Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed
 hash of the value, never the value. It holds for that page only, and it goes along when
@@ -87,9 +101,11 @@ decided otherwise before. A pointer that is already on a page stays; the value i
 when a note brings it in again. If the file is damaged, no
 clear in it counts until it is repaired, so values are held back, not published.
 
-The librarian makes one model call for a page that has flagged values without a decision,
-and none for any other page. The call counts against the run's spend limits. Set
-`models.privacy` to choose its model.
+The librarian makes one model call for a compiled text that has flagged values without a
+decision, and none for any other. That is one call for a page, or two when a merge could
+not be applied as asked and the text it left over is kept for you to read. Each call counts against the run's spend limits. Set
+`models.privacy` to choose its model. Without it the call uses the built-in small model,
+`claude-haiku-4-5-20251001`; `models.classify` does not change it.
 
 This applies to pages the librarian compiles from notes. Notes that are taken in without
 the model, auto-memory pages and pages written directly are not looked at yet.

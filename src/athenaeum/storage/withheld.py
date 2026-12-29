@@ -29,6 +29,7 @@ from athenaeum.storage.routing import EXCLUDED, available_adapters, placement_fo
 from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
 from athenaeum.storage.vault_records import value_from_vault_body
+from athenaeum.storage_settings import DEFAULT_CONTACT_RULE_FIELDS
 
 __all__ = [
     "Card",
@@ -87,7 +88,13 @@ class Card:
     def pointer(self) -> str:
         return pointer_text(self.rule, self.record_id)
 
-    def render(self) -> str:
+    def held_meta(self, value: str) -> dict[str, Any]:
+        """``held_in`` as a card has it, with the check that finds *value* again."""
+        held = {k: v for k, v in vars(self.held_in).items() if v is not False}
+        return {**held, "check": check_of(self.record_id, value)}
+
+    def render(self, value: str) -> str:
+        """The card's text. *value* itself is in it only when no record holds it."""
         meta: dict[str, Any] = {
             "record_id": self.record_id,
             "sensitivity_class": self.rule,
@@ -98,16 +105,10 @@ class Card:
         }
         body = f"{_BODY_LEAD}\n"
         if self.held_in is not None:
-            held = {k: v for k, v in vars(self.held_in).items() if v is not False}
-            meta["held_in"] = {**held, "check": self._check}
+            meta["held_in"] = self.held_meta(value)
         else:
             body += f"\n{self.value}\n"
         return render_frontmatter(meta) + "\n" + body
-
-    @property
-    def _check(self) -> str:
-        # The writer hands the value in for this; it is not in the text of a ``held_in`` card.
-        return check_of(self.record_id, self.value or "")
 
 
 def rule_named(name: str, config: dict[str, Any] | None) -> PrivacyRule | None:
@@ -212,8 +213,9 @@ def held_value(
     """The value a card's ``held_in`` leads to, or ``None``.
 
     *read* gives a record of the location ``held_in`` names and *names* lists its records.
-    The record named is tried first, then the others, because contact records are merged
-    and renamed. Only the very value the card was made for is an answer.
+    The record and field named are tried first, then the others, because contact records
+    are merged and renamed, and an address moves to ``former_emails`` when it is replaced.
+    Only the very value the card was made for is an answer.
     """
     held = meta.get("held_in")
     record_id = str(meta.get("record_id") or "")
@@ -229,10 +231,13 @@ def held_value(
             record, _ = parse_frontmatter(raw.decode("utf-8"))
         except ValueError:
             return None
-        listed = record.get(field) if isinstance(record, dict) else None
-        for item in listed if isinstance(listed, list) else []:
-            if normalize_identifier(str(item)) and check_of(record_id, str(item)) == check:
-                return str(item)
+        if not isinstance(record, dict):
+            return None
+        for name_of_list in dict.fromkeys((field, *DEFAULT_CONTACT_RULE_FIELDS)):
+            listed = record.get(name_of_list)
+            for item in listed if isinstance(listed, list) else []:
+                if normalize_identifier(str(item)) and check_of(record_id, str(item)) == check:
+                    return str(item)
         return None
 
     first = str(held.get("record") or "")

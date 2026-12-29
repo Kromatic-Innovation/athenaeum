@@ -3,8 +3,9 @@
 
 A card's id is random: a pointer is public, so nothing of the value may be in it. Whether
 a value has a card already is answered by ``_index.jsonl`` beside the cards, which maps
-the keyed hash of a value to a card and is rebuilt from the cards when it is missing or
-damaged.
+the keyed hash of a value to a card; its last line for a hash counts. A card the index
+does not name, because a run stopped between the two writes, is read itself, so the index
+can be missing or damaged without a value getting two cards.
 
 Layering: the storage seam (tier 3).
 """
@@ -16,7 +17,8 @@ import uuid
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.privacy_rules import PrivacyRule, detect
+from athenaeum.config_core import StorageConfigError
+from athenaeum.privacy_rules import PrivacyRule, default_rule, detect
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.place import (
     Destination,
@@ -34,6 +36,7 @@ from athenaeum.storage.withheld import (
     HeldIn,
     card_from,
     card_location,
+    held_value,
 )
 
 if TYPE_CHECKING:
@@ -42,6 +45,7 @@ if TYPE_CHECKING:
 __all__ = ["Cards"]
 
 _INDEX_FILENAME = "_index.jsonl"
+_ID_TRIES = 8
 
 
 class Cards:
@@ -54,6 +58,8 @@ class Cards:
     def __init__(
         self, store: StorageFacade, config: dict[str, Any] | None, rule: PrivacyRule, key: ValueKey
     ) -> None:
+        self._store = store
+        self._config = config
         self._rule = rule
         self._key = key
         location = card_location(rule, config)
@@ -62,6 +68,10 @@ class Cards:
         self._dest: Destination = location_destination(store, config, location=location)
         self._folder = f"{VAULT_RECORD_DIR}/{rule.name}"
         self._ids: dict[str, str] | None = None
+
+    def key_of(self, value: str, *, exact: bool) -> str:
+        """The hash *value* is found by. *exact*: only the same text is the same value."""
+        return self._key.exact(value) if exact else self._key.of(value)
 
     def _name(self, record_id: str) -> str:
         return f"{self._folder}/{record_id}.md"
@@ -74,28 +84,33 @@ class Cards:
 
     def _index(self) -> dict[str, str]:
         if self._ids is None:
-            self._ids = self._stored_index()
+            ids, named = self._stored_index()
+            for listed in dir_view(self._dest.root).pages.list(f"{self._folder}/"):
+                record_id = listed.key.name.rpartition("/")[2].removesuffix(".md")
+                card = None if record_id in named else self._read(record_id)
+                if card is None:
+                    continue
+                if card.held_in is not None:
+                    # A card with the value itself is the later one (see :meth:`put`).
+                    ids.setdefault(card.held_in.key, record_id)
+                else:
+                    for exact in (False, True):
+                        ids[self.key_of(card.value or "", exact=exact)] = record_id
+            self._ids = ids
         return self._ids
 
-    def _stored_index(self) -> dict[str, str]:
+    def _stored_index(self) -> tuple[dict[str, str], set[str]]:
+        """``{hash: id}`` of the index file, and every id it names."""
         raw = dir_view(self._dest.root).files.read(f"{self._folder}/{_INDEX_FILENAME}")
-        if raw is not None:
-            try:
-                rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
-                return {str(row["key"]): str(row["id"]) for row in rows}
-            except (ValueError, KeyError, TypeError):
-                pass  # damaged: read the cards themselves
-        found: dict[str, str] = {}
-        for listed in dir_view(self._dest.root).pages.list(f"{self._folder}/"):
-            record_id = listed.key.name.rpartition("/")[2].removesuffix(".md")
-            card = self._read(record_id)
-            if card is not None:
-                key = card.held_in.key if card.held_in else self._key.of(card.value or "")
-                found[key] = record_id
-        return found
+        try:
+            rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
+            ids = {str(row["key"]): str(row["id"]) for row in rows}
+            return ids, {str(row["id"]) for row in rows}
+        except (ValueError, KeyError, TypeError):
+            return {}, set()  # damaged: every card is read
 
     def find(self, key: str) -> Card | None:
-        """The card of the value whose keyed hash is *key*, or ``None``."""
+        """The card of the value whose hash (:meth:`key_of`) is *key*, or ``None``."""
         record_id = self._index().get(key)
         return None if record_id is None else self._read(record_id)
 
@@ -107,46 +122,77 @@ class Cards:
         rule_field: str,
         state: str,
         held_in: HeldIn | None = None,
+        exact: bool = False,
     ) -> Card:
         """Make or update the card of *value* and return it.
 
         A value that has a card keeps it, and where the card says the value is: only the
         page is added, and a decided value is never made undecided again.
+
+        When the contact record a card names no longer has the value, the value gets a new
+        card that holds it. The old card stays as it is: somebody took the value off the
+        record, so pointers from before must not lead to it again.
         """
-        key = self._key.of(value)
+        key = self.key_of(value, exact=exact)
         card = self.find(key)
-        if card is not None:
+        pages = card.pages if card is not None else ()
+        pages = pages if not page or page in pages else (*pages, page)
+        if card is not None and self._leads_to(card, value):
             kept = replace(
-                card,
-                pages=card.pages if not page or page in card.pages else (*card.pages, page),
-                state=STATE_MATCHED if STATE_MATCHED in (state, card.state) else state,
+                card, pages=pages, state=STATE_MATCHED if card.state == STATE_MATCHED else state
             )
             if kept != card:
                 self._write(kept, value)
             return kept
-        card = Card(
+        made = Card(
             record_id=self._new_id(),
             rule=self._rule.name,
             rule_field=rule_field,
             state=state,
-            pages=(page,) if page else (),
-            held_in=held_in,
-            value=None if held_in else value,
+            pages=pages,
+            held_in=held_in if card is None else None,
+            value=None if held_in and card is None else value,
         )
-        self._write(card, value)
-        line = json.dumps({"key": key, "id": card.record_id}, separators=(",", ":")) + "\n"
+        self._write(made, value)
+        line = json.dumps({"key": key, "id": made.record_id}, separators=(",", ":")) + "\n"
         append_ledger(self._dest, f"{self._folder}/{_INDEX_FILENAME}", line)
-        self._index()[key] = card.record_id
-        return card
+        self._index()[key] = made.record_id
+        return made
+
+    def _leads_to(self, card: Card, value: str) -> bool:
+        """Whether a pointer to *card* still gives *value*."""
+        if card.held_in is None:
+            return True
+        try:
+            dest = location_destination(
+                self._store, self._config, location=card.held_in.location
+            )
+        except StorageConfigError:
+            return False
+        pages = dir_view(dest.root).pages
+        found = held_value(
+            {"record_id": card.record_id, "held_in": card.held_meta(value)},
+            read=pages.read,
+            names=lambda: [m.key.name for m in pages.list("")],
+        )
+        return found is not None
 
     def _write(self, card: Card, value: str) -> None:
-        if card.value is None:
-            card = replace(card, value=value)  # for its check only; ``held_in`` holds it
-        put_record(self._dest, self._name(card.record_id), card.render())
+        put_record(self._dest, self._name(card.record_id), card.render(value))
 
     def _new_id(self) -> str:
-        """A random id whose pointer no detector of the rule would flag."""
-        while True:
+        """A random id that no detector of the rule, nor of the shipped one, flags.
+
+        A detector may flag every id, or fail, so the search ends: a pointer is skipped as
+        a whole when a page is read again (:func:`~athenaeum.storage.markers.placeholder_spans`).
+        """
+        record_id = ""
+        for _ in range(_ID_TRIES):
             record_id = uuid.uuid4().hex
-            if not detect([self._rule], pointer_text(self._rule.name, record_id)):
-                return record_id
+            text = pointer_text(self._rule.name, record_id)
+            start = text.index(record_id)
+            end = start + len(record_id)
+            hits = (hit.span for hit in detect([self._rule, default_rule()], text))
+            if not any(span and span[0] < end and start < span[1] for span in hits):
+                break
+        return record_id

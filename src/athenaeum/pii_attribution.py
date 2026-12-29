@@ -135,7 +135,6 @@ from athenaeum.models import (
 )
 from athenaeum.privacy_rules import (
     CLEAR,
-    DEFAULT_RULE_NAME,
     MATCH,
     UNSURE,
     active_rules,
@@ -1642,11 +1641,14 @@ def scrub_compiled_contact_tokens(
 
 
 def _without_token(text: str, token: str, kept: list[str]) -> str:
-    """*text* without *token*, except where it is part of one of the *kept* tokens."""
+    """*text* without *token*, except where it is part of one of the *kept* tokens.
+
+    The longest token is tried first, so a kept one that *token* starts with does not
+    stand in its way.
+    """
     if not kept:
         return text.replace(token, "")
-    longest_first = sorted(kept, key=len, reverse=True)
-    pattern = "|".join(re.escape(t) for t in [*longest_first, token])
+    pattern = "|".join(re.escape(t) for t in sorted([*kept, token], key=len, reverse=True))
     return re.sub(pattern, lambda m: "" if m.group(0) == token else m.group(0), text)
 
 
@@ -3516,9 +3518,13 @@ def _record_clear(
     judgement: AttributionJudgement,
     target_uid: str,
 ) -> None:
-    """Record that *value* may stay on the page of *target_uid* (athenaeum#3999)."""
+    """Record that *value* may stay on the page of *target_uid* (athenaeum#3999).
+
+    Only for the shipped rule, whose question the judge's prompt asks. The judge does not
+    read the rule, so its answer says nothing about a rule the operator wrote.
+    """
     store = context.store
-    rule = next((r for r in active_rules(context.config) if r.name == DEFAULT_RULE_NAME), None)
+    rule = next((r for r in active_rules(context.config) if r.shipped), None)
     if store is None or rule is None or not target_uid or not detect([rule], value):
         return
     row = storage.Clear(

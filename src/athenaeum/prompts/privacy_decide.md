@@ -43,4 +43,4 @@ do not clear it.
 Return STRICT JSON, no prose, no markdown fence, with one entry for each flagged value
 and no others. Copy "id" and "rule" from the flagged value:
 
-{"decisions": [{"id": "v1", "rule": "<rule name>", "decision": "match" | "clear" | "unsure"}]}
+{"decisions": [{"id": "<id>", "rule": "<rule name>", "decision": "match" | "clear" | "unsure"}]}

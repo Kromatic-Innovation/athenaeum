@@ -800,7 +800,8 @@ _MODEL_KNOBS: tuple[tuple[str, str, str, str], ...] = (
     ("Triage page reader", "triage", "athenaeum.triage_researcher:DEFAULT_TRIAGE_MODEL",
      "`athenaeum triage run` with `triage.researcher: page-reader`."),
     ("Privacy decisions", "privacy", "athenaeum.spend_settings:DEFAULT_CLASSIFY_MODEL",
-     "Whether a value a privacy rule flagged on a compiled page is private."),
+     "Whether a value a privacy rule flagged on a compiled page is private. "
+     "Does not follow `models.classify`."),
 )
 
 

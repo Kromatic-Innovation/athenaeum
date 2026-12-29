@@ -24,7 +24,7 @@ All model values are free-form model-id strings passed to the Anthropic SDK. One
 | Reasoning tier 2 | `ATHENAEUM_REASONING_T2_MODEL` | `models.reasoning_t2` | `claude-opus-4-8` | Escalation model for the reasoning-tier chain. |
 | Rule proposals | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `models.rule_proposals` | `claude-opus-4-8` | Rule-proposal drafting call. |
 | Triage page reader | `ATHENAEUM_TRIAGE_MODEL` | `models.triage` | `claude-sonnet-5` | `athenaeum triage run` with `triage.researcher: page-reader`. |
-| Privacy decisions | `ATHENAEUM_PRIVACY_MODEL` | `models.privacy` | `claude-haiku-4-5-20251001` | Whether a value a privacy rule flagged on a compiled page is private. |
+| Privacy decisions | `ATHENAEUM_PRIVACY_MODEL` | `models.privacy` | `claude-haiku-4-5-20251001` | Whether a value a privacy rule flagged on a compiled page is private. Does not follow `models.classify`. |
 
 ## `access`
 

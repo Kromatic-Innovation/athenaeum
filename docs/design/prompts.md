@@ -1421,7 +1421,7 @@ Return STRICT JSON, no prose, no markdown fence, with exactly these keys:
 - **Constant:** `athenaeum.privacy_decide.PRIVACY_DECIDE_SYSTEM`
 - **Source:** `src/athenaeum/privacy_decide.py`
 - **Model knob:** `privacy` &middot; **max_tokens:** `2048`
-- **sha256:** `f4bf7c039d49a945f87bdf94e2d1170eec584d62fde751e231f5d9ca68e45152`
+- **sha256:** `624beff6bf1c3094110a9e104938dfe30a6199f730ec9e28b56e2d4ea8a30a0f`
 
 ```text
 You decide whether values found on a page of a knowledge base are private.
@@ -1469,7 +1469,7 @@ do not clear it.
 Return STRICT JSON, no prose, no markdown fence, with one entry for each flagged value
 and no others. Copy "id" and "rule" from the flagged value:
 
-{"decisions": [{"id": "v1", "rule": "<rule name>", "decision": "match" | "clear" | "unsure"}]}
+{"decisions": [{"id": "<id>", "rule": "<rule name>", "decision": "match" | "clear" | "unsure"}]}
 ```
 
 ## `page_recompile_plan.page_recompile_label_system`

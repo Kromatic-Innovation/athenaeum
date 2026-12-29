@@ -41,6 +41,11 @@ class ValueKey:
         """The hash of *value*: the same one ``pii_attribution.value_key_for`` gives."""
         return _digest(self._secret, value)
 
+    def exact(self, value: str) -> str:
+        """A hash of *value* as it is written, for text that must be given back unchanged."""
+        text = b"exact\0" + value.encode("utf-8")
+        return hmac.new(self._secret, text, hashlib.sha256).hexdigest()
+
 
 def open_value_key(load: Callable[[], bytes]) -> ValueKey | None:
     """The store's :class:`ValueKey`, or ``None`` when *load* gives no usable key."""

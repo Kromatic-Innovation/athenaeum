@@ -94,8 +94,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   number and street address on it instead of taking out every address and number. A
   general contact address can stay on a company's page; a private one moves to its
   private place and leaves a pointer that `include_sensitive=true` resolves. A value it
-  cannot decide about does not stay on the page, and this now includes street addresses.
-  The first compile of a page with such values costs one more model call, counted
+  cannot decide about does not stay on the page, and this now includes street addresses,
+  also where the pattern matched ordinary text; the pointer's record holds the exact text.
+  The first compile of a page with such values costs one or two more model calls, counted
   against the run's spend limits; `models.privacy` sets the model. An older release does
   not resolve these pointers. See [Privacy rules](docs/guides/privacy-rules.md)
   (athenaeum#3999).

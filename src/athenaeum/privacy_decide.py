@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -40,7 +41,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
-from athenaeum.json_utils import extract_json_object
 from athenaeum.models import TokenUsage, cache_usage_counts
 from athenaeum.pii_attribution import AttributionContext
 from athenaeum.pii_classification_decision import NOT_PII_CLASSES
@@ -87,7 +87,7 @@ from athenaeum.storage import (
     local,
     note_discard,
     open_value_key,
-    pointer_pattern,
+    placeholder_spans,
     read_clears,
     reconcile_allowlist,
     route_for,
@@ -150,6 +150,11 @@ class Flagged:
     spans: tuple[tuple[int, int], ...]
 
     @property
+    def exact(self) -> bool:
+        """Whether only the same text is the same value: so for all but an address or number."""
+        return self.detector not in _SCRUBBED_DETECTORS
+
+    @property
     def norm(self) -> str:
         return contact_patterns.normalize_identifier(self.value)
 
@@ -210,7 +215,11 @@ def deciding(
 
 
 def get_privacy_model(config: dict[str, Any] | None = None) -> str:
-    """The model of the decision step: env, then ``models.privacy``, then the classify model."""
+    """The model of the decision step: env, then ``models.privacy``, then the built-in one.
+
+    The built-in one is the classifier's default. Like every other model setting it does
+    not follow ``models.classify``.
+    """
     return spend_settings.resolve_model(
         "privacy", "ATHENAEUM_PRIVACY_MODEL", spend_settings.DEFAULT_CLASSIFY_MODEL, config
     )
@@ -284,22 +293,57 @@ def _user_message(
     )
 
 
+def _no_double_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise _TwoAnswers
+    return dict(pairs)
+
+
+class _TwoAnswers(Exception):
+    """A reply names one thing twice, so it does not say one thing."""
+
+
+def _only_object(text: str) -> dict[str, Any] | None:
+    """The JSON object in *text* when there is exactly one, fenced or not; else ``None``.
+
+    :func:`athenaeum.json_utils.extract_json_object` takes the first fenced object. A
+    reply may quote the page before it answers, so here a second object anywhere, or a key
+    given twice, makes the reply unreadable.
+    """
+    decoder = json.JSONDecoder(object_pairs_hook=_no_double_keys)
+    found: list[dict[str, Any]] = []
+    at = text.find("{")
+    try:
+        while at != -1 and len(found) < 2:
+            try:
+                value, end = decoder.raw_decode(text, at)
+                found.append(value)
+            except ValueError:
+                end = at + 1
+            at = text.find("{", end)
+    except (_TwoAnswers, RecursionError):
+        return None
+    return found[0] if len(found) == 1 else None
+
+
 def parse_decision(text: str, asked: Iterable[Flagged]) -> dict[str, str]:
     """``{id: match | clear}`` from the model's reply; every other id is unsure.
 
-    An entry counts only when it names an id that was asked with the rule it was asked
-    for. An id answered twice with different answers is unsure.
+    The reply must hold exactly one JSON object. An entry counts only when it names an id
+    that was asked with the rule it was asked for. An id with two different answers, or
+    also named under another rule, is unsure.
     """
-    payload = extract_json_object(text)
-    decisions = payload.get("decisions") if isinstance(payload, dict) else None
+    payload = _only_object(text)
+    decisions = payload.get("decisions") if payload is not None else None
     rule_of = {item.id: item.rule for item in asked}
     seen: dict[str, set[str]] = {}
     for entry in decisions if isinstance(decisions, list) else []:
         if not isinstance(entry, dict):
             continue
         item_id, rule = entry.get("id"), entry.get("rule")
-        if isinstance(item_id, str) and item_id in rule_of and rule == rule_of[item_id]:
-            seen.setdefault(item_id, set()).add(str(entry.get("decision")))
+        if isinstance(item_id, str) and item_id in rule_of:
+            answer = str(entry.get("decision")) if rule == rule_of[item_id] else UNSURE
+            seen.setdefault(item_id, set()).add(answer)
     return {
         item_id: next(iter(answers))
         for item_id, answers in seen.items()
@@ -322,6 +366,10 @@ def decide_values(
 
     An id that is not in the answer is unsure: the call failed, the reply could not be
     read or was cut off, or the model was not sure.
+
+    The model is given ids made for this one call, so that text on the page cannot hold a
+    ready answer about them. They are in the user message only; the system prompt, which
+    a prompt cache keeps, is the same for every call.
     """
     room, listed = _VALUES_MAX_CHARS, []
     for item in items[:_MAX_VALUES]:
@@ -335,6 +383,8 @@ def decide_values(
         log.info("privacy: %d flagged value(s) not asked about", len(items) - len(listed))
     if not listed:
         return {}
+    ids = {f"v{secrets.token_hex(6)}": item.id for item in listed}
+    listed = [replace(item, id=new) for new, item in zip(ids, listed, strict=True)]
     model = get_privacy_model(config)
     message = _user_message(
         listed, excerpt, page_name=page_name, page_type=page_type, rules=rules
@@ -364,10 +414,11 @@ def decide_values(
         log.warning("privacy: the decision reply was cut off")
         return {}
     try:
-        return parse_decision(response_text(response), listed)
+        answers = parse_decision(response_text(response), listed)
     except (AttributeError, IndexError, ValueError):
         log.warning("privacy: the decision reply could not be read")
         return {}
+    return {ids[item_id]: decision for item_id, decision in answers.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -397,11 +448,16 @@ def _flagged(
     page_type: str | None,
     config: dict[str, Any] | None,
 ) -> tuple[list[Flagged], bool]:
-    """The flagged values of *text*, and whether a detector failed on it."""
-    pointers = [m.span() for m in pointer_pattern().finditer(text)]
+    """The flagged values of *text*, and whether a detector failed on it.
+
+    A value a setting stores nowhere is not among them, whichever other rule flags it too:
+    it is left to the scrubber, which drops it.
+    """
+    pointers = placeholder_spans(text)
     by_name = {rule.name: rule for rule in rules}
     spans: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
     failed = False
+    discarded: set[str] = set()
     for hit in detect(rules, text):
         if hit.span is None:
             failed = True
@@ -409,13 +465,16 @@ def _flagged(
         start, end = hit.span
         if end <= start or any(start < b and a < end for a, b in pointers):
             continue
+        norm = contact_patterns.normalize_identifier(text[start:end])
         if _discarded(by_name[hit.rule], hit.detector, page_type, config):
+            discarded.add(norm)
             continue
-        slot = (contact_patterns.normalize_identifier(text[start:end]), hit.rule, hit.detector)
+        slot = (norm, hit.rule, hit.detector)
         spans.setdefault(slot, []).append((start, end))
     items = [
         Flagged(f"v{n}", text[places[0][0] : places[0][1]], rule, detector, tuple(places))
-        for n, ((_norm, rule, detector), places) in enumerate(spans.items(), start=1)
+        for n, ((norm, rule, detector), places) in enumerate(spans.items(), start=1)
+        if norm not in discarded
     ]
     return items, failed
 
@@ -456,19 +515,22 @@ class _Page:
         index = self.context.entity_index
         return index is not None and index.get_by_uid(uid) is None
 
-    def held(self, item: Flagged) -> bool:
-        """Whether *item* was matched for this page before.
+    def held(self, item: Flagged) -> str | None:
+        """How *item* was matched before: ``"here"`` for this page, ``"gone"``, or ``None``.
 
-        Also when no page that carried the pointer exists: a run that stopped between
+        ``"gone"``: no page that carried the pointer exists. A run that stopped between
         filing a value and writing its new page tries again under another uid.
         """
         try:
-            card = self.cards(item.rule).find(self.key.of(item.value))
+            cards = self.cards(item.rule)
+            card = cards.find(cards.key_of(item.value, exact=item.exact))
         except DiscardedPlacement:
-            return False
+            return None
         if card is None or card.state != STATE_MATCHED:
-            return False
-        return self.uid in card.pages or all(self._gone(uid) for uid in card.pages)
+            return None
+        if self.uid in card.pages:
+            return "here"
+        return "gone" if all(self._gone(uid) for uid in card.pages) else None
 
     def clear_of(self, item: Flagged, *, by: str, model: str | None = None) -> Clear:
         prompt = None if model is None else _PROMPT_SHA256
@@ -588,7 +650,8 @@ def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
     """The decisions *items* already have: a recorded clear, or a value held for this page.
 
     What a person wrote (an operator's row, the allowlist, a "not PII" verdict) comes
-    before an earlier match; what the librarian or a merge wrote comes after it.
+    first, then a match for this page, then this page's own clear, and last a match for
+    pages that are gone.
     """
     out: dict[str, str] = {}
     for item in items:
@@ -598,10 +661,14 @@ def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
             standing = page.clears.standing(page.uid, item.rule, page.key.of(item.value), rev)
         if standing is not None and standing.by in (BY_OPERATOR, BY_ALLOWLIST):
             out[item.id] = CLEAR
-        elif page.held(item):
+            continue
+        held = page.held(item)
+        if held == "here":
             out[item.id] = MATCH
         elif standing is not None:
             out[item.id] = CLEAR
+        elif held == "gone":
+            out[item.id] = MATCH
     return out
 
 
@@ -741,8 +808,11 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
     return held_in(page.uid, name, written.path, filed_here=True)
 
 
-def _withhold(page: _Page, item: Flagged, state: str) -> str:
-    """Put the value of *item* in its private place; what stands in for it on the page."""
+def _withhold(page: _Page, item: Flagged, text: str, state: str) -> str:
+    """Put *text*, *item*'s value as it is written at one place, in its private place.
+
+    Returns what stands in for it on the page.
+    """
     rule = page.rules[item.rule]
     name = rule.field_of(item.detector)
     try:
@@ -751,15 +821,16 @@ def _withhold(page: _Page, item: Flagged, state: str) -> str:
         if (
             state == STATE_MATCHED
             and name in pii.RECORDABLE_CONTACT_FIELDS
-            and cards.find(page.key.of(item.value)) is None
+            and cards.find(cards.key_of(text, exact=item.exact)) is None
         ):
             held_in = _file_contact(page, item, name)
         card = cards.put(
-            item.value,
+            text,
             page=page.uid,
             rule_field=name or rule.page_type or item.detector,
             state=state,
             held_in=held_in,
+            exact=item.exact,
         )
     except DiscardedPlacement as exc:
         if state != STATE_MATCHED:
@@ -852,8 +923,12 @@ def settle_text(
         else:
             chosen = next(i for i in same if decided[i.id] == UNSURE)
             card_state = STATE_UNSURE
-        stand_in = _withhold(state, chosen, card_state)
-        replacements += [(span, stand_in) for i in same for span in _places(text, items, i)]
+        stand_ins: dict[str, str] = {}
+        for start, end in {span for i in same for span in _places(text, items, i)}:
+            written = text[start:end] if chosen.exact else chosen.value
+            if written not in stand_ins:
+                stand_ins[written] = _withhold(state, chosen, written, card_state)
+            replacements.append(((start, end), stand_ins[written]))
     outcomes = tuple(Outcome(i.rule, i.detector, decided[i.id], i.id in asked) for i in items)
     counts = {d: sum(o.decision == d for o in outcomes) for d in (MATCH, CLEAR, UNSURE)}
     log.info("privacy: page %s: %s", page, ", ".join(f"{n} {d}" for d, n in counts.items()))
