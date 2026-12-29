@@ -118,6 +118,7 @@ try:
     from athenaeum.search import refresh_search_indexes
 except ImportError:
     sys.exit('rebuild: REFUSED: this script needs a newer athenaeum package; upgrade it')
+from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import facade_for, load_config, location_of
 wiki = Path(sys.argv[1])
 try:
@@ -129,9 +130,11 @@ try:
 except Exception as e:
     print(f'rebuild: REFUSED: {e}', file=sys.stderr)
     sys.exit(1)
-built = refresh_search_indexes(
-    store, Path(sys.argv[2]), backend=sys.argv[3], config=config, wiki_location=location
-)
+# With no caller set, relevance-policy.md cannot be read and its 'never' notes get indexed.
+with acting_as(RequestContext.system('hook')):
+    built = refresh_search_indexes(
+        store, Path(sys.argv[2]), backend=sys.argv[3], config=config, wiki_location=location
+    )
 if built.vector_unavailable is not None:
     print(f'vector backend unavailable: {built.vector_unavailable}', file=sys.stderr)
 print(f'{built.backend} index: {built.pages} pages')
