@@ -1,0 +1,501 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What settling a page promises, on random texts and rules (athenaeum#3999).
+
+Every case joins values, pointers, look-alikes and plain words, sets up random rules, and
+sends the text through the step both transports use. :class:`Expected` then says, one
+character at a time, what must have left the page: it is written from the promise and not
+from the code, and it knows positions, so it needs no list of tricky cases.
+
+A failure prints the seed and the text. ``PRIVACY_GUARANTEE_CASES`` and
+``PRIVACY_GUARANTEE_SEED`` run more cases, or one again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import random
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from athenaeum import pii_attribution, sensitivity, tiers
+from athenaeum.pii_attribution import build_attribution_context
+from athenaeum.privacy_decide import deciding
+from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE, active_rules, detect
+from athenaeum.storage.facade import StorageFacade
+from athenaeum.storage.loading import load_config
+from athenaeum.storage.markers import POINTER_RE, discard_marker, pointer_text
+from tests.privacy_support import MAPPED, PERSON_UID, flagged, message, opened, seed
+
+CASES = int(os.environ.get("PRIVACY_GUARANTEE_CASES", "300"))
+SEED = int(os.environ.get("PRIVACY_GUARANTEE_SEED", "0"))
+PAGE_NAME = "Ada Quill"
+
+DETECTORS = {
+    "earns": r"\S+ earns \w+",
+    "salary": r"Salary: [^\n]*",
+    "hall": r"(?i)maple hall",
+    "id-number": r"\d{3}-\d{2}-\d{4}",
+    "state-and-next": r"IL \d{5}\W+\S+",
+}
+CONTACT = {"email": "emails", "phone": "phones"}
+
+EMAILS = [
+    "ada@home.example.com",
+    "Ada@Home.example.com",
+    "jo.ada@home.example.com",
+    "x@yy.test",
+    "x@yy.testing.example",
+    "5550100177@home.example.com",
+]
+PHONES = [
+    "555-010-0177",
+    "555-010-01774",
+    "5550100177",
+    "+1 (555) 010-0177",
+    "(555) 010-0177",
+    "555.010.0177",
+]
+STREETS = [
+    "48 Maple Street, Springfield, IL 62704",
+    "48 Maple Street",
+    "1200 Birch Lane, Springfield, IL 62704",
+    "1200 Birch Lane",
+    "12 Harbour  Road",
+]
+WORDS = [
+    "Ring", "ask", "first", "Salary: 90k, ask", "earns 90k", "Maple Hall", "MAPLE HALL",
+    "123-45-6789", "and", "the 1989 Garden Square meeting", "ref", "IL 62704", "note 7",
+]  # fmt: skip
+SEPARATORS = [" ", " ", " ", "", ", ", "\n", " - ", ". ", "/", " ("]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _detectors() -> Iterator[None]:
+    class Pattern:
+        def __init__(self, name: str, pattern: str) -> None:
+            self.name = name
+            self._pattern = re.compile(pattern)
+
+        def detect(self, *, text: str, frontmatter: Any) -> list[Any]:
+            return [
+                sensitivity.SensitivityMatch(recognizer=self.name, value=m.group(0), span=m.span())
+                for m in self._pattern.finditer(text)
+            ]
+
+    before = sensitivity._REGISTERED_RECOGNIZERS
+    sensitivity._REGISTERED_RECOGNIZERS = dict(before)
+    for name, pattern in DETECTORS.items():
+        sensitivity.register_recognizer(Pattern(name, pattern))
+    # Two costs that say nothing about the promise: the shipped calibration file, read
+    # again for every page, and the audit rows.
+    load, audit = pii_attribution.load_calibration_record, StorageFacade._audit_row
+    record = load()
+    pii_attribution.load_calibration_record = lambda: record
+    StorageFacade._audit_row = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    yield
+    pii_attribution.load_calibration_record = load
+    StorageFacade._audit_row = audit  # type: ignore[method-assign]
+    sensitivity._REGISTERED_RECOGNIZERS = before
+
+
+# -- the cases -----------------------------------------------------------------------------
+
+
+@dataclass
+class Case:
+    seed: int
+    text: str
+    config: dict[str, Any]
+    allowed: list[str]
+
+    def decision(self, value: str, rule: str) -> str:
+        """What the scripted model says of *value*: the same answer whenever it is asked."""
+        key = f"{self.seed}|{value.strip().lower()}|{rule}"
+        return [MATCH, CLEAR, CLEAR, UNSURE][hashlib.sha256(key.encode()).digest()[0] % 4]
+
+
+def _pointer(rng: random.Random) -> str:
+    ident = f"{rng.getrandbits(128):032x}"
+    name = rng.choice(["contact-details", "pii", "gone-rule", "123-45-6789", "555-010-0177"])
+    real = pointer_text(name, ident)
+    return rng.choice(
+        [
+            real,
+            real,
+            discard_marker(name),
+            real.replace("value withheld", rng.choice([*EMAILS, *PHONES, *STREETS])),
+            real[:-1],
+        ]
+    )
+
+
+def make_case(number: int) -> Case:
+    rng = random.Random(number)
+    pool = [
+        lambda: rng.choice(EMAILS),
+        lambda: rng.choice(PHONES),
+        lambda: rng.choice(STREETS),
+        lambda: rng.choice(WORDS),
+        lambda: rng.choice(WORDS),
+        lambda: _pointer(rng),
+    ]
+    parts = [rng.choice(pool)()]
+    for _ in range(rng.randint(1, 7)):
+        parts += [rng.choice(SEPARATORS), rng.choice(pool)()]
+    names = {
+        "client": "email", "pay": "salary", "earner": "earns", "halls": "hall",
+        "ids": "id-number", "tails": "state-and-next", "places": "street-address",
+    }  # fmt: skip
+    rules = [
+        {
+            "name": name,
+            "description": f"What {name} is.",
+            "detectors": [names[name]],
+            "to": {"field": f"{name}_notes", "in": "vault"},
+        }
+        for name in rng.sample(sorted(names), rng.randint(0, 4))
+    ]
+    gone = [f for f in ("emails", "phones") if rng.random() < 0.25]
+    kept = [f for f in ("emails", "phones", "former_emails", "alt_emails") if f not in gone]
+    routes = [{"page_type": "person", "fields": kept, "to": ["vault"]}]
+    if gone:
+        routes.append({"page_type": "person", "fields": gone, "to": []})
+    config: dict[str, Any] = {"storage": {**MAPPED["storage"], "routes": routes}}
+    if rules:
+        config["privacy"] = {"rules": rules}
+    values = [*EMAILS, *PHONES, *STREETS]
+    allowed = rng.sample(values, rng.choice([0, 0, 1, 2]))
+    return Case(number, "".join(parts), config, allowed)
+
+
+# -- what must happen ------------------------------------------------------------------------
+
+
+@dataclass
+class Span:
+    start: int
+    end: int
+    rule: str | None
+    detector: str
+    dropped: bool = False
+
+    @property
+    def contact(self) -> bool:
+        return self.detector in CONTACT
+
+
+def _norm(value: str) -> str:
+    return value.strip().lower()
+
+
+def _everywhere(text: str, part: str) -> Iterator[tuple[int, int]]:
+    for at in range(len(text)):
+        if text.startswith(part, at):
+            yield at, at + len(part)
+
+
+@dataclass
+class Expected:
+    """The promise, for one case. ``gone[i]``: the character *i* must leave the page."""
+
+    case: Case
+    rules: tuple[Any, ...]
+    spans: list[Span] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.text = text = self.case.text
+        self.dropped = [False] * len(text)
+        self.gone = [False] * len(text)
+        #: Intervals that leave the page, with what stands there for an entitled reader.
+        self.leaving: list[tuple[int, int, str | None]] = []
+        self.kept_pointers, self.other_pointers = self._pointers()
+        self.spans = self._detected()
+        self._drop()
+        self._settle()
+
+    def _pointers(self) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+        known = {r.name for r in self.rules} | {"pii"}
+        shapes = re.compile(r"\[sensitive:([\w-]+)(?::([0-9a-f]{32}))? [^\[\]]*\]")
+        kept, other = [], []
+        for m in shapes.finditer(self.text):
+            name, ident = m.groups()
+            exact = pointer_text(name, ident) if ident else discard_marker(name)
+            if m.group(0) == exact:
+                (kept if name in known else other).append(m.span())
+        return kept, other
+
+    def _detected(self) -> list[Span]:
+        found = [
+            Span(*hit.span, hit.rule, hit.detector)
+            for hit in detect(self.rules, self.text)
+            if hit.span is not None
+        ]
+        for name in CONTACT:
+            recognizer = sensitivity.available_recognizers(None)[name]
+            for match in recognizer.detect(text=self.text, frontmatter=None):
+                if not any((s.start, s.end) == match.span and s.detector == name for s in found):
+                    found.append(Span(*match.span, None, name))
+        out = []
+        for span in found:
+            if any(a <= span.start and span.end <= b for a, b in self.kept_pointers):
+                continue
+            if not span.contact:
+                for a, b in sorted([*self.kept_pointers, *self.other_pointers]):
+                    if a < span.end and span.start < b:
+                        span.start, span.end = min(a, span.start), max(b, span.end)
+            out.append(span)
+        # A number inside an address (and the like) is a part of the longer one.
+        return [s for s in out if not (s.contact and self._inside_a_longer(s.start, s.end, out))]
+
+    @staticmethod
+    def _inside_a_longer(start: int, end: int, spans: list[Span]) -> bool:
+        return any(
+            o.contact and o.start <= start and end <= o.end and o.end - o.start > end - start
+            for o in spans
+        )
+
+    def _part_of_another(self, start: int, end: int, span: Span) -> bool:
+        """Whether a place where *span*'s text stands belongs to a longer value of its kind."""
+        if any(a <= start and end <= b for a, b in self.kept_pointers):
+            return True
+        if span.contact:
+            return self._inside_a_longer(start, end, self.spans)
+        return any(
+            o.detector == span.detector and o.start <= start and end <= o.end
+            and o.end - o.start > end - start
+            for o in self.spans
+        )  # fmt: skip
+
+    def _places(self, span: Span) -> list[tuple[int, int]]:
+        own = self.text[span.start : span.end]
+        places = {(span.start, span.end)}
+        for start, end in _everywhere(self.text, own):
+            if not self._part_of_another(start, end, span):
+                places.add((start, end))
+        return sorted(places)
+
+    def _drop(self) -> None:
+        gone = {
+            f for r in self.case.config["storage"]["routes"] if not r["to"] for f in r["fields"]
+        }
+        values = {
+            _norm(self.text[s.start : s.end])
+            for s in self.spans
+            if s.contact and CONTACT[s.detector] in gone
+        }
+        for span in self.spans:
+            if _norm(self.text[span.start : span.end]) in values:
+                span.dropped = True
+                for start, end in self._places(span):
+                    self.leaving.append((start, end, ""))
+                    for i in range(start, end):
+                        self.dropped[i] = self.gone[i] = True
+
+    def rest(self, start: int, end: int) -> str:
+        """The text of a span without the values that are stored nowhere."""
+        return "".join(self.text[i] for i in range(start, end) if not self.dropped[i])
+
+    def _says(self, span: Span) -> str:
+        value = self.rest(span.start, span.end)
+        if span.rule is None or (span.contact and value != self.text[span.start : span.end]):
+            return UNSURE
+        rule = next(r for r in self.rules if r.name == span.rule)
+        if any(_norm(v) == _norm(value) and detect([rule], v) for v in self.case.allowed):
+            return CLEAR
+        return self.case.decision(value, span.rule)
+
+    def _settle(self) -> None:
+        live = [s for s in self.spans if not s.dropped]
+        said: dict[str, set[str]] = {}
+        for span in live:
+            said.setdefault(_norm(self.rest(span.start, span.end)), set()).add(self._says(span))
+        #: Every place of a live value: the characters that are left of it, and its fate.
+        fates: list[tuple[frozenset[int], tuple[int, int], str]] = []
+        for span in live:
+            value = self.rest(span.start, span.end)
+            if not re.search(r"\w", value):
+                continue
+            answers = said[_norm(value)]
+            whole = value == self.text[span.start : span.end]
+            if answers == {CLEAR}:
+                fate = "stays"
+            elif MATCH not in answers and span.contact and whole:
+                fate = "aside"
+            else:
+                fate = "withheld"
+            for start, end in self._places(span):
+                left = frozenset(i for i in range(start, end) if not self.dropped[i])
+                fates.append((left, (start, end), fate))
+        # A piece of a value is worth as much as the value: what partly overlaps something
+        # that leaves is withheld as well.
+        changed = True
+        while changed:
+            changed = False
+            for n, (left, place, fate) in enumerate(fates):
+                if fate != "withheld" and any(
+                    other != "stays" and left & theirs and left - theirs and theirs - left
+                    for theirs, _, other in fates
+                ):
+                    fates[n] = (left, place, "withheld")
+                    changed = True
+        self.withheld: list[str] = []
+        self.set_aside: list[str] = []
+        for left, place, fate in fates:
+            if fate == "stays":
+                continue
+            value = self.rest(*place)
+            inside = any(f == "withheld" and left < theirs for theirs, _, f in fates)
+            (self.withheld if fate == "withheld" else self.set_aside).append(value)
+            if fate == "withheld" or not inside:
+                self.leaving.append((*place, value if fate == "withheld" else ""))
+            for i in left:
+                self.gone[i] = True
+
+    def patterns(self) -> tuple[re.Pattern[str], re.Pattern[str]]:
+        """What the page must look like, as it is stored and to an entitled reader."""
+        stored, shown = [], []
+        at = 0
+        while at < len(self.text):
+            end = at
+            while end < len(self.text) and self.gone[end] == self.gone[at]:
+                end += 1
+            if not self.gone[at]:
+                stored.append(re.escape(self.text[at:end]))
+                shown.append(re.escape(self.text[at:end]))
+            else:
+                here = {(a, b, v) for a, b, v in self.leaving if a < end and at < b}
+                if len(here) == 1:
+                    ((_, _, value),) = here
+                    stored.append(_POINTER if value else "")
+                    shown.append(re.escape(value or ""))
+                else:
+                    stored.append(f"(?:{_POINTER}| )*")
+                    shown.append("(?s:.*?)")
+            at = end
+        return re.compile("".join(stored)), re.compile("".join(shown))
+
+
+_POINTER = (
+    r"(?:\[sensitive:[a-z-]+:[0-9a-f]{32} — value withheld; read this page with "
+    r"include_sensitive=true to resolve\])"
+)
+
+
+# -- the test --------------------------------------------------------------------------------
+
+
+class _Log(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.text = ""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.text += record.getMessage() + "\n"
+
+
+def check(case: Case, root: Path) -> None:
+    root = seed(root, case.config)
+    if case.allowed:
+        rows = "".join(f'- value: "{v}"\n  reason: "published"\n' for v in case.allowed)
+        (root / "wiki" / "_pii-allowlist.yml").write_text(rows, encoding="utf-8")
+    config = load_config(root)
+    asked: list[str] = []
+
+    def create(**params: Any) -> Any:
+        user = params["messages"][0]["content"]
+        asked.append(user)
+        rows = [
+            {"id": i["id"], "rule": i["rule"], "decision": case.decision(i["value"], i["rule"])}
+            for i in flagged(user)
+        ]
+        return message(json.dumps({"decisions": rows}))
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    expected = Expected(case, active_rules(config))
+    log = _Log()
+    logging.getLogger().addHandler(log)
+    try:
+        with opened(root) as store:
+
+            def settle(text: str) -> str:
+                with deciding(client, config, None):
+                    out = tiers._scrub_prose_compile_body(
+                        text,
+                        subject_uid=PERSON_UID,
+                        target_name=PAGE_NAME,
+                        target_type="person",
+                        source_ref="sessions/note.md",
+                        attribution_context=build_attribution_context(store, config),
+                    )
+                assert out is not None
+                return out
+
+            page = settle(case.text)
+            stored, shown = expected.patterns()
+            assert stored.fullmatch(page), f"on the page:\n{page}\nexpected:\n{stored.pattern}"
+            revealed = store.vault.resolve(page).replace("\u2063", "")
+            assert shown.fullmatch(revealed), f"read back:\n{revealed}\nwant:\n{shown.pattern}"
+            assert len(asked) <= 1
+
+            held = [store.vault.read(*m.groups()) or "" for m in POINTER_RE.finditer(page)]
+            for value in expected.withheld:
+                assert any(value in h for h in held), f"{value!r} cannot be read back from {held}"
+
+            files = "\n".join(
+                p.read_text(encoding="utf-8", errors="replace")
+                for p in root.rglob("*")
+                if p.is_file() and p.name not in ("athenaeum.yaml", "_pii-allowlist.yml")
+            )
+            for value in expected.set_aside:  # one entry stands for every spelling
+                kept = value.lower() in files.lower() or any(value in h for h in held)
+                assert kept, f"{value!r} is lost"
+            left = expected.rest(0, len(case.text)).lower()
+            seen = f"{files}\n{asked}\n{log.text}".lower()
+            for span in expected.spans:
+                value = case.text[span.start : span.end].lower()
+                if span.dropped and value not in left:
+                    assert value not in seen, f"{value!r} is stored nowhere, but was written"
+            for value in [*expected.withheld, *expected.set_aside]:
+                assert value not in log.text, f"{value!r} is in the log"
+
+            first = len(asked)
+            again = settle(page)
+            # What a detector finds depends on the text around it. A value it did not find
+            # in the original (two parts now side by side, or a sentence without the
+            # address in it) is new, and settled as new; nothing else may be asked.
+            old = {_norm(expected.rest(s.start, s.end)) for s in expected.spans}
+            old |= {_norm(case.text[s.start : s.end]) for s in expected.spans}
+            pointers = [m.span() for m in POINTER_RE.finditer(page)]
+            new = [
+                page[a:b]
+                for a, b in (h.span for h in detect(expected.rules, page) if h.span)
+                if _norm(page[a:b]) not in old and not any(c <= a and b <= d for c, d in pointers)
+            ]
+            if not new:
+                assert again == page, f"a second time gives:\n{again}\nafter:\n{page}"
+                assert len(asked) == first, "a second time asks again"
+    finally:
+        logging.getLogger().removeHandler(log)
+
+
+def test_nothing_private_stays_and_nothing_else_is_touched(tmp_path: Path) -> None:
+    for number in range(SEED, SEED + CASES):
+        case = make_case(number)
+        try:
+            check(case, tmp_path / str(number))
+        except Exception as exc:  # noqa: BLE001 -- whatever it is, name the case
+            rules = case.config.get("privacy", {}).get("rules", [])
+            pytest.fail(
+                f"seed {number}: {type(exc).__name__}: {exc}\ntext: {case.text!r}\n"
+                f"rules: {[r['name'] for r in rules]}\nroutes: "
+                f"{case.config['storage']['routes']}\nallowed: {case.allowed}"
+            )
