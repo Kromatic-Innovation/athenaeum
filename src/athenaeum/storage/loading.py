@@ -156,6 +156,9 @@ def _rule_paths(folder: Path) -> list[Path]:
                 raise _not_a_rule(folder, path, "is a link to a folder")
             for top, folders, files in os.walk(path, onerror=stop):
                 folders[:] = sorted(f for f in folders if not f.startswith("."))
+                for name in folders:
+                    if (Path(top) / name).is_symlink():
+                        raise _not_a_rule(folder, Path(top) / name, "is a link to a folder")
                 for name in sorted(files):
                     if not _is_note(name):
                         raise _not_a_rule(folder, Path(top) / name, "is in a subfolder")
@@ -214,9 +217,7 @@ def load_entity_index(
     reader: ContentReader,
     location: str | None = None,
     observe: "Callable[[Path, PageIndexRecord], None] | None" = None,
-    read_records: (
-        Callable[[PageLocator], Iterable[tuple[Path, PageIndexRecord]]] | None
-    ) = None,
+    read_records: (Callable[[PageLocator], Iterable[tuple[Path, PageIndexRecord]]] | None) = None,
     wiki: bool = True,
 ) -> EntityIndex:
     """Index every page of *store*'s wiki (and any extra *surfaces*) for name/alias lookup.
@@ -242,9 +243,7 @@ def load_entity_index(
     locator = PageLocator(
         store.directory("wiki", location=location), surfaces, reader=reader, wiki=wiki
     )
-    records = (
-        _read_page_records(locator, reader) if read_records is None else read_records(locator)
-    )
+    records = _read_page_records(locator, reader) if read_records is None else read_records(locator)
     if observe is not None:
         records = _observed(records, observe)
     return EntityIndex.from_page_records(store, records, locator, location=location)
@@ -404,9 +403,7 @@ class PageLocator:
         # (:attr:`EntityIndex.store` is ``None``). It serves :meth:`locate_uid` and
         # :meth:`locate_name`; code that needs the store from an index builds it with
         # :func:`load_entity_index` instead.
-        return EntityIndex.from_page_records(
-            None, _read_page_records(self, self._reader), self
-        )
+        return EntityIndex.from_page_records(None, _read_page_records(self, self._reader), self)
 
     def locate_uid(self, uid: str) -> Path | None:
         """The page whose frontmatter ``uid`` is *uid* on any indexed surface, else ``None``."""

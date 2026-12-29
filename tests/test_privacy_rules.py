@@ -468,7 +468,10 @@ def test_class_route_warns_and_still_routes(
     assert "ada@example.com" not in written and "[sensitive:pii:" in written
     assert list((tmp_path / "vault").rglob("*.md"))
     assert caplog.text.count("sensitivity class 'pii' routes values found in text") == 1
-    assert "will be refused in 0.42.0. Use a privacy rule instead" in caplog.text
+    assert (
+        "routing on a pattern match will be refused in 0.42.0. Use a privacy rule instead"
+        in caplog.text
+    )
     assert "A detector match moves nothing yet, so keep the class route" in caplog.text
     (row,) = check_class_route_deprecation(cfg)
     assert row.status == "warn" and "'pii'" in row.detail
@@ -586,6 +589,18 @@ def test_a_file_that_would_not_be_read_refuses_the_load(tmp_path: Path, name: st
     path.parent.mkdir(parents=True)
     path.write_text(yaml.safe_dump(_rule()), encoding="utf-8")
     with pytest.raises(PrivacyRuleError, match=re.escape(f"privacy-rules/{name}")):
+        _load(tmp_path, _cfg())
+
+
+@pytest.mark.parametrize("name", ["link", "team/link"])
+def test_a_linked_folder_refuses_the_load(tmp_path: Path, name: str) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "health.yaml").write_text(yaml.safe_dump(_rule()), encoding="utf-8")
+    link = tmp_path / "privacy-rules" / name
+    link.parent.mkdir(parents=True)
+    link.symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(PrivacyRuleError, match=f"privacy-rules/{name} is a link to a folder"):
         _load(tmp_path, _cfg())
 
 

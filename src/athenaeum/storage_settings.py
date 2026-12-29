@@ -776,7 +776,9 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
     ``action`` to ``"route"`` or ``"off"``; when a class block is present but
     ``action`` is unset, it defaults to ``"route"`` (defining a class and
     turning routing on is read as "protect it" unless the operator
-    explicitly opts the class out).
+    explicitly opts the class out). A yaml boolean false, which is what an
+    unquoted ``off`` reads as, means ``"off"``; any other value that is not text
+    is refused (athenaeum#3998).
 
     ``access.contact_details: {protect: <location>}`` (athenaeum#3304) forces
     the contact class (:data:`CONTACT_DETAILS_CLASS`) to ``route``. With the

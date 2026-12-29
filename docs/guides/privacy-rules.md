@@ -55,8 +55,8 @@ files and files named `README*` are ignored.
 - `to: {field: F, in: L}` keeps the frontmatter field `F` of every page type in `L`.
   All rules and `storage.routes` entries that keep fields for every page type must
   name the same location. A new note that has `F` is taken in with the value
-  withheld. A page already written is not changed, and writing a page directly keeps
-  the field on it.
+  withheld. Adding the rule and opening the store does not rewrite existing
+  pages, and writing a page directly keeps the field on it.
 - `to: {field: F}` needs another setting that keeps `F` off the page on every page
   type, such as a `storage.routes` rule with `page_type: "*"`.
 - `to: {field: contact_details, in: L}` stands for the fields `emails`, `phones`,
@@ -93,7 +93,7 @@ privacy:
 A `storage.routes` entry with `sensitivity_class` (with
 `sensitivity.routing.enabled`) still routes as before. athenaeum now logs a warning
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
-the same. From 0.42.0 such a route is refused.
+the same. From 0.42.0, routing values on a pattern match is refused.
 
 **Do not remove a class route yet.** A detector match moves nothing yet, so a rule
 in place of the route would leave a value found in text on the page. Keep the route
@@ -109,7 +109,8 @@ sensitivity:
       pii: {action: "off"}
 ```
 
-For contact details (`pii`), add the printed rule and its `storage.mapping.pii`
-entry, then remove the route: values already stored are found through the mapping.
-For any other class, write a description in the printed rule and keep the route,
-because values already stored are found through it.
+For contact details (`pii`), merge the printed rule and its `storage.mapping.pii`
+entry into your existing `privacy` and `storage` sections, then remove the route:
+values already stored are found through the mapping. For any other class, write a
+description in the printed rule and keep the route: switched off, it only says
+where values already stored are.

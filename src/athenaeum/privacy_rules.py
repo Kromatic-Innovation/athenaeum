@@ -576,6 +576,7 @@ def deprecation_notices(
     try:
         routed = _routed_classes(config)
         protect = (resolve_contact_details(config) or ("",))[0] == "protect"
+        refused = f"routing on a pattern match will be refused in {CLASS_ROUTE_REMOVED_IN}"
         out: list[str] = []
         for name, cls in routed.items():
             placed = placement_of(name)
@@ -587,8 +588,8 @@ def deprecation_notices(
             )
             if placed.location is None:
                 out.append(
-                    f"{lead} and will be refused in {CLASS_ROUTE_REMOVED_IN}. A privacy rule "
-                    "cannot discard a value, so there is no equivalent rule."
+                    f"{lead}: {refused}. A privacy rule cannot discard a value, so there is "
+                    "no equivalent rule."
                 )
                 continue
             as_protect = protect and name == CONTACT_DETAILS_CLASS
@@ -607,19 +608,18 @@ def deprecation_notices(
                 )
                 tail = "Keep the setting."
             else:
-                head = (
-                    f"{lead} and will be refused in {CLASS_ROUTE_REMOVED_IN}. Use a privacy "
-                    "rule instead"
-                )
+                head = f"{lead}: {refused}. Use a privacy rule instead"
                 if name == CONTACT_DETAILS_CLASS:
                     tail = (
-                        f"When you switch, add all of the above, set {off} and remove the class "
-                        "route. Values already stored are found through storage.mapping."
+                        "When you switch, merge all of the above into your existing privacy and "
+                        f"storage sections, set {off} and remove the class route. Values already "
+                        "stored are found through storage.mapping."
                     )
                 else:
                     tail = (
                         f"Write the description before using it. When you switch, set {off} and "
-                        "keep the class route: values already stored are found through it."
+                        "keep the class route: switched off, it only says where values already "
+                        "stored are."
                     )
             out.append(f"{head}: \n{rule}\n{_FLAGS_ONLY} {tail}")
         return out

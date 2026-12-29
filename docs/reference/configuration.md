@@ -5657,7 +5657,9 @@ Each entry under ``sensitivity.routing.classes.<name>`` may set
 ``action`` to ``"route"`` or ``"off"``; when a class block is present but
 ``action`` is unset, it defaults to ``"route"`` (defining a class and
 turning routing on is read as "protect it" unless the operator
-explicitly opts the class out).
+explicitly opts the class out). A yaml boolean false, which is what an
+unquoted ``off`` reads as, means ``"off"``; any other value that is not text
+is refused.
 
 ``access.contact_details: {protect: <location>}`` forces
 the contact class (`CONTACT_DETAILS_CLASS`) to ``route``. With the
