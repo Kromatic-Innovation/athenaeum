@@ -10,6 +10,8 @@ Each case runs through every path that detects a phone: the wiki detector
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from athenaeum.drops import safe_excerpt
@@ -17,7 +19,7 @@ from athenaeum.outbound_pii import redact_outbound_text, scan_outbound_text
 from athenaeum.pii import find_inline_phones
 from athenaeum.privacy_rules import default_rule, detect
 from athenaeum.sensitivity import phone_matches, remove_matches
-from tests.fixtures.phone_4498_fixtures import FOUND, NOT_FOUND, STILL_WIDE
+from tests.fixtures.phone_4498_fixtures import CUT_SHORT, FOUND, NOT_FOUND, STILL_WIDE
 
 
 def _ids(rows: tuple[tuple[str, ...], ...]) -> list[str]:
@@ -60,7 +62,9 @@ def test_other_numbers_stay_unreported(label: str, text: str, wrap: str) -> None
     assert scan_outbound_text(text) == []
 
 
-@pytest.mark.parametrize(("label", "text", "value"), STILL_WIDE, ids=_ids(STILL_WIDE))
+@pytest.mark.parametrize(
+    ("label", "text", "value"), CUT_SHORT + STILL_WIDE, ids=_ids(CUT_SHORT + STILL_WIDE)
+)
 def test_known_limits_are_pinned(label: str, text: str, value: str) -> None:
     assert find_inline_phones(text) == [value]
     assert [f.value for f in scan_outbound_text(text)] == [value]
@@ -76,3 +80,13 @@ def test_the_masked_excerpt_keeps_the_house_number() -> None:
     excerpt = safe_excerpt("Jane, (555) 010-0177 12 Harbour Road")
     assert "010-0177" not in excerpt
     assert excerpt.endswith(" 12 Harbour Road")
+
+
+@pytest.mark.parametrize(("start", "piece"), [("+", "1234 "), ("", "555-010-0177 ")])
+def test_time_grows_with_the_text_and_not_with_its_square(start: str, piece: str) -> None:
+    # 0.1 s on a laptop; checking each piece against the whole line took minutes.
+    text = start + piece * (200_000 // len(piece))
+    started = time.process_time()
+    find_inline_phones(text)
+    scan_outbound_text(text)
+    assert time.process_time() - started < 5

@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 __all__ = [
@@ -791,10 +792,11 @@ _PLUS_ONE = (
     rf"\+1{_PHONE_SEP}?(?:\(\d{{3}}\)|\d{{3}}){_PHONE_SEP}?\d{{3}}{_PHONE_SEP}?\d{{4}}"
 )
 #: Another country's number whose end is certain: at least eleven digits written
-#: without a space, or a country code and one long run.
+#: without a space, or a country code and one long run. No country code starts
+#: with 0, and those starting with 1 are +1 (a git time zone, ``+0000``, is not).
 _PLUS_OTHER = (
-    r"\+\d(?:[-.]?\d){10,}"
-    rf"|\+(?!1\D)\d{{1,3}}{_INLINE_SPACE}\d{{9,12}}"
+    r"\+[2-9](?:[-.]?\d){10,}"
+    rf"|\+[2-9]\d{{0,2}}{_INLINE_SPACE}\d{{9,12}}"
 )
 #: Ten digits with a hyphen, dot or parenthesis to say they belong together.
 _NATIONAL = (
@@ -841,12 +843,15 @@ def _plus_prefix_end(token: str) -> int | None:
     For a number outside +1 with spaces between its groups, where the length is
     not known: ``+44 20 7946 0177`` in ``+44 20 7946 0177 48``.
     """
-    if not token.startswith("+"):
+    if re.match(r"\+[2-9]", token) is None:
         return None
-    line = re.split(r"[\r\n\t]", token, maxsplit=1)[0]
-    for chunk in reversed(list(re.finditer(r"\S+", line))):
-        part = line[: chunk.end()]
-        last_group = re.search(r"\d+$", part)
+    line_end = re.search(r"[\r\n\t]|\Z", token)
+    assert line_end is not None
+    # Only the first pieces can matter: a number has at most four groups.
+    pieces = islice(re.compile(r"\S+").finditer(token, 0, line_end.start()), 4)
+    for piece in reversed(list(pieces)):
+        part = token[: piece.end()]
+        last_group = re.search(r"\d+$", piece.group())
         if (
             last_group is not None
             and len(last_group.group()) >= _PLUS_PREFIX_MIN_LAST_GROUP
@@ -874,55 +879,57 @@ def _phone_parts(token: str) -> Iterator[tuple[int, int]]:
             yield m.span()
 
 
-def _phone_spans_in_capture(token: str) -> Iterator[tuple[int, int]]:
-    """Spans of *token*, one :data:`PHONE_RE` capture, that are phone shapes.
+def _trimmed_phone_spans(token: str) -> Iterator[tuple[int, int]]:
+    """Spans of the phones in *token*, a capture that is a phone shape as a whole.
 
-    The whole capture when it is a phone and holds nothing else; otherwise the
-    complete numbers in it. A capture that is a phone shape as a whole but has
-    no part whose end is certain (``+44 7700 900177 48``) is reported whole:
-    a neighbouring number too many is better than half a phone number.
+    The complete number at the front when digits follow it, then the phones in
+    the rest, read as if a comma stood between. A capture with no part whose end
+    is certain (``+44 7700 900177 48``) is reported whole: a neighbouring number
+    too many is better than half a phone number.
     """
-    if is_excluded_phone_shape(token):
-        yield from _phone_parts(token)
-        return
     leading = _LEADING_PHONE_RE.match(token)
-    if (
-        leading is None
-        or leading.end() == len(token)
-        or is_excluded_phone_shape(leading.group())
-    ):
+    if leading is None or is_excluded_phone_shape(leading.group()):
         yield 0, len(token)
         return
     yield leading.span()
-    # What follows is read as if a comma stood between the two.
     rest = re.compile(r"[+(]?\d").search(token, leading.end())
-    if rest is not None and has_enough_digits(token[rest.start() :]):
-        for start, end in _phone_spans_in_capture(token[rest.start() :]):
-            yield rest.start() + start, rest.start() + end
+    if rest is None:
+        return
+    remainder = token[rest.start() :]
+    spans = _phone_parts if is_excluded_phone_shape(remainder) else _trimmed_phone_spans
+    for start, end in spans(remainder):
+        yield rest.start() + start, rest.start() + end
 
 
-def _is_typed_as_record_id(source: str, start: int, end: int, label_end: int) -> bool:
-    """True when the text around ``source[start:end]`` says it is not a phone.
+#: How much text in front of a number the label rules look at. They read at most
+#: the last 160 characters; copying all of it for each number is quadratic.
+_LABEL_WINDOW = 200
 
-    *label_end* is where a label for the span would end.
-    """
+
+def _is_other_identifier(source: str, start: int, end: int) -> bool:
+    """True when the text around ``source[start:end]`` says it is not a phone."""
     token = source[start:end]
-    preceding = source[:label_end]
+    preceding = source[max(0, start - _LABEL_WINDOW) : start]
     # `QBO realm 1008563730`, GA4 `stream 5139685489`, `ISBN 978…` (athenaeum#732).
     if has_labeled_identifier_prefix(preceding):
         return True
-    # An UNFORMATTED run (no '+', parens or whitespace) labeled as a receipt,
-    # invoice, approval, decision or account id (athenaeum#2031).
+    # An UNFORMATTED run (no '+', parens or space) labeled as a receipt, invoice,
+    # approval, decision or account id (athenaeum#2031).
     if not any(ch in token for ch in "+() ") and has_account_record_id_label_prefix(preceding):
         return True
     # A bare 10-11 digit run labeled run/comment/job/id/workflow
     # (athenaeum#2027, athenaeum#2031).
     candidate = normalize_phone_token(token)
-    return (
+    if (
         candidate.isdigit()
         and BARE_PHONE_MIN_DIGITS <= len(candidate) <= 11
         and has_bare_run_id_label_prefix(preceding)
-    )
+    ):
+        return True
+    # A bare run glued onto a URL, path or filename, or inside backticks
+    # (athenaeum#2006). A slug segment with a date in it (athenaeum#2027) never
+    # gets here: is_excluded_phone_shape drops it for the date.
+    return is_embedded_bare_digit_run(source, start, end)
 
 
 def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
@@ -934,36 +941,30 @@ def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
     covers the phone number only. Digits beside it in the text, such as a house
     number, a year or a second phone, are outside it (athenaeum#4498).
 
-    Applies the shape rules (:func:`is_excluded_phone_shape`) and then the ones
-    that need the position: a record-id label in front
+    Applies the shape rules (:func:`is_excluded_phone_shape`) and the ones that
+    need the position: a record-id label in front
     (:func:`has_labeled_identifier_prefix`,
     :func:`has_account_record_id_label_prefix`,
     :func:`has_bare_run_id_label_prefix`) and a run inside a longer identifier
-    (:func:`is_embedded_bare_digit_run`, :func:`is_embedded_slug_digit_run`).
+    (:func:`is_embedded_bare_digit_run`).
+    When the whole capture is a phone shape, the position rules judge the whole
+    capture and not the number cut out of it: in ``the job contact is 5550100177
+    48 Maple Street`` the word "job" must not hide the phone. Missing a phone is
+    worse than reporting an id.
     """
     for m in PHONE_RE.finditer(source):
         token = m.group(1)
         if not has_enough_digits(token):
             continue
-        for part_start, part_end in _phone_spans_in_capture(token):
-            start, end = m.start(1) + part_start, m.start(1) + part_end
-            if _is_typed_as_record_id(source, start, end, start):
-                continue
-            # A label in front of the capture also types what follows on the
-            # same line: `ISBN-10 0306406157` is captured from the `10` on.
-            if (
-                part_start
-                and not re.search(r"[\r\n\t]", token[:part_start])
-                and _is_typed_as_record_id(source, start, end, m.start(1))
-            ):
-                continue
-            # A bare run glued onto a URL, path or filename, or inside
-            # backticks (athenaeum#2006); a slug segment (athenaeum#2027).
-            if is_embedded_bare_digit_run(source, start, end):
-                continue
-            if is_embedded_slug_digit_run(source, start, end):
-                continue
-            yield start, end
+        offset = m.start(1)
+        if not is_excluded_phone_shape(token):
+            if not _is_other_identifier(source, offset, m.end(1)):
+                for start, end in _trimmed_phone_spans(token):
+                    yield offset + start, offset + end
+            continue
+        for start, end in _phone_parts(token):
+            if not _is_other_identifier(source, offset + start, offset + end):
+                yield offset + start, offset + end
 
 
 def is_pii_flagged(meta: dict[str, Any] | None) -> bool:

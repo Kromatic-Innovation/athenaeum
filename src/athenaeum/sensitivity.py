@@ -56,11 +56,10 @@ false-positive suppression and is shared with
 :func:`athenaeum.pii.find_inline_phones`) directly, yielding a real
 ``(start, end)`` offset into the scanned text for every match and one match per
 occurrence rather than a deduped set. This is the choice that keeps a future
-span-consuming caller migratable onto the
-registry; :func:`athenaeum.contact_patterns.find_inline_emails`,
-:func:`athenaeum.pii.find_inline_phones` and their existing callers keep
-working byte-identically (this module only reads what
-:mod:`athenaeum.contact_patterns` makes public).
+span-consuming caller migratable onto the registry. Phone detection itself
+changed in athenaeum#4498, for :func:`athenaeum.pii.find_inline_phones` and its
+callers as well: a phone number beside another number is found, without the
+digits next to it.
 
 **Layering:** L3 service, peer to :mod:`athenaeum.pii` and
 :mod:`athenaeum.screening`. Imports :mod:`athenaeum.contact_patterns` (L2,

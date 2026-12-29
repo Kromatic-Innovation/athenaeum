@@ -406,12 +406,7 @@ def find_inline_phones(text: str) -> list[str]:
     (athenaeum#4498).
     """
     source = text or ""
-    seen: list[str] = []
-    for start, end in iter_phone_spans(source):
-        token = source[start:end]
-        if token not in seen:
-            seen.append(token)
-    return seen
+    return list(dict.fromkeys(source[start:end] for start, end in iter_phone_spans(source)))
 
 
 def mask_contact_address(value: str) -> str:
