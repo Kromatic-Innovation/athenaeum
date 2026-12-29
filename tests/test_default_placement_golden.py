@@ -120,7 +120,7 @@ def _placements(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _is_attribution(path: Path, root: Path) -> bool:
-    return path.is_file() and "_attribution" in path.relative_to(root).parts
+    return path.is_file() and any(p.startswith("_attribution") for p in path.relative_to(root).parts)
 
 
 def _engine_writes(store: Any, cfg: dict[str, Any]) -> dict[str, Any]:
@@ -177,7 +177,7 @@ def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
         for path in sorted((root / top).rglob("*"))
         if path.is_file()
         and not path.name.startswith(".")
-        and "_attribution" not in path.parts
+        and not any(part.startswith("_attribution") for part in path.parts)
     }
     # Attribution records are named with a key drawn per store: record only where they are.
     attribution = sorted(
