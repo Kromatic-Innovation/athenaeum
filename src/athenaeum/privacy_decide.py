@@ -563,8 +563,8 @@ def _standing_clears(
 ) -> dict[str, str]:
     """The items with a recorded clear, for a caller outside :func:`deciding`.
 
-    Reads only. A row from the allowlist or the page's name is left out: what it rests on
-    may have changed, and only :func:`_decide` checks that.
+    Reads only. An allowlist row is left out: only :func:`_open_page` checks that the
+    entry it stands for still exists.
     """
     key = open_value_key(lambda: context.value_key_secret)
     if key is None or context.store is None:
@@ -580,15 +580,15 @@ def _standing_clears(
     return {
         i: CLEAR
         for i, row in found.items()
-        if row is not None and row.by not in (BY_ALLOWLIST, BY_NAME_FIELD)
+        if row is not None and row.by != BY_ALLOWLIST
     }
 
 
 def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
     """The decisions *items* already have: a recorded clear, or a value held for this page.
 
-    A clear given because the page has the value as its name counts only while it has
-    (see :func:`_decide`).
+    What a person wrote (an operator's row, the allowlist, a "not PII" verdict) comes
+    before an earlier match; what the librarian or a merge wrote comes after it.
     """
     out: dict[str, str] = {}
     for item in items:
@@ -596,12 +596,9 @@ def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
         if page.clears is not None:
             rev = rule_revision(page.rules[item.rule])
             standing = page.clears.standing(page.uid, item.rule, page.key.of(item.value), rev)
-        if standing is not None and standing.by == BY_NAME_FIELD:
-            standing = None
-        if standing is not None and standing.by == BY_OPERATOR:
+        if standing is not None and standing.by in (BY_OPERATOR, BY_ALLOWLIST):
             out[item.id] = CLEAR
         elif page.held(item):
-            # A clear that came along with a merge does not undo a match on this page.
             out[item.id] = MATCH
         elif standing is not None:
             out[item.id] = CLEAR
@@ -627,9 +624,9 @@ def _decide(
         if item.value in named:
             decided[item.id] = CLEAR
             row = page.clear_of(item, by=BY_NAME_FIELD)
-            if page.clears.standing(row.page, row.rule, row.key, row.rev) is None:
+            if page.clears.last(*row.slot) != row:
                 rows[item.id] = row
-        elif item.id not in decided and pii.allowlist_matches(item.value, patterns):
+        elif pii.allowlist_matches(item.value, patterns):
             decided[item.id] = CLEAR  # a pattern has no one value a row could name
     # What one rule matched is off the page, whatever another rule would say of it.
     matched = {i.norm for i in items if decided.get(i.id) == MATCH}

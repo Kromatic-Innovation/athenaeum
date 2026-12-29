@@ -142,15 +142,21 @@ class Clears:
     def standing(self, page: str, rule: str, key: str, rev: str) -> Clear | None:
         """The clear that lets the value stay on *page*, or ``None``.
 
-        A row for the page itself outranks one for every page, so a clear taken back for
-        one page is not given back by a general one.
+        A row for *page* comes first. When it does not count, a row for every page may
+        still, unless it was the operator who took the clear back for this page. A
+        name-field row is never an answer: it holds only while the page has that name.
         """
         if not page:
             return None
-        found = self.last(page, rule, key) or self.last(ANY_PAGE, rule, key)
-        if found is None or found.outcome != OUTCOME_CLEAR:
+        own = self.last(page, rule, key)
+        if own is not None and own.outcome == OUTCOME_REVOKED and own.by == BY_OPERATOR:
             return None
-        return found if found.by == BY_OPERATOR or found.rev == rev else None
+        for row in (own, self.last(ANY_PAGE, rule, key)):
+            if row is None or row.outcome != OUTCOME_CLEAR or row.by == BY_NAME_FIELD:
+                continue
+            if row.by == BY_OPERATOR or row.rev == rev:
+                return row
+        return None
 
 
 def read_clears(store: StorageFacade, *, location: str | None = None) -> Clears:
@@ -212,10 +218,12 @@ def carry_clears(
                 continue
             copy = replace(row, page=target, origin=row.page)
             there = copies.get(copy.slot) or clears.last(*copy.slot)
+            # Only an operator's clear replaces another one: which of two revisions is
+            # the rule's own is not known here, and a value left out is asked about again.
             if there is not None and (
                 there.outcome == OUTCOME_REVOKED
                 or there.by == BY_OPERATOR
-                or (there.rev == copy.rev and copy.by != BY_OPERATOR)
+                or copy.by != BY_OPERATOR
             ):
                 continue
             copies[copy.slot] = copy
@@ -235,7 +243,7 @@ def reconcile_allowlist(
     """Make the ``allowlist`` rows of *clears* equal *wanted* (slot to rule revision).
 
     An entry that is gone gets a ``revoked`` row, so deleting it from the allowlist takes
-    the clear back. A row another writer has since put in the same place is left alone.
+    the clear back. An operator's row in the same place is left alone.
     Returns the clears as they stand afterwards.
     """
     rows = [
@@ -245,10 +253,11 @@ def reconcile_allowlist(
     ]
     for (page, rule, key), rev in wanted.items():
         there = clears.last(page, rule, key)
-        if there is None or (there.by == BY_ALLOWLIST and (there.outcome, there.rev) != (
-            OUTCOME_CLEAR,
-            rev,
-        )):
-            rows.append(Clear(page, rule, rev, key, by=BY_ALLOWLIST))
+        if there is not None and (
+            there.by == BY_OPERATOR
+            or (there.by, there.outcome, there.rev) == (BY_ALLOWLIST, OUTCOME_CLEAR, rev)
+        ):
+            continue
+        rows.append(Clear(page, rule, rev, key, by=BY_ALLOWLIST))
     append_clears(store, rows, location=location)
     return Clears([*clears, *rows])

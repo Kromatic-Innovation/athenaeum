@@ -72,6 +72,13 @@ def test_carry_never_overrules_what_the_target_has(root: Path, there: Clear) -> 
     assert carry_clears(store, ["aaaa0001"], "aaaa0002") == 0
 
 
+def test_carry_replaces_no_clear_the_target_has(root: Path) -> None:
+    store = facade_for(root)
+    append_clears(store, [_clear("aaaa0001", rev="old"), _clear("aaaa0002")])
+    assert carry_clears(store, ["aaaa0001"], "aaaa0002") == 0
+    assert _stands(store, "aaaa0002")
+
+
 def test_carry_leaves_a_name_and_a_revoked_clear_behind(root: Path) -> None:
     store = facade_for(root)
     append_clears(store, [_clear("aaaa0001", by=BY_NAME_FIELD)])

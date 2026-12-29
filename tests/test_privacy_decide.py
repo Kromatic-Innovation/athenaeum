@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,11 +15,14 @@ import pytest
 from athenaeum import pii, pii_attribution, privacy_decide, sensitivity
 from athenaeum.models import TokenUsage, parse_frontmatter
 from athenaeum.pii_attribution import build_attribution_context, scrub_compiled_contact_tokens
+from athenaeum.pii_classification_decision import NOT_PII_CLASSES
+from athenaeum.pii_verdicts import record_not_pii
 from athenaeum.privacy_decide import Settled, UndecidedText, deciding, settle_text
 from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE
 from athenaeum.storage import local
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE
+from athenaeum.storage.runlock import RunLock
 from tests.privacy_support import (
     COMPANY_UID,
     MAPPED,
@@ -482,6 +486,71 @@ def test_the_allowlist_clears_a_value_until_the_entry_goes(store: Store) -> None
     path.unlink()
     assert store.company(text, client).cleared == frozenset()
     assert [r["outcome"] for r in ledger_rows(store.root)] == ["clear", "revoked"]
+
+
+def _allow(store: Store, value: str) -> None:
+    (store.root / "wiki" / "_pii-allowlist.yml").write_text(
+        f'- value: "{value}"\n  reason: "published"\n', encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("before", [MATCH, CLEAR, "stale", "taken-back"])
+def test_the_allowlist_outranks_what_the_librarian_decided(store: Store, before: str) -> None:
+    client = Client(decisions({GENERAL: MATCH if before == MATCH else CLEAR}))
+    text = f"Write to {GENERAL}."
+    store.company(text, client)
+    if before in ("stale", "taken-back"):
+        path = store.root / "wiki" / "_privacy_clears.jsonl"
+        row = json.loads(path.read_text(encoding="utf-8"))
+        row.update({"rev": "0" * 64} if before == "stale" else {"outcome": "revoked"})
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    _allow(store, GENERAL)
+    assert store.company(text, client).cleared == {GENERAL}
+    assert len(client.requests) == 1
+
+
+def test_an_operator_who_took_a_clear_back_outranks_the_allowlist(store: Store) -> None:
+    client = Client(decisions({GENERAL: CLEAR}))
+    store.company(f"Write to {GENERAL}.", client)
+    path = store.root / "wiki" / "_privacy_clears.jsonl"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(
+        json.dumps({**row, "outcome": "revoked", "by": "operator"}) + "\n", encoding="utf-8"
+    )
+    _allow(store, GENERAL)
+    assert store.company(f"Write to {GENERAL}.", Client(decisions({}))).cleared == frozenset()
+
+
+def test_an_allowed_pattern_outranks_an_earlier_match(store: Store) -> None:
+    client = Client(decisions({GENERAL: MATCH}))
+    store.company(f"Write to {GENERAL}.", client)
+    (store.root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- pattern: '{re.escape(GENERAL)}'\n  reason: published\n", encoding="utf-8"
+    )
+    assert store.company(f"Write to {GENERAL}.", client).cleared == {GENERAL}
+
+
+def test_a_page_renamed_from_an_allowed_address_keeps_it(store: Store) -> None:
+    client = Client(decisions({}))
+    store.settle(f"# {EMAIL}\n", client, name=EMAIL)
+    _allow(store, EMAIL)
+    assert store.settle(BODY, client, name="Ada Quill").cleared == {EMAIL}
+
+
+def test_a_not_pii_verdict_replaces_a_librarian_match_on_its_page(store: Store) -> None:
+    client = Client(decisions({GENERAL: MATCH}))
+    store.company(f"Write to {GENERAL}.", client)
+    with RunLock(store.root) as lock:
+        record_not_pii(
+            store.facade,
+            page_id=COMPANY_UID,
+            value=GENERAL,
+            verdict_class=sorted(NOT_PII_CLASSES)[0],
+            decided_by="operator",
+            lock=lock,
+        )
+    assert store.company(f"Write to {GENERAL}.", client).cleared == {GENERAL}
+    assert [(r["page"], r["by"]) for r in ledger_rows(store.root)] == [(COMPANY_UID, "allowlist")]
 
 
 # -- the pieces ---------------------------------------------------------------------------
