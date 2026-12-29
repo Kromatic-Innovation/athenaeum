@@ -33,7 +33,7 @@ from athenaeum.storage_settings import (
     CONTACT_DETAILS_CLASS,
     DEFAULT_CONTACT_RULE_FIELDS,
     resolve_contact_details,
-    resolve_privacy_block,
+    resolve_privacy_rules,
     resolve_sensitivity_routing,
 )
 
@@ -130,7 +130,7 @@ class Hit:
 
 
 def _block(config: dict[str, Any] | None) -> dict[str, Any]:
-    block = resolve_privacy_block(config)
+    block = resolve_privacy_rules(config)
     if block is None:
         return {}
     if not isinstance(block, dict):

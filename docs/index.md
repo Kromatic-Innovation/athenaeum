@@ -39,6 +39,7 @@ Task-shaped. *"I want to ___."* Each guide names the module page that backs it.
   first `access:` block from today's audience, allow-lists and store declarations, with a proof that
   no read widens.
 - [Sidecar](guides/sidecar.md) — passive recall on every turn.
+- [Privacy rules](guides/privacy-rules.md) — saying what is private and the one place it goes.
 - [Field constraints](guides/field-constraints.md) — declaring a per-type field
   constraint in `wiki/_schema/` and what happens when a write violates it.
 - [Codex context file](guides/codex.md) — Tier-2 snapshot adapter for OpenAI Codex.

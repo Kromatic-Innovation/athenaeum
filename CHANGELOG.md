@@ -88,6 +88,23 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Changed
+
+- Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
+  route, or `access.contact_details: protect`) still works as before, and now logs
+  a deprecation warning that names the class and prints the privacy rule to use.
+  `athenaeum doctor` shows the same. From 0.42.0 a class route is refused
+  (athenaeum#3998).
+
+### Added
+
+- Privacy rules: `privacy.rules` in `athenaeum.yaml`, or one rule per file in
+  `privacy-rules/*.yaml`. A rule has a name, a description, optional detectors and
+  exactly one destination, and a bad rule is refused when it is loaded. One rule
+  ships, `contact-details`, and it places nothing differently. A detector only
+  flags a match; nothing acts on it yet. See
+  [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3998).
+
 ## [0.39.0] - 2026-12-28
 
 **Summary.** 0.39.0 has three themes. Taking back a decision now takes back
