@@ -75,12 +75,14 @@ description and the page, and decides:
 
 When two flagged values share text, for example a number that runs into a house number,
 and one of them leaves the page, the other leaves with it, also when it was clear. Only
-what a detector flags is decided about. When a value leaves the page, the same text leaves
-the other places on the page where it stands, whether a detector flagged it there or not.
-It stays where it is only a part of a longer word or number: taking out `flu` does not
-harm `fluent`, nor `12 Harbour Road` the text `212 Harbour Roadway`. An email address or
-phone number leaves every place, inside a word too. Text that no detector flags anywhere on
-the page stays, unless it lies inside something that leaves.
+what a detector flags is decided about. When a value leaves the page, the same text
+leaves the other places on the page where it stands, whether a detector flagged it there
+or not. It stays where it is only a part of a longer word or number: taking out `flu`
+does not harm `fluent`, nor `12 Harbour Road` the text `212 Harbour Roadway`. An email
+address or phone number leaves every place, inside a word too. Chinese, Japanese, Thai,
+Korean and similar text does not show where a word ends, so next to such a character the
+value leaves as well. Text that no detector flags anywhere on the page stays, unless it
+lies inside something that leaves.
 
 A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
@@ -89,14 +91,13 @@ exact text, and `include_sensitive=true` shows it. This version does not put suc
 back on the page by itself.
 
 A matched email address or phone number is filed on the person's contact record when a
-setting keeps that field off the page and it is clear whose it is. In every other case it
-is kept in a record of its own. The place is that of the value's own field: the `emails`
-of `contact_details` for an address, `phones` for a number, and the rule's field or page type
-for any other rule. A value with no field of its own, such as a street address flagged by
-`contact-details`, goes to the built-in `excluded` location, and so does one whose field no
-setting keeps in a private place. That holds for street addresses also when
-`storage.mapping.pii` names another location. To keep them there, write the rule yourself
-with `to: {field: contact_details, in: <location>}`.
+setting keeps that field off the page and it is clear whose it is. In every other case
+it is kept in a record of its own. The place is that of the value's own field: the
+`emails` of `contact_details` for an address, `phones` for a number, and the rule's
+field or page type for any other rule. A street address flagged by `contact-details` has
+no field of its own. It goes where the store keeps its contact details, the location
+`storage.mapping.pii` names. A value that none of these gives a private place goes to
+the built-in `excluded` location.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older
