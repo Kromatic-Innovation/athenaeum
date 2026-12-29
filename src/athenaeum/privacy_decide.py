@@ -1060,6 +1060,11 @@ def _partly(a: tuple[int, int], b: tuple[int, int]) -> bool:
     return a[0] < b[0] < a[1] < b[1] or b[0] < a[0] < b[1] < a[1]
 
 
+def _around(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """Whether *b* is inside *a*."""
+    return a[0] <= b[0] and b[1] <= a[1]
+
+
 def _divided(
     groups: Iterable[_Group],
 ) -> tuple[dict[tuple[int, int], tuple[Flagged, str]], dict[tuple[int, int], str]]:
@@ -1068,7 +1073,8 @@ def _divided(
 
     An undecided address or number is the scrubber's. When it, or a value that may stay,
     partly overlaps something that leaves the page, it is withheld too, so that no piece
-    of either is left. One that lies inside a withheld value is on that value's card.
+    of either is left; so is an undecided one around a withheld value, so that it can be
+    read back whole. One that lies inside a withheld value is on that value's card.
     """
     withheld: dict[tuple[int, int], tuple[Flagged, str]] = {}
     aside: dict[tuple[int, int], str] = {}
@@ -1089,14 +1095,18 @@ def _divided(
         moved = False
         leaving = [*withheld, *aside]
         for place, item in items.items():
-            if place not in withheld and any(_partly(place, other) for other in leaving):
+            if place not in withheld and any(
+                _partly(place, other)
+                or (place in aside and other in withheld and _around(place, other))
+                for other in leaving
+            ):
                 aside.pop(place, None)
                 withheld[place] = (item, STATE_UNSURE)
                 moved = True
     return withheld, {
         place: name
         for place, name in aside.items()
-        if not any(a <= place[0] and place[1] <= b for a, b in withheld)
+        if not any(_around(other, place) for other in withheld)
     }
 
 

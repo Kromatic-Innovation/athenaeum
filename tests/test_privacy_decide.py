@@ -873,6 +873,17 @@ def test_values_that_partly_overlap_leave_together(store: Store) -> None:
     assert f"{PHONE} 1200" in shown and "1200 Birch Lane" in shown
 
 
+def test_an_undecided_address_around_a_withheld_value_can_be_read_back(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "id-number", r"\d{3}-\d{2}-\d{4}")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("ids", ["id-number"])]}})
+    address = "123-45-6789ada@home.example.com"
+    page = store.step(f"It is {address}.", Client(decisions({"123-45-6789": MATCH})))
+    assert "ada@" not in page and "6789" not in page
+    assert address in store.facade.vault.resolve(page)
+
+
 # -- reading values inside values ---------------------------------------------------------
 
 

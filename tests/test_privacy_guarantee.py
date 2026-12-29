@@ -335,17 +335,21 @@ class Expected:
                 fate = "withheld"
             for start, end in self._places(span):
                 left = frozenset(i for i in range(start, end) if not self.dropped[i])
+                if not left:
+                    continue
                 fates.append((left, (start, end), fate))
         # A piece of a value is worth as much as the value: what partly overlaps something
-        # that leaves is withheld as well.
+        # that leaves is withheld as well. So is an address around a withheld value.
         changed = True
         while changed:
             changed = False
             for n, (left, place, fate) in enumerate(fates):
                 if fate != "withheld" and any(
-                    other != "stays" and left & theirs and left - theirs and theirs - left
+                    left & theirs and left - theirs
+                    and (other == "withheld" and fate == "aside" or theirs - left)
                     for theirs, _, other in fates
-                ):
+                    if other != "stays"
+                ):  # fmt: skip
                     fates[n] = (left, place, "withheld")
                     changed = True
         self.withheld: list[str] = []
@@ -456,6 +460,8 @@ def check(case: Case, root: Path) -> None:
                 for p in root.rglob("*")
                 if p.is_file() and p.name not in ("athenaeum.yaml", "_pii-allowlist.yml")
             )
+            # A contact record is named after its address, with hyphens for all but letters.
+            files = re.sub(r"contact-[\w-]+\.md", "", files)
             for value in expected.set_aside:  # one entry stands for every spelling
                 kept = value.lower() in files.lower() or any(value in h for h in held)
                 assert kept, f"{value!r} is lost"
