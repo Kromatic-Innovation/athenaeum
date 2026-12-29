@@ -5025,6 +5025,25 @@ elements), a non-numeric element, a ``bool`` element (``bool`` is an
 ``int`` subclass — ``[true, false]`` must not silently become
 ``[1.0, 0.0]``), or a negative rate.
 
+## `privacy`
+
+### `resolve_privacy_rules`
+
+- **YAML path:** `privacy.rules`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** `athenaeum.yaml` > code default
+
+The ``privacy`` block that holds ``privacy.rules``, as written.
+
+``None`` when there is none. ``athenaeum.storage.load_config`` adds one rule for
+each ``privacy-rules/*.yaml`` file of the knowledge root.
+`athenaeum.privacy_rules` validates the block.
+
+Precedence: yaml ``privacy.rules`` > code default (no written rules; the shipped
+rule still applies). No environment variable.
+
 ## `push_budget`
 
 ### `resolve_push_token_budget`
@@ -5638,7 +5657,10 @@ Each entry under ``sensitivity.routing.classes.<name>`` may set
 ``action`` to ``"route"`` or ``"off"``; when a class block is present but
 ``action`` is unset, it defaults to ``"route"`` (defining a class and
 turning routing on is read as "protect it" unless the operator
-explicitly opts the class out).
+explicitly opts the class out). A yaml boolean true (an unquoted ``on`` or
+``yes``) means ``"route"``. A boolean false (an unquoted ``off`` or ``no``)
+is refused, because it used to be ignored and left the class routed; so is
+any other value that is not text.
 
 ``access.contact_details: {protect: <location>}`` forces
 the contact class (`CONTACT_DETAILS_CLASS`) to ``route``. With the

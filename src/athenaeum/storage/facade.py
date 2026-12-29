@@ -101,11 +101,13 @@ from athenaeum.storage.routing import (
     Ref,
     StorageAdapter,
     available_adapters,
+    configured_routes,
     corpus_policy_for_class,
     location_for_class,
     main_store_backend,
     note_discard,
     resolve,
+    warn_class_routes,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
 from athenaeum.storage.wiki_dir import _Memory as _MemoryEngine
@@ -581,10 +583,15 @@ def open_store(
     asked. All three default to today's behaviour.
     """
     from athenaeum.storage_settings import (
+        resolve_privacy_rules,
         resolve_storage_git_hooks_and_signing,
         resolve_storage_history,
     )
 
+    if resolve_privacy_rules(config) is not None:
+        # A privacy rule with no private place is refused before anything is written.
+        configured_routes(config)
+    warn_class_routes(config)
     root = Path(knowledge_root)
     # Fixed here, so that everything this store writes, and a reopened one too, follows
     # one directory when the environment changes afterwards (athenaeum#3181).

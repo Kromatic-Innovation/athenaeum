@@ -638,6 +638,15 @@ SCOPE_ANY = "any"
 PREVIOUS_READ_MAPPING: dict[str, str] = {"person": "pii"}
 
 
+def known_class_fields(surface_class: str) -> tuple[str, ...]:
+    """The fields a mapped class is known to hold; empty for a class with no known list.
+
+    Only the contact class has one (athenaeum#3998). An empty answer means nothing
+    narrower than the whole record can be said to cover the class.
+    """
+    return DEFAULT_CONTACT_RULE_FIELDS if surface_class == CONTACT_DETAILS_CLASS else ()
+
+
 def default_field_rules(
     config: dict[str, Any] | None,
 ) -> tuple[tuple[tuple[str, ...], str, str, str], ...]:
@@ -663,6 +672,19 @@ def default_field_rules(
             SCOPE_WRITTEN,
         ),
     )
+
+
+def resolve_privacy_rules(config: dict[str, Any] | None) -> Any:
+    """The ``privacy`` block that holds ``privacy.rules``, as written (athenaeum#3998).
+
+    ``None`` when there is none. ``athenaeum.storage.load_config`` adds one rule for
+    each ``privacy-rules/*.yaml`` file of the knowledge root.
+    :mod:`athenaeum.privacy_rules` validates the block.
+
+    Precedence: yaml ``privacy.rules`` > code default (no written rules; the shipped
+    rule still applies). No environment variable.
+    """
+    return config.get("privacy") if isinstance(config, dict) else None
 
 
 def class_shorthand_rules(
@@ -754,7 +776,10 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
     ``action`` to ``"route"`` or ``"off"``; when a class block is present but
     ``action`` is unset, it defaults to ``"route"`` (defining a class and
     turning routing on is read as "protect it" unless the operator
-    explicitly opts the class out).
+    explicitly opts the class out). A yaml boolean true (an unquoted ``on`` or
+    ``yes``) means ``"route"``. A boolean false (an unquoted ``off`` or ``no``)
+    is refused, because it used to be ignored and left the class routed; so is
+    any other value that is not text (athenaeum#3998).
 
     ``access.contact_details: {protect: <location>}`` (athenaeum#3304) forces
     the contact class (:data:`CONTACT_DETAILS_CLASS`) to ``route``. With the
@@ -798,8 +823,22 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
                         action = "route"
                         if isinstance(definition, dict):
                             raw_action = definition.get("action")
-                            if isinstance(raw_action, str) and raw_action.strip():
-                                action = raw_action.strip().lower()
+                            if raw_action is False:
+                                # Unquoted ``off`` is YAML for false. It was ignored, so
+                                # reading it either way now would be a silent change.
+                                raise SensitivityRoutingConfigError(
+                                    f"sensitivity.routing.classes.{class_name}.action is "
+                                    "false (an unquoted off or no). It was ignored until "
+                                    "now and the class was still routed. Write action: "
+                                    '"off", in quotes, to stop routing it, or action: '
+                                    "route to keep it."
+                                )
+                            if raw_action is True:
+                                action = "route"
+                            elif isinstance(raw_action, str):
+                                action = raw_action.strip().lower() or action
+                            elif raw_action is not None:
+                                action = raw_action
                         if action not in VALID_SENSITIVITY_ROUTING_ACTIONS:
                             raise SensitivityRoutingConfigError(
                                 f"sensitivity.routing.classes.{class_name}."

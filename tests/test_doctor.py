@@ -1272,6 +1272,24 @@ def test_placement_conflict_fails_doctor_and_exits_non_zero(healthy_install: dic
     assert doctor.exit_code(results) != 0
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "  classes: {pii: {action: off}}",
+        "  classes: {pii: {action: offf}}",
+        "  enabled: maybe",
+    ],
+)
+def test_an_invalid_routing_setting_fails_doctor(healthy_install: dict, setting: str) -> None:
+    """athenaeum#3998: a setting that stops routing from being read is a FAIL, not a crash."""
+    _append_yaml(healthy_install, f"\nsensitivity:\n routing:\n {setting}\n")
+    results = _run_healthy(healthy_install)
+    row = next(r for r in results if r.name == "sensitivity_routing")
+    assert row.status == "fail" and row.fix
+    assert "sensitivity.routing" in row.detail
+    assert doctor.exit_code(results) != 0
+
+
 def test_placement_conflict_cli_exits_non_zero(
     layout_install: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
