@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii, pii_attribution, privacy_decide, sensitivity
+from athenaeum.corrections import process_correction_record
 from athenaeum.models import TokenUsage, parse_frontmatter
 from athenaeum.pii_attribution import build_attribution_context, scrub_compiled_contact_tokens
 from athenaeum.pii_classification_decision import NOT_PII_CLASSES
@@ -35,6 +36,7 @@ from tests.privacy_support import (
     opened,
     seed,
 )
+from tests.store_support import wiki_index
 
 EMAIL = "ada.quill@home.example.com"
 GENERAL = "hello@larkspur.example.com"
@@ -788,19 +790,60 @@ def test_a_value_its_record_lost_gets_a_home_again(store: Store) -> None:
     assert store.settle(BODY, client).text == after
 
 
-def test_a_value_removed_by_a_correction_is_not_put_back_on_the_record(store: Store) -> None:
+def test_a_value_removed_by_a_correction_is_not_put_back_on_the_record(
+    store: Store, content_reader: Any
+) -> None:
     client = Client(decisions({EMAIL: MATCH}))
     before = store.settle(BODY, client).text
-    _edit(_record(store))
+    result = process_correction_record(
+        {
+            "record": "correction",
+            "target": {"uid": PERSON_UID},
+            "op": "remove",
+            "field": "emails",
+            "value": EMAIL,
+            "source": "api:test",
+            "observed_at": "2026-10-29T00:00:00Z",
+        },
+        {
+            "record": "batch",
+            "schema_version": 1,
+            "submitter": "test",
+            "batch_id": "20260806T140211Z-9f3ac1d2",
+            "created_at": "2026-08-06T14:02:11Z",
+            "defaults": {},
+        },
+        index=wiki_index(store.root / "wiki", reader=content_reader),
+        store=store.facade,
+        registry_entities={},
+        config={
+            **store.config,
+            "librarian": {
+                "corrections": {"fields": {"emails": {"shape": "list", "writers": ["test"]}}}
+            },
+        },
+    )
+    assert result.disposition == "routed-elsewhere"  # to the contact record
+
+    def listed() -> list[str]:
+        # The prose of a record made for one address keeps naming it; the list is what counts.
+        meta, _ = parse_frontmatter(_record(store).read_text(encoding="utf-8"))
+        return list(meta.get("emails") or [])
+
     store.settle("Nothing about an address.", client)
     assert store.facade.vault.resolve(before) == before
-    assert files_holding(store.root, EMAIL) == set()
+    assert EMAIL not in listed()
+
+    after = store.settle(BODY, client).text  # a note brings it in again
+    assert EMAIL in store.facade.vault.resolve(after)
+    assert store.facade.vault.resolve(before) == before
+    assert EMAIL not in listed()
 
 
 def test_the_contact_fields_a_card_looks_in_are_all_of_them() -> None:
-    from athenaeum.storage_settings import DEFAULT_CONTACT_RULE_FIELDS
+    from athenaeum.privacy_rules import default_rule
 
-    assert set(DEFAULT_CONTACT_RULE_FIELDS) == set(pii.RECORDABLE_CONTACT_FIELDS)
+    assert set(default_rule().fields) == set(pii.RECORDABLE_CONTACT_FIELDS)
 
 
 def test_a_rule_named_like_what_its_detector_finds(

@@ -22,14 +22,13 @@ from typing import Any
 from athenaeum.config_core import StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.privacy_rules import PrivacyRule, active_rules
+from athenaeum.privacy_rules import PrivacyRule, active_rules, default_rule
 from athenaeum.sensitivity import SensitivityConfigError, available_classes
 from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, pointer_text
 from athenaeum.storage.routing import EXCLUDED, available_adapters, placement_for
 from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
 from athenaeum.storage.vault_records import value_from_vault_body
-from athenaeum.storage_settings import DEFAULT_CONTACT_RULE_FIELDS
 
 __all__ = [
     "Card",
@@ -214,7 +213,7 @@ def held_value(
 
     *read* gives a record of the location ``held_in`` names and *names* lists its records.
     The record and field named are tried first, then the others, because contact records
-    are merged and renamed, and an address moves to ``former_emails`` when it is replaced.
+    are merged and renamed, and an address that is replaced moves to another field.
     Only the very value the card was made for is an answer.
     """
     held = meta.get("held_in")
@@ -233,7 +232,7 @@ def held_value(
             return None
         if not isinstance(record, dict):
             return None
-        for name_of_list in dict.fromkeys((field, *DEFAULT_CONTACT_RULE_FIELDS)):
+        for name_of_list in dict.fromkeys((field, *default_rule().fields)):
             listed = record.get(name_of_list)
             for item in listed if isinstance(listed, list) else []:
                 if normalize_identifier(str(item)) and check_of(record_id, str(item)) == check:
