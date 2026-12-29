@@ -151,11 +151,16 @@ def test_other_numbers_stay_unreported(text: str, wrap: str) -> None:
     ],
 )
 def test_time_grows_with_the_text_and_not_with_its_square(piece: str, size: int) -> None:
-    # Under 1 s each on a laptop.
-    text = piece * (size // len(piece))
-    started = time.process_time()
-    find_inline_phones(text)
-    assert time.process_time() - started < 4
+    # A ratio and not a time limit: CI measures coverage, which makes every step
+    # several times slower. Four times the text is 4 when linear, 16 when square.
+    def seconds(length: int) -> float:
+        text = piece * (length // len(piece))
+        started = time.process_time()
+        find_inline_phones(text)
+        return time.process_time() - started
+
+    short = min(seconds(size // 4) for _ in range(3))
+    assert seconds(size) < 7 * short
 
 
 def _embedded_by_definition(source: str, start: int, end: int) -> bool:
