@@ -18,11 +18,12 @@ import anthropic as anthropic_mod
 import pytest
 import yaml
 
-from athenaeum import storage
+from athenaeum import entity_resolution, storage
 from athenaeum.librarian import run
 from athenaeum.request_context import RequestContext
 from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage.loading import load_config
+from tests.offline_embeddings import embed_one
 from tests.test_batch_mode import _clean_env, _FakeClient
 
 PERSON_UID = "aaaa0001"
@@ -43,7 +44,18 @@ VAULT_ADAPTER = {
 
 #: A store that keeps contact details in the location ``vault``.
 MAPPED: dict[str, Any] = {
-    "storage": {"history": "none", "adapters": VAULT_ADAPTER, "mapping": {"pii": "vault"}}
+    "storage": {
+        "history": "none",
+        "adapters": VAULT_ADAPTER,
+        "mapping": {"pii": "vault"},
+        "routes": [
+            {
+                "page_type": "person",
+                "fields": ["emails", "phones", "former_emails", "alt_emails"],
+                "to": ["vault"],
+            }
+        ],
+    }
 }
 #: A store with no setting for contact details.
 UNMAPPED: dict[str, Any] = {"storage": {"history": "none"}}
@@ -111,6 +123,9 @@ class Model:
             )
             return json.dumps({"ops": [{"op": "append_section", "text": text}]})
         if params["model"] == DEFAULT_CLASSIFY_MODEL:
+            if "## Person hints" in user and PERSON_UID in user:
+                claim = {"candidate_uid": PERSON_UID, "observations": "The note is about her."}
+                return json.dumps([claim])
             return "[]"
         raise AssertionError(f"unrecognized request: {user[:120]}")
 
@@ -147,6 +162,9 @@ def compile_store(
     """One ``athenaeum run`` over *root* with *model* answering."""
     _clean_env(monkeypatch)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: model.client)
+    monkeypatch.setattr(
+        entity_resolution, "embed_texts", lambda texts, **kw: [embed_one(t) for t in texts]
+    )
     with opened(root) as facade:
         return run(facade, batch_mode=batch)
 
