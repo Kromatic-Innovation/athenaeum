@@ -160,7 +160,7 @@ def _engine_writes(store: Any, cfg: dict[str, Any]) -> dict[str, Any]:
                 target_type=page_type,
             )
         except ScreeningError:
-            # What the unchanged code does when the suspect record has no private place.
+            # What the code did here before privacy rules existed.
             scrubbed, removed = "ScreeningError", []
         out[page_type] = {"writer": written, "scrubbed": scrubbed, "removed": sorted(removed)}
     return out
