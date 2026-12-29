@@ -94,9 +94,11 @@ from athenaeum.merge import (
     MergedWikiEntry,
     render_merged_entry,
     resolve_member_path,
+    settle_entry,
 )
 from athenaeum.models import DEFAULT_SOURCE_TYPE, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.run_settings import (
     resolve_live_session_guard_enabled,
     resolve_live_session_guard_quiet_window_seconds,
@@ -105,6 +107,7 @@ from athenaeum.session_recovery import SessionRecoverer
 from athenaeum.storage import (
     ConflictError,
     DirView,
+    HeldPublicWrite,
     HistoryError,
     IntakeRoot,
     Repository,
@@ -249,6 +252,12 @@ def _hold_after_page_conflict(
     report: RetireReport, entry: MergedWikiEntry, members: list[Path]
 ) -> None:
     """Re-classify *entry*'s moved members as held: its wiki page changed under the pass."""
+    _hold_members(report, entry, members, "changed during the pass")
+
+
+def _hold_members(
+    report: RetireReport, entry: MergedWikiEntry, members: list[Path], why: str
+) -> None:
     held = {str(m) for m in members}
     report.moved = [m for m in report.moved if m not in held]
     report.held.extend(sorted(held))
@@ -257,10 +266,8 @@ def _hold_after_page_conflict(
     for disp in report.dispositions:
         if disp.path in held and disp.disposition == MOVE:
             disp.disposition = HOLD
-            disp.reason = f"wiki/{entry.filename} changed during the pass — held, retried next run"
-    log.warning(
-        "retire: wiki/%s changed during the pass; held %d member(s)", entry.filename, len(held)
-    )
+            disp.reason = f"wiki/{entry.filename} {why} — held, retried next run"
+    log.warning("retire: wiki/%s %s; held %d member(s)", entry.filename, why, len(held))
 
 
 def _move_eligibility(
@@ -1155,9 +1162,16 @@ def run_retire_pass(
     for entry, members in retiring:
         _enrich_entry(entry, projects_root)
         page = wiki_root / entry.filename
-        data = render_merged_entry(entry).encode("utf-8")
         try:
+            if isinstance(store, StorageFacade):
+                settle_entry(entry, store)  # the claims just added came from the raw files
+            data = render_merged_entry(entry).encode("utf-8")
             pages.put(entry.filename, data, expect=page_versions[entry.filename])
+        except (HeldPublicWrite, UndecidedText) as exc:
+            # athenaeum#4002: the raw members stay, and the next pass tries again.
+            log.warning("retire: cluster %s is held: %s", entry.cluster_id, exc)
+            _hold_members(report, entry, members, "has a value nobody cleared")
+            continue
         except ConflictError:
             # The page changed after this pass read it. Overwriting would drop that edit;
             # a render of this entry cannot be re-planned onto it. Unless the page already

@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
-from athenaeum.models import TokenUsage, cache_usage_counts
+from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.pii_attribution import AttributionContext
 from athenaeum.privacy_rules import (
     CLEAR,
@@ -105,6 +105,7 @@ __all__ = [
     "decide_values",
     "deciding",
     "parse_decision",
+    "settle_parts",
     "settle_text",
 ]
 
@@ -420,15 +421,21 @@ def decide_values(
 
 
 def _without_discarded(
-    rules: Sequence[PrivacyRule], text: str, page_type: str | None, config: dict[str, Any] | None
+    rules: Sequence[PrivacyRule],
+    text: str,
+    page_type: str | None,
+    config: dict[str, Any] | None,
+    *,
+    scrubbed: bool = True,
 ) -> str:
     """*text* without the values a setting stores nowhere, when a longer value holds one.
 
     The scrubber drops such a value from the page, but the longer one is stored first.
+    With *scrubbed* false no scrubber follows, so every such value goes here.
     """
     hits, discarded, _failed = flagged_spans(rules, text, page_type, config)
     others = {(start, end) for start, end, *_rest in hits}
-    if not any(
+    if not discarded or scrubbed and not any(
         a < end and start < b and (a, b) != (start, end)
         for a, b, _ in discarded
         for start, end in others
@@ -737,6 +744,8 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
                 contact_patterns.normalize_identifier(str(v)) for v in listed
             }:
                 return held_in(uid, listing, record)
+    if page.uid.startswith("name:"):
+        return None  # a page with no uid is nobody's, so it gets no contact record
     verdict = pii_attribution.check_contact_attribution(
         item.value,
         target_uid=page.uid,
@@ -903,6 +912,59 @@ def settle_text(
     counts = {d: sum(o.decision == d for o in outcomes) for d in (MATCH, CLEAR, UNSURE)}
     log.info("privacy: page %s: %s", page, ", ".join(f"{n} {d}" for d, n in counts.items()))
     return Settled(_replaced(text, set(replacements)), outcomes, _cleared(items, decided))
+
+
+def settle_parts(
+    parts: Sequence[str],
+    *,
+    store: StorageFacade,
+    page: str,
+    page_type: str | None,
+    page_name: str | None,
+    source_ref: str,
+    entity_index: EntityIndex | None = None,
+    context: Callable[[], AttributionContext] | None = None,
+) -> list[str]:
+    """Settle the texts a writer other than the tier-3 merge puts on page *page*.
+
+    For a writer whose text is not scrubbed: an undecided email address or phone number
+    stays in the text, and the check before the page is written holds the page
+    (athenaeum#4002). *parts* are settled together, so a page costs at most one call.
+    Outside :func:`deciding` the parts come back as they are. *context* gives the
+    attribution context when the caller has one for many pages.
+
+    Raises:
+        UndecidedText: as :func:`settle_text`; nothing may be written.
+    """
+    given = list(parts)
+    decider = _DECIDER.get()
+    if decider is None or not page:
+        return given
+    config = decider.config
+    rules = awake_rules(config)
+    if not any(any(flagged_spans(rules, part, page_type, config)) for part in given):
+        return given
+    dropped = [
+        _without_discarded(rules, part, page_type, config, scrubbed=False) for part in given
+    ]
+    # Tells the texts apart again. Its number is new each time, so no text can have it.
+    mark = f"\n\n<!-- {secrets.token_hex(8)} -->\n\n"
+    built = (
+        context()
+        if context is not None
+        else pii_attribution.build_attribution_context(store, config, entity_index=entity_index)
+    )
+    settled = settle_text(
+        mark.join(dropped),
+        page=page,
+        page_type=page_type,
+        page_name=page_name,
+        source_ref=source_ref,
+        context=built,
+    ).text.split(mark)
+    if len(settled) != len(given):
+        raise UndecidedText("a flagged value reaches over the end of a text")
+    return settled
 
 
 def _cleared(items: Sequence[Flagged], decided: Mapping[str, str]) -> frozenset[str]:

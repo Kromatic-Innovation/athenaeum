@@ -386,6 +386,7 @@ from athenaeum.storage import (
     compile_wiki,
     content_reader_for,
     discard_counts,
+    hold_counts,
     load_config,
     load_entity_index,
     load_schema_list,
@@ -3128,6 +3129,15 @@ class RunContext:
                 self.run_profile.append(("discard", 0.0, {"reason": "completed", **_discards}))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: discard counters skipped: %s", exc)
+        # athenaeum#4002: page writes held because of a value nobody cleared.
+        try:
+            _held_pages = hold_counts()
+            if _held_pages:
+                self.run_profile.append(
+                    ("privacy-holds", 0.0, {"reason": "completed", "held": _held_pages})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: privacy holds skipped: %s", exc)
         # athenaeum#3178: the raw-intake screening phase. Counts and paths only; with
         # the hold off, each raw file left unscreened (and so committed as it is) is
         # named. Omitted when no routing or discard rule is configured.
@@ -7377,6 +7387,13 @@ def _may_ask_privacy(ctx: RunContext) -> bool:
     )
 
 
+def _deciding_privacy(ctx: RunContext) -> contextlib.AbstractContextManager[None]:
+    """The run's client and limits for the privacy decisions of a phase that writes pages."""
+    return privacy_decide.deciding(
+        ctx.privacy_client, ctx.config, ctx.usage, may_ask=lambda: _may_ask_privacy(ctx)
+    )
+
+
 def _run_entity_tier_phase(ctx: RunContext) -> None:
     """The ENTITY phase (C1 raw discovery, tier1-4 routing, INCLUDING the
     Batch API fan-out branch) — issue athenaeum#461/#337/#396/#378/#236 seam.
@@ -11530,6 +11547,7 @@ def _run_pipeline(
     reset_t1_census()
     # athenaeum#3168: the per-rule discard counters are run-scoped, same reasoning.
     reset_discard_counts()
+    hold_counts(reset=True)
     reset_blank_identity_pages()
     reset_vault_page_counts()
 
@@ -11743,7 +11761,8 @@ def _run_pipeline(
 
     if merge_only:
         # merge_only short-circuits the rest of the pipeline entirely.
-        return _timed_phase(ctx, "merge_only", _run_merge_only_phase)
+        with _deciding_privacy(ctx):  # it writes the auto-memory pages (athenaeum#4002)
+            return _timed_phase(ctx, "merge_only", _run_merge_only_phase)
 
     # Issue athenaeum#461: shared state hoisted above BOTH the entity phase and the
     # auto-memory block. Safe defaults so the finalize return-code logic
@@ -11766,10 +11785,8 @@ def _run_pipeline(
 
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
-    # athenaeum#3999: the one phase that compiles pages, on either transport.
-    with privacy_decide.deciding(
-        ctx.privacy_client, ctx.config, ctx.usage, may_ask=lambda: _may_ask_privacy(ctx)
-    ):
+    # athenaeum#3999: the phase that compiles pages, on either transport.
+    with _deciding_privacy(ctx):
         _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
     _note_entity_pace(ctx)
 
@@ -11781,7 +11798,8 @@ def _run_pipeline(
         return _timed_phase(ctx, "finalize", _run_finalize_phase)
 
     if not ctx.deadline_tripped and not narrow:
-        _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
+        with _deciding_privacy(ctx):
+            _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
             return _rc
 

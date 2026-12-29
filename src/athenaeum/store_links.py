@@ -388,6 +388,19 @@ def link_index_for(
     )
 
 
+def _is_held(store: storage.StorageFacade, page_path: Path, content: str) -> bool:
+    """Whether the store would hold the write for a value nobody cleared (athenaeum#4002).
+
+    The store has said so in its log and its ledger. The text is not parked: the place for
+    refused pages is as public as the page.
+    """
+    try:
+        ref = store.ref_for_path(page_path)
+    except ValueError:
+        return False  # not a name of this store; the write itself decides
+    return store.would_hold(ref, content.encode("utf-8"))
+
+
 def admit_page_write(
     store: storage.StorageFacade,
     page_path: Path,
@@ -406,7 +419,11 @@ def admit_page_write(
     it. Reads the page's current bytes itself, so only links the write ADDS are
     judged. Cheap when it cannot matter: no extra surface configured, or a page
     on a rank-0 surface, returns before any index is built.
+
+    A page that would have a value nobody cleared is refused first (:func:`_is_held`).
     """
+    if _is_held(store, page_path, content):
+        return False
     wiki_dir = store.directory("wiki", location=location)
     cfg: dict[str, Any] | None = dict(config) if config is not None else None
     knowledge_root = store.directory()

@@ -949,6 +949,16 @@ def _hold_refusal(
     }
 
 
+def _held_refusal(exc: storage.HeldPublicWrite) -> dict:
+    """The merged page has a value nobody cleared, so nothing was merged (athenaeum#4002)."""
+    return {
+        "ok": False,
+        "error_code": "held_for_privacy",
+        "message": f"{exc}. Nothing was merged",
+        "resolved_block": None,
+    }
+
+
 def _carry_to_merged_page(
     store: storage.StorageFacade,
     sources: list[str],
@@ -1768,6 +1778,8 @@ def _apply_fold_into_existing(
             effective_draft_body,
             expect=ANY if prior_target_version is None else prior_target_version,
         )
+    except storage.HeldPublicWrite as exc:
+        return _held_refusal(exc)
     except ConflictError:
         return {
             "ok": False,
@@ -2766,6 +2778,8 @@ def resolve_merge(
             _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)
             try:
                 write_text(target_path, target_pm.draft_merged_body, expect=None)
+            except storage.HeldPublicWrite as exc:
+                return _held_refusal(exc)
             except ConflictError:
                 # The page appeared since the check above: same refusal, nothing
                 # was overwritten.

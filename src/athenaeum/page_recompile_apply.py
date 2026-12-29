@@ -2646,8 +2646,15 @@ def write_apply(
                     uid=plan.uid,
                 )
 
+        # A sub-page is about its parent's subject, so the parent's cleared values stay
+        # cleared there. A standalone page or another existing page is not. Before the
+        # check below, which asks what is cleared.
+        for sp in computed.sub_pages:
+            carry_clears(store, [clear_page_ref(plan.uid)], sp.uid, location=location)
+
         # athenaeum#2619: refuse the whole apply, before anything is written, if any
-        # page it would write links to a page on a more private store.
+        # page it would write links to a page on a more private store, or has a value
+        # nobody cleared (athenaeum#4002).
         for _path, _text in (
             [(sp.path, sp.text) for sp in computed.sub_pages]
             + [(sp.path, sp.text) for sp in computed.standalone_pages]
@@ -2667,7 +2674,8 @@ def write_apply(
                     ok=False,
                     reason=(
                         f"store-boundary: {_path.name} would link to a page on a more "
-                        "private store; nothing was written"
+                        "private store or has a value nobody cleared (the log says which); "
+                        "nothing was written"
                     ),
                     plan_id=resolved_plan_id,
                     uid=plan.uid,
@@ -2715,11 +2723,7 @@ def write_apply(
             # New pages are created (``expect=None``); every existing page is replaced
             # only at the version it was read at, so a change since that read is a
             # ``ConflictError`` here, never a silently lost update.
-            # A sub-page is about its parent's subject, so the parent's cleared values stay
-            # cleared there. A standalone page or another existing page is not.
-            parent_ref = clear_page_ref(plan.uid)
             for sp in computed.sub_pages:
-                carry_clears(store, [parent_ref], sp.uid, location=location)
                 written.append((sp.path, _put_page(sp.path, sp.text, expect=None)))
                 note_vault_page(vault_for_path(sp.path, config, knowledge_root))
             for standalone in computed.standalone_pages:

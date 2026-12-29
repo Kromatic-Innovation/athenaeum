@@ -87,6 +87,7 @@ from athenaeum.page_text import as_list as _as_list
 from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence
 from athenaeum.page_text import norm_line as _norm_line
 from athenaeum.page_text import split_sections as _split_sections
+from athenaeum.privacy_decide import UndecidedText, settle_parts
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
     ReadOnlySurfaceError,
@@ -117,6 +118,8 @@ REASON_UNAPPLIABLE = "unappliable"
 #: The page the uid names lives on a ``read_only`` surface (athenaeum#2621).
 REASON_READ_ONLY_SURFACE = "read-only-surface"
 REASON_STORE_BOUNDARY = "store-boundary"
+#: The merged page would have a value a privacy rule flags and nobody cleared (athenaeum#4002).
+REASON_HELD = "held-for-privacy"
 #: Issue athenaeum#2197: the raw's value for a declared single-valued field
 #: group's field differs from a different value the page already holds.
 #: Refused (never applied, never partially merged) so the existing page is
@@ -598,13 +601,31 @@ def tier0_structured_upsert(
             page_name,
         )
 
-    try:
-        new_body = _merge_body(
+    def merged_body(text: str) -> str | None:
+        return _merge_body(
             spec,
             existing_body,
-            raw_body,
+            text,
             allow_replace=not _rank_regressed(spec, existing_meta, meta),
         )
+
+    try:
+        new_body = merged_body(raw_body)
+        if new_body is not None and not dry_run:
+            # athenaeum#4002: the note's own text is settled, never what the page has.
+            (settled,) = settle_parts(
+                [raw_body],
+                store=store,
+                page=uid,
+                page_type=etype,
+                page_name=page_name,
+                source_ref=raw.ref,
+                entity_index=index,
+            )
+            if settled != raw_body:
+                new_body = merged_body(settled)
+    except UndecidedText as exc:
+        return refuse(REASON_HELD, str(exc))
     except ValueError as exc:
         return refuse(REASON_UNAPPLIABLE, str(exc))
     merged_meta = _merge_frontmatter(spec, existing_meta, meta)
@@ -623,6 +644,8 @@ def tier0_structured_upsert(
         + (new_body if new_body is not None else existing_body)
     )
     if not dry_run:
+        if store.would_hold(store.ref_for_path(page_path), merged_text.encode("utf-8")):
+            return refuse(REASON_HELD, "the merged page has a value nobody has cleared")
         # athenaeum#2619: a refusal leaves the raw on disk like every other refusal here.
         if not admit_page_write(
             store, page_path, merged_text, index=index, config=config,

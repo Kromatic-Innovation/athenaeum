@@ -76,11 +76,12 @@ Out of scope (deliberate — later lanes):
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -122,6 +123,8 @@ from athenaeum.models import (
     safe_source_ref,
     validity_bound_str,
 )
+from athenaeum.pii_attribution import AttributionContext, build_attribution_context
+from athenaeum.privacy_decide import UndecidedText, settle_parts
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.run_settings import resolve_heartbeat_interval
 from athenaeum.storage import (
@@ -1323,6 +1326,43 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
     return render_frontmatter(meta) + "\n" + body
 
 
+#: The texts of a source that its footnote shows on the page.
+_SHOWN_SOURCE_FIELDS = ("claim", "excerpt", "source_ref", "verdict")
+
+
+def settle_entry(
+    entry: MergedWikiEntry,
+    store: storage.StorageFacade,
+    context: Callable[[], AttributionContext] | None = None,
+) -> None:
+    """Let the librarian decide about the flagged values of *entry* (athenaeum#4002).
+
+    A matched value is replaced by a pointer in the body and in the sources, which the page
+    shows as footnotes and has in its frontmatter. An undecided one stays, and the store
+    then holds the page.
+
+    Raises:
+        UndecidedText: the entry may not be written.
+    """
+    shown = [
+        (source, name)
+        for source in entry.sources
+        for name in _SHOWN_SOURCE_FIELDS
+        if isinstance(source.get(name), str)
+    ]
+    entry.body, *texts = settle_parts(
+        [entry.body, *(source[name] for source, name in shown)],
+        store=store,
+        page=storage.clear_page_ref("", entry.filename.removesuffix(".md")),
+        page_type="auto-memory",
+        page_name=entry.topic_slug,
+        source_ref=f"cluster:{entry.cluster_id}",
+        context=context,
+    )
+    for (source, name), text in zip(shown, texts, strict=True):
+        source[name] = text
+
+
 def _off_corpus_erasure_class_slugs(
     config: dict[str, Any] | None,
     store: storage.StorageFacade,
@@ -1651,9 +1691,17 @@ def merge_clusters_to_wiki(
         # not in the wiki, and the retire pass moves a cluster's raw into the entry it is
         # handed, so handing it one that was not written would put that page into ``wiki/``.
         written: list[MergedWikiEntry] = []
+        held = 0
+
+        @functools.cache
+        def attribution() -> AttributionContext:
+            return build_attribution_context(store, resolved_config)
+
         for entry in entries:
-            text = render_merged_entry(entry)
             try:
+                if out_wiki_root is None:
+                    settle_entry(entry, store, attribution)
+                text = render_merged_entry(entry)
                 page_path = _route_merged_entry_write(
                     entry,
                     text,
@@ -1671,6 +1719,12 @@ def merge_clusters_to_wiki(
                 log.error("merge: %s: %s", entry.filename, exc)
                 write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
                 continue
+            except (storage.HeldPublicWrite, UndecidedText) as exc:
+                # athenaeum#4002: not written, so its raw is kept and tried again.
+                held += 1
+                log.warning("merge: cluster %s is held: %s", entry.cluster_id, exc)
+                write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
+                continue
             if page_path is not None:
                 written.append(entry)
             log.info(
@@ -1684,7 +1738,10 @@ def merge_clusters_to_wiki(
         write_heartbeat.done()
         if out_stats is not None:
             out_stats["erasure_refused"] = refused
-            out_stats["erasure_routed_off_corpus"] = len(entries) - len(written) - refused
+            out_stats["erasure_routed_off_corpus"] = (
+                len(entries) - len(written) - refused - held
+            )
+            out_stats["held_for_privacy"] = held
 
     if dry_run:
         for entry in entries:

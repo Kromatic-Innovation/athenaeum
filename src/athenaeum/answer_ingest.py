@@ -827,8 +827,10 @@ def _writeback_source(
     parses a leading verdict token (falling back to a non-destructive
     annotation for free text), and delegates the actual edit to
     :func:`athenaeum.resolutions.enact_resolution`. Returns the number of
-    source files edited. Never raises — a write-back failure must not block
-    the provenance/archive path.
+    source files edited. A write-back failure must not block the
+    provenance/archive path, so it is logged and never raised, except a page held for a
+    value nobody cleared (:class:`~athenaeum.storage.HeldPublicWrite`, athenaeum#4002):
+    the caller then keeps the question open.
 
     When ``verdict`` is ``None`` (pure free-text answer) and a live Anthropic
     ``client`` is provided, the LLM-backed proposer
@@ -1019,6 +1021,8 @@ def _writeback_source(
             else:
                 log.warning("answers: source kept changing, not annotated: %s", path)
         return edited
+    except storage.HeldPublicWrite:
+        raise
     except Exception:
         log.exception("answers: source write-back failed for entity=%s", pq.entity)
         return 0
@@ -2944,15 +2948,19 @@ def ingest_answers(
             writes_wiki = shared.indexes_any(
                 _resolve_source_files(_block_source_refs(pq), source_roots)
             )
+            edited, not_written = 0, ""
             with storage.checked_files(checked) as seen:
-                edited = _writeback_source(
-                    pq,
-                    source_roots,
-                    client=client,
-                    config=config,
-                    usage=usage,
-                    redirects=redirects,
-                )
+                try:
+                    edited = _writeback_source(
+                        pq,
+                        source_roots,
+                        client=client,
+                        config=config,
+                        usage=usage,
+                        redirects=redirects,
+                    )
+                except storage.HeldPublicWrite as exc:
+                    not_written = one_line(str(exc))
             if report is not None:
                 report.files_written += edited
             # On an attempt, not on ``edited``: a write-back that raised
@@ -2960,15 +2968,17 @@ def ingest_answers(
             if writes_wiki:
                 shared.invalidate()  # a later correction reads the page as it is now
             if seen.moved:
-                # A write refused because its file moved: the answer is not applied,
-                # so the question stays open rather than being archived.
+                not_written = f"{seen.moved[0]} moved since it was checked"
+            if not_written:
+                # A write refused because its file moved, or because the page would have a
+                # value nobody cleared: the answer is not applied, so the question stays
+                # open rather than being archived.
                 if existing_state == "held":
                     unanswered.append(pq)
                 else:
                     held_line = (
-                        f"**Write-back**: held — {seen.moved[0]} moved since it was "
-                        f'checked as of {iso_ts}; change "held" to "waived" to archive '
-                        "without a write"
+                        f"**Write-back**: held — {not_written} as of {iso_ts}; "
+                        'change "held" to "waived" to archive without a write'
                     )
                     new_raw_block = _held_block(pq, held_line)
                     unanswered.append(replace(pq, raw_block=new_raw_block))

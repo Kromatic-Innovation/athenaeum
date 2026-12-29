@@ -157,7 +157,12 @@ def flagged(user: str) -> list[dict[str, Any]]:
 
 
 def compile_store(
-    root: Path, model: Model, monkeypatch: pytest.MonkeyPatch, *, batch: bool = False
+    root: Path,
+    model: Model,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    batch: bool = False,
+    **options: Any,
 ) -> int:
     """One ``athenaeum run`` over *root* with *model* answering."""
     _clean_env(monkeypatch)
@@ -166,7 +171,7 @@ def compile_store(
         entity_resolution, "embed_texts", lambda texts, **kw: [embed_one(t) for t in texts]
     )
     with opened(root) as facade:
-        return run(facade, batch_mode=batch)
+        return run(facade, batch_mode=batch, **options)
 
 
 def two_page_model(**verdicts: str) -> Model:
