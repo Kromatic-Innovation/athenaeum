@@ -42,6 +42,7 @@ _CODE_DEFAULTS: dict[str, str] = {
     "reasoning_t2": reasoning_tiers.DEFAULT_T2_MODEL,
     "rule_proposals": rule_proposals.DEFAULT_RULE_PROPOSALS_MODEL,
     "triage": triage_researcher.DEFAULT_TRIAGE_MODEL,
+    "privacy": spend_settings.DEFAULT_CLASSIFY_MODEL,
 }
 
 # Matches a Models-table row: `| <Label> | <env cell> | `models.<knob>`

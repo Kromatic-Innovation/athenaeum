@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
 from athenaeum.privacy_rules import PrivacyRule
+from athenaeum.storage.backend import ConflictError
 
 if TYPE_CHECKING:
     from athenaeum.storage.facade import StorageFacade
@@ -219,7 +220,7 @@ def carry_clears(
                 continue
             copies[copy.slot] = copy
         append_clears(store, copies.values(), location=location)
-    except (ClearsUnreadable, OSError):
+    except (ClearsUnreadable, ConflictError, OSError):
         return 0
     return len(copies)
 

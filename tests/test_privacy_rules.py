@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from athenaeum import privacy_rules, sensitivity, vault_declaration
-from athenaeum.doctor import check_class_route_deprecation
+from athenaeum.doctor import check_class_route_deprecation, check_sleeping_privacy_rules
 from athenaeum.privacy_rules import (
     Hit,
     PrivacyRuleError,
@@ -780,3 +780,16 @@ def test_no_contact_literal_in_storage_placement() -> None:
     root = Path(__file__).parents[1] / "src/athenaeum/storage"
     for name in ("placement.py", "place.py", "routing.py"):
         assert _contact_names_in_code(root / name) == [], name
+
+
+def test_doctor_names_the_rules_a_class_route_puts_to_sleep() -> None:
+    assert check_sleeping_privacy_rules({}) == []
+    (row,) = check_sleeping_privacy_rules(
+        {
+            "storage": {"mapping": {"pii": "excluded"}},
+            "access": {"contact_details": {"protect": "excluded"}},
+        }
+    )
+    assert row.status == "ok"
+    assert "'contact-details' does not act on email" in row.detail
+    assert "class 'pii' routes those values by pattern" in row.detail

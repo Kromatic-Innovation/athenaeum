@@ -14,8 +14,8 @@ from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_apply import write_apply
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+from athenaeum.storage import ConflictError, facade_for
 from athenaeum.storage import clears as clears_mod
-from athenaeum.storage import facade_for
 from athenaeum.storage.clears import (
     BY_NAME_FIELD,
     BY_OPERATOR,
@@ -82,6 +82,19 @@ def test_carry_leaves_a_name_and_a_revoked_clear_behind(root: Path) -> None:
 def test_a_ledger_that_cannot_be_read_stops_no_merge(root: Path) -> None:
     (root / "wiki" / "_privacy_clears.jsonl").write_text("{damaged\n", encoding="utf-8")
     assert carry_clears(facade_for(root), ["aaaa0001"], "aaaa0002") == 0
+
+
+def test_a_ledger_that_cannot_be_written_stops_no_merge(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = facade_for(root)
+    append_clears(store, [_clear("aaaa0001")])
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise ConflictError("changed under the write")
+
+    monkeypatch.setattr(clears_mod, "append_clears", refuse)
+    assert carry_clears(store, ["aaaa0001"], "aaaa0002") == 0
 
 
 def test_clear_page_ref_is_the_uid_else_the_file_name() -> None:
