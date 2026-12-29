@@ -6714,9 +6714,9 @@ naming the rule. Each discard is counted per rule in the run summary (the
 that a privacy rule's detector flags on a compiled page: when any rule that flags
 it sends its field nowhere for that page, the value is cut before a model is asked
 about it. Only a rule discards: a field, page type or class that no rule names is
-ordinary content. **The limit:** this governs what the compile run writes. A value already in a raw
-file is not removed by it; that is the write-time screen and the screening
-phase.
+ordinary content. **The limit:** this governs what the compile run writes. A
+value already in a raw file is not removed by it; that is the write-time screen
+and the screening phase.
 
 **One destination.** A rule names exactly one location, because one piece of
 information has one place; backups are the storage medium's job. A ``to`` that
