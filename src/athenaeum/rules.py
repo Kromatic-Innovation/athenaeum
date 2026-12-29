@@ -134,6 +134,7 @@ from athenaeum.storage import (
     ConflictError,
     FilesystemStore,
     HistoryError,
+    Ref,
     StorageConfigError,
     Store,
     StoreConflictError,
@@ -2322,6 +2323,18 @@ def run_shape_rule_phase(
                         if store is not None
                         else resolve_store_for_class(None, config, knowledge_path)
                     )
+                if known_adapters[preserved_adapter_name].corpus_policy.in_corpus:
+                    # athenaeum#4002: this put does not go through the open store, so a
+                    # location others may read is asked about here.
+                    logged = read_file(raw.path)
+                    target = Ref(
+                        "pages", f"{raw.source}/{raw.path.name}", None, preserved_adapter_name
+                    )
+                    if logged is not None and knowledge_store.would_hold(target, logged):
+                        _tally(
+                            rule_tag, matched_rule.mode, "preserve-failed", raw=raw, record=record
+                        )
+                        continue
                 try:
                     outcome = preserve_raw_file_via_store(
                         knowledge_store,

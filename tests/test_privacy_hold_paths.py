@@ -612,3 +612,27 @@ def test_no_row_of_a_run_has_a_value(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert hold_rows() and hold_rows()[0]["at"][:4] == str(date.today().year)
     for value in (EMAIL, PRIVATE_EMAIL, GENERAL_EMAIL):
         assert value not in rows
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_a_preserved_log_is_not_published_with_a_value(tmp_path: Path, public: bool) -> None:
+    from athenaeum.rules import run_shape_rule_phase
+    from tests.test_rules_preserve import _preserve_rule, _write_rule
+
+    logs = tmp_path / "logs"
+    policy = {"embedded": public, "recallable": public, "merge_eligible": public}
+    adapter = {"backing_store": "markdown", "surface_root": str(logs), "corpus_policy": policy}
+    config = {
+        "storage": {"history": "none", "adapters": {"log-archive": adapter}},
+        "librarian": {"preserved_log_adapter": "log-archive"},
+    }
+    root = seed(tmp_path / "k", config, pages={})
+    match = {"source": "daily", "format": "md"}
+    _write_rule(root / "rules", "r1.yaml", {**_preserve_rule(), "match": match})
+    raw = root / "raw" / "daily" / "20260815T000000Z-aabbccdd.md"
+    raw.parent.mkdir(parents=True)
+    raw.write_text(f"{LINE}\n", encoding="utf-8")
+    with opened(root) as store:
+        summary = run_shape_rule_phase(knowledge_store=store, config=load_config(root))
+    assert summary["dispositions"] == {"preserve-failed" if public else "preserve": 1}
+    assert raw.exists() is public and bool(files_holding(logs, EMAIL)) is not public
