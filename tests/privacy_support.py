@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A two-page store, a scripted model and a librarian run over them (athenaeum#3999).
+
+Every person, organisation and address here is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import anthropic as anthropic_mod
+import pytest
+import yaml
+
+from athenaeum import storage
+from athenaeum.librarian import run
+from athenaeum.request_context import RequestContext
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
+from athenaeum.storage.loading import load_config
+from tests.test_batch_mode import _clean_env, _FakeClient
+
+PERSON_UID = "aaaa0001"
+COMPANY_UID = "aaaa0002"
+PERSON_PAGE = f"{PERSON_UID}-ada-quill.md"
+COMPANY_PAGE = f"{COMPANY_UID}-larkspur-press.md"
+PRIVATE_EMAIL = "ada.quill@home.example.com"
+GENERAL_EMAIL = "hello@larkspur.example.com"
+
+VAULT_ADAPTER = {
+    "vault": {
+        "backing_store": "markdown",
+        "surface_root": "vault",
+        "sensitive": True,
+        "corpus_policy": {"embedded": False, "recallable": False, "merge_eligible": False},
+    }
+}
+
+#: A store that keeps contact details in the location ``vault``.
+MAPPED: dict[str, Any] = {
+    "storage": {"history": "none", "adapters": VAULT_ADAPTER, "mapping": {"pii": "vault"}}
+}
+#: A store with no setting for contact details.
+UNMAPPED: dict[str, Any] = {"storage": {"history": "none"}}
+
+
+def page(uid: str, page_type: str, name: str, body: str = "Original body line.") -> str:
+    return f"---\nuid: {uid}\ntype: {page_type}\nname: {name}\n---\n\n# {name}\n\n{body}\n"
+
+
+def seed(root: Path, config: dict[str, Any], *, pages: dict[str, str] | None = None) -> Path:
+    (root / "wiki").mkdir(parents=True)
+    (root / "raw" / "sessions").mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    default = {
+        PERSON_PAGE: page(PERSON_UID, "person", "Ada Quill"),
+        COMPANY_PAGE: page(COMPANY_UID, "company", "Larkspur Press"),
+    }
+    for name, text in (default if pages is None else pages).items():
+        (root / "wiki" / name).write_text(text, encoding="utf-8")
+    return root
+
+
+def note(root: Path, number: int, text: str) -> None:
+    folder = root / "raw" / "sessions"
+    (folder / f"2024041{number}T120000Z-aabbccd{number}.md").write_text(text, encoding="utf-8")
+
+
+@contextmanager
+def opened(root: Path, config: dict[str, Any] | None = None) -> Iterator[Any]:
+    """The store over *root*, opened as a command opens it."""
+    cfg = load_config(root) if config is None else config
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade(cfg, root, create=True)
+        try:
+            yield facade
+        finally:
+            storage.close_facade(facade)
+
+
+class Model:
+    """The scripted model: every stage of the compile, and the privacy question.
+
+    ``verdicts`` maps a value to its answer; ``answer`` replaces the whole reply.
+    """
+
+    def __init__(self, verdicts: dict[str, str], *, merge: dict[str, str] | None = None) -> None:
+        self.verdicts = verdicts
+        self.merge = merge or {}
+        self.answer: Callable[[list[dict[str, Any]]], str] | None = None
+        self.asked: list[list[dict[str, Any]]] = []
+        self.requests: list[dict[str, Any]] = []
+        self.client = _FakeClient(self.respond)
+
+    def respond(self, params: dict[str, Any]) -> str:
+        from athenaeum.privacy_decide import PRIVACY_DECIDE_SYSTEM
+
+        user = params["messages"][0]["content"]
+        if params.get("system") == PRIVACY_DECIDE_SYSTEM:
+            return self._decide(params, user)
+        if "## Existing page content" in user:
+            source = re.search(r"## New observation \(source: (.+?)\)\n(.*)", user, re.S)
+            assert source is not None
+            text = next(
+                (text for name, text in self.merge.items() if name in user), "Nothing to add."
+            )
+            return json.dumps({"ops": [{"op": "append_section", "text": text}]})
+        if params["model"] == DEFAULT_CLASSIFY_MODEL:
+            return "[]"
+        raise AssertionError(f"unrecognized request: {user[:120]}")
+
+    def _decide(self, params: dict[str, Any], user: str) -> str:
+        items = flagged(user)
+        self.asked.append(items)
+        self.requests.append(params)
+        if self.answer is not None:
+            return self.answer(items)
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "id": i["id"],
+                        "rule": i["rule"],
+                        "decision": self.verdicts.get(i["value"], "unsure"),
+                    }
+                    for i in items
+                ]
+            }
+        )
+
+
+def flagged(user: str) -> list[dict[str, Any]]:
+    """The values a privacy question lists."""
+    block = re.search(r"<flagged_values>\n(.*?)\n</flagged_values>", user, re.S)
+    assert block is not None
+    return [json.loads(line) for line in block.group(1).splitlines()]
+
+
+def compile_store(
+    root: Path, model: Model, monkeypatch: pytest.MonkeyPatch, *, batch: bool = False
+) -> int:
+    """One ``athenaeum run`` over *root* with *model* answering."""
+    _clean_env(monkeypatch)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: model.client)
+    with opened(root) as facade:
+        return run(facade, batch_mode=batch)
+
+
+def two_page_model(**verdicts: str) -> Model:
+    return Model(
+        {PRIVATE_EMAIL: "match", GENERAL_EMAIL: "clear", **verdicts},
+        merge={
+            "# Ada Quill": f"Her personal address is {PRIVATE_EMAIL} (home).",
+            "# Larkspur Press": f"General enquiries go to {GENERAL_EMAIL} on weekdays.",
+        },
+    )
+
+
+def two_notes(root: Path) -> None:
+    note(root, 0, "Ada Quill gave a personal address today.\n")
+    note(root, 1, "Larkspur Press published its enquiries address.\n")
+
+
+def ledger_rows(root: Path) -> list[dict[str, Any]]:
+    path = root / "wiki" / "_privacy_clears.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def text_of(root: Path, name: str) -> str:
+    return (root / "wiki" / name).read_text(encoding="utf-8")
+
+
+def files_holding(root: Path, value: str) -> set[str]:
+    """Every file under *root* that holds *value*, by path."""
+    return {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file()
+        and ".git/" not in path.as_posix()
+        and value in path.read_text(encoding="utf-8", errors="replace")
+    }
+
+
+def message(text: str, stop_reason: str | None = None) -> Any:
+    return SimpleNamespace(
+        content=[SimpleNamespace(text=text)],
+        stop_reason=stop_reason,
+        usage=SimpleNamespace(
+            input_tokens=100,
+            output_tokens=20,
+            cache_creation_input_tokens=0,
+            cache_read_input_tokens=0,
+        ),
+    )
