@@ -3,8 +3,9 @@
 
 Every case joins values, pointers, look-alikes and plain words, sets up random rules, and
 sends the text through the step both transports use. :class:`Expected` then says, one
-character at a time, what must have left the page: it is written from the promise and not
-from the code, and it knows positions, so it needs no list of tricky cases.
+character at a time, what must have left the page and what must still be there: it is
+written from the promise and not from the code, and it knows positions, so it needs no list
+of tricky cases.
 
 A failure prints the seed and the text. ``PRIVACY_GUARANTEE_CASES`` and
 ``PRIVACY_GUARANTEE_SEED`` run more cases, or one again.
@@ -36,7 +37,16 @@ from athenaeum.storage.facade import StorageFacade
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE, discard_marker, pointer_text
 from tests.conftest import _forget_described_stores
-from tests.privacy_support import MAPPED, PERSON_UID, flagged, message, opened, seed
+from tests.privacy_support import (
+    MAPPED,
+    PERSON_PAGE,
+    PERSON_UID,
+    flagged,
+    message,
+    opened,
+    page,
+    seed,
+)
 
 CASES = int(os.environ.get("PRIVACY_GUARANTEE_CASES", "200"))
 SEED = int(os.environ.get("PRIVACY_GUARANTEE_SEED", "0"))
@@ -48,7 +58,15 @@ DETECTORS = {
     "hall": r"(?i)maple hall",
     "id-number": r"\d{3}-\d{2}-\d{4}",
     "state-and-next": r"IL \d{5}\W+\S+",
+    "illness": r"\bgripe\b",
+    "code": r"(?<=code )\d+",
 }
+#: The rules a case may have, with the detector of each.
+RULES = {
+    "client": "email", "pay": "salary", "earner": "earns", "halls": "hall", "ids": "id-number",
+    "tails": "state-and-next", "places": "street-address", "ill": "illness", "codes": "code",
+    "ring": "phone",
+}  # fmt: skip
 CONTACT = {"email": "emails", "phone": "phones"}
 
 EMAILS = [
@@ -73,10 +91,17 @@ STREETS = [
     "1200 Birch Lane, Springfield, IL 62704",
     "1200 Birch Lane",
     "12 Harbour  Road",
+    "12 Harbour Road",
 ]
+#: Words and numbers that hold a flagged value and are not one.
+LONGER = [
+    "gripefruit", "ungripe", "_gripe_", "gripe-like", "212 Harbour Roadway", "7215", "17215",
+    "1,7215", "7215.50", "7215, 7215", "v7215", "Maple Hallway",
+]  # fmt: skip
 WORDS = [
     "Ring", "ask", "first", "Salary: 90k, ask", "earns 90k", "Maple Hall", "MAPLE HALL",
     "123-45-6789", "and", "the 1989 Garden Square meeting", "ref", "IL 62704", "note 7",
+    "gripe", "a gripe", "code 7215",
 ]  # fmt: skip
 SEPARATORS = [" ", " ", " ", "", ", ", "\n", " - ", ". ", "/", " ("]
 
@@ -116,6 +141,7 @@ def _detectors() -> Iterator[None]:
 class Case:
     seed: int
     text: str
+    page_type: str | None
     config: dict[str, Any]
     allowed: list[str]
 
@@ -140,6 +166,63 @@ def _pointer(rng: random.Random) -> str:
     )
 
 
+def _settings(rng: random.Random, page_type: str | None) -> dict[str, Any]:
+    """Random rules, and for each field where it goes: a place, nowhere, or no setting.
+
+    A setting names every page type, this page's or another's. Where two of them would
+    place one field for every page type apart, a store refuses them, so none are made.
+    """
+    mapped = rng.random() < 0.5
+    placed: dict[tuple[str, bool], list[str]] = {}
+    types = ["*", page_type or "person", rng.choice(["person", "company", "project"])]
+
+    def route(field: str, *, for_all: str) -> None:
+        """*for_all*: what is said of the field for every page type: vault, nowhere, either."""
+        for scope in dict.fromkeys(types):
+            chance = {"vault": 0.0, "nowhere": 1.0}.get(for_all, 0.3) if scope == "*" else 0.2
+            if rng.random() < chance:
+                nowhere = for_all == "nowhere" if scope == "*" else rng.random() < 0.6
+                placed.setdefault((scope, nowhere), []).append(field)
+
+    for name in ("emails", "phones"):
+        route(name, for_all="vault" if mapped else "either")
+    rules = []
+    whole = []
+    for name in rng.sample(sorted(RULES), rng.randint(0, 4)):
+        to: dict[str, str] = {"field": f"{name}_notes"}
+        kind = rng.choice(["in", "in", "in", "routed", "page-type"])
+        if kind == "in":
+            to["in"] = "vault"
+            route(to["field"], for_all="vault")
+        elif kind == "routed":
+            route(to["field"], for_all=rng.choice(["nowhere", "nowhere", "kept"]))
+            if to["field"] not in [f for (scope, _), fs in placed.items() for f in fs
+                                   if scope == "*"]:  # fmt: skip
+                placed.setdefault(("*", False), []).append(to["field"])
+        else:
+            to = {"page_type": f"kind-{name}"}
+            whole.append({"page_type": f"kind-{name}", "to": rng.choice([[], ["vault"]])})
+        rules.append(
+            {
+                "name": name,
+                "description": f"What {name} is.",
+                "detectors": [RULES[name]],
+                "to": to,
+            }
+        )
+    routes = [
+        {"page_type": scope, "fields": fields, "to": [] if nowhere else ["vault"]}
+        for (scope, nowhere), fields in placed.items()
+    ]
+    storage = {"history": "none", "adapters": MAPPED["storage"]["adapters"]}
+    if mapped:
+        storage["mapping"] = {"pii": "vault"}
+    config: dict[str, Any] = {"storage": {**storage, "routes": [*routes, *whole]}}
+    if rules:
+        config["privacy"] = {"rules": rules}
+    return config
+
+
 def make_case(number: int) -> Case:
     rng = random.Random(number)
     pool = [
@@ -147,36 +230,17 @@ def make_case(number: int) -> Case:
         lambda: rng.choice(PHONES),
         lambda: rng.choice(STREETS),
         lambda: rng.choice(WORDS),
-        lambda: rng.choice(WORDS),
+        lambda: rng.choice(LONGER),
         lambda: _pointer(rng),
     ]
     parts = [rng.choice(pool)()]
     for _ in range(rng.randint(1, 7)):
         parts += [rng.choice(SEPARATORS), rng.choice(pool)()]
-    names = {
-        "client": "email", "pay": "salary", "earner": "earns", "halls": "hall",
-        "ids": "id-number", "tails": "state-and-next", "places": "street-address",
-    }  # fmt: skip
-    rules = [
-        {
-            "name": name,
-            "description": f"What {name} is.",
-            "detectors": [names[name]],
-            "to": {"field": f"{name}_notes", "in": "vault"},
-        }
-        for name in rng.sample(sorted(names), rng.randint(0, 4))
-    ]
-    gone = [f for f in ("emails", "phones") if rng.random() < 0.25]
-    kept = [f for f in ("emails", "phones", "former_emails", "alt_emails") if f not in gone]
-    routes = [{"page_type": "person", "fields": kept, "to": ["vault"]}]
-    if gone:
-        routes.append({"page_type": "person", "fields": gone, "to": []})
-    config: dict[str, Any] = {"storage": {**MAPPED["storage"], "routes": routes}}
-    if rules:
-        config["privacy"] = {"rules": rules}
+    page_type = rng.choice(["person", "person", "company", "project", None])
+    config = _settings(rng, page_type)
     values = [*EMAILS, *PHONES, *STREETS]
     allowed = rng.sample(values, rng.choice([0, 0, 1, 2]))
-    return Case(number, "".join(parts), config, allowed)
+    return Case(number, "".join(parts), page_type, config, allowed)
 
 
 # -- what must happen ------------------------------------------------------------------------
@@ -219,6 +283,10 @@ class Expected:
         self.gone = [False] * len(text)
         #: Intervals that leave the page, with what stands there for an entitled reader.
         self.leaving: list[tuple[int, int, str | None]] = []
+        #: Words and numbers; ``1,250.50`` is one number.
+        self.words = [
+            m.span() for m in re.finditer(r"[^\W_]+(?:(?<=\d)[.,](?=\d)[^\W_]+)*", text)
+        ]
         self.kept_pointers, self.other_pointers = self._pointers()
         self.spans = self._detected()
         self._drop()
@@ -265,12 +333,18 @@ class Expected:
             for o in spans
         )
 
-    def _part_of_another(self, start: int, end: int, span: Span) -> bool:
-        """Whether a place where *span*'s text stands belongs to a longer value of its kind."""
+    def _belongs_elsewhere(self, start: int, end: int, span: Span) -> bool:
+        """Whether a place where *span*'s text stands is a part of something else.
+
+        An address or number is private wherever it stands, so only a longer one counts.
+        Any other text is the value only where it stands as words of its own.
+        """
         if any(a <= start and end <= b for a, b in self.kept_pointers):
             return True
         if span.contact:
             return self._inside_a_longer(start, end, self.spans)
+        if any(a < edge < b for a, b in self.words for edge in (start, end)):
+            return True
         return any(
             o.detector == span.detector and o.start <= start and end <= o.end
             and o.end - o.start > end - start
@@ -281,18 +355,34 @@ class Expected:
         own = self.text[span.start : span.end]
         places = {(span.start, span.end)}
         for start, end in _everywhere(self.text, own):
-            if not self._part_of_another(start, end, span):
+            if not self._belongs_elsewhere(start, end, span):
                 places.add((start, end))
         return sorted(places)
 
+    def _stored_nowhere(self, span: Span) -> bool:
+        """Whether the rule that flagged *span* sends its field nowhere for this page.
+
+        What is said of the page's own type comes before what is said of every type.
+        """
+        rule = next((r for r in self.rules if r.name == span.rule), None)
+        if rule is None or rule.shipped:
+            wanted = [(self.case.page_type, CONTACT.get(span.detector)),
+                      ("*", CONTACT.get(span.detector))]  # fmt: skip
+        elif rule.page_type:
+            wanted = [(rule.page_type, None)]
+        else:
+            wanted = [(self.case.page_type, rule.field), ("*", rule.field)]
+        for scope, name in wanted:
+            for r in self.case.config["storage"]["routes"]:
+                if r["page_type"] == scope and (
+                    name in r["fields"] if "fields" in r else name is None and scope is not None
+                ):
+                    return not r["to"]
+        return False
+
     def _drop(self) -> None:
-        gone = {
-            f for r in self.case.config["storage"]["routes"] if not r["to"] for f in r["fields"]
-        }
         values = {
-            _norm(self.text[s.start : s.end])
-            for s in self.spans
-            if s.contact and CONTACT[s.detector] in gone
+            _norm(self.text[s.start : s.end]) for s in self.spans if self._stored_nowhere(s)
         }
         for span in self.spans:
             if _norm(self.text[span.start : span.end]) in values:
@@ -300,7 +390,31 @@ class Expected:
                 for start, end in self._places(span):
                     self.leaving.append((start, end, ""))
                     for i in range(start, end):
-                        self.dropped[i] = self.gone[i] = True
+                        # What a pointer leads to was kept by a decision of its own.
+                        if not any(a <= i < b for a, b in self.kept_pointers):
+                            self.dropped[i] = self.gone[i] = True
+
+    def untouched(self) -> list[str]:
+        """The words that stay whatever anybody decides, in order.
+
+        No detector flags any part of them, none is a word of a value flagged elsewhere, and
+        no address or number stands in them. Worked out from words, not from the places
+        above.
+        """
+        flagged = [(s.start, s.end) for s in self.spans] + self.other_pointers
+        private = {
+            self.text[a:b]
+            for a, b in self.words
+            if any(a < end and start < b for start, end in flagged)
+        }
+        contacts = {self.text[s.start : s.end] for s in self.spans if s.contact}
+        flagged += [place for value in contacts for place in _everywhere(self.text, value)]
+        return [
+            word
+            for a, b in self.words
+            if (word := self.text[a:b]) not in private
+            and not any(a < end and start < b for start, end in flagged)
+        ]
 
     def rest(self, start: int, end: int) -> str:
         """The text of a span without the values that are stored nowhere."""
@@ -413,12 +527,25 @@ class _Log(logging.Handler):
         self.text += record.getMessage() + "\n"
 
 
+def _missing(words: list[str], text: str) -> list[str]:
+    """The *words* that are not in *text* in their order."""
+    out, at = [], 0
+    for word in words:
+        found = text.find(word, at)
+        if found == -1:
+            out.append(word)
+        else:
+            at = found + len(word)
+    return out
+
+
 #: How many cases went all the way: a rule for "new" that lets everything pass shows here.
 TALLY = Counter[str]()
 
 
 def check(case: Case, root: Path) -> None:
-    root = seed(root, case.config)
+    own = page(PERSON_UID, case.page_type or "?", PAGE_NAME)
+    root = seed(root, case.config, pages={PERSON_PAGE: own.replace("type: ?\n", "")})
     if case.allowed:
         rows = "".join(f'- value: "{v}"\n  reason: "published"\n' for v in case.allowed)
         (root / "wiki" / "_pii-allowlist.yml").write_text(rows, encoding="utf-8")
@@ -447,21 +574,25 @@ def check(case: Case, root: Path) -> None:
                         text,
                         subject_uid=PERSON_UID,
                         target_name=PAGE_NAME,
-                        target_type="person",
+                        target_type=case.page_type,
                         source_ref="sessions/note.md",
                         attribution_context=build_attribution_context(store, config),
                     )
                 assert out is not None
                 return out
 
-            page = settle(case.text)
+            page_now = settle(case.text)
             stored, shown = expected.patterns()
-            assert stored.fullmatch(page), f"on the page:\n{page}\nexpected:\n{stored.pattern}"
-            revealed = store.vault.resolve(page).replace("\u2063", "")
+            assert stored.fullmatch(page_now), (
+                f"on the page:\n{page_now}\nexpected:\n{stored.pattern}"
+            )
+            left_out = _missing(expected.untouched(), page_now)
+            assert not left_out, f"{left_out!r} is gone from:\n{page_now}"
+            revealed = store.vault.resolve(page_now).replace("\u2063", "")
             assert shown.fullmatch(revealed), f"read back:\n{revealed}\nwant:\n{shown.pattern}"
             assert len(asked) <= 1
 
-            held = [store.vault.read(*m.groups()) or "" for m in POINTER_RE.finditer(page)]
+            held = [store.vault.read(*m.groups()) or "" for m in POINTER_RE.finditer(page_now)]
             for value in expected.withheld:
                 assert any(value in h for h in held), f"{value!r} cannot be read back from {held}"
 
@@ -486,21 +617,22 @@ def check(case: Case, root: Path) -> None:
                 assert value not in logged, f"{value!r} is in the log"
 
             first = len(asked)
-            again = settle(page)
+            again = settle(page_now)
             # What a detector finds depends on the text around it. A value that is not one
             # of those that were found and stayed is new (two parts now side by side, a
             # sentence without the address in it, the start of a longer address), and is
             # settled as new. For a page without one, nothing may change or be asked.
             old = expected.stayed
-            pointers = [m.span() for m in POINTER_RE.finditer(page)]
+            pointers = [m.span() for m in POINTER_RE.finditer(page_now)]
             new = [
-                page[a:b]
-                for a, b in (h.span for h in detect(expected.rules, page) if h.span)
-                if _norm(page[a:b]) not in old and not any(c <= a and b <= d for c, d in pointers)
+                page_now[a:b]
+                for a, b in (h.span for h in detect(expected.rules, page_now) if h.span)
+                if _norm(page_now[a:b]) not in old
+                and not any(c <= a and b <= d for c, d in pointers)
             ]
             if not new:
                 TALLY["settled twice"] += 1
-                assert again == page, f"a second time gives:\n{again}\nafter:\n{page}"
+                assert again == page_now, f"a second time gives:\n{again}\nafter:\n{page_now}"
                 assert len(asked) == first, "a second time asks again"
     finally:
         logging.getLogger().removeHandler(log)
@@ -518,8 +650,8 @@ def test_nothing_private_stays_and_nothing_else_is_touched(tmp_path: Path) -> No
             rules = case.config.get("privacy", {}).get("rules", [])
             pytest.fail(
                 f"seed {number}: {type(exc).__name__}: {exc}\ntext: {case.text!r}\n"
-                f"rules: {[r['name'] for r in rules]}\nroutes: "
-                f"{case.config['storage']['routes']}\nallowed: {case.allowed}"
+                f"page type: {case.page_type}\nrules: {[(r['name'], r['to']) for r in rules]}\n"
+                f"routes: {case.config['storage']['routes']}\nallowed: {case.allowed}"
             )
     if SEED == 0 and CASES >= 200:
         assert TALLY["settled twice"] > 0.8 * CASES
