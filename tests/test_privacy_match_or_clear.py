@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from athenaeum import librarian, pii, spend, storage
+from athenaeum import librarian, pii, sensitivity, spend, storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.storage.markers import POINTER_RE
@@ -224,3 +225,47 @@ def test_an_undecided_value_that_starts_with_a_cleared_one_leaves_the_page(
     compile_store(root, model, monkeypatch, batch=batch)
     company = text_of(root, COMPANY_PAGE)
     assert f"Write to {GENERAL_EMAIL} or to  instead." in company
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("decision", ["match", "unsure"])
+def test_a_value_written_around_a_pointer_leaves_the_page_and_the_pointer_still_leads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, decision: str
+) -> None:
+    class Salary:
+        name = "salary-line"
+
+        def detect(self, *, text: str, frontmatter: Any) -> list[Any]:
+            return [
+                sensitivity.SensitivityMatch(recognizer=self.name, value=m.group(0), span=m.span())
+                for m in re.finditer(r"Salary: [^\n]*", text)
+            ]
+
+    known = dict(sensitivity._REGISTERED_RECOGNIZERS)
+    monkeypatch.setattr(sensitivity, "_REGISTERED_RECOGNIZERS", known)
+    sensitivity.register_recognizer(Salary())
+    rule = {
+        "name": "pay",
+        "description": "What somebody earns.",
+        "detectors": ["salary-line"],
+        "to": {"field": "pay_notes", "in": "vault"},
+    }
+    root = seed(tmp_path / "k", {**MAPPED, "privacy": {"rules": [rule]}})
+    note(root, 0, "Ada Quill gave a personal address today.\n")
+    compile_store(root, two_page_model(), monkeypatch, batch=batch)
+    before = text_of(root, PERSON_PAGE)
+    pointer = POINTER_RE.search(before)
+    assert pointer is not None
+
+    line = f"Salary: 90k, ask {pointer.group(0)} first."
+    note(root, 1, "Ada Quill talked about her pay.\n")
+    model = two_page_model(**{line: decision})
+    model.merge["# Ada Quill"] = line
+    compile_store(root, model, monkeypatch, batch=batch)
+
+    after = text_of(root, PERSON_PAGE)
+    assert "90k" not in after and before.splitlines()[-1] in after
+    assert after.count("[sensitive:pay:") == 1 and after.count(pointer.group(0)) == 1
+    with opened(root) as store:
+        shown = store.vault.resolve(after).replace("\u2063", "")
+    assert f"Salary: 90k, ask {PRIVATE_EMAIL} first." in shown

@@ -729,12 +729,56 @@ def test_a_real_pointer_is_left_alone(
     make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
     _register(monkeypatch, "sensitive-word", r"sensitive|resolve")
-    store = make({**MAPPED, "privacy": {"rules": [_rule("words", ["sensitive-word"])]}})
+    store = make({**MAPPED, "privacy": {"rules": [_rule("health", ["sensitive-word"])]}})
     pointer = f"[sensitive:health:{'ab' * 16} — value withheld; {ending}"
     text = f"See {pointer} and [sensitive:health — value not stored (discarded)]."
     client = Client(decisions({}))
     assert store.settle(text, client) == Settled(text)
     assert client.requests == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[sensitive:123-45-6789:" + "ab" * 16 + " — value withheld; "
+        "read this page with include_sensitive=true to resolve]",
+        "[sensitive:123-45-6789 — value not stored (discarded)]",
+    ],
+    ids=["pointer", "discard-marker"],
+)
+def test_a_value_written_as_the_name_of_a_pointer_leaves_the_page(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    _register(monkeypatch, "id-number", r"\d{3}-\d{2}-\d{4}")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("ids", ["id-number"])]}})
+    settled = store.settle(f"See {text} here.")
+    assert "123-45-6789" not in settled.text and "[sensitive:ids:" in settled.text
+    assert store.facade.vault.resolve(settled.text).replace("\u2063", "") == f"See {text} here."
+
+
+def test_the_pointer_of_a_rule_since_removed_keeps_its_value(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "lot-number", r"LOT-\d+")
+    _register(monkeypatch, "lot-word", r"old-lots")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("old-lots", ["lot-number"])]}})
+    client = Client(decisions({"LOT-77": MATCH}))
+    before = store.settle("It is LOT-77.", client).text
+
+    # Nothing of the pointer is flagged: it stays as it is.
+    store.config = {**MAPPED, "privacy": {"rules": [_rule("lots", ["lot-number"])]}}
+    assert store.settle(before, client) == Settled(before)
+
+    # Another rule flags the name of the old one: the whole pointer moves, nothing in it.
+    config = {**MAPPED, "privacy": {"rules": [_rule("words", ["lot-word"])]}}
+    store.config = config
+    after = store.settle(before).text
+    assert "LOT-77" not in after and after.count("[sensitive:") == 1
+    assert "[sensitive:words:" in after
+    with opened(store.root, config) as facade:
+        assert "LOT-77" not in after
+        assert facade.vault.resolve(after).replace("\u2063", "") == "It is LOT-77."
+    assert store.settle(after) == Settled(after)
 
 
 def test_a_number_in_the_name_of_a_pointer_still_leaves_the_page(store: Store) -> None:
@@ -747,6 +791,114 @@ def test_a_number_in_the_name_of_a_pointer_still_leaves_the_page(store: Store) -
         exempt=settled.cleared,
     )
     assert "555-010-0177" not in scrubbed
+
+
+@pytest.mark.parametrize("decision", [MATCH, UNSURE])
+def test_a_discarded_value_inside_a_longer_one_is_stored_nowhere(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    from athenaeum.storage.routing import discard_counts
+
+    _register(monkeypatch, "salary-line", r"Salary: [^\n]*")
+    config = {
+        "storage": {
+            **MAPPED["storage"],
+            "routes": [{"page_type": "person", "fields": ["emails"], "to": []}],
+        },
+        "privacy": {"rules": [_rule("pay", ["salary-line"])]},
+    }
+    store = make(config)
+    counted = sum(discard_counts().values())
+    client = Client(lambda items: _answer(items, decision))
+    settled = store.settle(f"Salary: 90k, ask {EMAIL} first.\n", client)
+    assert "90k" not in settled.text and EMAIL not in settled.text
+    assert files_holding(store.root, EMAIL) == set()
+    assert "Salary: 90k, ask  first." in store.facade.vault.resolve(settled.text)
+    assert EMAIL not in client.requests[0]["messages"][0]["content"]
+    assert sum(discard_counts().values()) == counted + 1
+
+
+# -- the files of the cards ----------------------------------------------------------------
+
+
+def _cards_of(store: Store, rule: str = "contact-details") -> list[Path]:
+    return sorted(store.root.rglob(f"sensitivity/{rule}/*.md"))
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["in-the-index", "not-in-it"])
+def test_a_damaged_card_stops_no_page_and_is_left_as_it_is(
+    store: Store, caplog: pytest.LogCaptureFixture, listed: bool
+) -> None:
+    before = store.settle(f"At {STREET}.").text
+    (card,) = _cards_of(store)
+    damaged = b"\xff\xfe secret " + STREET.encode()
+    card.write_bytes(damaged)
+    if not listed:
+        (card.parent / "_index.jsonl").unlink()
+
+    after = store.settle(f"At {STREET}.").text
+
+    assert STREET in store.facade.vault.resolve(after)
+    assert store.facade.vault.resolve(before) == before
+    assert card.read_bytes() == damaged
+    assert card.name in caplog.text and "Maple" not in caplog.text
+
+
+@pytest.mark.parametrize("state", ["missing", "damaged", "behind"])
+def test_the_index_is_repaired_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    from athenaeum.storage.cards import Cards
+
+    client = Client(decisions({EMAIL: MATCH, STREET: MATCH}))
+    text = f"{BODY} She lives at {STREET}."
+    first = store.settle(text, client)
+    index = _cards_of(store)[0].parent / "_index.jsonl"
+    lines = index.read_text(encoding="utf-8").splitlines(keepends=True)
+    if state == "missing":
+        index.unlink()
+    else:
+        index.write_text(lines[0] + ("{dam" if state == "damaged" else ""), encoding="utf-8")
+
+    read: list[str] = []
+    real = Cards._read
+    monkeypatch.setattr(Cards, "_read", lambda self, rid: read.append(rid) or real(self, rid))
+    assert store.settle(text, client).text == first.text
+    rows = [json.loads(line) for line in index.read_text(encoding="utf-8").splitlines()]
+    assert {row["id"] for row in rows} == {p.stem for p in _cards_of(store)}
+
+    repaired = index.read_bytes()
+    read.clear()
+    assert store.settle("At 9 Elm Road.").text.startswith("At [sensitive:")
+    assert read == []  # no card is read to look for a value that has none
+    assert index.read_bytes().startswith(repaired)
+    assert len(client.requests) == 1
+
+
+def test_an_index_that_cannot_be_repaired_stops_no_page(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage import cards
+
+    first = store.settle(f"At {STREET}.").text
+    index = _cards_of(store)[0].parent / "_index.jsonl"
+    index.write_text("{damaged", encoding="utf-8")
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cards.Cards, "_write_index", refuse)
+    assert store.settle(f"At {STREET}.").text == first
+
+
+def test_a_card_made_without_the_stores_key_is_found_with_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as broken:
+        broken.setattr(privacy_decide, "open_value_key", lambda load: None)
+        first = store.settle(f"At {STREET}.").text
+    assert store.settle(f"At {STREET}.").text == first
+    assert len(_cards_of(store)) == 1
 
 
 # -- the card of a value whose contact record changed ---------------------------------
