@@ -19,14 +19,14 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.privacy_rules import PrivacyRule
 from athenaeum.storage.backend import ConflictError
 
-if TYPE_CHECKING:
-    from athenaeum.storage.facade import StorageFacade
+#: The open store. Not imported by its type, because the facade imports this module.
+StorageFacade = Any
 
 __all__ = [
     "ANY_PAGE",
@@ -40,6 +40,7 @@ __all__ = [
     "ClearsUnreadable",
     "OUTCOME_CLEAR",
     "OUTCOME_REVOKED",
+    "allowlist_rows",
     "append_clears",
     "carry_clears",
     "clear_page_ref",
@@ -158,6 +159,8 @@ class Clears:
             row
             for row in (own, self.last(ANY_PAGE, rule, key))
             if row is not None
+            # Only a person decides for every page, whatever uid a note gives its page.
+            and (row.page != ANY_PAGE or row.by in _BY_A_PERSON)
             and row.outcome == OUTCOME_CLEAR
             and row.by != BY_NAME_FIELD
             and (row.by == BY_OPERATOR or row.rev == rev)
@@ -261,6 +264,13 @@ def reconcile_allowlist(
     as the entry of the page it came from. An operator's row in the same place is left alone.
     Returns the clears as they stand afterwards.
     """
+    rows = allowlist_rows(clears, wanted)
+    append_clears(store, rows, location=location)
+    return Clears([*clears, *rows])
+
+
+def allowlist_rows(clears: Clears, wanted: Mapping[_Slot, str]) -> list[Clear]:
+    """The rows :func:`reconcile_allowlist` adds to *clears*. Writes nothing."""
 
     def source_rev(row: Clear) -> str | None:
         """The revision of the entry *row* rests on, through the merges that carried it."""
@@ -290,5 +300,4 @@ def reconcile_allowlist(
         ):
             continue
         rows.append(Clear(page, rule, rev, key, by=BY_ALLOWLIST))
-    append_clears(store, rows, location=location)
-    return Clears([*clears, *rows])
+    return rows

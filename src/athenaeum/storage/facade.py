@@ -54,6 +54,7 @@ from athenaeum.request_context import (
     current_caller,
 )
 from athenaeum.storage import backend as _backend
+from athenaeum.storage import hold_net as _hold_net
 from athenaeum.storage import intake_roots as _intake_roots
 from athenaeum.storage import lease as _lease
 from athenaeum.storage import ledger_bounds, local
@@ -3106,7 +3107,7 @@ class StorageFacade:
         # A put that must create its raw item is new intake, not a change to the store.
         intake = op == "put" and ref.namespace == "raw" and expect is None
         self._gate(caller, op, [loc for loc, _ in targets], intake=intake)
-        data = self._screen_apply(caller, ref, data, job)
+        data = self._screen_apply(caller, ref, data, job, [loc for loc, _ in targets])
         stamped: dict[str, bytes] = {}
         if ref.namespace == "raw":
             fresh: bytes | None = None
@@ -3259,18 +3260,99 @@ class StorageFacade:
         return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir, uids=uids)
 
     def _screen_apply(
-        self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        job: _screen.ScreenJob | None,
+        locations: Sequence[str],
+        *,
+        chunk: bool | None = None,
     ) -> bytes:
-        """Apply the screen to *data*: the one path of :meth:`_write` and of a directory view.
+        """Apply the screen to *data*: the one path of every screened write.
 
         Authorizes the vault locations the *job* routes to, writes the vault records,
         returns the screened bytes (a ledger's rows are screened too). A private value no
-        rule places refuses the write (:class:`ScreeningError`) before any record.
+        rule places refuses the write (:class:`ScreeningError`) before any record. Last,
+        a page with a value nobody cleared is held (:meth:`_hold_uncleared`).
+
+        *locations* are where *data* goes. *chunk* is ``None`` for a whole object; for
+        bytes that are appended it says whether they are whole lines.
         """
         if job is not None:
             self._gate(caller, "put", list(job.vault_locations))
             data = job.apply(self._store_vault_record).encode("utf-8")
-        return self._screen_ledger(caller, ref.namespace, ref.name, data)
+        data = self._screen_ledger(caller, ref.namespace, ref.name, data)
+        self._hold_uncleared(caller, ref, data, locations, chunk=chunk)
+        return data
+
+    def _public_page_locations(self, ref: Ref, locations: Sequence[str]) -> list[str]:
+        """Those of *locations* where *ref* is a page others may read."""
+        if not _hold_net.is_public_page(ref.namespace, ref.name):
+            return []
+        return [
+            loc for loc in locations if self._locations[loc].adapter.corpus_policy.in_corpus
+        ]
+
+    def _uncleared(
+        self, ref: Ref, data: bytes, locations: Sequence[str], chunk: bool | None = None
+    ) -> tuple[str, tuple[_hold_net.Held, ...]]:
+        """The first of *locations* that must not get *data*, as the page's name in a report
+        and what is held; nothing held when every one may (athenaeum#4002)."""
+        for location in self._public_page_locations(ref, locations):
+            try:
+                stored: bytes | None = self._locations[location].backend.read(
+                    Key(ref.namespace, ref.name)
+                )
+            except (OSError, BackendKeyError):
+                stored = None  # nothing there that could already have the value
+            whole = data
+            if chunk is not None:
+                current = stored or b""
+                gap = _backend.line_break(current[-1:], data) if chunk else b""
+                whole = current + gap + data
+            page, held = _hold_net.uncleared(
+                self,
+                self._config,
+                ref.name,
+                whole,
+                stored,
+                routed=self._classifier is not None,
+            )
+            if held:
+                return page, held
+        return "", ()
+
+    def _hold_uncleared(
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        locations: Sequence[str],
+        *,
+        chunk: bool | None = None,
+    ) -> None:
+        """Raise :class:`~athenaeum.storage.hold_net.HeldPublicWrite` for a page that gets a
+        value nobody cleared (athenaeum#4002). Never changes *data*."""
+        page, held = self._uncleared(ref, data, locations, chunk)
+        if held:
+            _hold_net.record_hold(page, held, writer=caller.label(), cache_dir=self._cache_dir)
+            raise _hold_net.HeldPublicWrite(page, held)
+
+    def would_hold(self, ref: Ref, data: bytes) -> bool:
+        """Whether a ``put`` of *data* at *ref* would be held (athenaeum#4002).
+
+        For a writer that skips such a page and keeps its source. A hold is reported here
+        as the write would report it. Nothing is written.
+        """
+        caller = self._caller()
+        targets = self._resolve(ref, None)
+        if isinstance(targets, Discard):
+            return False
+        page, held = self._uncleared(ref, data, [loc for loc, _ in targets])
+        if held:
+            _hold_net.record_hold(page, held, writer=caller.label(), cache_dir=self._cache_dir)
+        return bool(held)
 
     def _stamp_raw(
         self,
@@ -3346,6 +3428,8 @@ class StorageFacade:
         data: bytes,
         location: str | None,
         caller: RequestContext,
+        *,
+        chunk: bool | None = None,
     ) -> bytes:
         """The bytes a directory view stores for *data* (athenaeum#3225), or a refusal.
 
@@ -3353,6 +3437,7 @@ class StorageFacade:
         screens as :meth:`_write` does (vault record first, then the pointer);
         ``verify`` refuses a private value and never changes the bytes (a ledger's rows
         are checked field by field, as for a facade write); ``opaque`` is untouched.
+        *chunk*: see :meth:`_screen_apply`.
         """
         if treatment == _registry.OPAQUE:
             return data
@@ -3360,7 +3445,7 @@ class StorageFacade:
         in_place = [location] if location is not None else []
         if treatment == _registry.ROUTE or namespace == "ledgers":
             job = self._screen_job(ref, data, in_place)
-            return self._screen_apply(caller, ref, data, job)
+            return self._screen_apply(caller, ref, data, job, in_place, chunk=chunk)
         if self._classifier is None:
             return data
         try:
@@ -3741,7 +3826,7 @@ class StorageFacade:
             note_discard(targets.rule)
             return
         locs = [loc for loc, _ in targets]
-        if (
+        if self._public_page_locations(ref, locs) or (
             ref.namespace in ("pages", "queue")
             and self._classifier is not None
             and all(self._locations[loc].adapter.corpus_policy.in_corpus for loc in locs)
@@ -3789,9 +3874,7 @@ class StorageFacade:
             gap = _backend.line_break(current[-1:], data) if whole_lines else b""
             whole = current + gap + data
             job = self._screen_job(ref, whole, [location])
-            if job is not None:
-                self._gate(caller, "put", list(job.vault_locations))
-                whole = job.apply(self._store_vault_record).encode("utf-8")
+            whole = self._screen_apply(caller, ref, whole, job, [location])
             backend.put(key, whole, expect=None if meta is None else meta.version)
 
     def _append_raw_screened(
@@ -4007,6 +4090,14 @@ class StorageFacade:
                     )
             else:
                 marked = data  # the moved file is as screened as it was
+        if self._public_page_locations(Ref(dst_key.namespace, dst_key.name), [location]):
+            # A held page must not become public by a rename out of a queue or a quarantine.
+            self._hold_uncleared(
+                caller,
+                Ref(dst_key.namespace, dst_key.name),
+                backend.read(src_key),
+                [location],
+            )
         _backend.move(backend, src_key, dst_key)
         if marked is not None:
             self._mark_adopted(Ref("raw", dst_key.name, None, location), [location], marked)
@@ -4348,10 +4439,7 @@ class StorageFacade:
         """
         ref = Ref(key.namespace, key.name, None, location)
         job = self._screen_job(ref, data, [location])
-        if job is not None:
-            self._gate(caller, "put", list(job.vault_locations))
-            data = job.apply(self._store_vault_record).encode("utf-8")
-        data = self._screen_ledger(caller, key.namespace, key.name, data)
+        data = self._screen_apply(caller, ref, data, job, [location])
         if key.namespace == "raw":
             data = self._stamp_raw(caller, ref, data, self._stored_raw(location, key), location)
         return data

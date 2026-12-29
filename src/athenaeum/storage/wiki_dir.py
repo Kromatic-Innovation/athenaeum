@@ -332,14 +332,17 @@ def _intake_of(access: _Access) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> bytes:
+def _privacy_step(
+    access: _Access, treatment: str, name: str, data: bytes, *, chunk: bool | None = None
+) -> bytes:
     """The bytes to store for *data*: the treatment the registry declares, applied.
 
     ``route`` is the owning facade's own screen (:meth:`StorageFacade._screen_for_view`,
     the code :meth:`StorageFacade._write` runs: a vault record first, then the pointer,
     a discard marker for a class with no vault, a refusal for a class no rule places);
     ``verify`` refuses a private value and never changes the bytes; ``opaque`` is
-    untouched (athenaeum#3225). *name* is relative to the owning location.
+    untouched (athenaeum#3225). *name* is relative to the owning location. *chunk* is given
+    for an append (:meth:`StorageFacade._screen_apply`).
 
     A view no facade owns has no configuration and no classifier, so it cannot screen:
     its bytes are stored as given. A write of store content there is refused before this
@@ -350,7 +353,9 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
     if store is None:
         return data
-    return store._screen_for_view(treatment, namespace, inner, data, access.location, access.caller)
+    return store._screen_for_view(
+        treatment, namespace, inner, data, access.location, access.caller, chunk=chunk
+    )
 
 
 #: The machine-local ledger of :func:`_privacy_audit` (athenaeum#3522).
@@ -613,7 +618,9 @@ def _view_write(
         subject, access.layout if access.rel is not None else None, _intake_of(access)
     )
     _privacy_audit(access, treatment, subject, data)
-    stored = _privacy_step(access, treatment, subject, data)
+    stored = _privacy_step(
+        access, treatment, subject, data, chunk=whole_lines if op == "append" else None
+    )
     mark_raw: tuple[str, str | None, bytes] | None = None
     if op != "move" and not erasure and access.facade is not None and access.rel is not None:
         # athenaeum#3293: a raw item a view writes carries the source label: a new item is

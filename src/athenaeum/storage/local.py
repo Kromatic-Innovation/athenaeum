@@ -562,6 +562,11 @@ register_kind(
 register_kind(
     "view_privacy_audit", private=True, relpath="view-privacy-audit.jsonl", apis=("ledger",)
 )
+# Page writes held because they had a value nobody cleared (athenaeum#4002). Private: a row
+# names the page by its uid or file name, the rule and a count, never a value.
+register_kind(
+    "privacy_holds", private=True, relpath="privacy-holds.jsonl", apis=("ledger",)
+)
 # ``create_mode=0o644``: the old appenders (``store.append_line_durable``) created these
 # ``0644``; a new file keeps exactly that, whatever the umask (file modes never loosen,
 # epic Kromatic-Innovation/athenaeum#3221).

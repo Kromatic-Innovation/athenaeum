@@ -422,6 +422,7 @@ storage.conformance 3 storage
 storage.facade 3 storage
 storage.filestore 3 storage
 storage.flagged 3 storage
+storage.hold_net 3 storage
 storage.intake_roots 3 storage
 storage.lease 3 storage
 storage.ledger_bounds 3 storage

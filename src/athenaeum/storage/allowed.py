@@ -17,7 +17,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.privacy_rules import PrivacyRule, detect
@@ -27,8 +27,8 @@ from athenaeum.storage.clears import ANY_PAGE, rule_revision
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
 
-if TYPE_CHECKING:
-    from athenaeum.storage.facade import StorageFacade
+#: The open store. Not imported by its type, because the facade imports this module.
+StorageFacade = Any
 
 __all__ = [
     "Allowed",

@@ -2668,6 +2668,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         personal_data=True,
     ),
     ArtifactDeclaration(
+        name="privacy-holds",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind privacy_holds (athenaeum#4002): the page writes held "
+        "because they had a value nobody cleared; pages, rules and counts, never a value",
+        face="local",
+        kind="privacy_holds",
+        anchor="cache",
+        path="privacy-holds.jsonl",
+        private=True,
+        personal_data=True,
+    ),
+    ArtifactDeclaration(
         name="erasure-key",
         persistence_class="operational",
         operational_scope="machine-local",
