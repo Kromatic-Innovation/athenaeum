@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import doctor, relevance_policy_file, search
+from athenaeum import doctor, mcp_server, relevance_policy_file, search
 from athenaeum.cli import main
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.enumeration import enumerate_entities
@@ -276,6 +276,58 @@ def test_enumeration_still_answers_a_caller_refused_the_wiki(
     assert PERSON not in _fts5_names(cache) and CONCEPT in _fts5_names(cache)
 
 
+def _refuse_the_wiki_to_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_the_policy_to_requests(monkeypatch)
+    real = StorageFacade.read_refusal
+
+    def refusal(self: StorageFacade, location: str | None = None) -> str | None:
+        caller = current_caller()
+        if caller is not None and caller.system_name is None:
+            return "not yours"
+        return real(self, location)
+
+    monkeypatch.setattr(StorageFacade, "read_refusal", refusal)
+
+
+def test_remember_by_a_caller_refused_the_wiki_still_indexes_its_note(
+    kb: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And applies the policy to it: the refresh reads the rules as the operator."""
+    _set(kb, NEVER_PERSON)
+    _refresh(kb, cache, "fts5")
+    notes = kb / "raw" / "claude-session"
+    written = [notes / "20260102T000000Z-cccccccc.md", notes / "20260102T000000Z-dddddddd.md"]
+    for path, kind in zip(written, ("concept", "person")):
+        path.write_text(f"---\nuid: {kind}2\ntype: {kind}\nname: {kind}2\n---\nnew\n")
+    _refuse_the_wiki_to_requests(monkeypatch)
+    with acting_as(RequestContext(principal="someone", transport="mcp")):
+        for path in written:
+            mcp_server._refresh_extra_root_index(
+                "fts5",
+                store=facade_for(kb),
+                location=None,
+                cache_dir=cache,
+                config=load_config(kb),
+                written=path,
+            )
+    names = _fts5_names(cache)
+    assert written[0].name in names and written[1].name not in names
+    assert {PAGE, CONCEPT} <= names
+
+
+def test_a_refused_refresh_keeps_the_shared_index(
+    kb: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set(kb, NEVER_PERSON)
+    _refresh(kb, cache, "fts5")
+    _refuse_the_policy_to_requests(monkeypatch)
+    with acting_as(RequestContext(principal="someone", transport="mcp")):
+        with pytest.raises(AccessDenied):
+            search.refresh_exact_name_index(facade_for(kb), cache, config=load_config(kb))
+    assert (cache / "fts5-manifest.json").exists()
+    assert CONCEPT in _fts5_names(cache)
+
+
 # -- a policy that cannot be read -------------------------------------------
 
 
@@ -451,6 +503,12 @@ def test_a_one_file_build_under_a_reverted_policy_is_checked_again(
         only_files=[kb / "raw" / "claude-session" / PERSON],
         config=load_config(kb),
     )
+    built = (
+        {i.rsplit("/", 1)[-1] for i in collection.ids}
+        if backend == "vector"
+        else _fts5_names(cache)
+    )
+    assert PERSON in built
     _set(kb, NEVER_PERSON)
     _refresh(kb, cache, backend)
     assert _indexed(cache, backend, collection) == {PAGE, CONCEPT}

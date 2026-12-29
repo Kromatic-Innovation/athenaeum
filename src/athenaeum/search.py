@@ -5511,7 +5511,7 @@ def refresh_exact_name_index(
             lock_wait=lock_wait,
             **(settings or _build_settings(store, config)),
         )
-    except (IndexBusy, storage.NoCallerError):
+    except (IndexBusy, storage.NoCallerError, storage.AccessDenied):
         raise
     except Exception as exc:  # noqa: BLE001 - the vector index must still be refreshed
         with contextlib.suppress(Exception), _fts5_build_lock(cache_dir, 0.0):
