@@ -101,7 +101,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum.contact_patterns import (
-    EMAIL_PATTERN,
+    find_first_email,
 )
 from athenaeum.pii import (
     iter_contact_records,
@@ -140,9 +140,8 @@ ANCHOR_CONTEXT_CHARS = 24
 # validated against the live corpus (restore only a positively-recognized
 # non-PII shape; every email stays redacted unless it is a service id / role
 # / test-account / known host alias) -- mirrored intentionally, not
-# re-derived. The email pattern itself is shared through the PUBLIC
-# :data:`athenaeum.contact_patterns.EMAIL_PATTERN` constant (issue athenaeum#2444)
-# -- one definition, two compiled instances.
+# re-derived. What an email looks like is defined in one place
+# (:func:`athenaeum.contact_patterns.find_first_email`, issue athenaeum#2444).
 # --------------------------------------------------------------------------- #
 
 _ISO_DATE = re.compile(r"^[(\[]?\d{4}-\d{2}-\d{2}\)?$")
@@ -167,9 +166,6 @@ _SAFE_EMAIL_SUBSTR = (
     "x-access-token",
 )
 _SAFE_EMAIL_PREFIX = ("noreply@", "no-reply@", "donotreply@", "admin@", "support@", "info@")
-# Compiled from the shared PUBLIC athenaeum.contact_patterns.EMAIL_PATTERN
-# constant (issue athenaeum#2444).
-_EMAIL_RE = re.compile(EMAIL_PATTERN)
 
 
 def safe_email_exact(store: StorageFacade) -> frozenset[str]:
@@ -232,9 +228,9 @@ def classify(
         return None
     low = t.lower()
 
-    if _EMAIL_RE.search(t):
-        addr_m = _EMAIL_RE.search(t)
-        addr = addr_m.group(0).lower() if addr_m else low
+    found = find_first_email(t)
+    if found is not None:
+        addr = found.lower()
         if addr in safe_email_exact_set or low in safe_email_exact_set:
             return "email:host-alias/path"
         if any(s in low for s in _SAFE_EMAIL_SUBSTR):

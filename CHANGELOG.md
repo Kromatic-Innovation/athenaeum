@@ -239,6 +239,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   a line break in a file name, are written as escapes, and the
   `undeclared_vault_data` and `multi_target_divergence` rows give counts and locations
   in place of record names (athenaeum#4508).
+- A note or page with a very long unbroken word, such as pasted base64 data, no longer holds
+  up a run. The search for email addresses took time with the square of the word's length;
+  now it grows with the length, and finds the same addresses. The same is true for a street
+  address with many blanks after `Apt` or `Suite`. Two numbers of more than 4,300 digits with
+  a hyphen between them no longer stop the check with an error (athenaeum#4514).
 - The digits of a UUID, such as the session id in a footnote, are no longer taken for a phone
   number. About one random UUID in 120 was, everywhere a phone is detected: compiled pages,
   `athenaeum storage lint-pii` and `migrate-pii`, `athenaeum outbound-lint`, the drop log, the
