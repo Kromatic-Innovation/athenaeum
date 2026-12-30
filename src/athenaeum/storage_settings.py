@@ -603,6 +603,10 @@ VALID_SENSITIVITY_ROUTING_ACTIONS = ("route", "off")
 #: decides where its values live (athenaeum#3304).
 CONTACT_DETAILS_CLASS = "pii"
 
+#: The same class, for the storage package, which names no kind of information: the class
+#: whose place decides where the attribution files go and whether they are committed.
+PRIVATE_RECORD_CLASS = CONTACT_DETAILS_CLASS
+
 #: The rule name a ``contact_details: {protect: <location>}`` route decision
 #: carries, so a reader can tell it from a ``storage.routes`` rule.
 CONTACT_DETAILS_PROTECT_RULE = "access.contact_details.protect"

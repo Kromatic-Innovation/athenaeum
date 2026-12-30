@@ -39,7 +39,7 @@ def cmd_description(args: argparse.Namespace) -> int:
         apply_description_backfill,
         build_description_report,
     )
-    from athenaeum.storage import facade_for, local
+    from athenaeum.storage import facade_for, local, require_usable_config_file
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
@@ -48,6 +48,9 @@ def cmd_description(args: argparse.Namespace) -> int:
         return 1
 
     should_write = bool(getattr(args, "apply", False)) and not bool(getattr(args, "dry_run", False))
+
+    if should_write:
+        require_usable_config_file(knowledge_root)  # else every write is refused, and exit 0
 
     client: Any = None
     config: dict[str, Any] | None = None

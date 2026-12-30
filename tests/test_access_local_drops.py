@@ -213,7 +213,7 @@ def _everything(root: Path) -> dict[str, str]:
         if not path.is_file() or name.startswith(".git"):
             continue
         # the attribution key is made at random for each install
-        if name in ("athenaeum.yaml", "principals.yaml", "wiki/_attribution/_key"):
+        if name in ("athenaeum.yaml", "principals.yaml", "excluded/_attribution/_key"):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if name.startswith("raw/"):

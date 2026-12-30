@@ -74,11 +74,12 @@ import athenaeum.storage.registry as _registry
 from athenaeum import privacy_rules
 from athenaeum._rights_port import store_rights_resolver
 from athenaeum.config import resolve_extra_intake_roots
-from athenaeum.config_core import StorageConfigError
+from athenaeum.config_core import StorageConfigError, UnusableConfig
 from athenaeum.owner_settings import resolve_owner_asserter
-from athenaeum.storage import load_config, local, paths
+from athenaeum.storage import keep_local, load_config, local, paths
 from athenaeum.storage.backend import page_changes
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
+from athenaeum.storage.config_file import settings_in_file
 from athenaeum.storage.filestore import (
     FilesystemStore,
     ReadOnlySurfaceError,
@@ -96,6 +97,7 @@ from athenaeum.storage_settings import (
     ALL_PAGE_TYPES,
     HISTORY_VALUES,
     PREVIOUS_READ_MAPPING,
+    PRIVATE_RECORD_CLASS,
     class_shorthand_rules,
     known_class_fields,
     resolve_hold_unscreened_raw,
@@ -648,6 +650,96 @@ def resolve_adapter_for_class(
             f"{adapter_name!r}; known adapters: {sorted(adapters)}"
         )
     return adapter
+
+
+def chosen_private_root(
+    config: dict[str, Any] | None,
+    knowledge_root: Path,
+    *,
+    surface_class: str = PRIVATE_RECORD_CLASS,
+) -> Path | None:
+    """The folder *config* chooses for private records, ``None`` when it chooses none.
+
+    ``None`` is the unconfigured case: the class resolves to the default ``wiki/``, where
+    nothing private may go, so the attribution files use the built-in ``excluded``
+    location instead and stay out of commits. Every part that has to know asks here: where
+    the files are put, what a commit leaves out, whose rights decide, what doctor says.
+    Raises :class:`StorageConfigError` for settings that do not resolve.
+    """
+    root = resolve_adapter_for_class(surface_class, config).resolve_root(knowledge_root)
+    return None if _one_folder(root, WIKI_MARKDOWN_EMBEDDED.resolve_root(knowledge_root)) else root
+
+
+def uses_fallback(config: dict[str, Any] | None, knowledge_root: Path) -> bool:
+    """Whether the attribution files of the store opened with *config* are in the built-in
+    ``excluded`` location only because nobody chose a place for them.
+
+    Nobody grants rights on a location nobody configured, so there the rights on the
+    default location decide, as when the files were in its ``wiki/``. ``False`` whenever
+    the settings cannot answer: the location's own rights then decide. With no *config*
+    (``None`` or empty) the store's own file answers.
+    """
+    if isinstance(config, UnusableConfig):
+        return False
+    try:
+        settings = config or settings_in_file(knowledge_root)
+        return chosen_private_root(settings, knowledge_root) is None
+    except StorageConfigError:
+        return False
+
+
+def _one_folder(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:  # one of them is not there yet
+        return local.probe(one).resolved == local.probe(other).resolved
+
+
+#: The chosen private folder of each store opened in this process, by knowledge root.
+_PRIVATE_ROOTS: dict[str, Path | None] = {}
+
+
+def note_private_root(config: dict[str, Any] | None, knowledge_root: Path) -> None:
+    """Remember where a store being opened with *config* keeps private records, for a
+    location that is not beside the store's ``athenaeum.yaml``. No config changes nothing."""
+    if config is None:
+        return
+    key = os.path.abspath(knowledge_root)
+    _PRIVATE_ROOTS.pop(key, None)
+    if isinstance(config, UnusableConfig):
+        return  # the defaults standing in for settings nobody could read
+    try:
+        _PRIVATE_ROOTS[key] = chosen_private_root(config, Path(key))
+    except StorageConfigError:
+        pass  # no answer holds
+
+
+def _place_of(folder: Path) -> keep_local.PlaceOf:
+    """:func:`keep_local.set_place_of`'s answer.
+
+    A folder beside an ``athenaeum.yaml`` is that store's, and the file on disk decides,
+    not what a caller passed in. Any other folder is chosen only when a store opened in
+    this process chose it.
+    """
+    root = folder.parent
+    settings = settings_in_file(root)
+    if settings is not None:
+        chosen = chosen_private_root(settings, root)
+    else:
+        opened = [found for found in _PRIVATE_ROOTS.values() if found is not None]
+        chosen = next((found for found in opened if _one_folder(found, folder)), None)
+        chosen = chosen or _PRIVATE_ROOTS.get(os.path.abspath(root))
+    if chosen is None:
+        unset = [Path(home) for home, found in _PRIVATE_ROOTS.items() if found is None]
+        if any(_one_folder(EXCLUDED.resolve_root(home), folder) for home in unset):
+            return keep_local.PlaceOf.FALLBACK
+        return keep_local.PlaceOf.UNKNOWN
+    if _one_folder(chosen, folder):
+        return keep_local.PlaceOf.CHOSEN
+    return keep_local.PlaceOf.ELSEWHERE
+
+
+keep_local.set_place_of(_place_of)
 
 
 def surface_visibility(name: str, config: dict[str, Any] | None) -> int:
@@ -2336,6 +2428,7 @@ def _open_filesystem_store(
     # registered implementation reaches them only if it provides the same
     # attributes; narrowing callers to the protocol is a separate change.
     store = cast(FilesystemStore, _store_factory_for(adapters)(spec))
+    note_private_root(config, Path(knowledge_root))
     # athenaeum#3178: with a routing or discard rule configured and
     # librarian.hold_unscreened_raw on, whole-directory commits leave unscreened
     # raw files out.

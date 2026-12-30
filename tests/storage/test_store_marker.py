@@ -177,7 +177,7 @@ def test_a_non_file_athenaeum_yaml_at_home_does_not_skip_the_refusal(
         (home / "athenaeum.yaml").symlink_to(tmp_path / "missing.yaml")
     monkeypatch.setenv("HOME", str(home))
     store = storage.open_facade({"storage": {"history": "none"}}, home, cache_dir=tmp_path / "c")
-    with pytest.raises(local.LocalRefusal, match="refusing to make"):
+    with pytest.raises(storage.StorageConfigError, match="cannot be used"):
         with acting_as(Caller.system("cli")):
             store.put(store.ref_for_path(home / "wiki" / "a.md"), b"x")
     assert not (home / "wiki" / "a.md").exists()

@@ -2857,6 +2857,105 @@ def check_raw_values_in_history(
     )
 
 
+def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
+    """WARN when private attribution files are uncommitted, misplaced or in git history,
+    FAIL when their key cannot be used.
+
+    The key that protects the hashes of contact values, and the parked values, stay out of
+    athenaeum's commits while no private location is configured, so this machine holds the
+    only copy. Commits made before that rule, or by hand, may still hold them. Reports
+    counts and folders, never a value or the key. Read-only.
+    """
+    from athenaeum.pii import PII_ENTITY_CLASS
+    from athenaeum.pii_attribution import require_usable_key
+    from athenaeum.storage import (
+        AttributionKeyError,
+        StorageConfigError,
+        describe_attribution_files,
+    )
+
+    name = "attribution_files"
+    try:
+        found = describe_attribution_files(store, config, PII_ENTITY_CLASS)
+    except StorageConfigError as exc:
+        return CheckResult(name, "skip", f"the storage settings cannot be used: {exc}")
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise  # run_checks reports a refusal
+    except OSError as exc:
+        return CheckResult(
+            name,
+            "warn",
+            f"attribution files could not be looked for ({type(exc).__name__})",
+            fix="let this user read wiki/ and excluded/, then run `athenaeum doctor` again",
+        )
+    problems: list[str] = []
+    fixes: list[str] = []
+    unusable = False
+    try:
+        require_usable_key(store, config)
+    except AttributionKeyError as exc:
+        unusable = True
+        problems.append(str(exc))
+        fixes.append("restore the key file from a backup, or let this user read and move it")
+    for count, folder in ((found.in_history, "wiki/"), (found.fallback_in_history, "excluded/")):
+        if count:
+            problems.append(
+                f"earlier commits hold {count} private attribution file(s) under {folder} "
+                "(`_attribution*`): parked contact values, or the key that protects their hashes"
+            )
+    if found.in_history or found.fallback_in_history:
+        fixes.append(
+            "if anyone else can read this repository or a remote it was pushed to, treat the key "
+            "and those values as disclosed; removing them from old commits means rewriting "
+            "history, which athenaeum does not do"
+        )
+    if found.in_wiki:
+        problems.append(f"{found.in_wiki} attribution file(s) are still in wiki/")
+        fixes.append(
+            "the next `athenaeum run` moves them and takes them out of what git tracks from "
+            "then on; until then no change to them is committed"
+        )
+    if found.fallback and found.files:
+        problems.append(
+            f"{found.files} private attribution file(s) are in {found.root}, on this machine "
+            "only: no private location is configured, so athenaeum leaves them out of every "
+            "commit it makes"
+        )
+        if not found.ignored:
+            problems.append(
+                f"{found.root / '.gitignore'} does not list them, so a commit you make by hand "
+                "would include them"
+            )
+            fixes.append("the next `athenaeum run` puts the rules back in that file")
+        fixes.append(
+            "back it up outside this repository, or set storage.mapping.pii in athenaeum.yaml "
+            "to a location outside this repository that you keep private (`pii: excluded` "
+            "names this same folder and makes athenaeum commit the files)"
+        )
+    if found.tracked:
+        problems.append(
+            f"git already tracks {found.tracked} of those in excluded/; it keeps the versions "
+            "that are committed, and athenaeum commits no change to them"
+        )
+    if found.kept_keys:
+        problems.append(
+            f"{found.kept_keys} other key(s) are kept in {found.root / '_attribution'} as "
+            "`_key.from-*`; the one in use is `_key`"
+        )
+        fixes.append("keep them: they still match hashes logged under them")
+    if not problems:
+        detail = "no attribution file is misplaced or uncommitted"
+        if found.committed and found.files:
+            detail += (
+                f"; the {found.files} in {found.root}, the location storage.mapping.pii names, "
+                "are inside this repository, so every commit and push includes them"
+            )
+        return CheckResult(name, "ok", detail)
+    return CheckResult(
+        name, "fail" if unusable else "warn", "; ".join(problems), fix="; ".join(fixes)
+    )
+
+
 def check_quarantined_journals(
     store: StorageFacade,
 ) -> CheckResult:
@@ -3485,6 +3584,7 @@ def run_checks(
         _refusable("intake_roots", lambda: check_intake_roots(config, store, resolved_cache_dir)),
         _refusable("multi_target_divergence", lambda: check_multi_target_divergence(config, store)),
         _refusable("raw_values_in_history", lambda: check_raw_values_in_history(config, store)),
+        _refusable("attribution_files", lambda: check_attribution_files(config, store)),
         _refusable("quarantined_journals", lambda: check_quarantined_journals(store)),
         _refusable("deferred_journals", lambda: check_deferred_journals(store)),
         check_wiki_folder(knowledge_dir / "wiki"),
