@@ -179,6 +179,7 @@ __all__ = [
     "read_only_surface_of",
     "read_only_surface_roots",
     "keep_note_card",
+    "note_card_text",
     "note_pointer",
     "refuse_read_only_write",
     "refuse_removed_routing_keys",
@@ -601,6 +602,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         (
             "Cards",
             "keep_note_card",
+            "note_card_text",
         ),
         ("athenaeum.storage.cards", ""),
     ),

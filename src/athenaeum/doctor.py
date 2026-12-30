@@ -1675,6 +1675,36 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
 
 
+def check_unreadable_labels(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about raw notes held because their label cannot be read, naming them. The
+    names stay on this machine. Writes nothing (athenaeum#4490)."""
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.page_labels import labels_of
+    from athenaeum.stricter_note import large_note_label
+
+    rule = labels_of(config)
+    if rule is None:
+        return CheckResult("unreadable_labels", "ok", "no label rule is configured")
+    held = []
+    for raw in discover_raw_files(store, config, reader=store.content_reader()):
+        try:
+            found = large_note_label(rule, raw)
+        except OSError:
+            found = None
+        if found is None or (found.label is None and found.written is None):
+            held.append(str(raw.path))
+    if not held:
+        return CheckResult("unreadable_labels", "ok", "every note's label can be read")
+    more = f" and {len(held) - 20} more" if len(held) > 20 else ""
+    return CheckResult(
+        "unreadable_labels",
+        "warn",
+        f"{len(held)} raw note(s) count as the strictest because their label cannot be "
+        f"read: {', '.join(held[:20])}{more}",
+        fix="give each a frontmatter block that reads, with the label once",
+    )
+
+
 def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
     """WARN about files whose batch requests keep failing (athenaeum#4222)."""
     from athenaeum.run_settings import resolve_batch_failure_report_after
@@ -3597,6 +3627,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
         _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
+        _refusable("unreadable_labels", lambda: check_unreadable_labels(store, config)),
         check_batch_request_errors(store, config),
         check_run_lock(knowledge_dir, config),
         check_schedule_state(home=home),

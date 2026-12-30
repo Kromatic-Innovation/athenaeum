@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import subprocess
@@ -27,6 +28,7 @@ from athenaeum.content_hashing import content_hash
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.delta import _relpath_for
+from athenaeum.doctor import check_unreadable_labels
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
 from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki
@@ -47,6 +49,7 @@ from athenaeum.pending_merges import PendingMerge
 from athenaeum.quarantine import quarantine_file, release_quarantine
 from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.request_context import RequestContext
+from athenaeum.storage import cards as storage_cards
 from athenaeum.storage import content_reader_for, load_config
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.raw_hold import make_raw_hold
@@ -275,7 +278,7 @@ def test_a_note_no_stricter_than_the_page_joins_it(
 
 
 @BOTH
-def test_compiling_the_same_note_twice_keeps_one_copy_and_one_pointer(
+def test_a_note_dropped_again_after_it_was_compiled_gets_its_own_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     note = _note("zq000001", "confidential")
@@ -287,8 +290,10 @@ def test_compiling_the_same_note_twice_keeps_one_copy_and_one_pointer(
     raw.write_text(note)
     _compile(root, monkeypatch, batch)
 
-    [card] = _cards(root)
-    assert _page(root, "zq000001").count(card.pointer) == 1
+    first, second = _cards(root)
+    for card in (first, second):
+        assert SENTINEL in (card.value or "")
+        assert _page(root, "zq000001").count(card.pointer) == 1
 
 
 @BOTH
@@ -823,19 +828,60 @@ def test_a_card_is_committed_like_any_card_of_its_location(
     [
         "---\naccess: open\n---\n---\naccess: confidential\n---\nx\n",
         "---\naccess: confidential\naccess: open\n---\nx\n",
+        "---\n{access: confidential, access: open}\n---\nx\n",
         "---\naccess: confidential\nx: [\n---\nx\n",
         "\n---\naccess: confidential\n---\nx\n",
-        "\ufeff---\naccess: confidential\n---\nx\n",
-        "Forwarded:\n---\naccess: confidential\n---\nx\n",
         "---\nAccess: confidential\n---\nx\n",
-        "---\nmetadata:\n  access: confidential\n---\nx\n",
-        '{"access": "confidential", "text": "x"}\n',
+        "---\nrear entrance\n",
     ],
-    ids=["stacked", "twice", "broken", "blank", "bom", "before", "case", "nested", "jsonl"],
+    ids=["stacked", "twice", "flow_twice", "broken", "blank", "case", "open_fence"],
 )
-def test_a_hidden_label_counts_as_the_strictest(text: str) -> None:
+def test_an_unreadable_label_counts_as_the_strictest(text: str) -> None:
     rule = label_rule({"privacy": {"labels": LABELS}})
     assert rule is not None and rule.of(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\ufeff---\naccess: confidential\n---\nx\n",
+        "\u200b---\naccess: confidential\n---\nx\n",
+        "---\n\u2060access: confidential\n---\nx\n",
+        '{"access": "confidential", "text": "x"}\n',
+        '{"text": "x"}\n{"access": "confidential"}\n',
+        '[{"text": "x"}, {"access": "confidential"}]\n',
+        '{\n  "access": "confidential",\n  "text": "x"\n}\n',
+        '# from the sync\n{"access": "confidential"}\n',
+        '// from the sync\n[\n  {"access": "confidential"},\n  {"text": "x"}\n]\n',
+    ],
+    ids=["bom", "zero_width", "hidden_key", "record", "second_record", "array", "pretty",
+         "comment", "comment_array"],
+)
+def test_what_a_reader_takes_as_a_field_is_read(text: str) -> None:
+    rule = label_rule({"privacy": {"labels": LABELS}})
+    assert rule is not None and rule.of(text) == "confidential"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Access: rear entrance\n",
+        "---\nname: a\n---\nAccess: rear entrance\n",
+        "Forwarded:\n---\naccess: confidential\n---\nx\n",
+        "---\nname: a\n---\nIntro.\n\n---\n\nAccess: rear entrance\n",
+        "---\nmetadata:\n  access: confidential\n---\nx\n",
+        "---\nfield_sources: {access: a note}\n---\nx\n",
+        "---\nname: a\n---\n```\n---\naccess: confidential\n---\n```\n",
+        '---\ndescription: "rooms, access: rear"\n---\nx\n',
+        "> ---\n> access: confidential\n> ---\n",
+        '+++\naccess = "confidential"\n+++\nx\n',
+    ],
+    ids=["first_line", "body_line", "forwarded", "after_rule", "nested", "field_sources",
+         "code_block", "description", "quoted", "toml"],
+)
+def test_everything_else_is_text(text: str) -> None:
+    rule = label_rule({"privacy": {"labels": LABELS}})
+    assert rule is not None and rule.of(text) == "internal"
 
 
 def test_prose_about_access_is_not_a_label() -> None:
@@ -1279,3 +1325,118 @@ def test_a_superseding_answer_neither_copies_nor_loosens(
     assert SENTINEL not in pages["alpha-page"].read_text()
     assert (loser[key], winner[key]) == ("internal", "confidential")
     assert passages[0] in pages["zulu-page"].read_text()
+
+
+# -- one card per note ---------------------------------------------------------
+
+_HAWK = "BASALTHAWK"
+
+
+def _drop(root: Path, rel: str, note: str) -> Path:
+    path = root / "raw" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(note)
+    return path
+
+
+def _raw_text(root: Path) -> str:
+    return "\n".join(p.read_text() for p in (root / "raw").rglob("*.md"))
+
+
+@BOTH
+def test_two_notes_with_one_name_get_a_card_each(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path, [])
+    first = _note("zq000004", "confidential")
+    _drop(root, "hestia/lanea/summary.md", first)
+    _drop(root, "hestia/laneb/summary.md", first.replace(SENTINEL, _HAWK))
+    _compile(root, monkeypatch, batch)
+
+    kept = "\n".join(card.value or "" for card in _cards(root)) + _raw_text(root)
+    assert SENTINEL in kept and _HAWK in kept
+    assert len(_cards(root)) == 2
+
+
+@BOTH
+def test_a_later_note_of_the_same_name_leaves_the_first_card_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path, [])
+    note = _note("zq000001", "confidential")
+    _drop(root, "sessions/standup.md", note)
+    _compile(root, monkeypatch, batch)
+    [first] = _cards(root)
+    _drop(root, "sessions/standup.md", note.replace(SENTINEL, _HAWK))
+    _compile(root, monkeypatch, batch)
+
+    cards = {card.record_id: card.value for card in _cards(root)}
+    assert len(cards) == 2
+    assert SENTINEL in cards[first.record_id] and _HAWK not in cards[first.record_id]
+    assert all(record_id in _page(root, "zq000001") for record_id in cards)
+
+
+@BOTH
+def test_a_note_whose_card_does_not_read_back_stays_in_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    real = storage_cards.put_record
+
+    def other_text(dest: Any, name: str, rendered: str) -> None:
+        real(dest, name, rendered.replace(SENTINEL, _HAWK))
+
+    monkeypatch.setattr(storage_cards, "put_record", other_text)
+    root = _root(tmp_path, [])
+    path = _drop(root, "sessions/standup.md", _note("zq000001", "confidential"))
+    with contextlib.suppress(AssertionError):  # the run reports the note
+        _compile(root, monkeypatch, batch)
+
+    assert path.exists() and SENTINEL in path.read_text()
+
+
+# -- a note over the byte limit ------------------------------------------------
+
+
+def _big(label: str | None) -> str:
+    return _note("zq000001", label) + "filler words here\n" * 320_000  # over 5 MiB
+
+
+@BOTH
+@pytest.mark.parametrize(
+    ("label", "stays"), [(None, False), ("internal", False), ("confidential", True)]
+)
+def test_a_note_over_the_byte_limit_does_not_crash_a_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: bool,
+    label: str | None,
+    stays: bool,
+) -> None:
+    root = _root(tmp_path, [])
+    path = _drop(root, "sessions/20240411T120000Z-aabbccee.md", _big(label))
+    for _run in range(2):
+        if batch:  # the batch transport reports such a file and leaves it, rule or not
+            with pytest.raises(AssertionError, match="assert 1 == 0"):
+                _compile(root, monkeypatch, batch)
+        else:
+            _compile(root, monkeypatch, batch)
+
+    stays = stays or batch
+    assert path.exists() is stays
+    held = (root / "wiki" / "_quarantine.jsonl").exists() or [
+        p for p in (root / "wiki").rglob("*") if path.name in p.name
+    ]
+    assert bool(held) is not stays
+
+
+def test_doctor_names_a_note_whose_label_cannot_be_read(tmp_path: Path) -> None:
+    root = _root(tmp_path, [])
+    _drop(root, "sessions/fine.md", _note("zq000001", "confidential"))
+    broken = _drop(root, "sessions/broken.md", "---\naccess: confidential\nx: [\n---\nx\n")
+    unterminated = _drop(root, "sessions/big.md", "---\n" + "key: words\n" * 600_000)
+
+    found = check_unreadable_labels(_store(root), load_config(root))
+
+    assert found.status == "warn" and found.detail.startswith("2 raw note(s)")
+    assert str(broken) in found.detail and str(unterminated) in found.detail
+    assert "fine.md" not in found.detail

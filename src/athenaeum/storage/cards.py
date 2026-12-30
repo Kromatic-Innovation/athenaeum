@@ -288,6 +288,19 @@ class Cards:
         return record_id
 
 
+def note_card_text(
+    store: Any, config: dict[str, Any] | None, *, location: str, record_id: str
+) -> str | None:
+    """The note the card *record_id* of *location* holds, as read back; ``None`` when
+    there is no such card or it cannot be read as one."""
+    dest = location_destination(store, config, location=location)
+    raw = dir_view(dest.root).pages.read(f"{VAULT_RECORD_DIR}/{STRICTER_NOTE}/{record_id}.md")
+    if raw is None:
+        return None
+    card = card_from(raw.decode("utf-8", "replace"), STRICTER_NOTE)
+    return None if card is None else card.value
+
+
 def keep_note_card(
     store: Any,
     config: dict[str, Any] | None,

@@ -647,6 +647,12 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     return meta, body
 
 
+def frontmatter_block(text: str) -> str | None:
+    """The text between the fences *text* opens with; ``None`` when it has no such pair."""
+    m = _FM_RE.match(text)
+    return m.group(1) if m else None
+
+
 class UnreadableFrontmatterError(ValueError):
     """Text that opens with ``---`` but has no readable frontmatter block (athenaeum#4151).
 

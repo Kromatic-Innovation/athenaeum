@@ -16,17 +16,22 @@ Layering: tier 6 (routines).
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import logging
+import secrets
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config_core import StorageConfigError
+from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.models import (
     EntityAction,
     EscalationItem,
     RawFile,
+    frontmatter_block,
     parse_frontmatter,
     render_frontmatter,
 )
@@ -37,7 +42,6 @@ from athenaeum.page_labels import (
     labels_of,
     may_join,
 )
-from athenaeum.pii_attribution import store_value_key
 from athenaeum.privacy_rules import active_rules, default_rule, detect
 from athenaeum.relevance_policy import gate_raw_content
 from athenaeum.storage import (
@@ -49,6 +53,8 @@ from athenaeum.storage import (
     discarded_page_types,
     keep_note_card,
     load_config,
+    local,
+    note_card_text,
     note_pointer,
     placeholder_spans,
     read_file,
@@ -61,6 +67,10 @@ __all__ = [
     "NoteGuard",
     "LabelRefusedError",
     "NotPlacedError",
+    "card_kept",
+    "note_done",
+    "large_note_label",
+    "must_stay_in_raw",
     "label_as",
     "ledger_text",
     "guard_for",
@@ -149,6 +159,8 @@ class NoteGuard:
         self._questions: dict[str, None] = {}
         self._said: set[str] = set()
         self._id: str | None = None
+        #: What the card was last written with.
+        self._written: str | None = None
         #: Set when the card could not be written, so that the run backs off the note.
         self.unplaced = False
 
@@ -183,24 +195,96 @@ class NoteGuard:
         before = self._seen.get(page) or self.labels.read(new)
         return self.accepts(current) and self.labels.read(current) == before
 
+    def _note(self) -> str:
+        return self._text.strip()
+
+    def _record_name(self) -> str:
+        full = self.ref if self._path is None else str(local.probe(self._path).resolved)
+        return hashlib.sha256(full.encode("utf-8")).hexdigest()[:32] + ".json"
+
+    def _records(self) -> local.Area:
+        return local.area("note_cards", cache_dir=resolve_cache_dir(None))
+
+    def _card_value(self, record_id: str) -> str | None:
+        return note_card_text(
+            self._store, self._config, location=self.labels.store, record_id=record_id
+        )
+
+    def _recorded(self) -> dict[str, Any] | None:
+        """The record of the card this waiting note has, when that card is its own: the
+        note still begins with the text the card was made from, and the card holds it.
+        Another note at the same path gets no record, and so another card."""
+        try:
+            record = json.loads(self._records().read(self._record_name()))
+            length, digest = int(record["length"]), record["sha"]
+            head = self._note()[:length]
+            if len(head) != length or _digest(head) != digest:
+                return None
+            value = self._card_value(record["id"])
+        except FileNotFoundError:
+            return None
+        except (ValueError, KeyError, TypeError):
+            return None
+        return record if value is not None and value.strip().startswith(head) else None
+
     def _card_id(self) -> str:
-        """The id of this note's card: a keyed hash of the raw file's name, so that it
-        says nothing about the text and a changed note keeps its card."""
+        """The id of this note's card: a random one, so that it says nothing about the
+        text. A note still waiting in ``raw/``, unchanged or added to, keeps its card."""
         if self._id is None:
-            key = store_value_key(self._store, self._config)
-            if key is None:
-                raise NotPlacedError(f"{self.ref}: the store's key cannot be used")
+            record = self._recorded()
+            if record is not None:
+                earlier = dict.fromkeys(record.get("questions", []))
+                self._questions = {**earlier, **self._questions}
+                self._id = str(record["id"])
+                return self._id
             rules = [default_rule(), *active_rules(self._config)]
-            for attempt in range(_ID_TRIES):
-                record_id = key.exact(f"{STRICTER_NOTE}\0{self.ref}\0{attempt}")[:32]
+            for _attempt in range(_ID_TRIES):
+                record_id = secrets.token_hex(16)
+                if self._card_value(record_id) is not None:
+                    continue  # never the card of another note
                 text = note_pointer(record_id)
                 start = text.index(record_id)
                 end = start + len(record_id)
                 spans = (hit.span for hit in detect(rules, text))
                 if not any(s and s[0] < end and start < s[1] for s in spans):
+                    self._id = record_id
                     break
-            self._id = record_id
+            if self._id is None:
+                raise NotPlacedError(f"{self.ref}: no free card id")
         return self._id
+
+    def _record(self, record_id: str) -> None:
+        note = self._note()
+        row = {
+            "id": record_id,
+            "sha": _digest(note),
+            "length": len(note),
+            "questions": list(self._questions),
+        }
+        self._records().put(self._record_name(), json.dumps(row).encode("utf-8"))
+
+    def card_kept(self) -> bool:
+        """Whether the card of this note, if it has one, reads back with the note's text.
+        Asked before the raw file is removed; ``False`` keeps it."""
+        try:
+            record_id = self._id
+            if record_id is None:
+                record = self._recorded()
+                if record is None:
+                    return True  # no card was made of this note
+                record_id = str(record["id"])
+            value = self._card_value(record_id)
+            expected = self._written
+            if expected is None:
+                return value is not None and value.strip().startswith(self._note())
+            return value is not None and value.strip() == expected.strip()
+        except (OSError, ValueError, RuntimeError, StorageConfigError, local.LocalRefusal):
+            return False
+
+    def done(self) -> None:
+        """Forget which card the note has; called once its raw file is gone."""
+        with contextlib.suppress(OSError, local.LocalRefusal):
+            self._records().delete(self._record_name())
 
     def _card_text(self) -> str:
         if not self._questions:
@@ -225,15 +309,27 @@ class NoteGuard:
                     f"{self.ref}: privacy.labels.private_part names {self.labels.store!r}, "
                     "which is not a private location"
                 )
-            return keep_note_card(
+            record_id = self._card_id()
+            written = self._card_text()
+            pointer = keep_note_card(
                 self._store,
                 self._config,
                 location=self.labels.store,
-                record_id=self._card_id(),
-                text=self._card_text(),
+                record_id=record_id,
+                text=written,
                 page=page,
             )
-        except (OSError, ValueError, RuntimeError, ConflictError, StorageConfigError) as exc:
+            self._written = written
+            self._record(record_id)
+            return pointer
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            ConflictError,
+            StorageConfigError,
+            local.LocalRefusal,
+        ) as exc:
             self.unplaced = True
             if isinstance(exc, NotPlacedError):
                 raise
@@ -330,6 +426,82 @@ class NoteGuard:
     def label_new_page(self, rendered: str) -> str:
         """*rendered*, a new page made from this note, no looser than the note."""
         return self.labels.no_looser(rendered, self.found)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def card_kept(
+    raw: RawFile,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    root: Path,
+) -> bool:
+    """Whether the raw file of *raw* may be removed: it has no card, or its card reads
+    back with the note's text. Says so in the log when not."""
+    guard = guard_for(raw, store, config, root=root)
+    if guard is None or guard.card_kept():
+        return True
+    log.warning(
+        "  %s: the card of this note does not read back with its text; it stays in raw/",
+        raw.ref,
+    )
+    return False
+
+
+def note_done(raw: RawFile) -> None:
+    """Called once the raw file of *raw* is removed."""
+    if raw.note_guard is not None:
+        raw.note_guard.done()
+
+
+#: What is read of a large note to find its frontmatter.
+_HEAD_BYTES = 64 * 1024
+#: The largest structured note whose records are all read for their labels.
+_STRUCTURED_BYTES = 64 * 1024 * 1024
+
+
+def large_note_label(rule: Labels, raw: RawFile) -> LabelRead:
+    """The label of a note that may be too large to take in: from its frontmatter alone,
+    or, for a structured note, from its records. One that cannot be told so is unknown.
+
+    Raises:
+        OSError: the file cannot be read.
+    """
+    head = raw.reader.read(raw.path, _HEAD_BYTES + 1)
+    text = head.decode("utf-8", "replace")
+    if len(head) <= _HEAD_BYTES:
+        return rule.read(text)
+    start = text[:_HEAD_BYTES].lstrip("\ufeff\u200b\u200c\u200d\u2060 \t\r\n")
+    if raw.path.suffix.lower() == ".jsonl" or start.startswith(("{", "[", "#!", "//")):
+        if raw.reader.size(raw.path) > _STRUCTURED_BYTES:
+            return LabelRead(None)
+        return rule.read(raw.reader.read(raw.path).decode("utf-8", "replace"))
+    if not start:
+        return LabelRead(None)
+    if not start.startswith("---"):
+        return LabelRead(rule.unlabelled)
+    block = frontmatter_block(start)
+    if block is None:
+        return LabelRead(None)
+    rest = start[start.index(block) + len(block) :].partition("\n")[2]
+    rest = rest.partition("\n")[2] if rest.startswith("---") else rest
+    second = rest.lstrip()
+    if second.startswith("---") and frontmatter_block(second) is None:
+        return LabelRead(None)  # a second block that does not end here
+    return rule.read(start)
+
+
+def must_stay_in_raw(config: dict[str, Any] | None, raw: RawFile) -> bool:
+    """Whether *raw*, which may be over a bound, must not be moved out of ``raw/``: it is
+    stricter than text with no label, or that cannot be told."""
+    try:
+        rule = labels_of(config)
+        return rule is not None and rule.restricts(large_note_label(rule, raw))
+    except (OSError, StorageConfigError):
+        return True
 
 
 def guard_for(

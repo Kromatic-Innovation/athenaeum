@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
-import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -25,6 +25,8 @@ import yaml
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import (
+    frontmatter_block,
+    has_stacked_frontmatter,
     has_unreadable_frontmatter,
     parse_frontmatter,
     render_frontmatter,
@@ -83,49 +85,49 @@ class LabelRead:
     written: str | None = None
 
 
-#: A line a frontmatter block can have: a key, an indented line, a list item, a comment or
-#: the end of a flow value.
-_YAML_LINE_RE = re.compile(
-    r"""^(\s+\S.*|-(\s.*)?|#.*|[\[\]{}].*|["']?[\w .\-]+["']?\s*:(\s.*)?)$"""
-)
+def _visible(text: str) -> str:
+    """*text* without invisible characters, which would hide a fence or a key."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
-def _block_lines(lines: list[str], start: int) -> list[int]:
-    """The lines from *start* that read as frontmatter, up to a fence or to prose."""
-    found: list[int] = []
-    for i in range(start, len(lines)):
-        line = lines[i]
-        if line.strip() == "---":
-            break
-        if line.strip() and not _YAML_LINE_RE.match(line):
-            break
-        found.append(i)
+def _records(text: str) -> list[Mapping[str, Any]]:
+    """The records of a structured note: an array, one object, or an object to a line.
+    Comment lines before them are passed over. Empty when *text* is none of these."""
+    lines = text.splitlines()
+    while lines and (not lines[0].strip() or lines[0].lstrip().startswith(("#", "//"))):
+        del lines[0]
+    if not lines or not lines[0].lstrip().startswith(("{", "[")):
+        return []
+    try:
+        whole = json.loads("\n".join(lines))
+    except (ValueError, RecursionError):
+        values: list[Any] = []
+        for line in lines:
+            try:
+                values.append(json.loads(line.strip().rstrip(",")))
+            except (ValueError, RecursionError):
+                continue
+    else:
+        values = [whole]
+    found: list[Mapping[str, Any]] = []
+    for value in values:
+        found.extend(v for v in (value if isinstance(value, list) else [value])
+                     if isinstance(v, Mapping))
     return found
 
 
-def _sign_lines(lines: list[str]) -> set[int]:
-    """The lines of every block that reads as frontmatter: after any fence, and, where a
-    fence follows it, at the start of a text that has no opening one."""
-    fences = [i for i, line in enumerate(lines) if line.strip() == "---"]
-    within: set[int] = set()
-    for i in fences:
-        within.update(_block_lines(lines, i + 1))
-    head = _block_lines(lines, 0)
-    first = next((lines[i] for i in head if lines[i].strip()), "")
-    if first and not first.startswith("#") and head[-1] + 1 in fences:
-        within.update(head)
-    return within
-
-
-def _json_rows(lines: list[str]) -> list[Any]:
-    rows: list[Any] = []
-    for line in lines:
-        if line.lstrip().startswith("{"):
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                rows.append(line)
-    return rows
+def _top_keys(block: str) -> list[str] | None:
+    """The top-level keys of the frontmatter *block*, a key as often as it is written;
+    ``None`` when the block is no mapping."""
+    try:
+        node = yaml.compose(block, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        return None
+    if node is None:
+        return []
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    return [str(k.value) for k, _v in node.value if isinstance(k, yaml.ScalarNode)]
 
 
 @dataclass(frozen=True)
@@ -137,71 +139,51 @@ class Labels:
     unlabelled: str
     store: str
 
-    def _has_key(self, value: Any) -> bool:
-        if isinstance(value, Mapping):
-            return any(
-                _norm(str(k)) == _norm(self.key) or self._has_key(v) for k, v in value.items()
-            )
-        if isinstance(value, list):
-            return any(map(self._has_key, value))
-        return isinstance(value, str) and re.search(self._inline(), value) is not None
-
-    def _inline(self) -> str:
-        return rf"""(?i)[{{,]\s*["']?{re.escape(self.key)}["']?\s*:"""
-
     def read(self, text: str) -> LabelRead:
         """The label of the page or note *text*.
 
-        A label counts as written only when it is one top-level entry of the block the
-        text opens with. Anywhere else a sign of the key makes the label unknown, unless
-        it repeats that entry.
+        A label is what stands under the key at the top level of the frontmatter the text
+        opens with, or of the records of a structured note. Anything else is text. A
+        frontmatter block that cannot be read, has the key twice or is followed directly
+        by a second block makes the label unknown.
         """
-        body = text.lstrip("\ufeff")
-        lines = body.splitlines()
-        key = re.escape(self.key)
-        sign = re.compile(rf"""(?i)^\s*(?:-\s+)?(["']?)\s*{key}\s*\1\s*:(\s+(.*))?$""")
-        signs: dict[int, str] = {}
-        for i in sorted(_sign_lines(lines)):
-            found = sign.match(lines[i])
-            if found:
-                signs[i] = (found.group(3) or "").strip()
-            elif re.search(self._inline(), lines[i]):
-                signs[i] = lines[i]
-        rows = body.lstrip().startswith("{") and any(map(self._has_key, _json_rows(lines)))
-        unreadable = has_unreadable_frontmatter(text)
-        meta: Any = None if unreadable else parse_frontmatter(text)[0]
-        entry = isinstance(meta, Mapping) and self.key in meta
-        if not signs and not rows and not entry:
-            return LabelRead(None if unreadable else self.unlabelled)
+        shown = _visible(text)
+        body = shown.lstrip(" \t\r\n")
+        if not body.startswith("---"):
+            found = [self._of_value(r, list(r)) for r in _records(body)]
+            return self._strictest(found or [LabelRead(self.unlabelled)])
+        block = frontmatter_block(body)
+        # The readers take a block only at the very start: one that follows blank lines
+        # is one they cannot read.
+        if block is None or has_unreadable_frontmatter(shown) or has_stacked_frontmatter(body):
+            return LabelRead(None)
+        keys = _top_keys(block)
+        if keys is None or sum(_norm(k) == _norm(self.key) for k in keys) > 1:
+            return LabelRead(None)
+        return self._of_value(parse_frontmatter(body)[0], keys)
 
-        values = [self._scalar(v) for v in signs.values()]
-        unlisted = {v for v in values if v and _norm(v) not in self.order}
-        other = LabelRead(None, unlisted.pop() if len(unlisted) == 1 else None)
-        if rows or not entry or not text.startswith("---"):
-            return other
-        close = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
-        first = [i for i in signs if 0 < i < close]
-        if len(first) != 1 or not re.match(rf"{key}\s*:", lines[first[0]]):
-            return other
-        value = meta[self.key]
+    def _of_value(self, fields: Mapping[str, Any], keys: Sequence[str]) -> LabelRead:
+        """The label of one set of *fields*, whose keys are written as *keys*."""
+        near = [k for k in keys if _norm(str(k)) == _norm(self.key)]
+        if not near:
+            return LabelRead(self.unlabelled)
+        if self.key not in fields:
+            return LabelRead(None)  # written in another case: no reader takes it
+        value = fields[self.key]
         if value is None or (isinstance(value, str) and not value.strip()):
-            value = self.unlabelled
+            return LabelRead(self.unlabelled)
         if not isinstance(value, str):
-            return other
-        if any(_norm(v or self.unlabelled) != _norm(value) for v in values):
-            return other
+            return LabelRead(None)
         if _norm(value) not in self.order:
             return LabelRead(None, value.strip())
         return LabelRead(_norm(value))
 
-    @staticmethod
-    def _scalar(written: str) -> str | None:
-        """The text a ``key: value`` line gives, or ``None`` when it gives no one text."""
-        try:
-            value = yaml.safe_load(written) if written else None
-        except yaml.YAMLError:
-            return None
-        return value.strip() if isinstance(value, str) and value.strip() else None
+    def _strictest(self, found: Sequence[LabelRead]) -> LabelRead:
+        unknown = [read for read in found if read.label is None]
+        if unknown:
+            written = {read.written for read in unknown}
+            return LabelRead(None, written.pop() if len(written) == 1 else None)
+        return max(found, key=lambda read: self.order.index(read.label or self.order[-1]))
 
     def of(self, text: str) -> str | None:
         """The label of *text*; ``None`` when it cannot be known."""

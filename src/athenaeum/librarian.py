@@ -410,10 +410,12 @@ from athenaeum.store_access_evidence import record_fetch, record_push
 from athenaeum.stricter_note import (
     WITHHELD,
     NotPlacedError,
+    card_kept,
     guard_for,
     label_rule,
     ledger_text,
     log_failure,
+    note_done,
     note_fits_unlabelled,
 )
 from athenaeum.t1_census import get_t1_census, reset_t1_census
@@ -8978,6 +8980,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     ctx.note_outcome(raw, "failed", "NotPlacedError")
                                     record_unplaced(ctx, [raw], ledger=stuck_ledger)
                                     continue
+                            # athenaeum#4490: no raw file is removed unless its
+                            # card reads back.
+                            if not card_kept(
+                                raw, _drops_store, ctx.config, root=ctx.knowledge_root
+                            ):
+                                ctx.failed_files.append(raw.ref)
+                                ctx.note_outcome(raw, "failed", "NotPlacedError")
+                                record_unplaced(ctx, [raw], ledger=stuck_ledger)
+                                continue
                             _delete_after_rows = _is_drop and ctx.drop_log_enabled
                             _edited = raw.changed_on_disk()
                             if _edited:
@@ -8998,6 +9009,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
                                 )
                                 log.info("  Deleted: %s", raw.path)
+                                note_done(raw)
                             # Issue athenaeum#2644: the covered items of a MIXED
                             # raw (the rest compiled, so ``_is_drop`` is False
                             # for the file) get one ledger row each, through
@@ -9052,6 +9064,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
                                 )
                                 log.info("  Deleted: %s", raw.path)
+                                note_done(raw)
                             ctx.processed_count += 1
                             # athenaeum#3178: a raw that could not be screened
                             # without being processed is released by it.

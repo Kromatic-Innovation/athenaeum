@@ -173,12 +173,14 @@ from athenaeum.stricter_note import (
     WITHHELD,
     NoteGuard,
     NotPlacedError,
+    card_kept,
     guard_for,
     keep_off_pages,
     keep_pointers,
     label_rule,
     ledger_text,
     log_failure,
+    note_done,
     private_ref,
 )
 from athenaeum.structured_upsert import (
@@ -2850,7 +2852,16 @@ def process_batch_run(
             if st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
                 continue
+            if not card_kept(
+                st.raw,
+                facade_for(wiki_dir.parent, config),
+                config,
+                root=wiki_dir.parent,
+            ):
+                result.failed_refs.append(st.raw.ref)
+                continue
             remove_file(st.raw.path)
+            note_done(st.raw)
             log.info("  Deleted: %s", st.raw.path)
             continue
         _wrote = False
@@ -3425,8 +3436,16 @@ def process_batch_run(
                 log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
+            elif not card_kept(
+                st.raw,
+                facade_for(wiki_dir.parent, config),
+                config,
+                root=wiki_dir.parent,
+            ):
+                result.failed_refs.append(st.raw.ref)
             else:
                 remove_file(st.raw.path)
+                note_done(st.raw)
                 log.info("  Deleted: %s", st.raw.path)
         except _BatchItemError as exc:
             log.error(
