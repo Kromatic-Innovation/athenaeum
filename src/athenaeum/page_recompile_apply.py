@@ -1545,6 +1545,13 @@ def compute_apply(
     )
     raw_tags = page_meta.get("tags")
     parent_tags = list(raw_tags) if isinstance(raw_tags, list) else []
+    # A label key other than `access` goes on a new page before its place is chosen, so
+    # that a privacy rule for whole pages sees it (athenaeum#4490).
+    parent_label = (
+        (labels.key, page_meta[labels.key])
+        if labels is not None and labels.key != "access" and labels.key in page_meta
+        else None
+    )
 
     # AC4: new sub-pages, named "<Parent name> (<Sub-topic>)", inheriting
     # access/tags/coordinates -- never wider access than the parent, which
@@ -1617,6 +1624,7 @@ def compute_apply(
             provenance_scope=_str_field(page_meta, "provenance_scope"),
             claimed_scope=_str_field(page_meta, "claimed_scope"),
             subject=_str_field(page_meta, "subject"),
+            page_label=parent_label,
         )
         # AC4: the child's `parent:` link (page_relations.py's new-shape
         # relation, via="split") -- WikiEntity itself carries no `parent`
@@ -1625,8 +1633,6 @@ def compute_apply(
         rendered = entity.render()
         sub_meta, sub_body = parse_frontmatter(rendered)
         sub_meta["parent"] = parent_uid
-        if labels is not None and labels.key in page_meta:
-            sub_meta[labels.key] = page_meta[labels.key]
         # Issue athenaeum#2651: a never-merge ruling is per claim, not per
         # file, so every sub-page inherits each ``merge_rejected_with`` entry
         # the parent holds -- via the same carry helper a fold uses.
@@ -1718,12 +1724,9 @@ def compute_apply(
                 provenance_scope=_str_field(page_meta, "provenance_scope"),
                 claimed_scope=_str_field(page_meta, "claimed_scope"),
                 subject=_str_field(page_meta, "subject"),
+                page_label=parent_label,
             )
             rendered = entity.render()
-            if labels is not None and labels.key in page_meta:  # athenaeum#4490
-                alone_meta, alone_body = parse_frontmatter(rendered)
-                alone_meta = {**alone_meta, labels.key: page_meta[labels.key]}
-                rendered = render_frontmatter(alone_meta) + "\n" + alone_body
             schema_issue = _schema_validation_issue(rendered, declared_types, name)
             if schema_issue is not None:
                 issues.append(schema_issue)
@@ -1995,6 +1998,7 @@ def compute_apply(
                 provenance_scope=_str_field(page_meta, "provenance_scope"),
                 claimed_scope=_str_field(page_meta, "claimed_scope"),
                 subject=_str_field(page_meta, "subject"),
+                page_label=parent_label,
             )
             rendered = entity.render()
             schema_issue = _schema_validation_issue(rendered, shared_declared_types, name)
