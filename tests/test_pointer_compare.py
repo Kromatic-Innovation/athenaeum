@@ -317,6 +317,27 @@ def test_a_remote_caller_sees_the_pointers_of_a_place_they_may_read(
         assert reply.count("[sensitive:contact-details — value withheld]") == 3
 
 
+def test_a_long_list_of_pointers_is_one_question_to_the_store(
+    knowledge: Path, issuer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The access audit gets a row for each call, rule and place, not one for each page."""
+    for number in range(200):
+        uid = f"ab{number:06x}"
+        text = page(uid, "person", f"'Person {number} {pointer(f'{number:032x}')}'", "Of note.")
+        (knowledge / "wiki" / f"{uid}-person.md").write_text(text, encoding="utf-8")
+    served = grant._Served(knowledge, issuer, monkeypatch)
+
+    def places_asked(tool: str, count: int, **arguments: Any) -> list[str]:
+        before = len(served.records())
+        reply = shown(served.call(grant.BOB, tool, **arguments))
+        assert reply.count("[sensitive:contact-details — value withheld]") >= count
+        return [row["location"] for row in served.records()[before:]]
+
+    listing = {"entity_type": "person", "limit": 200}
+    assert places_asked("enumerate_entities", 200, **listing) == ["vault_a"]
+    assert places_asked("recall", 20, query="person", top_k=20) == ["vault_a"]
+
+
 def test_a_pointer_to_a_value_in_a_second_place_needs_both(
     tmp_path: Path, issuer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

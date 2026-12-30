@@ -120,8 +120,8 @@ value. Everybody else gets the fixed text, before a page is searched word by wor
 filtered or cut. A rule can keep its values in more than one place; a caller then needs read
 access to each of them to see its pointers. For every network caller a search ignores words
 of 32 hexadecimal digits, the form of a pointer's id. The review lists show pointers to the owner's local server
-only. With the optional vector search the order of two results can still depend on the
-pointers in the indexed pages.
+only. The optional vector search embeds the fixed text in place of each pointer. After an
+upgrade the next index build reads every page once and embeds only those with a pointer again.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older

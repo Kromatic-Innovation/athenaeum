@@ -145,8 +145,8 @@ def _read_page_text(path: Path) -> str:
     return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-#: What a text, or the lists and mappings that hold texts, is to the caller being answered
-#: (:func:`athenaeum.storage.pointer_view`). ``None``: as it is stored.
+#: What a text, or the lists and mappings that hold texts, is to the caller being answered.
+#: ``None``: as it is stored.
 ShownAs = Callable[[Any], Any] | None
 
 

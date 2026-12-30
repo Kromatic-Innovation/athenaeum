@@ -612,7 +612,26 @@ _MANIFEST_REHASH_KEY = "last_full_rehash_at"
 #
 # 4: the recorded date is empty for a ``bucket: daily`` page (:func:`_index_until`).
 # A version 3 record holds one, which would drop the page once when it passes.
-_STORE_STATS_SCHEMA_VERSION = 4
+#
+# 5: the hash of a page with a pointer to a withheld value says how the page is embedded
+# (:func:`_index_hash`). The one re-hash this forces finds those pages changed, and only them.
+_STORE_STATS_SCHEMA_VERSION = 5
+
+#: A text as it is embedded: one fixed marker for each pointer to a withheld value. The id
+#: in a pointer would move the page's vector, and with it the order of a search.
+_embedded_text = storage.pointer_view(lambda _rule: False)
+
+
+def _index_hash(data: bytes, text: str) -> str:
+    """The hash an index records for a page: of its bytes, and of its form when embedded.
+
+    A page without a pointer keeps the plain hash of its bytes, so an index made before
+    pointers were left out of the embeddings stays good for it.
+    """
+    digest = hashlib.sha256(data)
+    if _embedded_text(text) != text:
+        digest.update(b"\0embedded without pointer ids")
+    return digest.hexdigest()
 
 
 def _now() -> float:
@@ -1015,8 +1034,8 @@ def _scan_indexed_records(
         data = contents.get(key)
         if data is None:  # pragma: no cover - defensive: vanished between list and read
             return None
-        content_hash = hashlib.sha256(data).hexdigest()
         text = data.decode("utf-8", errors="replace")
+        content_hash = _index_hash(data, text)
         meta, _ = parse_frontmatter(text)
         # Every reason a page stays out of the index and the manifest lives in
         # ONE helper, so enumeration (issue athenaeum#3321) can tell which pages
@@ -3601,7 +3620,7 @@ class VectorBackend:
                 doc_text = f"{name}\n\n{doc_body}" if doc_body else name
             else:
                 doc_text = text
-            documents.append(doc_text[: self._DOC_LIMIT])
+            documents.append(_embedded_text(doc_text)[: self._DOC_LIMIT])
             metadatas.append(
                 {
                     "name": name,

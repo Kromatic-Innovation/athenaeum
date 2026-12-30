@@ -3720,3 +3720,67 @@ def test_a_file_time_that_cannot_be_put_back_loses_no_record(
 
     manifest = json.loads((cache / "fts5-manifest.json").read_text(encoding="utf-8"))
     assert "notes/new.md" in manifest["hashes"]
+
+
+def test_a_pointer_is_embedded_as_one_fixed_text(
+    tmp_path: Path, fake_chromadb: _FakeCollection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#4510: the id would move the vector, and with it the order of a search.
+
+    An index from before is put right by embedding the pages with a pointer again, and no
+    others: one without pointers embeds nothing.
+    """
+    import hashlib
+
+    from athenaeum.storage.markers import pointer_text, withheld_marker
+
+    embedded: dict[str, str] = {}
+    add = fake_chromadb.add
+
+    def recorded(ids: list[str], documents: list[str], **rest: Any) -> None:
+        embedded.update(zip(ids, documents, strict=True))
+        add(ids, **rest)
+
+    monkeypatch.setattr(fake_chromadb, "add", recorded)
+    knowledge, cache = tmp_path / "k", tmp_path / "cache"
+    wiki = knowledge / "wiki"
+    wiki.mkdir(parents=True)
+    (knowledge / "raw" / "notes").mkdir(parents=True)
+    ids = ("0123456789abcdef" * 2, "fedcba9876543210" * 2)
+    for name, record in zip(("one", "two"), ids, strict=True):
+        pointer = pointer_text("contact-details", record)
+        (wiki / f"{name}.md").write_text(
+            f"---\nname: Ada {pointer}\n---\n\nReach {pointer}, or {pointer}.\n", encoding="utf-8"
+        )
+    (wiki / "plain.md").write_text("---\nname: plain\n---\n\nNothing withheld.\n", encoding="utf-8")
+    backend = VectorBackend()
+    _build(backend, knowledge, cache)
+    marker = withheld_marker("contact-details")
+    assert embedded["one.md"] == embedded["two.md"]
+    assert embedded["one.md"].count(marker) == 3
+    assert not any(record in text for text in embedded.values() for record in ids)
+
+    def from_an_older_version() -> None:
+        manifest = cache / "vector-manifest.json"
+        found = json.loads(manifest.read_text(encoding="utf-8"))
+        found["version"] = 4
+        found["hashes"] = {
+            name: hashlib.sha256((wiki / name).read_bytes()).hexdigest() for name in found["hashes"]
+        }
+        manifest.write_text(json.dumps(found), encoding="utf-8")
+        assert backend.incremental_reuse_blocker(cache, found) is None  # no full rebuild
+        embedded.clear()
+
+    from_an_older_version()
+    _build(backend, knowledge, cache)
+    assert sorted(embedded) == ["one.md", "two.md"]
+    embedded.clear()
+    _build(backend, knowledge, cache)
+    assert embedded == {}
+
+    for name in ("one", "two"):
+        (wiki / f"{name}.md").unlink()
+    _build(backend, knowledge, cache)
+    from_an_older_version()
+    _build(backend, knowledge, cache)
+    assert embedded == {}
