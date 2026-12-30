@@ -60,6 +60,7 @@ from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import EXIT_LIBRARIAN_REFUSAL, FALLBACK_ACCESS, FALLBACK_TAGS, run
 from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
 from athenaeum.page_settings import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
+from athenaeum.person_registry import PersonRegistry
 from athenaeum.request_context import RequestContext
 from athenaeum.run_settings import librarian_batch_mode
 from athenaeum.schemas import KNOWN_TYPES
@@ -4692,8 +4693,9 @@ class TestThinkingOnlyTruncationBatchTransport:
 class TestFirstNameOfAnotherPersonInBatch:
     """athenaeum#4511: the batch transport applies the same rule as the single-note one."""
 
+    @pytest.mark.parametrize("registry", [False, True], ids=["tier1", "hint"])
     def test_full_name_without_a_page_is_offered_as_new(
-        self, tmp_path: Path, content_reader, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, content_reader, caplog: pytest.LogCaptureFixture, registry: bool
     ) -> None:
         root = _seed_root(tmp_path, "k", ["Alex Other joined. Alex Other leads support.\n"])
         page = root / "wiki" / "aaaa0001.md"
@@ -4715,6 +4717,7 @@ class TestFirstNameOfAnotherPersonInBatch:
             usage=TokenUsage(),
             config=None,
             max_api_calls=100,
+            person_registry=PersonRegistry(root / "wiki") if registry else None,
         )
 
         [[request]] = client.batches.submitted
@@ -4724,4 +4727,5 @@ class TestFirstNameOfAnotherPersonInBatch:
         skip_list = prompt.partition("## Already matched entities (skip these)")[2]
         assert "alex" not in skip_list.split("##")[0].lower()
         assert page.read_bytes() == before
+        assert ("person hint skipped (issue athenaeum#4511)" in caplog.text) == registry
         assert "not counted (issue athenaeum#4511)" in caplog.text
