@@ -104,7 +104,8 @@ same value is never copied to several stores; backups are the storage medium's j
   (`multi_target_divergence`): it fails, names the rule, and lists by path each record
   left on the other destinations. A record, or a value of a named field, that the
   kept destination lacks is marked `only on '<location>'`: copy it into the kept
-  destination before deleting the leftover.
+  destination before deleting the leftover. It counts the records it could not read,
+  since the list may be short without them.
 - **`athenaeum status`** shows the destination of each rule and warns when it is inside
   a git repository, where an erasure does not reach history.
 

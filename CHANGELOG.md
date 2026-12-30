@@ -189,6 +189,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   one whose removal is only staged is still read. The `attribution_files` row warns
   the same way when git cannot say what it tracks or what its commits hold, and
   in a shallow clone, where older commits cannot be seen (athenaeum#4508).
+- More `athenaeum doctor` rows no longer answer over what they did not read.
+  `raw_values_in_history` now reads the history of a knowledge folder that sits inside
+  a parent repository, and warns when a branch that had commits has lost its ref.
+  `storage_history` warns when the `.git` at the knowledge root is one git cannot use.
+  `undeclared_vault_data` warns about records, folders and locations outside the corpus
+  that could not be read, and `multi_target_divergence` counts the records it could not
+  read. A committed link that leads out of the repository stays a warning until you take
+  it out of git and list it in `.gitignore` (athenaeum#4508).
 - `athenaeum doctor` no longer starts git for every committed raw file, which took
   minutes on a store with thousands of them. With a routing or discard rule
   configured, the `raw_values_in_history` row now reads them through a few shared git

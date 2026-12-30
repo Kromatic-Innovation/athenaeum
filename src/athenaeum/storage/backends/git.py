@@ -2136,7 +2136,11 @@ class Repository:
             # git says this only of a branch with no commit, not of one it cannot read
             log = run_git(self.root, "log", "-1", "--format=%H", check=False)
             if b"does not have any commits yet" in log.stderr:
-                return []
+                branch = run_git(self.root, "symbolic-ref", "-q", "HEAD", check=False, text=True)
+                # a branch that had commits keeps its log when its ref is lost
+                known = ("reflog", "exists", branch.stdout.strip())
+                if run_git(self.root, *known, check=False).returncode == 1:  # no log
+                    return []
             raise
         entries = (entry.partition(b"\t") for entry in raw.split(b"\0") if entry)
         return sorted(os.fsdecode(name) for meta, _, name in entries if meta.split()[1] == b"blob")

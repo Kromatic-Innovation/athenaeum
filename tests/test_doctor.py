@@ -28,6 +28,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import shutil
 import sqlite3
 import subprocess
 from contextlib import redirect_stdout
@@ -137,7 +138,9 @@ def healthy_install(
     (knowledge_root / "wiki" / "0a1b2c3d-note.md").write_text(
         "---\nuid: 0a1b2c3d\nname: A note\ntype: reference\n---\n\nText.\n", encoding="utf-8"
     )
-    (knowledge_root / ".git").mkdir()  # a healthy install keeps its history (athenaeum#3160)
+    # a healthy install keeps its history (athenaeum#3160), one git can read (athenaeum#4508)
+    subprocess.run(["git", "init", "-q", str(knowledge_root)], check=True)
+    disable_git_background_work(knowledge_root)  # snapshots list .git (athenaeum#3934)
     (knowledge_root / "athenaeum.yaml").write_text(
         "search_backend: fts5\n", encoding="utf-8"
     )
@@ -1176,8 +1179,6 @@ def test_removed_config_key_warns_in_doctor(
     healthy_install: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stand_in_removed_key(monkeypatch)
-    # the fixture's bare .git is not a repository git can read, which warns too
-    subprocess.run(["git", "init", "-q", str(healthy_install["knowledge_root"])], check=True)
     cfg_path = healthy_install["knowledge_root"] / "athenaeum.yaml"
     existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
     cfg_path.write_text(
@@ -1424,13 +1425,7 @@ def _storage_layout(results: list[doctor.CheckResult]) -> doctor.CheckResult:
 
 @pytest.fixture
 def layout_install(healthy_install: dict) -> dict:
-    """``healthy_install`` with a real git repository, so the store opens."""
-    import subprocess
-
-    root = healthy_install["knowledge_root"]
-    (root / ".git").rmdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    disable_git_background_work(root)  # the snapshots list .git (athenaeum#3934)
+    """``healthy_install``, whose git repository lets the store open."""
     return healthy_install
 
 
@@ -1545,6 +1540,9 @@ def test_cli_reports_a_store_that_cannot_be_opened(healthy_install: dict, monkey
     from athenaeum import __version__ as installed_version
 
     monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_matching(installed_version))
+    git_dir = healthy_install["knowledge_root"] / ".git"
+    shutil.rmtree(git_dir)
+    git_dir.mkdir()
     rc, out = _run_cli(
         [
             "doctor",

@@ -113,6 +113,7 @@ REFUSED_CLASS = "history not readable by this caller: run as the owner"
 #: committed files git could not list.
 UNREAD_CLASS = "could not be read"
 UNLISTED_CLASS = "could not be listed"
+UNPLACED_CLASS = "cannot be placed in the repository"
 REACH_TEXT = (
     "Anything else that commits or copies the knowledge directory can capture a raw "
     "file before it is screened, and a value already committed stays in history."
@@ -659,6 +660,18 @@ def hold_messages(
     return messages
 
 
+def _committed_spelling(repo: Any, base: Path, here: Path) -> str:
+    """The folder *here* as the commit under *base* spells it, ``/``-terminated; ``""``
+    when it holds nothing there (a case-insensitive file system accepts other spellings).
+    """
+    depth = len(here.relative_to(base).parts)
+    try:
+        names = {"/".join(rel.split("/")[:depth]) for rel in repo.committed_files()}
+    except (HistoryError, ValueError, PermissionError):
+        return ""  # listing each raw root reports what failed
+    return next((f"{n}/" for n in sorted(names) if is_within_path(base / n, here)), "")
+
+
 def committed_raw_with_values(
     config: dict[str, Any] | None,
     store: storage.StorageFacade,
@@ -668,8 +681,9 @@ def committed_raw_with_values(
     Reads each raw file as committed at ``HEAD`` and names the classes a screen would
     act on in it (:func:`athenaeum.sensitivity_routing.routed_classes_in`), never a
     value. Only the latest committed version of a path is read: an earlier version that
-    a later commit replaced is not listed. Empty when no rule is configured or the
-    directory is not a git repository.
+    a later commit replaced is not listed. A knowledge directory with no ``.git`` of its
+    own is read in the repository around it. Empty when no rule is configured or no
+    repository holds the directory.
 
     What could not be looked at is listed too, never left out: a file as
     :data:`UNREAD_CLASS` or :data:`REFUSED_CLASS`, a raw root with :data:`UNLISTED_CLASS`,
@@ -679,8 +693,9 @@ def committed_raw_with_values(
     if not rules_configured(config):
         return []
     knowledge_dir = Path(knowledge_dir)
-    if not has_repository(knowledge_dir):
-        return []
+    here = local.probe(knowledge_dir).resolved
+    if not any(map(has_repository, (here, *here.parents))):
+        return []  # no repository, so git is not asked
     excluded = raw_hold.out_of_scope_sources(config)
     prefixes = _prefixes(store)
     unlisted = [(prefix, [UNLISTED_CLASS]) for prefix in prefixes]
@@ -690,14 +705,21 @@ def committed_raw_with_values(
         raise  # a refusal is reported by the caller
     except (HistoryError, OSError):
         return unlisted
-    # No git, or a .git it cannot use, in which case git may answer for a folder above.
-    if repo is None or not is_within_path(repo.root, knowledge_dir):
+    if repo is None:
         return unlisted
+    base = next((p for p in (here, *here.parents) if is_within_path(repo.root, p)), None)
+    # With a .git of its own, a repository found above means git cannot use that one.
+    if base is None or (base != here and has_repository(knowledge_dir)):
+        return unlisted
+    under = "" if base == here else f"{here.relative_to(base).as_posix()}/"
+    if under:
+        under = _committed_spelling(repo, base, here) or under
     found: list[tuple[str, list[str]]] = []
     committed: list[str] = []
     for prefix in prefixes:
         try:
-            committed.extend(repo.committed_files(prefix))
+            listed = repo.committed_files(under + prefix)
+            committed.extend(rel[len(under) :] for rel in listed)
         except (HistoryError, ValueError):
             found.append((prefix, [UNLISTED_CLASS]))
         except PermissionError:  # storage's AccessDenied
@@ -712,17 +734,21 @@ def committed_raw_with_values(
     looked: set[str] = set()
 
     def refused(rel: str) -> None:
+        rel = rel[len(under) :]
         looked.add(rel)
         rows.append((rel, [REFUSED_CLASS]))
 
     def unplaced(rel: str) -> None:
+        rel = rel[len(under) :]
         looked.add(rel)
-        rows.append((rel, [UNREAD_CLASS]))
+        rows.append((rel, [UNPLACED_CLASS]))
 
     try:
-        for rel, raw in repo.read_paths_at(
-            in_scope, "HEAD", on_refused=refused, on_unplaced=unplaced
+        asked = [under + rel for rel in in_scope]
+        for path, raw in repo.read_paths_at(
+            asked, "HEAD", on_refused=refused, on_unplaced=unplaced
         ):
+            rel = path[len(under) :]
             # Every path here was listed at HEAD, so no content means it was not read.
             if raw is None or isinstance(raw, HistoryError):
                 rows.append((rel, [UNREAD_CLASS]))

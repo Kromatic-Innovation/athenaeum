@@ -1270,6 +1270,10 @@ def _write_ref(text: str) -> Any:
     return damage
 
 
+def _remove_branch_file(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (kb / ".git" / _git(kb, "symbolic-ref", "HEAD").strip()).unlink()
+
+
 def _no_git(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", str(kb / "no-such-folder"))
 
@@ -1290,6 +1294,7 @@ def _time_out(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (_write_ref(""), "could not list what is committed under: raw"),
         (_write_ref("nonsense\n"), "could not list what is committed under: raw"),
         (_no_git, "could not list what is committed under: raw"),
+        (_remove_branch_file, "could not list what is committed under: raw"),
         (_time_out, "could not list what is committed under: raw"),
     ],
     ids=[
@@ -1300,6 +1305,7 @@ def _time_out(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "empty-branch-file",
         "garbage-branch-file",
         "no-git",
+        "removed-branch-file",
         "timeout",
     ],
 )
@@ -1385,6 +1391,7 @@ def test_doctor_reads_the_other_files_beside_a_link_that_leads_out(
     assert result.status == "warn"
     assert f"hold a routed or discarded value: {RAW_REL}" in result.detail
     assert "1 committed raw file(s) could not be read: raw/src/linked" in result.detail
+    assert "git rm --cached" in result.fix and ".gitignore" in result.fix
 
 
 def test_doctor_reads_a_healthy_shallow_clone(open_test_store, tmp_path: Path) -> None:
@@ -1412,3 +1419,72 @@ def test_doctor_reads_a_store_opened_through_a_case_alias(
     result = doctor.check_raw_values_in_history(cfg, open_test_store(alias))
     assert f"hold a routed or discarded value: {RAW_REL}" in result.detail
     assert "could not list" not in result.detail
+
+
+def _inside_a_parent_repository(tmp_path: Path) -> tuple[dict, Path]:
+    """A knowledge folder with no ``.git``, inside a repository that commits it."""
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    shutil.rmtree(kb / ".git")
+    _git(tmp_path, "init", "-q")
+    disable_git_background_work(tmp_path)
+    _put_raw(kb, f"Mail {ROUTED}.\n")
+    _git(tmp_path, "add", "-f", "-A", "--", "kb")
+    _git(tmp_path, "commit", "-qm", "all")
+    return cfg, kb
+
+
+def test_doctor_reads_a_knowledge_folder_inside_a_parent_repository(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _inside_a_parent_repository(tmp_path)
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert f"hold a routed or discarded value: {RAW_REL} (" in result.detail
+    assert ROUTED not in result.detail
+
+
+def test_doctor_is_not_ok_when_git_cannot_use_the_parent_repository(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _inside_a_parent_repository(tmp_path)
+    store = open_test_store(kb)
+    (tmp_path / ".git" / "HEAD").write_text("nonsense\n", encoding="utf-8")
+    result = doctor.check_raw_values_in_history(cfg, store)
+    assert result.status == "warn" and "could not list" in result.detail
+
+
+def test_doctor_reads_a_parent_repository_from_a_path_in_another_case(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _inside_a_parent_repository(tmp_path)
+    other = kb.parent / kb.name.upper()
+    if not other.exists():
+        pytest.skip("this file system tells the two spellings apart")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(other))
+    assert result.status == "warn"
+    assert RAW_REL in result.detail
+
+
+def test_doctor_runs_no_git_where_no_folder_holds_a_repository(
+    open_test_store,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    shutil.rmtree(kb / ".git")
+    store = open_test_store(kb)
+    _no_git(kb, monkeypatch)
+    assert doctor.check_raw_values_in_history(cfg, store).status == "ok"

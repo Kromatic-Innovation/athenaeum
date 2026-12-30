@@ -399,3 +399,17 @@ def test_status_says_why_the_routes_are_missing_on_an_old_config(tmp_path: Path)
     assert info["storage_routes"] == []
     assert "one destination" in (info["storage_routes_error"] or "")
     assert "not read" in format_status(info)
+
+
+def test_doctor_counts_records_it_cannot_read(tmp_path: Path) -> None:
+    """athenaeum#4508: a record passed over must not go unsaid."""
+    root = _knowledge(tmp_path)
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    _write_record(root, "vault_a", f"{UID}.md", f"---\nuid: {UID}\n---\n")
+    (root / "vault_b").mkdir()
+    (root / "vault_b" / "binary.md").write_bytes(b"\xff\xfe")
+    _write_record(root, "vault_b", "broken.md", "---\nemails: [alex@example.org\n---\n")
+    result = doctor.check_multi_target_divergence(cfg, _detached(root))
+    assert "2 record(s) could not be read" in result.detail
+    assert "binary.md" in result.detail and "broken.md" in result.detail
+    assert "alex@example.org" not in result.detail

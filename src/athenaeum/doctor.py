@@ -2530,11 +2530,19 @@ def check_undeclared_vault_data(
     from athenaeum.storage import SUGGEST_ROUTES_COMMAND, StorageConfigError
     from athenaeum.vault_declaration import undeclared_report
 
+    unread: list[str] = []
     try:
-        report = undeclared_report(config, store)
+        report = undeclared_report(config, store, unread=unread)
     except StorageConfigError as exc:
         return CheckResult("undeclared_vault_data", "skip", f"storage config invalid: {exc}")
+    missed = (
+        f"{len(unread)} record(s) or folder(s) outside the corpus could not be read, so their "
+        f"fields were not checked: {_some(unread)}"
+    )
+    read_fix = "let this user read them, or repair their frontmatter, then run doctor again"
     if not report["undeclared"]:
+        if unread:
+            return CheckResult("undeclared_vault_data", "warn", missed, fix=read_fix)
         return CheckResult(
             "undeclared_vault_data", "ok", "every field held outside the corpus is declared"
         )
@@ -2554,12 +2562,36 @@ def check_undeclared_vault_data(
         f"no entry is printed for {n['location']}: field {n['field']}: {n['reason']}"
         for n in report["no_route"]
     ]
+    if unread:
+        fixes.append(read_fix)
     return CheckResult(
         "undeclared_vault_data",
         status,
-        "undeclared vault data: " + "; ".join(parts),
+        "undeclared vault data: " + "; ".join(parts + ([missed] if unread else [])),
         fix="; ".join(fixes),
     )
+
+
+def _unusable_repository(root: Path) -> str:
+    """Why the ``.git`` at *root* gives no history (athenaeum#4508); ``""`` when it does."""
+    from athenaeum.storage import HistoryError, is_within_path, repository
+
+    broken = "git cannot use the repository at the knowledge root"
+    try:
+        repo = repository(root)
+        if repo is None or not is_within_path(repo.root, root):
+            return broken
+        repo.committed_files()  # HEAD and what it holds
+        repo.tracked_paths()  # the index
+    except (local.LocalRefusal, BackendKeyError):
+        raise
+    except AccessDenied:
+        return "this caller may not read the repository, so it was not checked"
+    except (HistoryError, OSError) as exc:
+        if isinstance(exc, PermissionError) and not exc.errno:
+            raise
+        return broken
+    return ""
 
 
 def check_storage_history(
@@ -2601,6 +2633,15 @@ def check_storage_history(
             f"within librarian.undo_window_days){suffix}",
         )
     if has_repository(knowledge_dir):
+        why = _unusable_repository(knowledge_dir)
+        if why:
+            return CheckResult(
+                "storage_history",
+                "warn",
+                f"history: git, but {why}{suffix}",
+                fix="check that git runs and reads the repository at the knowledge root "
+                "(`git fsck`), then run `athenaeum doctor` again",
+            )
         return CheckResult("storage_history", "ok", f"history: git (repository present){suffix}")
     return CheckResult(
         "storage_history",
@@ -2704,13 +2745,18 @@ def check_intake_roots(
 
 
 def _vault_records(
-    root: Path, scope: str | None, *, only: Callable[[str], bool] | None = None
+    root: Path,
+    scope: str | None,
+    *,
+    only: Callable[[str], bool] | None = None,
+    unread: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory).
 
-    With *only*, a name that does not match it is never read or parsed.
+    With *only*, a name that does not match it is never read or parsed. A record that
+    cannot be read or parsed is added to *unread*, by path.
     """
-    from athenaeum.models import parse_frontmatter
+    from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
 
     base = root / scope if scope else root
     records: dict[str, dict[str, Any]] = {}
@@ -2727,22 +2773,30 @@ def _vault_records(
             raw = view.schema.read(rest) if head.casefold() == "_schema" else view.pages.read(name)
             if raw is None:
                 continue
-            meta, _body = parse_frontmatter(raw.decode("utf-8"))
+            text = raw.decode("utf-8")
+            meta, _body = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+            if unread is not None:
+                unread.add(str(path.relative_to(root)))
             continue
+        if unread is not None and has_unreadable_frontmatter(text):
+            unread.add(str(path.relative_to(root)))
         records[str(path.relative_to(root))] = meta if isinstance(meta, dict) else {}
     return records
 
 
-def _vault_class_records(root: Path, sensitivity_class: str) -> dict[str, dict[str, Any]]:
+def _vault_class_records(
+    root: Path, sensitivity_class: str, unread: set[str] | None = None
+) -> dict[str, dict[str, Any]]:
     """The records of *sensitivity_class* under *root*, in either layout (athenaeum#3664).
 
     An unowned record is found by its path (``sensitivity/<class>/``); a page-owned one
     (``records/<page type>/<uid>/<id>.md``) carries no class in its path, so it is found
     by the ``sensitivity_class`` field of its own frontmatter.
     """
-    found = _vault_records(root, f"sensitivity/{sensitivity_class}")
-    for rel, meta in _vault_records(root, "records", only=is_vault_record_name).items():
+    found = _vault_records(root, f"sensitivity/{sensitivity_class}", unread=unread)
+    owned = _vault_records(root, "records", only=is_vault_record_name, unread=unread)
+    for rel, meta in owned.items():
         held = str(meta.get("sensitivity_class", "")).strip()
         if rel.endswith(".md") and held == sensitivity_class:
             found[rel] = meta
@@ -2754,6 +2808,16 @@ def _held(meta: dict[str, Any], field: str) -> set[str]:
     if raw is None:
         return set()
     return {str(v).strip() for v in (raw if isinstance(raw, list) else [raw])}
+
+
+#: How many unread files a row names.
+_UNREAD_NAMED = 20
+
+
+def _some(names: list[str]) -> str:
+    """*names* for a row, the first :data:`_UNREAD_NAMED` of them."""
+    more = len(names) - _UNREAD_NAMED
+    return "; ".join(names[:_UNREAD_NAMED]) + (f"; and {more} more" if more > 0 else "")
 
 
 def check_multi_target_divergence(
@@ -2785,6 +2849,7 @@ def check_multi_target_divergence(
             "multi_target_divergence", "ok", "no rule names more than one destination"
         )
     problems: list[str] = []
+    unread: set[str] = set()
     for route in routes:
         kept = route.to[0]
         problems.append(
@@ -2794,7 +2859,20 @@ def check_multi_target_divergence(
 
         def records_of(location: str, klass: str | None = klass) -> dict[str, dict[str, Any]]:
             root = target_root(location, config, knowledge_dir)
-            return _vault_class_records(root, klass) if klass else _vault_records(root, None)
+            missed: set[str] = set()
+            try:
+                if klass:
+                    return _vault_class_records(root, klass, missed)
+                return _vault_records(root, None, unread=missed)
+            except (AccessDenied, local.LocalRefusal, BackendKeyError):
+                raise
+            except PermissionError as exc:
+                if not exc.errno:
+                    raise
+                missed.add("(a folder that could not be listed)")
+                return {}
+            finally:
+                unread.update(f"{location}: {rel}" for rel in missed)
 
         try:
             primary = records_of(kept)
@@ -2814,6 +2892,11 @@ def check_multi_target_divergence(
                         problems.append(f"{rel} is a leftover copy on {name!r}")
         except StorageConfigError as exc:
             problems.append(f"{route.rule_name}: {exc}")
+    if unread:
+        problems.append(
+            f"{len(unread)} record(s) could not be read, so this list may be short: "
+            + _some(sorted(unread))
+        )
     kept_names = ", ".join(f"`to: [{r.to[0]}]`" for r in routes)
     return CheckResult(
         "multi_target_divergence",
@@ -2822,10 +2905,6 @@ def check_multi_target_divergence(
         fix=f"set one destination per rule ({kept_names}), copy anything marked 'only on' into "
         "it first, then delete the leftover copies on the other destinations",
     )
-
-
-#: How many unread files the raw history row names.
-_UNREAD_NAMED = 20
 
 
 def check_raw_values_in_history(
@@ -2842,6 +2921,7 @@ def check_raw_values_in_history(
     from athenaeum.raw_screening import (
         REFUSED_CLASS,
         UNLISTED_CLASS,
+        UNPLACED_CLASS,
         UNREAD_CLASS,
         committed_raw_with_values,
     )
@@ -2861,17 +2941,18 @@ def check_raw_values_in_history(
     unread: list[str] = []
     unlisted: list[str] = []
     closed: list[str] = []
-    refused = broken = False
+    refused = broken = linked = False
     for path, classes in found:
         # a file name need not be UTF-8, and the report has to print
         shown = path.encode("utf-8", "replace").decode("utf-8")
         refused = refused or REFUSED_CLASS in classes
         broken = broken or classes in ([UNREAD_CLASS], [UNLISTED_CLASS])
+        linked = linked or classes == [UNPLACED_CLASS]
         if classes == [REFUSED_CLASS, UNLISTED_CLASS]:
             closed.append(shown)
         elif classes == [UNLISTED_CLASS]:
             unlisted.append(shown)
-        elif classes in ([UNREAD_CLASS], [REFUSED_CLASS]):
+        elif classes in ([UNREAD_CLASS], [REFUSED_CLASS], [UNPLACED_CLASS]):
             unread.append(shown)
         else:
             holding.append(f"{shown} ({', '.join(classes)})")
@@ -2887,10 +2968,7 @@ def check_raw_values_in_history(
             "commits that hold it"
         )
     if unread:
-        names = "; ".join(unread[:_UNREAD_NAMED])
-        if len(unread) > _UNREAD_NAMED:
-            names += f"; and {len(unread) - _UNREAD_NAMED} more"
-        problems.append(f"{len(unread)} committed raw file(s) could not be read: {names}")
+        problems.append(f"{len(unread)} committed raw file(s) could not be read: {_some(unread)}")
     if unlisted:
         problems.append(
             f"git could not list what is committed under: {', '.join(unlisted)} "
@@ -2905,6 +2983,12 @@ def check_raw_values_in_history(
         fixes.append(
             "check that git runs and reads this repository (`git fsck`; a partial clone may "
             "need its remote), then run `athenaeum doctor` again"
+        )
+    if linked:
+        fixes.append(
+            "if a file named here is a link that leads out of the repository, it is never "
+            "read: to end this warning, take it out of git (`git rm --cached <path>`), "
+            "list it in .gitignore and commit"
         )
     if refused:
         fixes.append(f"what this caller may not read: {REFUSED_CLASS}")

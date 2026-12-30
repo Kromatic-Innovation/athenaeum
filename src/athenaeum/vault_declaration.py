@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import pii, storage
+from athenaeum.models import has_unreadable_frontmatter
 from athenaeum.schemas import WikiBase
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
@@ -311,6 +312,8 @@ def _whole_page_types(config: dict[str, Any] | None) -> dict[str, set[str]]:
 def scan_undeclared_fields(
     config: dict[str, Any] | None,
     store: storage.StorageFacade,
+    *,
+    unread: list[str] | None = None,
 ) -> tuple[UncoveredField, ...]:
     """Every field held outside the corpus that no rule covers, with its record count.
 
@@ -318,6 +321,9 @@ def scan_undeclared_fields(
     sends there whole is a page, covered as a whole. The fields athenaeum's own
     writers put on the record (:func:`athenaeum.pii.own_record_fields`) never
     count. Names and counts only. Read-only.
+
+    With *unread*, a location, folder or record that cannot be read or parsed is added
+    to it by name and passed over; without it, a read that fails raises.
     """
     covered = _covered_fields(config)
     whole = _whole_page_types(config)
@@ -329,6 +335,12 @@ def scan_undeclared_fields(
         root = adapter.resolve_root(store.directory())
         try:
             seen = local.probe(root)
+        except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+            raise
+        except PermissionError:  # not known to be absent
+            if unread is not None:
+                unread.append(name)
+            continue
         except OSError:
             continue
         resolved = seen.resolved
@@ -337,8 +349,36 @@ def scan_undeclared_fields(
         roots_seen.add(resolved)
         counts: dict[str, int] = {}
         types: dict[str, set[str]] = {}
-        for path in pii.iter_contact_records(root):
-            meta = _record_meta(path)
+        try:
+            records = pii.iter_contact_records(root)
+        except (storage.AccessDenied, storage.BackendKeyError):
+            raise
+        except local.LocalRefusal:
+            # one location that cannot be examined has the others refused too
+            if unread is None:
+                raise
+            unread.append(name)
+            continue
+        except PermissionError as exc:
+            # the file system's refusals carry an errno; the store's own are not ours
+            if unread is None or not exc.errno:
+                raise
+            unread.append(f"{name} (a folder that could not be listed)")
+            continue
+        for path in records:
+            try:
+                meta = _record_meta(path)
+                if not meta and unread is not None:
+                    data = storage.dir_view(path.parent).pages.read(path.name) or b""
+                    if has_unreadable_frontmatter(data.decode("utf-8")):
+                        unread.append(f"{name}/{path.relative_to(root)}")
+            except (storage.AccessDenied, storage.BackendKeyError):
+                raise
+            except (local.LocalRefusal, OSError, UnicodeDecodeError) as exc:
+                if unread is None or (isinstance(exc, PermissionError) and not exc.errno):
+                    raise
+                unread.append(f"{name}/{path.relative_to(root)}")
+                continue
             page_type = str(meta.get("type") or "")
             if page_type in whole.get(name, set()):
                 continue
@@ -472,6 +512,8 @@ def covering_routes(
 def undeclared_report(
     config: dict[str, Any] | None,
     store: storage.StorageFacade,
+    *,
+    unread: list[str] | None = None,
 ) -> dict[str, Any]:
     """Both halves as one plain dict, for ``doctor`` and ``storage status``.
 
@@ -480,8 +522,14 @@ def undeclared_report(
     whose mapping has no rule yet: ``suggested_routes`` comes first there.
     """
     mappings = undeclared_vault_mappings(config)
-    uncovered = scan_undeclared_fields(config, store)
-    routes = suggested_routes(config, store, mappings)
+    uncovered = scan_undeclared_fields(config, store, unread=unread)
+    try:
+        routes = suggested_routes(config, store, mappings)
+    except (local.LocalRefusal, OSError, UnicodeDecodeError) as exc:
+        # what the scan could not read cannot be suggested from either
+        if not unread or (isinstance(exc, PermissionError) and not exc.errno):
+            raise
+        routes = ()
     unmapped = {m.location for m in mappings}
     covering, no_route = covering_routes(
         config, tuple(u for u in uncovered if u.location not in unmapped)
