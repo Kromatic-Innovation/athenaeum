@@ -73,17 +73,17 @@ description and the page, and decides:
   email address or phone number is set aside as before; any other value gets a pointer.
   It is asked about again when it turns up again.
 
-When two flagged values share text, for example a number that runs into a house number,
-and one of them leaves the page, the other leaves with it, also when it was clear. Only
-what a detector flags is decided about. When a value leaves the page, the same text
-leaves the other places on the page where it stands, whether a detector flagged it there
-or not. It stays where it is only a part of a longer word or number: taking out `flu`
-does not harm `fluent`, nor `12 Harbour Road` the text `212 Harbour Roadway`. Another
-flagged value written against it does not count as such a part. An email address or
-phone number leaves every place, inside a word too. Chinese, Japanese, Thai, Korean and
-similar text does not show where a word ends, so next to such a character the value
-leaves as well. Text that no detector flags anywhere on the page stays, unless it lies
-inside something that leaves.
+When two flagged values share text, for example a line about pay that ends inside an
+address, and one of them leaves the page, the other leaves with it, also when it was
+clear. Only what a detector flags is decided about. When a value leaves the page, the
+same text leaves the other places on the page where it stands, whether a detector
+flagged it there or not. It stays where it is only a part of a longer word or number:
+taking out `flu` does not harm `fluent`, nor `12 Harbour Road` the text `212 Harbour
+Roadway`. Another flagged value written against it does not count as such a part. An
+email address or phone number leaves every place, inside a word too. Chinese, Japanese,
+Thai, Korean and similar text does not show where a word ends, so next to such a
+character the value leaves as well. Text that no detector flags anywhere on the page
+stays, unless it lies inside something that leaves.
 
 A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
