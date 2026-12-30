@@ -41,6 +41,7 @@ from athenaeum.storage.withheld import (
     MAX_TRIES,
     STATE_BESIDE,
     STATE_MATCHED,
+    STATE_OWNER_SAID,
     STATE_PUT_BACK,
     STATE_SINGLE,
     STATE_UNSURE,
@@ -87,7 +88,7 @@ def _status_after(old: str | None, new: str) -> str:
             return old
     if new == STATE_MATCHED or old is None:
         return new
-    if new in (STATE_PUT_BACK, STATE_SINGLE) or new.startswith(ASKED):
+    if new in (STATE_OWNER_SAID, STATE_PUT_BACK, STATE_SINGLE) or new.startswith(ASKED):
         return new  # what the owner said, or is asked now
     if new == STATE_BESIDE or old.startswith(ASKED) or old in (STATE_MATCHED, STATE_SINGLE):
         return old

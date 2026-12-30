@@ -23,6 +23,7 @@ from tests.privacy_support import (
     Model,
     compile_store,
     files_holding,
+    ledger_rows,
     note,
     opened,
     page,
@@ -461,6 +462,39 @@ def test_the_command_leaves_an_undecided_value_alone(
     monkeypatch.setattr("builtins.input", lambda *a: "yes")
     assert _privacy(root, "--all") == 0 and EMAIL not in text_of(root, PAGE)
     assert "No value waits" in capsys.readouterr().out
+
+
+def test_a_ledger_row_alone_puts_nothing_back(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A synced row, copied from the page the owner answered for: for a page with a question,
+    and for one whose value only a model cleared later."""
+    moss(root, EMAIL)
+    moss(root, EMAIL, 1, "bbbb0003", "Bryn")
+    compile_store(root, Model({}), monkeypatch)
+    asked = next(q for q in questions(root) if "Moss" in q.question)
+    moss(root, EMAIL, 2, "bbbb0002", "Fern")
+    model = Model({EMAIL: "clear"})
+    model.answer = lambda items: "?"
+    compile_store(root, model, monkeypatch)
+    model.answer = None
+    compile_store(root, model, monkeypatch)
+    with opened(root) as store:
+        (cleared,) = awaiting_put_back(store, load_config(root))
+    assert cleared.page == "bbbb0002" and not cleared.said
+    before = {name: text_of(root, name) for name in ("bbbb0002-fern.md", "bbbb0003-bryn.md")}
+    assert answer(root, asked, "not private").applied and EMAIL in text_of(root, PAGE)
+    row = next(r for r in ledger_rows(root) if r["by"] == "operator")
+    ledger = root / "wiki" / "_privacy_clears.jsonl"
+    copies = "".join(json.dumps({**row, "page": f"bbbb000{n}"}) + "\n" for n in (2, 3))
+    ledger.write_text(ledger.read_text(encoding="utf-8") + copies, encoding="utf-8")
+    compile_store(root, Model({}), monkeypatch)
+    for name, text in before.items():
+        assert EMAIL not in text and text_of(root, name) == text
+    with opened(root) as store:
+        (left,) = awaiting_put_back(store, load_config(root))
+    assert left.page == "bbbb0002" and not left.said
+    assert ["Bryn" in q.question for q in questions(root) if not q.answered] == [True]
 
 
 def test_a_value_the_owner_took_back_does_not_go_back(

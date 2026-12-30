@@ -93,6 +93,7 @@ from athenaeum.storage import (
     OUTCOME_REVOKED,
     READ_ERRORS,
     STATE_MATCHED,
+    STATE_OWNER_SAID,
     STATE_PUT_BACK,
     STATE_SINGLE,
     STATE_UNSURE,
@@ -147,6 +148,8 @@ _SOURCE = "privacy:"
 _FIELD_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 #: The name of a field that may be shown; that of one inside another has dots.
 _SHOWN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
+#: What has not to stay private any more; only the first goes back without another word.
+_GOES_BACK = frozenset({STATE_OWNER_SAID, STATE_PUT_BACK})
 _HIDDEN_PAGE = "a page whose name is not shown"
 #: More undecided values of one rule than this on one page are one question.
 _MOST_SINGLE = 3
@@ -335,9 +338,9 @@ def _followed(
     The clear goes along with a merge or a split. Text that was moved to a page the clear is
     not for is a question there. A pointer that is on no page leaves everything as it is.
     """
-    back = [page for page, status in card.statuses.items() if status == STATE_PUT_BACK]
+    back = {page: status for page, status in card.statuses.items() if status in _GOES_BACK}
     statuses: dict[str, str | None] = {}
-    for ref in back:
+    for ref, said in back.items():
         pages = pointers.carriers(card.record_id, [ref])
         if ref in pages or not pages:
             continue
@@ -349,7 +352,7 @@ def _followed(
             if card.status(new) is None:
                 rev = pointers.revisions.get(cards.rule, "")
                 let = clears.standing(new, cards.rule, key.of(value), rev) is not None
-                statuses[new] = STATE_PUT_BACK if let else STATE_UNSURE
+                statuses[new] = said if let else STATE_UNSURE
     if not statuses:
         return card
     cards.set_statuses(card.record_id, statuses)
@@ -918,7 +921,7 @@ def _settle(
             )
     _say(store, config, every, key, found, private=private)
     for one in found:
-        one.advance(STATE_MATCHED if private else STATE_PUT_BACK)
+        one.advance(STATE_MATCHED if private else STATE_OWNER_SAID)
     if private:
         return "applied", "the value stays off the page"
     done = put_back(store, config, {(one.card.record_id, one.page.ref) for one in found})
@@ -1106,13 +1109,17 @@ def awaiting_put_back(
     pointers, clears = _Pointers(store, config), read_clears(store)
     for cards in every_cards(store, config, key):
         for card in cards.with_open_ones():
-            if STATE_PUT_BACK not in card.statuses.values():
+            if not _GOES_BACK & set(card.statuses.values()):
                 continue
             card = _followed(cards, card, pointers, clears, key)
             value = cards.value_of(card.record_id)
             for page, status in card.statuses.items():
-                if status == STATE_PUT_BACK and page in pointers.carriers(card.record_id, [page]):
-                    said = value is not None and _owner_let(clears, cards.rule, page, key, value)
+                if status in _GOES_BACK and page in pointers.carriers(card.record_id, [page]):
+                    said = (
+                        status == STATE_OWNER_SAID
+                        and value is not None
+                        and _owner_let(clears, cards.rule, page, key, value)
+                    )
                     shown = UNNAMED_PAGE if value is None else shown_page(page, [value])
                     yield PutBack(cards.rule, cards.location, card.record_id, page, said, shown)
 
@@ -1151,6 +1158,9 @@ def put_back(
 ) -> dict[tuple[str, str], str]:
     """Put back what a person said may stand on its page: ``{(record id, page): outcome}``.
 
+    That is what the private card says (:data:`~athenaeum.storage.STATE_OWNER_SAID`). The
+    clears ledger has to agree, but a row in it puts nothing back by itself.
+
     *only* these, else every one. A pointer that went to another page with a merge or a split
     is followed when the answer went there too. When the answer did not, the other page gets a
     question of its own.
@@ -1166,7 +1176,7 @@ def put_back(
             wanted = {
                 page
                 for page, status in card.statuses.items()
-                if status == STATE_PUT_BACK and (only is None or (card.record_id, page) in only)
+                if status == STATE_OWNER_SAID and (only is None or (card.record_id, page) in only)
             }
             value = cards.value_of(card.record_id) if wanted else None
             if value is None:
@@ -1176,7 +1186,7 @@ def put_back(
             for ref in wanted - set(now.statuses):
                 done[card.record_id, ref] = NO_POINTER
             for ref, status in now.statuses.items():
-                if status != STATE_PUT_BACK or (ref in card.statuses and ref not in wanted):
+                if status != STATE_OWNER_SAID or (ref in card.statuses and ref not in wanted):
                     continue
                 if _owner_let(clears, cards.rule, ref, key, value):
                     page = pointers.carriers(card.record_id, [ref]).get(ref) or pointers.page(ref)
@@ -1209,10 +1219,12 @@ def put_back_said(
         for cards in every
         for card in cards
         for page, status in card.statuses.items()
-        if status == STATE_PUT_BACK and (card.record_id, page) in wanted
+        if status in _GOES_BACK and (card.record_id, page) in wanted
         if (value := cards.value_of(card.record_id)) is not None
     ]
     _say(store, config, every, key, found, private=False)
+    for one in found:
+        one.advance(STATE_OWNER_SAID)
     return put_back(store, config, wanted)
 
 
@@ -1248,7 +1260,7 @@ def open_counts(store: StorageFacade, config: dict[str, Any] | None) -> Mapping[
                 counts["waiting"] += 1
             elif status in (STATE_UNSURE, STATE_SINGLE) or status.startswith(ASKED):
                 counts["asked"] += 1
-            elif status == STATE_PUT_BACK:
+            elif status in _GOES_BACK:
                 counts["put_back"] += 1
     return counts
 

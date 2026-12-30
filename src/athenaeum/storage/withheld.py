@@ -68,6 +68,9 @@ ASKED = "asked:"
 STATE_BESIDE = "beside"
 #: Not private after all. The pointer still stands on the page (athenaeum#4001).
 STATE_PUT_BACK = "put-back"
+#: The same, and a person said so for this page. Only this status puts a value back: a row in
+#: the clears ledger is synced and can be copied to another page.
+STATE_OWNER_SAID = "put-back-said"
 #: Not decided, and the owner wants a question for this value alone.
 STATE_SINGLE = "unsure-single"
 #: In front of the name of a frontmatter field, in ``rule_field``, when the card has a value
@@ -134,7 +137,7 @@ class Card:
 
     def private_on(self, page: str) -> bool:
         """Whether the value is to stay off *page*, decided or not."""
-        return self.status(page) not in (None, STATE_BESIDE, STATE_PUT_BACK)
+        return self.status(page) not in (None, STATE_BESIDE, STATE_OWNER_SAID, STATE_PUT_BACK)
 
     def with_statuses(self, statuses: Mapping[str, str | None]) -> Card:
         """This card with *statuses* for the pages in it; ``None`` takes a page off."""
