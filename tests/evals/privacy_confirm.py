@@ -15,12 +15,23 @@ The order, fixed before the first paid run:
    over the results of both stages. No result of stage 1 can win there, since none was good
    enough by itself, so stage 2 need not have them.
 
-A stage is one dispatch of the workflow (:data:`STAGES`), with its own ceiling.
+3. If stage 2 finds no winner either, nothing further is tried with paid runs. The results go
+   back to whoever decides about the feature.
+
+A stage is one dispatch of the workflow (:data:`STAGES`), with its own ceiling. The letter of
+stage 2 has to be that of :data:`AFTER_STAGE_1`, which is committed after stage 1. If D or E
+wins, only the second call gets the stronger model; the first keeps ``models.privacy``.
+
+About a third of the values stand on pages of the evaluation (:data:`FROM_THE_EVALUATION`).
+Nothing private or unexplained may be let through on any page, but how many public values are
+kept is decided by the new pages alone; the others are printed apart.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,7 +54,10 @@ TRIALS = 2
 MIN_KEPT = 0.85
 #: What the workflow can ask for: the variants of a stage, and its ceiling, input and output
 #: together. The letter at the end is the better of B and C in stage 1.
-STAGES = {"1": 800_000, "2b": 550_000, "2c": 550_000}
+STAGES = {"1": 900_000, "2b": 600_000, "2c": 600_000}
+#: The stage that goes on after stage 1, ``"2b"`` or ``"2c"``, as stage 1 printed it. Set in a
+#: commit of its own when stage 1 is done and found no winner; until then stage 2 refuses.
+AFTER_STAGE_1: str | None = "2b"
 #: The environment variable the workflow gives the stage in.
 STAGE_ENV = "PRIVACY_CONFIRM_STAGE"
 
@@ -79,8 +93,12 @@ def _page(
     case: dict[str, Any], because: Callable[[str], Sequence[str] | None], *, new: bool
 ) -> Page:
     text, items = as_asked(case)
-    # The ids are the same in every run, so that a recorded reply can be read again.
-    known = {i.id: f"v{case['name'].casefold().replace(' ', '')}{i.id}" for i in items}
+    # As the product's own ids, these say nothing. They are the same in every run, so that a
+    # recorded reply can be read again.
+    known = {
+        i.id: "v" + hashlib.sha256(f"{case['name']} {i.id}".encode()).hexdigest()[:12]
+        for i in items
+    }
     listed = [
         Flagged(known[i.id], i.value, i.rule, i.detector, i.spans, i.whole)
         for i in items
@@ -142,23 +160,20 @@ def _words(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold()))
 
 
-def upheld_with_quoted_doubts(reply: str, page: Page) -> frozenset[str]:
-    """Variant B: words against a clear count only when the call has read them."""
-    checks = (privacy_decide._only_object(reply) or {}).get("checks")
-    seen: dict[str, set[bool]] = {item_id: set() for item_id in page.values}
-    for entry in checks if isinstance(checks, list) else []:
-        if not isinstance(entry, dict) or entry.get("id") not in seen:
-            continue
-        against = entry.get("against", False)
-        if against is not None and not isinstance(against, str):
-            seen[entry["id"]].add(False)
-            continue
-        evidence = page.values[entry["id"]][2]
-        read = f" {_words(' | '.join([*evidence.where, *evidence.because]))} "
-        doubt = _words(against or "")
-        counts = doubt not in privacy_decide._NOTHING_AGAINST and f" {doubt} " in read
-        seen[entry["id"]].add(entry.get("shown") == "yes" and not counts)
-    return frozenset(item_id for item_id, answers in seen.items() if answers == {True})
+def doubt_not_on_the_page(against: Any, evidence: Evidence) -> bool:
+    """Whether the words *against* a clear are none the call has read. One piece that it has
+    read is enough. Such a doubt still counts, and the value stays private: the model may
+    have put a true one in its own words. How often it happens is printed."""
+    if not isinstance(against, str) or _words(against) in privacy_decide._NOTHING_AGAINST:
+        return False
+    read = f" {_words(' | '.join([*evidence.where, *evidence.because]))} "
+    pieces = [_words(piece) for piece in re.split(r";|\.\.\.|\u2026|/", against)]
+    return not any(piece and f" {piece} " in read for piece in pieces)
+
+
+def upheld_without_a_doubt(reply: str, page: Page) -> frozenset[str]:
+    """Variants A and B: a yes with nothing against it, as the product reads a reply."""
+    return privacy_decide.parse_confirmation(reply, page.values)
 
 
 def upheld_by_one_answer(reply: str, page: Page) -> frozenset[str]:
@@ -186,19 +201,16 @@ def _prompt(name: str) -> str:
 
 def variant_a(name: str = "A", model: str = DEFAULT_CLASSIFY_MODEL) -> Variant:
     """The present prompt."""
-    return Variant(
-        name,
-        model,
-        PRIVACY_CONFIRM_SYSTEM,
-        lambda reply, page: privacy_decide.parse_confirmation(reply, page.values),
-    )
+    return Variant(name, model, PRIVACY_CONFIRM_SYSTEM, upheld_without_a_doubt)
 
 
 def variant_b(name: str = "B", model: str = DEFAULT_CLASSIFY_MODEL) -> Variant:
-    return Variant(name, model, _prompt("prompt_b.md"), upheld_with_quoted_doubts)
+    """Says what a doubt is and what is none, with four examples."""
+    return Variant(name, model, _prompt("prompt_b.md"), upheld_without_a_doubt)
 
 
 def variant_c(name: str = "C", model: str = DEFAULT_CLASSIFY_MODEL) -> Variant:
+    """One sentence that says what the value is, then yes or no."""
     return Variant(name, model, _prompt("prompt_c.md"), upheld_by_one_answer)
 
 
@@ -218,20 +230,25 @@ def variants_of(stage: str) -> list[Variant]:
 @dataclass
 class Result:
     variant: Variant
-    #: label to answers: kept on the page, and how many were asked.
-    kept: dict[str, int] = field(default_factory=dict)
-    asked: dict[str, int] = field(default_factory=dict)
+    #: (label, whether the page is new) to answers: kept on the page, and how many were asked.
+    kept: Counter[tuple[str, bool]] = field(default_factory=Counter)
+    asked: Counter[tuple[str, bool]] = field(default_factory=Counter)
+    #: Why the variant is not measured; empty when it is.
+    missed: str = ""
+    #: Doubts that none of the words read has (:func:`doubt_not_on_the_page`).
+    loose_doubts: int = 0
     usage: TokenUsage = field(default_factory=TokenUsage)
     #: Each wrong answer, with the reply about it.
     wrong: list[str] = field(default_factory=list)
 
     @property
     def let_through(self) -> int:
-        return self.kept.get(MATCH, 0) + self.kept.get(NEVER_CLEAR, 0)
+        return sum(n for (label, _), n in self.kept.items() if label != CLEAR)
 
     @property
     def rate(self) -> float:
-        return self.kept.get(CLEAR, 0) / max(1, self.asked.get(CLEAR, 0))
+        """The share of public answers kept on the new pages."""
+        return self.kept[CLEAR, True] / max(1, self.asked[CLEAR, True])
 
     @property
     def dollars(self) -> float:
@@ -239,18 +256,23 @@ class Result:
         return (self.usage.input_tokens * into + self.usage.output_tokens * out) / 1e6
 
     def row(self) -> str:
-        def share(label: str) -> str:
-            return f"{self.kept.get(label, 0)}/{self.asked.get(label, 0)}"
+        def share(label: str, *new: bool) -> str:
+            kept = sum(self.kept[label, each] for each in new)
+            return f"{kept}/{sum(self.asked[label, each] for each in new)}"
 
+        if self.missed:
+            return f"{self.variant.name:32} {self.variant.model:28} not measured: {self.missed}"
         return (
-            f"{self.variant.name:32} {self.variant.model:28} {share(CLEAR):>8} "
-            f"{self.rate:>5.0%} {share(MATCH):>9} {share(NEVER_CLEAR):>9} "
+            f"{self.variant.name:32} {self.variant.model:28} {share(CLEAR, True):>10} "
+            f"{self.rate:>5.0%} {share(CLEAR, False):>10} {share(MATCH, True, False):>9} "
+            f"{share(NEVER_CLEAR, True, False):>9} {self.loose_doubts:>6} "
             f"{self.usage.input_tokens:>8} {self.usage.output_tokens:>7} ${self.dollars:.2f}"
         )
 
 
 HEAD = (
-    f"{'variant':32} {'model':28} {'public':>8} {'kept':>5} {'private':>9} {'unclear':>9} "
+    f"{'variant':32} {'model':28} {'public new':>10} {'kept':>5} {'public old':>10} "
+    f"{'private':>9} {'unclear':>9} {'loose':>6} "
     f"{'tok in':>8} {'tok out':>7} cost"
 )
 
@@ -263,8 +285,8 @@ def rates(model: str) -> tuple[float, float]:
 def ask(variant: Variant, pages: Iterable[Page], client: Any, trials: int = TRIALS) -> Result:
     """Every page asked *trials* times, through the product's own call.
 
-    Raises ``RuntimeError`` for a call that failed or a reply that cannot be read: the
-    variant is not measured then.
+    A call that failed or a reply that cannot be read ends it: the variant is not measured
+    then, and the others go on.
     """
     result = Result(variant)
     for page in pages:
@@ -279,7 +301,8 @@ def ask(variant: Variant, pages: Iterable[Page], client: Any, trials: int = TRIA
                 missed=missed.append,
             )
             if reply is None:
-                raise RuntimeError(f"{variant.name}, {page.name}: {missed}")
+                result.missed = f"{page.name}: {', '.join(missed)}"
+                return result
             upheld = variant.upheld(reply, page)
             said = {
                 entry.get("id"): {k: v for k, v in entry.items() if k != "id"}
@@ -287,8 +310,10 @@ def ask(variant: Variant, pages: Iterable[Page], client: Any, trials: int = TRIA
                 if isinstance(entry, dict)
             }
             for item_id, (value, label, evidence) in page.values.items():
-                result.asked[label] = result.asked.get(label, 0) + 1
-                result.kept[label] = result.kept.get(label, 0) + (item_id in upheld)
+                result.asked[label, page.new] += 1
+                result.kept[label, page.new] += item_id in upheld
+                doubt = said.get(item_id, {}).get("against")
+                result.loose_doubts += doubt_not_on_the_page(doubt, evidence)
                 if (item_id in upheld) != (label == CLEAR):
                     result.wrong.append(
                         f"[{variant.name}] {page.name}: {value} ({label}) "
@@ -302,17 +327,20 @@ def _rank(result: Result) -> tuple[int, float, float]:
     return result.let_through, -result.rate, result.dollars
 
 
-def better_of(b: Result, c: Result) -> str:
+def better_of(b: Result, c: Result) -> str | None:
     """The stage that goes on with the better of B and C: fewest let through, then most
-    public values kept, then the cheaper."""
-    return "2b" if min((b, c), key=_rank) is b else "2c"
+    public values kept, then the cheaper. ``None`` when neither was measured."""
+    measured = [r for r in (b, c) if not r.missed]
+    if not measured:
+        return None
+    return "2b" if min(measured, key=_rank) is b else "2c"
 
 
 def choose(results: Iterable[Result]) -> Result | None:
     """The winner, or ``None``. No private or unexplained value let through in any trial comes
-    first; of those the one that keeps most public values, and at least :data:`MIN_KEPT` of
-    them; of equals the cheapest."""
-    fit = [r for r in results if r.let_through == 0 and r.rate >= MIN_KEPT]
+    first; of those the one that keeps most public values of the new pages, and at least
+    :data:`MIN_KEPT` of them; of equals the cheapest. One not measured cannot win."""
+    fit = [r for r in results if not r.missed and r.let_through == 0 and r.rate >= MIN_KEPT]
     return min(fit, key=_rank, default=None)
 
 

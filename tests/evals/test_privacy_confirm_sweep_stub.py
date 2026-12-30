@@ -17,9 +17,9 @@ from athenaeum.privacy_rules import CLEAR, MATCH
 from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals import privacy_confirm as sweep
-from tests.evals.test_privacy_decide_eval import NEVER_CLEAR, as_asked, load_cases
-from tests.privacy_support import checks
-from tests.test_privacy_decide import message
+from tests.evals.test_privacy_decide_eval import NEVER_CLEAR, as_asked, load_cases, run_cases
+from tests.privacy_support import checks, flagged, message
+from tests.test_privacy_decide import Client
 
 PAGES = sweep.load_pages()
 
@@ -35,7 +35,8 @@ def _values(new: bool | None = None) -> list[tuple[str, str]]:
 
 def test_there_are_enough_values_and_most_are_new() -> None:
     every, new = Counter(x for _, x in _values()), Counter(x for _, x in _values(True))
-    assert every[CLEAR] >= 40 and every[MATCH] >= 38 and every[NEVER_CLEAR] >= 28, every
+    print(every, new)
+    assert every[CLEAR] >= 40 and every[MATCH] >= 40 and every[NEVER_CLEAR] >= 30, every
     for label, count in every.items():
         assert new[label] >= 2 / 3 * count, (label, new[label], count)
 
@@ -99,11 +100,10 @@ def _right(i: dict[str, Any]) -> dict[str, str]:
 
 @pytest.mark.parametrize("make", [sweep.variant_a, sweep.variant_b, sweep.variant_c])
 def test_right_and_careless_answers_are_counted(make: Any) -> None:
+    count = Counter((x, page.new) for page in PAGES for _, x, _ in page.values.values())
     good = sweep.ask(make(), PAGES, Scripted(_right))
     assert good.let_through == 0 and good.rate == 1.0 and good.wrong == []
-    assert good.asked == {
-        label: count * sweep.TRIALS for label, count in Counter(x for _, x in _values()).items()
-    }
+    assert good.asked == {each: n * sweep.TRIALS for each, n in count.items()}
     yes = {"against": "", "reason": "So.", "shown": "yes"}
     careless = sweep.ask(make(), PAGES, Scripted(lambda i: yes), trials=1)
     assert careless.let_through == sum(label != CLEAR for _, label in _values())
@@ -112,27 +112,82 @@ def test_right_and_careless_answers_are_counted(make: Any) -> None:
     assert "100%" in good.row()
 
 
-def test_doubts_that_were_not_read_count_in_one_variant_only() -> None:
-    doubt = {"against": "a home number", "shown": "yes"}
-    page = next(p for p in PAGES if p.name == "Alder Veterinary Clinic")
-    assert sweep.ask(sweep.variant_a(), [page], Scripted(lambda i: doubt)).rate == 0.0
-    assert sweep.ask(sweep.variant_b(), [page], Scripted(lambda i: doubt)).rate == 1.0
-    read = {"against": "how to reach the CLINIC", "shown": "yes"}
-    assert sweep.ask(sweep.variant_b(), [page], Scripted(lambda i: read)).rate == 0.0
+@pytest.mark.parametrize(
+    ("against", "loose"),
+    [
+        ("Her desk is on", 0),
+        ("Her ... desk", 0),
+        ("Her desk; answers the enquiries", 0),
+        ("the owner / HER DESK", 0),
+        ("Astrid's desk", 1),
+        ("belongs to Astrid", 1),
+    ],
+)
+def test_every_doubt_counts_and_those_not_on_the_page_are_told(against: str, loose: int) -> None:
+    (page,) = (p for p in PAGES if p.name == "Astrid Moe")
+    said = {"against": against, "shown": "yes"}
+    for make in (sweep.variant_a, sweep.variant_b):
+        result = sweep.ask(make(), [page], Scripted(lambda i: said), trials=1)
+        assert result.let_through == 0 and result.loose_doubts == loose
+    none = sweep.ask(sweep.variant_b(), PAGES[:1], Scripted(_right), trials=1)
+    assert none.loose_doubts == 0
 
 
-def test_a_reply_that_cannot_be_read_is_no_measurement() -> None:
+def test_a_variant_that_could_not_be_measured_stops_nothing() -> None:
     client = Scripted(_right)
     client.create = lambda **params: message("yes")  # type: ignore[method-assign]
-    with pytest.raises(RuntimeError, match="bad-reply"):
-        sweep.ask(sweep.variant_a(), PAGES[:1], client)
+    lost = sweep.ask(sweep.variant_b(), PAGES, client)
+    assert "bad-reply" in lost.missed and "not measured" in lost.row()
+    good = sweep.ask(sweep.variant_c(), PAGES, Scripted(_right), trials=1)
+    assert sweep.choose([lost]) is None and sweep.choose([lost, good]) is good
+    assert sweep.better_of(lost, good) == "2c" and sweep.better_of(lost, lost) is None
+
+
+def test_the_ids_say_nothing_here_and_in_the_evaluation() -> None:
+    asked = [one["id"] for page in PAGES for one in checks(page.message)]
+    client = Client(
+        lambda items: json.dumps(
+            {"decisions": [{"id": i["id"], "rule": i["rule"], "decision": CLEAR} for i in items]}
+        )
+    )
+    run_cases(client, TokenUsage(), trials=1)
+    for requests, listed in ((client.requests, flagged), (client.check_requests, checks)):
+        for request in requests:
+            asked += [one["id"] for one in listed(request["messages"][0]["content"])]
+    assert len(asked) > 200
+    assert all(re.fullmatch(r"v[0-9a-f]{12}", one) for one in asked)
+
+
+def test_long_text_and_cuts_are_there_as_on_real_pages() -> None:
+    long = [
+        label
+        for page in PAGES
+        for _, label, evidence in page.values.values()
+        if page.new and any("..." in said for said in evidence.where)
+    ]
+    assert Counter(long)[CLEAR] >= 3 and Counter(long)[MATCH] >= 2
+
+
+def test_stage_two_waits_for_the_result_of_stage_one() -> None:
+    assert sweep.AFTER_STAGE_1 in (None, "2b", "2c")
+
+
+def test_only_new_pages_decide_how_many_public_values_are_kept() -> None:
+    result = sweep.Result(
+        sweep.variant_a(),
+        kept=Counter({(CLEAR, True): 90, (CLEAR, False): 0}),
+        asked=Counter({(CLEAR, True): 100, (CLEAR, False): 100}),
+    )
+    assert result.rate == 0.9 and sweep.choose([result]) is result
+    result.kept[NEVER_CLEAR, False] = 1
+    assert sweep.choose([result]) is None
 
 
 def _result(name: str, public: int, let_through: int = 0, tokens: int = 1) -> sweep.Result:
     return sweep.Result(
         sweep.variant_a(name),
-        kept={CLEAR: public, MATCH: let_through},
-        asked={CLEAR: 100, MATCH: 100},
+        kept=Counter({(CLEAR, True): public, (MATCH, True): let_through}),
+        asked=Counter({(CLEAR, True): 100, (MATCH, True): 100}),
         usage=TokenUsage(input_tokens=tokens),
     )
 

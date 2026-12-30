@@ -396,7 +396,7 @@ attribution sweep runs, and never both. It asks the second call alone, with fixe
 winner. Only when it finds none, it names a second stage with a stronger model:
 `-f sweep=privacy-confirm-strong-b` or `-c`. The order of the stages and how the winner is chosen
 are in `tests/evals/privacy_confirm.py` and were fixed before the first run. Stage 1 stays under
-0.8M tokens, stage 2 under 0.55M.
+0.9M tokens, stage 2 under 0.6M.
 
 **A calibration run is not an `Evals:` receipt.** It does not run the default
 suite, so do not cite one on a PR. A PR's receipt is a `suite=default`
