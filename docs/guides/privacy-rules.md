@@ -163,9 +163,21 @@ when a note brings it in again. If the file is damaged, no
 clear in it counts until it is repaired, so values are held back, not published.
 
 The librarian makes one model call for a compiled text that has flagged values without a
-decision, and none for any other. That is one call for a page. When a merge raises a
+decision, and none for any other. That is one call for a page.
+
+A value stays only when the page shows that it may. For each value the model would leave on
+the page it has to copy the words that show it, at most two pieces. athenaeum looks for them
+on the page: words that are not there, or that are only the value and the name of its field,
+count for nothing. Then one second call for the page, about all these values together, reads
+the rule, each value, the name of its field, the words, and the sentences and heading around the
+value, but not the page. It is asked whether anything there says the value is private after
+all, and whether the words show that it is not. Only a yes with nothing against it leaves the
+value on the page. Any other answer makes it unsure, so you get a question. When the second
+call fails or a limit is reached before it, the value is private too and a later run asks again.
+
+When a merge raises a
 question for you instead, the question text goes through the same step, and so does the
-page text the model returned with it, with at most one call each. A sentence that was
+page text the model returned with it, each in the same way. A sentence that was
 clear and lost a private value inside it is asked about once more. One call covers at
 most 40 values, about 8,000 characters of values and about 12,000 characters of the
 page: its start and the text around each value. A value that does not fit is unsure this

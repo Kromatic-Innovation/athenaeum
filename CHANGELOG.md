@@ -115,8 +115,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   private place and leaves a pointer that `include_sensitive=true` resolves. A value it
   cannot decide about does not stay on the page, and this now includes street addresses,
   also where the pattern matched ordinary text; the pointer's record holds the exact text.
-  Text with such values costs one more model call the first time, counted against the run's
-  spend limits; `models.privacy` sets the model. The text of a question a merge raises for
+  Text with such values costs one more model call the first time, and a second, smaller one
+  when it would leave a value on the page: the librarian has to quote the words that show the
+  value may stay, and they are checked (athenaeum#4000). Both count against the run's spend limits; `models.privacy` sets the model. The text of a question a merge raises for
   you goes through the same step. A value whose field a `storage.routes` entry stores nowhere
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See

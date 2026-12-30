@@ -725,6 +725,7 @@ wb29-uncovered-modules,tests/test_prior_rulings_2077.py
 wb03-pii-attribution,tests/test_privacy_attribution_outcome.py
 wb04-pending-merges,tests/test_privacy_clears_carry.py
 wb03-pii-attribution,tests/test_privacy_decide.py
+wa2-models,tests/test_privacy_evidence.py
 wb03-pii-attribution,tests/test_privacy_guarantee.py
 wb01-tiers,tests/test_privacy_held_again.py
 wb03-pii-attribution,tests/test_privacy_hold.py
