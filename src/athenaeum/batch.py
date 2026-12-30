@@ -121,6 +121,7 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
+from athenaeum.page_labels import labelled
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import (
@@ -1287,6 +1288,12 @@ def _retain_on_label_change(st: _FileState, page: Path) -> None:
     st.retain_raw = True
 
 
+def _shown_error(exc: BaseException, config: Any) -> object:
+    """*exc* as a log line says it. With a label rule its type only: a batch error's message
+    can repeat text of a stricter note (athenaeum#4490)."""
+    return type(exc).__name__ if labelled(config) else exc
+
+
 def _note_held(
     result: BatchRunResult,
     raw: RawFile,
@@ -1871,7 +1878,7 @@ def process_batch_run(
                     "Tier-2 batch %s failed (%s) — it was submitted, so a later "
                     "run collects it",
                     exc.batch_id,
-                    exc,
+                    _shown_error(exc, config),
                 )
                 t2_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
                 batch_state.mark_in_flight(
@@ -1883,7 +1890,7 @@ def process_batch_run(
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
-                log.error("Tier-2 batch failed (%s) — affected files retried next run", exc)
+                log.error("Tier-2 batch failed (%s) — affected files retried next run", _shown_error(exc, config))
                 t2_outcome = BatchOutcome()
         if t2_outcome.in_flight:
             # Issue athenaeum#1144: the classify batch is still running and paid
@@ -2667,7 +2674,7 @@ def process_batch_run(
                     "Tier-3 batch %s failed (%s) — it was submitted, so a later "
                     "run collects it",
                     exc.batch_id,
-                    exc,
+                    _shown_error(exc, config),
                 )
                 t3_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
                 batch_state.mark_in_flight(
@@ -2679,7 +2686,7 @@ def process_batch_run(
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
-                log.error("Tier-3 batch failed (%s) — affected files retried next run", exc)
+                log.error("Tier-3 batch failed (%s) — affected files retried next run", _shown_error(exc, config))
                 t3_outcome = BatchOutcome()
         if t3_outcome.batch_id and t3_outcome.batch_id == t2_batch_id:
             # One handle per batch id: the write record replaced the
@@ -4251,7 +4258,7 @@ def collect_pending_batches(
                 "collect: could not read results for batch %s (%s) — keeping "
                 "the handle for a later run",
                 batch_id,
-                exc,
+                _shown_error(exc, config),
             )
             _keep_handle(
                 effective_cache_dir,

@@ -22,7 +22,8 @@ from athenaeum.config_core import StorageConfigError
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
-from athenaeum.merge import merge_cluster_row
+from athenaeum.decisions import list_pending_decisions
+from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki
 from athenaeum.merge_resolution import _with_pointers
 from athenaeum.models import EscalationItem, TokenUsage, parse_frontmatter
 from athenaeum.page_labels import may_join
@@ -53,6 +54,7 @@ from tests.test_batch_mode import (
     _seed_root,
     _store_over,
 )
+from tests.test_librarian_auto_memory import _write_am, _write_clusters
 
 SENTINEL = "QUARTZHERON"
 ORDER = ["open", "internal", "confidential"]
@@ -933,6 +935,76 @@ def test_the_index_does_not_name_a_stricter_page(tmp_path: Path) -> None:
 
 
 def test_a_dropped_level_is_warned_about(caplog: pytest.LogCaptureFixture) -> None:
-    labels = {**LABELS, "order": ["open", "internal", "confidential", "secret"]}
+    labels = {**LABELS, "order": ["open", "internal", "confidential", "topsecret"]}
     label_rule({"privacy": {"labels": labels}})
     assert "lacks personal" in caplog.text
+
+
+def test_the_listing_shows_the_owner_what_a_question_is_about(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path, ["---\naccess: confidential\n---\n\nSomebody wrote in.\n"])
+    name = f"{SENTINEL.lower()}@example.com"
+    _compile_as(root, monkeypatch, False, _classifying(name))
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(load_config(root), root)
+        plain = json.dumps(list_pending_decisions(store))
+        shown = json.dumps(list_pending_decisions(store, include_sensitive=True))
+
+    assert "## Questions about this note" not in plain
+    assert "## Questions about this note" in shown
+
+
+@pytest.mark.parametrize("label", ["open", "confidential"])
+def test_a_compiled_page_written_again_keeps_label_and_pointers(
+    tmp_path: Path, label: str
+) -> None:
+    config = {**CONFIG, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    root = _root(tmp_path, [], config)
+    scope = "-Users-x-Code-home"
+    _write_am(
+        root / "raw" / "auto-memory" / scope,
+        "feedback_tea.md",
+        name="tea",
+        session="s1",
+        turn=1,
+        body="Tea is good.",
+    )
+    row = {
+        "cluster_id": "home-1",
+        "member_paths": [f"{scope}/feedback_tea.md"],
+        "centroid_score": 1.0,
+        "rationale": "s",
+    }
+    _write_clusters(root, [row])
+    store = _store_over(root)
+    merge_clusters_to_wiki(store, config=load_config(root))
+    page = next((root / "wiki").glob("auto-*.md"))
+    pointer = pointer_text("stricter-note", "0" * 32)
+    text = page.read_text().replace("---\n", f"---\naccess: {label}\n", 1)
+    page.write_text(f"{text}\n{pointer}\n")
+
+    merge_clusters_to_wiki(store, config=load_config(root))
+
+    assert parse_frontmatter(page.read_text())[0]["access"] == label
+    assert pointer in page.read_text()
+
+
+def test_a_failed_batch_does_not_log_what_the_model_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _root(tmp_path, ["---\naccess: confidential\n---\n\nSomebody wrote in.\n"])
+
+    def respond(params: dict[str, Any]) -> str:
+        if "## Entity to create" in params["messages"][0]["content"]:
+            raise ValueError(f"bad answer about {SENTINEL}")
+        return json.dumps(
+            [{"name": "Wren", "entity_type": "company", "tags": [], "observations": "x"}]
+        )
+
+    client = _FakeClient(respond)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    run(_store_over(root), batch_mode=True)
+
+    assert SENTINEL not in caplog.text
