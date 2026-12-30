@@ -74,7 +74,7 @@ and were not written by you.
 
 ## I want to upgrade to 0.39.1
 
-This is a security release. Before you upgrade, stop scheduled runs and syncing on every
+This is a security release. Before you upgrade, stop nightly runs and syncing on every
 machine that has the store, and set `librarian.push_after_run` to `false`. Then follow the
 numbered steps under "Security" in the
 [CHANGELOG](../../CHANGELOG.md#0391---2026-12-29). They say how to find out whether earlier
