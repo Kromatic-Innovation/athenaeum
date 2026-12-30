@@ -469,7 +469,10 @@ def screen_raw_intake(
         state = entry.get("state") if entry is not None and entry.get("sha") == digest else None
         # With a rule for whole pages, one the store screened as it wrote it, perhaps before
         # there was the rule, is looked at again (athenaeum#4486).
-        again = state == raw_hold.STATE_HELD or (state == STATE_SCREENED and bool(labels))
+        note = not any(raw_hold.is_engine_file(rel.removeprefix(f"{p}/")) for p in prefixes)
+        again = state == raw_hold.STATE_HELD or (
+            state == STATE_SCREENED and bool(labels) and note
+        )
         if state is not None and not again:
             report.already += 1
             return False

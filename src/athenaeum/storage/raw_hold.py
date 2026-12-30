@@ -33,6 +33,7 @@ __all__ = [
     "STORE_RAW_DIRNAME",
     "RawHold",
     "in_scope",
+    "is_engine_file",
     "STATE_HELD",
     "ledger_entries",
     "ledger_object_at",
@@ -67,6 +68,12 @@ EXTRA_RAW_ROOTS: dict[Path, set[str]] = {}
 #: The ledger state of a raw file whose values are set aside and which a privacy rule may
 #: still keep private as a whole: known to the store, and in no commit (athenaeum#4486).
 STATE_HELD = "held"
+
+
+def is_engine_file(name: str) -> bool:
+    """Whether *name*, below the raw root, is one of the engine's own working files, such as
+    ``_librarian-clusters.jsonl``: no note, so no page is made of it."""
+    return "/" not in name and name.startswith("_")
 
 
 def ledger_object_at(knowledge_dir: Path, cache_dir: Path | None) -> tuple[local.Area, str]:

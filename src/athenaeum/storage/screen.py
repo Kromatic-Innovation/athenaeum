@@ -80,7 +80,7 @@ from athenaeum.storage.markers import record_id_for as _record_id_for
 from athenaeum.storage.markers import (
     render_vault_record as render_vault_record,
 )
-from athenaeum.storage.raw_hold import STATE_HELD, STORE_RAW_DIRNAME
+from athenaeum.storage.raw_hold import STATE_HELD, STORE_RAW_DIRNAME, is_engine_file
 from athenaeum.storage.routing import (
     EXCLUDED,
     RemovedRoutingKeysError,
@@ -848,7 +848,7 @@ class RawScreening:
         """The ledger state of *data*, which the store writes as *name*: held out of commits
         when a privacy rule for whole pages picks it, or may (athenaeum#4486). A file already
         released, which such a rule does not itself pick, stays released."""
-        if not self.labels:
+        if not self.labels or is_engine_file(name):
             return STATE_SCREENED
         try:
             meta = parse_frontmatter(data.decode("utf-8"))[0]

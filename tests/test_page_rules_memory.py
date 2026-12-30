@@ -95,9 +95,10 @@ def test_a_memory_file_no_rule_picks_is_treated_as_without_page_rules(
         # A value that is stored nowhere, or in a vault only, is in no commit.
         assert not _committed(root, DISCARDED, "raw", "wiki")
         assert not _committed(root, ROUTED, "raw", "wiki")
-        found.append((_committed(root, SAID, "raw"), len(_memory_pages(root))))
+        own = git(root, "log", "--all", "--format=%h", "--", "raw/_librarian-clusters.jsonl")
+        found.append((_committed(root, SAID, "raw"), len(_memory_pages(root)), own != ""))
     # Such a file waits where a route sends a whole type away and the file names no type.
-    assert found == [(not (routes and kind == "metadata"), 1)] * 3
+    assert found == [(not (routes and kind == "metadata"), 1, True)] * 3
 
 
 PICKED = {
