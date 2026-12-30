@@ -293,6 +293,35 @@ def test_a_held_memory_is_tried_again_though_its_file_did_not_change(
     assert len(model.asked) == asked + 1
 
 
+def test_an_undecided_memory_does_not_start_one_ingest_after_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ingest`` runs on every tick: only the nightly run asks about the memory again."""
+    from athenaeum import librarian
+    from tests.test_librarian_auto_memory import _write_am
+
+    config = {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    root = seed(tmp_path / "k", config, pages={})
+    scope = root / "raw" / "auto-memory" / "-home-code"
+    _write_am(scope, "feedback_desk.md", name="desk", session="s-1", turn=1, body=LINE)
+    model = Model({})  # not sure about anything
+    compile_store(root, model, monkeypatch, retire=False)  # the last nightly run
+    asked, held = len(model.asked), len(hold_rows())
+    assert asked and held
+
+    def ingest() -> None:
+        with opened(root) as store:
+            librarian.ingest(store, config=load_config(root), batch_mode=False, retire=False)
+
+    ingest()
+    first = len(model.asked)
+    for _ in range(2):
+        ingest()
+    assert len(model.asked) == first <= asked + 1
+    compile_store(root, model, monkeypatch, retire=False)
+    assert len(model.asked) == first + 1
+
+
 def test_a_page_named_after_the_value_is_not_named_in_any_report(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

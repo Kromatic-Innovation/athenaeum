@@ -9923,10 +9923,6 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             )
         )
         return ctx.stop_on_deadline(exc.phase)
-    if compiled_snapshot is not None:
-        compiled_snapshot = _without_held(
-            compiled_snapshot, _merge_stats, run_knowledge_store(ctx)
-        )
     if compiled_snapshot is not None and ctx.out_run_stats is not None:
         ctx.out_run_stats["auto_memory_compiled"] = compiled_snapshot
     ctx.run_profile.append(
@@ -12523,7 +12519,8 @@ def _without_held(
 ) -> dict[str, str]:
     """*snapshot* without the files of a cluster whose page was held (athenaeum#4002).
 
-    A file the stamp does not name counts as changed, so the next run tries it again.
+    A file the stamp does not name counts as changed, so the next nightly run tries it again.
+    ``ingest`` has a stamp of its own and does not: it runs on every tick.
     """
     held = {resolved_path(path) for path in stats.get("held_members", ())}
     if not held:

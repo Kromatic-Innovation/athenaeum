@@ -154,6 +154,8 @@ it had, and what it was to be written from stays where it is.
 
 - A note stays in `raw/` and is tried again on the next run, with the same limits as any
   other note that fails.
+- An auto-memory page is tried again on each nightly run, not by `athenaeum ingest`. One the
+  model stays unsure about costs a question each night, within the spend limits.
 - An answer stays open, an approved merge is not done, and a correction keeps its batch.
 - A rename, a split or a merge stops before it changes a page.
 - An undo that would bring such a value back restores nothing.
