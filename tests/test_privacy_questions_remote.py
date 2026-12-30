@@ -16,7 +16,16 @@ import pytest
 from athenaeum.storage.loading import load_config
 from tests import test_pointer_compare as compare
 from tests import test_vault_read_grant as grant
-from tests.privacy_support import MAPPED, Model, compile_store, note, page, seed
+from tests.privacy_support import (
+    COMPANY_PAGE,
+    COMPANY_UID,
+    MAPPED,
+    Model,
+    compile_store,
+    note,
+    page,
+    seed,
+)
 from tests.test_pointer_compare import POINTER, ask, reading, replies, serve, shown
 from tests.test_privacy_questions import UID, questions
 
@@ -29,42 +38,71 @@ knowledge = compare.knowledge
 HELD = {"field": "+1 415 555 0134", "body": "desk@mossreed.example.com"}
 WRONG = {"field": "+1 415 555 0199", "body": "door@mossreed.example.com"}
 CALLS = {
-    "read_entity": [
-        {"uid": uid, "entity_class": "company", "include_sensitive": flag}
-        for uid in (UID, "bbbb0002")
-        for flag in (False, True)
-    ],
-    "enumerate_entities": [
-        {"entity_type": "company", "fields": ["door_line"], "sort_key": "door_line"}
-    ],
-    "recall": [{"query": "Moss door line"}, {"query": "Fern"}],
     "list_pending_decisions": [{}, {"include_sensitive": True}],
 }
+
+
+def with_field(uid: str, name: str, field: str, value: str) -> str:
+    """A note that brings a page with a list in the field *field*, *value* its second item."""
+    text = page(uid, "company", name, "They print by hand.")
+    return text.replace("---\n\n", f"{field}: {json.dumps(['ext. 4', value])}\n---\n\n", 1)
 
 
 def written(uid: str, name: str, value: str, where: str) -> str:
     if where == "body":
         return page(uid, "company", name, f"Write to {value}.")
-    text = page(uid, "company", name, "They print by hand.")
-    return text.replace("---\n\n", f"door_line: {json.dumps(['ext. 4', value])}\n---\n\n", 1)
+    return with_field(uid, name, "door_line", value)
 
 
 def told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, guess: str, same_page: bool
 ) -> dict[str, str]:
-    """What a remote caller is told when a page holds a value and somebody noted *guess*."""
-    root = seed(tmp_path / "home" / "store", MAPPED)
-    note(root, 0, written(UID, "Moss", HELD[where], where))
-    assert compile_store(root, Model({}), monkeypatch) == 0
+    """What a remote caller is told when a page holds a value and somebody noted *guess*.
+
+    No model is sure of anything here.
+    """
+    upsert = {"company": {"sections": ["Notes"], "union_keys": ["door_line", "side_line"]}}
+    config = {**MAPPED, "librarian": {"structured_upsert": upsert}} if where == "field" else MAPPED
+    root = seed(tmp_path / "home" / "store", config)
+    uid, name = (UID, "Moss") if where == "field" else (COMPANY_UID, "Larkspur Press")
+    held_on = root / "wiki" / (f"{UID}-moss.md" if where == "field" else COMPANY_PAGE)
+
+    def bring(number: int, value: str) -> None:
+        if where == "field":
+            field = "side_line" if number else "door_line"
+            text = with_field(uid, name, field, value)
+            if number:  # an update of a page that is there takes sections only
+                text = text.split("# Moss")[0] + "## Notes\n\n- A new line.\n"
+            note(root, number, text)
+            model = Model({})
+        else:
+            note(root, number, f"{name} moved, note {number}.\n")
+            model = Model({}, merge={f"# {name}": f"Letter {number} went to {value}."})
+        assert compile_store(root, model, monkeypatch) == 0
+
+    bring(0, HELD[where])
     if same_page:
-        merge = {"# Moss": f"Write to {guess}."}
-        note(root, 1, f"Moss wrote again. Write to {guess}.\n")
-        assert compile_store(root, Model({}, merge=merge), monkeypatch) == 0
+        bring(1, guess)
+        # The guess is on the page, behind a pointer as the first value is.
+        text = held_on.read_text(encoding="utf-8")
+        assert ("side_line:" if where == "field" else "Letter 1 went to") in text
+        assert len(POINTER.findall(text)) == 2 and guess not in text
     else:
         note(root, 1, written("bbbb0002", "Fern", guess, where))
         assert compile_store(root, Model({}), monkeypatch) == 0
+        assert len(POINTER.findall(held_on.read_text(encoding="utf-8"))) == 1
     assert questions(root)
-    monkeypatch.setattr(compare, "CALLS", CALLS)
+    reads = [{"uid": u, "entity_class": "company"} for u in (uid, "bbbb0002")]
+    calls = {
+        **CALLS,
+        "read_entity": [{**r, "include_sensitive": flag} for r in reads for flag in (False, True)],
+        "recall": [{"query": f"{name} letter"}, {"query": "Fern"}],
+        "enumerate_entities": [
+            {"entity_type": "company", "fields": [f], "sort_key": f}
+            for f in ("door_line", "side_line")
+        ],
+    }
+    monkeypatch.setattr(compare, "CALLS", calls)
     found = replies(serve(root))
     (tmp_path / "home").rename(tmp_path / f"done-{guess[-4:]}{guess[:4]}")
     return found
@@ -78,7 +116,8 @@ def test_a_right_and_a_wrong_guess_read_the_same(
     right = told(tmp_path, monkeypatch, where, HELD[where], same_page)
     wrong = told(tmp_path, monkeypatch, where, WRONG[where], same_page)
     assert {"read_entity 0", "list_pending_decisions 0", "list_pending_questions 0"} <= set(right)
-    assert "[sensitive:contact-details — value withheld]" in shown(right["read_entity 0"])
+    count = 2 if same_page else 1
+    assert shown(right["read_entity 0"]).count("contact-details — value withheld]") >= count
     assert {k for k in right if right[k] != wrong[k]} == set()
     everything = "".join([*right.values(), *wrong.values()])
     assert not POINTER.search(everything) and HELD[where] not in everything
