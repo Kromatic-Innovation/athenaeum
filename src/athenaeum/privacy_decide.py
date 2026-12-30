@@ -68,6 +68,8 @@ from athenaeum.storage import (
     BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
+    DECISIONS,
+    NOT_RECORDED,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
     STATE_MATCHED,
@@ -208,9 +210,10 @@ class _Decider:
     #: be decided about at all.
     missed: str = ""
     failed: bool = False
-    #: Since :func:`starting`: whether a recorded decision could not be read or written, so
-    #: that a value is undecided for no reason of its own.
+    #: Since :func:`starting`: whether a recorded decision could not be read, or one that was
+    #: made not be written down, so that a value is undecided for no reason of its own.
     unread: bool = False
+    unwritten: bool = False
     #: The damaged cards this run has warned about.
     warned: set[str] = field(default_factory=set)
 
@@ -255,7 +258,8 @@ def starting() -> None:
     recent_holds(reset=True)
     decider = _DECIDER.get()
     if decider is not None:
-        decider.missed, decider.failed, decider.unread = "", False, False
+        decider.missed, decider.failed = "", False
+        decider.unread = decider.unwritten = False
 
 
 def was_held() -> tuple[Checked, ...]:
@@ -266,21 +270,35 @@ def was_held() -> tuple[Checked, ...]:
     return (*recent_holds(), *unread)
 
 
-def remember_held(memory: HeldMemory, *, subject: str, digest: str | None) -> bool:
+def remember_held(
+    memory: HeldMemory, *, subject: str, digest: str | None, written: bool = False
+) -> bool:
     """Let *memory* know what :func:`was_held` for *subject*, made from bytes with the
     SHA-256 *digest*.
 
     ``False``, and nothing is remembered, when it is to be tried again without a change:
     nobody answered the question about its values, or a detector or a record of a decision
-    failed. Such a failure may be over next time.
+    failed. Such a failure may be over next time. Where a decision could not be written down,
+    each try costs a question, so that is remembered for a while, but not when another page
+    of the note was *written*: it would get the note again.
     """
     decider = _DECIDER.get()
-    missed = decider.missed if decider is not None else ""
-    if decider is not None and decider.failed:
-        memory.report_unread(subject)
-    if digest is None or missed == NO_REPLY or (decider is not None and decider.unread):
+    found = was_held()
+    if decider is None:
+        return digest is not None and memory.remember(subject, digest, found, answered=True)
+    if decider.failed:
+        memory.report(subject, UNREADABLE, counted=True)
+    elif decider.unread:
+        memory.report(subject, DECISIONS, counted=False)
+    elif decider.unwritten:
+        memory.report(subject, NOT_RECORDED, counted=False)
+    if digest is None or decider.missed == NO_REPLY or decider.unread:
         return False
-    return memory.remember(subject, digest, was_held(), answered=not missed)
+    if decider.unwritten and written:
+        return False
+    return memory.remember(
+        subject, digest, found, answered=not decider.missed, recorded=not decider.unwritten
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -796,7 +814,9 @@ class _Page:
             raise
         except (OSError, ConflictError) as exc:
             log.warning("privacy: clears could not be recorded (%s)", type(exc).__name__)
-            _could_not_read()
+            decider = _DECIDER.get()
+            if decider is not None:
+                decider.unwritten = True
             return False
         return True
 

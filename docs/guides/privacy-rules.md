@@ -167,7 +167,8 @@ frontmatter once more. If a rule flags a value there and nobody has decided that
 stay, the page is not written at all. Nothing is taken out or changed: the page keeps what
 it had, and what it was to be written from stays where it is.
 
-- A note stays in `raw/`. The run that held it exits `1` when the note was taken in as it
+- A note stays in `raw/`. If athenaeum keeps a note out of git until it is processed
+  (`librarian.hold_unscreened_raw`), a held one stays out. The run that held it exits `1` when the note was taken in as it
   is, and `0` when the librarian had written the page from it. Later runs leave it alone, ask
   no model about it and exit `0`, until something changes that decides about it: the note, the
   allowlist, a "not PII" verdict, a recorded decision about its page, a privacy rule or
@@ -176,10 +177,17 @@ it had, and what it was to be written from stays where it is.
 - When the model could not be asked, or its reply could not be read, that is no answer: the
   note is tried again without a change. After three replies in a row that could not be read
   it waits for one.
-- When a detector failed, or a recorded decision or the key could not be read or written, the
-  note is tried again without a change too, for as long as that lasts. The time between two
-  tries can grow to a day. When a detector failed, `athenaeum privacy holds` names the note
-  instead of the page.
+- When a detector failed, or a recorded decision or the key could not be read, the note is
+  tried again without a change too, for as long as that lasts. The time between two tries
+  grows to a day; an auto-memory page is tried on each nightly run. `athenaeum privacy holds`
+  then also names the note itself.
+- When the librarian decided and the decision could not be written down, it is asked twice
+  more, and after that once a day. The log and `athenaeum privacy holds`
+  (`decision-not-recorded`) say so.
+- When another page of the same note was written, that page gets the note again on each
+  try. So a try that failed for one of these reasons is made three times at most; then the
+  note is set aside as any that keeps failing, until you edit it. A change that decides
+  about the held page also has the whole note taken in once more.
 - An edit you make while a run is reading the note counts as a change.
 - When another page of the same note was refused for a different reason, the note is tried
   again as it would be without the held page.

@@ -947,6 +947,9 @@ class BatchRunResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
+    #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
+    #: privacy, by ref. One that also failed is in ``failed_refs`` too.
+    privacy_held: dict[str, HeldNote] = field(default_factory=dict)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
     #: wall-clock deadline arrived. Kept SEPARATE from ``failed_refs`` (which
@@ -1247,26 +1250,47 @@ class ExcludedIndexCache:
         return self.indexes.setdefault(built.contacts_root, built)
 
 
-def _remember_held(
+@dataclass(frozen=True)
+class HeldNote:
+    """A note in ``raw/`` because a page of it was held for privacy (athenaeum#4002)."""
+
+    raw: RawFile
+    #: The next runs leave it alone until something that decides about it changes.
+    remembered: bool
+    #: Another page of it was written.
+    written: bool
+    #: Not remembered, and nothing else is known to be wrong with it: it is tried again later.
+    waits: bool
+
+
+def _note_held(
+    result: BatchRunResult,
     raw: RawFile,
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
     failure: Exception | None = None,
+    *,
+    written: bool = False,
+    other: bool = False,
 ) -> None:
-    """When a page of *raw* was held for privacy, let the next run leave the note alone until
-    something that decides about it changes (athenaeum#4002).
+    """When a page of *raw* was held for privacy, say so in *result* and let the next run
+    leave the note alone until something that decides about it changes (athenaeum#4002).
 
-    Not when the note ended with a *failure* of another kind: the rest of it is tried again.
+    That it does not when the note ended with a *failure* of another kind, or with an *other*
+    page refused: the rest of it is tried again.
     """
-    other = failure is not None and not isinstance(
+    if not privacy_decide.was_held():
+        return
+    other |= failure is not None and not isinstance(
         failure, storage.HeldPublicWrite | privacy_decide.UndecidedText
     )
-    if privacy_decide.was_held() and not other:
-        privacy_decide.remember_held(
-            privacy_decide.held_memory(store, config),
-            subject=raw.ref,
-            digest=raw.read_hash,
-        )
+    remembered = not other and privacy_decide.remember_held(
+        privacy_decide.held_memory(store, config),
+        subject=raw.ref,
+        digest=raw.read_hash,
+        written=written,
+    )
+    result.privacy_held[raw.ref] = HeldNote(raw, remembered, written, waits=not other)
 
 
 def process_batch_run(
@@ -1594,7 +1618,7 @@ def process_batch_run(
             )
             if su_outcome is not None:
                 if su_outcome.status == STATUS_REFUSED:
-                    _remember_held(raw, facade_for(wiki_dir.parent, config), config)
+                    _note_held(result, raw, facade_for(wiki_dir.parent, config), config)
                     st.skipped.append(su_outcome.skipped_label)
                     st.retain_raw = True
                     if su_outcome.field_group_misfits:
@@ -1620,7 +1644,7 @@ def process_batch_run(
                     marked = tier0_marks(raw)
                 except Exception as exc:  # one file's failure, as in the synchronous loop
                     log.exception("Failed to process %s", raw.ref)
-                    _remember_held(raw, facade_for(wiki_dir.parent, config), config, exc)
+                    _note_held(result, raw, facade_for(wiki_dir.parent, config), config, exc)
                     st.failed = True
                     continue
                 if marked is not None:
@@ -1714,7 +1738,7 @@ def process_batch_run(
                     )
         except Exception as exc:
             log.exception("Failed to process %s", raw.ref)
-            _remember_held(raw, facade_for(wiki_dir.parent, config), config, exc)
+            _note_held(result, raw, facade_for(wiki_dir.parent, config), config, exc)
             st.failed = True
             if st.t2_id is not None:
                 t2_raw_by_cid.pop(st.t2_id, None)  # no request was built for it
@@ -2746,6 +2770,7 @@ def process_batch_run(
             remove_file(st.raw.path)
             log.info("  Deleted: %s", st.raw.path)
             continue
+        _wrote = False
         try:
             new_entities: list[WikiEntity] = []
             pending_updates: list[tuple[Path, str]] = []
@@ -3133,6 +3158,7 @@ def process_batch_run(
                     _refused_otherwise |= hold_counts() == _held
                     continue
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
+                _wrote = True
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
             # Issue athenaeum#1576: the same compile-time ``related:`` stamp
@@ -3227,6 +3253,7 @@ def process_batch_run(
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
                 )
+                _wrote = True
                 if _create_vault is None:
                     index.register(entity, root=_create_root)
                 else:
@@ -3271,8 +3298,14 @@ def process_batch_run(
                 result.read_only_refused += _ro_refused
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
-                if not _refused_otherwise:
-                    _remember_held(st.raw, facade_for(wiki_dir.parent, config), config)
+                _note_held(
+                    result,
+                    st.raw,
+                    facade_for(wiki_dir.parent, config),
+                    config,
+                    written=_wrote,
+                    other=_refused_otherwise,
+                )
                 log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
@@ -3297,7 +3330,9 @@ def process_batch_run(
             result.failed_refs.append(st.raw.ref)
         except Exception as exc:
             log.exception("Failed to process %s", st.raw.ref)
-            _remember_held(st.raw, facade_for(wiki_dir.parent, config), config, exc)
+            _note_held(
+                result, st.raw, facade_for(wiki_dir.parent, config), config, exc, written=_wrote
+            )
             result.failed_refs.append(st.raw.ref)
 
     # Intake order: files deferred at phase-2/finalize precede the tail
@@ -3358,6 +3393,9 @@ class BatchCollectResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
+    #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
+    #: privacy, by ref. One that also failed is in ``failed_refs`` too.
+    privacy_held: dict[str, HeldNote] = field(default_factory=dict)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).
     in_flight_refs: list[str] = field(default_factory=list)
@@ -4151,11 +4189,13 @@ def collect_pending_batches(
         out.type_rejected += applied.type_rejected  # issue athenaeum#1196
         out.failed_refs.extend(applied.failed_refs)
         out.request_errors.update(applied.request_errors)
+        out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)
         unresolved = (
             set(applied.failed_refs)
             | set(applied.deferred_refs)
             | set(applied.in_flight_refs)
+            | set(applied.privacy_held)
         )
         collected = sorted({st.raw.ref for st in states} - unresolved)
         out.collected_refs.extend(collected)

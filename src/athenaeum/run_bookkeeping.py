@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1180,38 +1180,70 @@ def note_privacy_hold(
     ctx: Any,
     ledger: dict[str, dict[str, Any]],
     raw: Any,
+    *,
+    written: bool = False,
 ) -> None:
-    """Record that a page of *raw* was held for privacy. That is never counted as a failure.
+    """Record that a page of *raw* was held for privacy.
 
     It is left alone until something that decides about it changes
     (:func:`hold_out_privacy`). When nobody answered the question about its values, or
-    something the check needs could not be read, it waits as after a batch request error:
-    longer each time, one day at most.
+    something the check needs could not be read, see :func:`wait_for_privacy`. *written*:
+    another page of the note was.
     """
     store = _storage.facade_for(ctx.knowledge_root, ctx.config)
     kept = privacy_decide.remember_held(
         privacy_decide.held_memory(store, ctx.config),
         subject=raw.ref,
         digest=raw.read_hash,
+        written=written,
     )
     if kept:
         ledger.pop(raw.ref, None)
-        return
+    else:
+        wait_for_privacy(ctx, ledger, raw, written=written)
+
+
+def wait_for_privacy(
+    ctx: Any, ledger: dict[str, dict[str, Any]], raw: Any, *, written: bool
+) -> None:
+    """Let *raw* wait as after a batch request error: longer each time, one day at most.
+
+    That is never counted as a failure, unless another page of the note was *written*. That
+    page gets the note again on each try, so the note has as many as any that fails.
+    """
     entry = ledger.get(raw.ref)
     digest = stuck_content_hash(raw)
     earlier = entry if isinstance(entry, dict) and entry.get("hash") == digest else {}
     # Read now: the call below changes the entry in place.
     failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
-    record_stuck_failure(
+    crossed = record_stuck_failure(
         ledger,
         raw,
         error="HeldPublicWrite",
         action="privacy decision",
-        threshold=sys.maxsize,
+        threshold=librarian_stuck_file_threshold(ctx.config) if written else sys.maxsize,
         now=ctx.now,
         error_detail="the values on its page could not be decided about this time",
     )
-    ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    if not written:
+        ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    elif crossed is not None:
+        surface_newly_stuck(ctx, raw, crossed)
+
+
+def record_batch_holds(ctx: Any, held: Mapping[str, Any]) -> None:
+    """:func:`note_privacy_hold` for the notes a batch kept (``BatchRunResult.privacy_held``),
+    which it has let the record of holds know about itself."""
+    ledger_wiki = wiki_res_or_none(ctx)
+    if ctx.dry_run or not held or ledger_wiki is None:
+        return
+    ledger = load_stuck_ledger(*ledger_wiki)
+    for ref, note in held.items():
+        if note.remembered:
+            ledger.pop(ref, None)
+        elif note.waits:
+            wait_for_privacy(ctx, ledger, note.raw, written=note.written)
+    write_stuck_ledger(ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location)
 
 
 def log_only_held_files(ctx: Any) -> bool:
