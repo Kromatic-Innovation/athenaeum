@@ -576,6 +576,7 @@ _SKIPPED = [
     "_run_tier_movement_proposals_phase",
     "_run_auto_apply_proposals_phase",
     "_run_attribution_shadow_phase",
+    "_run_page_move_phase",
 ]
 _KEPT = [
     "_run_preconditions",

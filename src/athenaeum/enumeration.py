@@ -138,6 +138,7 @@ from athenaeum.config import resolve_index_globs
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
+from athenaeum.raw_access import raw_files_shown
 from athenaeum.request_context import internal_listing
 from athenaeum.search import FTS5_TOOL_LOCK_WAIT_SEC, FTS5Backend, IndexBusy
 from athenaeum.storage import (
@@ -563,7 +564,10 @@ def enumerate_entities(
     # One decision per location for the scan; the pages returned are read again below.
     once: dict[Any, Any] = {}
     found_at: dict[int, tuple[Path, str]] = {}
+    raw_shown = raw_files_shown(store, config, indexed_roots_list)
     for filename in candidate_filenames:
+        if raw_shown is not None and not raw_shown(filename):
+            continue
         located = _resolve_candidate_path(filename, store, indexed_roots_list, location)
         if located is None:
             continue

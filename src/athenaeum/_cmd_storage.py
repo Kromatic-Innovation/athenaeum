@@ -376,6 +376,39 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Emit the dry-run plan as JSON.",
     )
 
+    private_p = s_sub.add_parser(
+        "move-private",
+        help=(
+            "Move the pages your privacy rules keep in a private store (rules with "
+            "`select`) there, whole. Dry-run by default: lists the pages, what would stay "
+            "in place and why, and the links to the pages. `athenaeum run` does the same "
+            "move at its end."
+        ),
+        description=(
+            "Move each page that a privacy rule selects by its label or type to the private "
+            "store the rule names.\n\n"
+            "  athenaeum storage move-private            dry run\n"
+            "  athenaeum storage move-private --apply    move\n\n"
+            "Page text and labels are not changed. A moved page leaves wiki/, the search "
+            "index and the undo copies; commits made before still hold it. There is no "
+            f"undo command. See {DOCS_URL}guides/privacy-rules.md."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    private_p.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge root (default: ~/knowledge).",
+    )
+    private_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Perform the move. Without this flag nothing is written.",
+    )
+    private_p.add_argument("--json", action="store_true", help="Emit the plan or report as JSON.")
+    _add_lock_args(private_p)
+
     lint_mapping_p = s_sub.add_parser(
         "lint-mapping",
         help=(
@@ -547,11 +580,14 @@ def cmd_storage(args: argparse.Namespace) -> int:
         return _cmd_storage_lint_mapping(args)
     if sub == "move-type":
         return _cmd_storage_move_type(args)
+    if sub == "move-private":
+        return _cmd_storage_move_private(args)
     if sub == "migrate":
         return _cmd_storage_migrate(args)
     print(
         "usage: athenaeum storage "
-        "{migrate,migrate-pii,lint-pii,lint-mapping,move-type,privacy-audit,status} [...]",
+        "{migrate,migrate-pii,lint-pii,lint-mapping,move-type,move-private,"
+        "privacy-audit,status} [...]",
         file=sys.stderr,
     )
     return 2
@@ -711,6 +747,94 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
         return 0 if plan.can_apply else 1
     _print_move_plan(plan)
     return 0 if plan.can_apply else 1
+
+
+def _cmd_storage_move_private(args: argparse.Namespace) -> int:
+    """``storage move-private`` (athenaeum#4486): plan / apply. Logic in
+    :mod:`athenaeum.storage_move`."""
+    import json
+    from dataclasses import asdict
+
+    from athenaeum import storage_move
+
+    knowledge_root = _resolve_knowledge_root(args)
+    config = load_config(knowledge_root)
+    store = facade_for(knowledge_root, config)
+    if not args.apply:
+        plan = storage_move.plan_ruled_pages(config, store)
+        if args.json:
+            sys.stdout.write(json.dumps({"dry_run": True, **asdict(plan)}) + "\n")
+            return 0
+        print(f"dry run: {len(plan.pages)} page(s) would move to a private store")
+        _print_ruled(plan.pages, plan.left, plan.links, plan.unused)
+        if plan.pages:
+            print("re-run with --apply to move them. `athenaeum run` moves them too.")
+        return 0
+
+    from athenaeum.vault_declaration import refuse_if_undeclared
+
+    refused = refuse_if_undeclared(config, store)
+    if refused is not None:
+        return refused
+    lock = _acquire_or_exit(store, args, config)
+    if isinstance(lock, int):
+        return lock
+    with lock:
+        report = storage_move.move_ruled_pages(config, store)
+    if args.json:
+        sys.stdout.write(json.dumps({"dry_run": False, **asdict(report)}) + "\n")
+        return 1 if report.unfinished else 0
+    print(f"moved {len(report.moved)} page(s) to a private store")
+    if report.finished:
+        print(f"finished {report.finished} move(s) an earlier run had started")
+    _print_ruled(report.moved, report.left, report.links, report.unused)
+    if report.questions:
+        print(
+            f"{report.questions} question(s) quoted a moved page. They are now in "
+            f"{storage_move.SET_ASIDE_NAME} beside the pages."
+        )
+    if report.quoted_in:
+        print("These records still quote a moved page. They are not rewritten:")
+        for name in report.quoted_in:
+            print(f"  wiki/{name}")
+    if report.earlier_commits:
+        print(
+            "Earlier commits of the wiki's repository still hold the moved pages, and so does "
+            "every copy they were pushed to. This command does not change commits."
+        )
+    elif report.earlier_commits is None:
+        print(
+            "Git could not say whether earlier commits of the wiki's repository hold the moved "
+            "pages. If it has commits, assume that they do. `athenaeum doctor` checks it."
+        )
+    if report.kept_as:
+        print(f"this report: {report.kept_as}")
+    for line in report.unfinished:
+        print(f"not finished: {line}", file=sys.stderr)
+    return 1 if report.unfinished else 0
+
+
+def _print_ruled(pages: "Any", left: "Any", links: "Any", unused: "Any") -> None:
+    for page in pages:
+        named = f" as {page.file}" if page.file else ""
+        print(
+            f"  move {page.name}  (uid {page.uid}) to {page.target!r}{named} by rule {page.rule!r}"
+        )
+        if page.also:
+            print(f"    also selected by {page.also}; {page.rule!r} comes first")
+        if page.copies:
+            print(f"    a page with its uid is in {page.copies} too; it stays there")
+    for page in left:
+        print(f"  stays {page.name}: {page.reason}")
+    for rule in unused:
+        print(f"  rule {rule!r} selects no page. Check how the label or type is written.")
+    if links:
+        print(
+            f"{len(links)} link(s) on other pages lead to these pages. They are not changed; the "
+            "pages that hold them can still be written:"
+        )
+        for link in links:
+            print(f"  {link.source} -> {link.target_uid} ({link.kind}: {link.ref})")
 
 
 def _print_move_plan(plan: "Any") -> None:

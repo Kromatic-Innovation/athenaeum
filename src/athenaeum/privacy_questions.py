@@ -65,10 +65,12 @@ from athenaeum.privacy_decide import (
 from athenaeum.privacy_rules import (
     CLEAR,
     MATCH,
+    PageRules,
     PrivacyRuleError,
     active_rules,
     detect,
     holds_adapter_ids,
+    page_rules,
 )
 from athenaeum.storage import (
     ASKED,
@@ -162,7 +164,11 @@ class _Page:
 
 
 class _Pointers:
-    """Which pages carry the pointer to a card. Reads every page only when it has to."""
+    """Which pages carry the pointer to a card. Reads every page only when it has to.
+
+    A page a rule keeps private as a whole counts as none, also before it has moved
+    (athenaeum#4486): nobody is asked about its values.
+    """
 
     def __init__(self, store: StorageFacade, config: dict[str, Any] | None) -> None:
         self._store, self._config = store, config
@@ -171,6 +177,10 @@ class _Pointers:
     def revisions(self) -> dict[str, str]:
         """The revision of each rule in effect, which a clear has to be for."""
         return {rule.name: rule_revision(rule) for rule in active_rules(self._config)}
+
+    @functools.cached_property
+    def _whole_pages(self) -> PageRules:
+        return page_rules(self._config)
 
     @functools.cached_property
     def _names(self) -> list[tuple[str, str]]:
@@ -188,6 +198,8 @@ class _Pointers:
             return None
         meta, body = parse_frontmatter(text)
         meta = meta if isinstance(meta, dict) else {}
+        if self._whole_pages.rule_for(meta) is not None:
+            return None
         stem = name.rpartition("/")[2].removesuffix(".md")
         ref = clear_page_ref(meta.get("uid"), stem)
         title = str(meta.get("name") or "")
@@ -698,7 +710,13 @@ def _raise_due(
 ) -> int:
     """Raise the questions the owner is due for the values *found*; how many."""
     due: dict[tuple[str, str], list[_Open]] = {}
+    before, offered = _raised_before(store)
     for one in found:
+        if one.status.startswith(ASKED) and one.status.removeprefix(ASKED) not in before:
+            # Its question left the queue with a page that was private as a whole, and the
+            # pointer is on a page of the wiki again.
+            one.cards.set_statuses(one.card.record_id, {one.page.ref: STATE_UNSURE})
+            one.status = STATE_UNSURE
         if one.status in (STATE_UNSURE, STATE_SINGLE):
             due.setdefault((one.cards.rule, one.page.ref), []).append(one)
     groups: dict[tuple[str, str], tuple[PendingQuestion, list[_Open]]] = {}
@@ -716,7 +734,6 @@ def _raise_due(
             groups[parts[1], parts[3]] = question, ones
     if not due:
         return 0
-    before, offered = _raised_before(store)
     raised = 0
     for (rule, ref), ones in due.items():
         together = [one for one in ones if one.status == STATE_UNSURE]

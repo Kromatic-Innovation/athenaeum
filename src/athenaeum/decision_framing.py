@@ -328,6 +328,15 @@ def privacy_rule_of(source: str) -> str:
     return (source.split(":") + [""])[1]
 
 
+def asks_about_values_of(text: str, uid: str) -> bool:
+    """Whether *text*, of a question or a queue, has a question about withheld values of the
+    page *uid*: its heading ends with the page (:mod:`athenaeum.privacy_questions`)."""
+    page = re.escape(uid)
+    return bool(uid) and bool(
+        re.search(rf'Entity: "withheld [a-z]+, (?:[^\n]*\({page}\)|{page})"', text)
+    )
+
+
 def read_privacy_verdict(conflict_type: str, answer: str) -> str | None:
     """Which of the answers to a question of *conflict_type* the text *answer* is, if any.
 
