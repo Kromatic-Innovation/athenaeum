@@ -370,6 +370,51 @@ def test_a_value_somebody_wrote_there_already_only_lets_the_record_go(
     assert text_of(root, PAGE) == text and cards_of(root) == []
 
 
+@pytest.mark.parametrize(
+    ("value", "other"),
+    [
+        (EMAIL, f"front{EMAIL}"),
+        (EMAIL, f"{EMAIL}.au"),
+        (EMAIL, f"front-{EMAIL}"),
+        (STREET, f"1{STREET}"),
+        (STREET, f"{STREET}s"),
+    ],
+)
+def test_another_value_that_has_this_one_in_it_is_not_this_one(
+    root: Path, monkeypatch: pytest.MonkeyPatch, value: str, other: str
+) -> None:
+    asked = asked_about(root, monkeypatch, value)
+    text = page(UID, "company", "Moss", f"Reach them at {other}.")
+    (root / "wiki" / PAGE).write_text(text, encoding="utf-8")
+    done = answer(root, asked, "not private")
+    assert done.applied and "back on the page" not in done.message
+    assert text_of(root, PAGE) == text and len(cards_of(root)) == 1
+
+
+def test_a_record_that_cannot_be_read_once_is_read_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    real, armed, failed = Cards.value_of, [False], [0]
+
+    def flaky(self: Cards, record_id: str) -> str | None:
+        if armed[0] and not failed[0]:
+            failed[0] += 1
+            raise OSError(5, "Input/output error")
+        return real(self, record_id)
+
+    put = privacy_questions.put_value_back
+
+    def arming(*args: Any, **kwargs: Any) -> str:
+        armed[0] = True
+        return put(*args, **kwargs)
+
+    monkeypatch.setattr(Cards, "value_of", flaky)
+    monkeypatch.setattr(privacy_questions, "put_value_back", arming)
+    assert "is back on the page" in answer(root, asked, "not private").message
+    assert failed == [1] and EMAIL in text_of(root, PAGE) and cards_of(root) == []
+
+
 def _answered_but_busy(root: Path, monkeypatch: pytest.MonkeyPatch, value: str = EMAIL) -> None:
     """The owner said it, and the value could not go back yet."""
     asked = asked_about(root, monkeypatch, value)
@@ -546,6 +591,30 @@ def test_a_page_that_changes_before_an_unfinished_write_is_replayed_loses_nothin
         assert ("A new line." in text_of(root, name)) is (change is _edited)
     elif at != "step:2":
         assert len(cards_of(root)) == 1 and len(copies(root, EMAIL)) == 1
+
+
+def test_a_shared_record_keeps_what_it_says_when_its_page_changed_before_a_replay(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    moss(root, EMAIL, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+
+    def killed(label: str) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as patched:
+        _put_back_with(patched, killed)
+        with pytest.raises(_Killed):
+            answer(root, asked, "not private")
+    _edited(root)
+    with opened(root) as store:
+        store.lease(txn.TXN_LEASE).release()
+        assert open_counts(store, load_config(root))["put_back"] == 1
+    assert EMAIL not in text_of(root, PAGE)
+    compile_store(root, Model({}), monkeypatch)
+    assert EMAIL in text_of(root, PAGE) and "A new line." in text_of(root, PAGE)
+    assert EMAIL not in text_of(root, FERN) and len(cards_of(root)) == 1
 
 
 @pytest.mark.parametrize("change", [_edited, _renamed, _deleted])

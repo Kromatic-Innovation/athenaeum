@@ -21,6 +21,7 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -116,9 +117,13 @@ def _restored(text: str, card: Card, value: str) -> str | None:
 
 
 def _is_there(text: str, card: Card, value: str) -> bool:
-    """Whether *text*, a page without the pointer, has the value: somebody wrote it there."""
+    """Whether *text*, a page without the pointer, has the value: somebody wrote it there.
+
+    Only the whole value counts: ``ann@..`` is not in ``joann@..``, nor in ``ann@...au``.
+    """
     if own_field(card.rule_field) is None:
-        return bool(value.strip()) and value in text
+        whole = rf"(?<![\w.+%@-]){re.escape(value)}(?![\w@]|[.-]\w)"
+        return bool(value.strip()) and re.search(whole, text) is not None
     return value in _leaves(parse_frontmatter(text)[0])
 
 
@@ -162,9 +167,9 @@ def put_value_back(
     """
     first: tuple[Card, str] | None = None
     for _ in range(_TRIES):
-        card = cards.card(record_id)
-        value = None if card is None else cards.value_of(record_id)
         try:
+            card = cards.card(record_id)
+            value = None if card is None else cards.value_of(record_id)
             if first is not None and (card is None or card.status(page) is None):
                 # The journal of the first try was finished, or somebody else was faster.
                 return BACK if _has(store, name, location, *first) else NO_VALUE
