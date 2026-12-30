@@ -96,6 +96,11 @@ _ERRNO_DETAIL = re.compile(r"\[Errno (\d+)\]")
 _OS_ERROR_NAMES = frozenset({"OSError", "PermissionError", "AccessDenied"})
 
 
+#: The end of a ``skipped`` label, and of a ``last_error``, that says a private store was not
+#: there (athenaeum#4486). The note is not at fault, so it waits and is never set aside.
+PRIVATE_STORE_AWAY = "private-store-away"
+
+
 def is_machine_failure(exc: BaseException) -> bool:
     """Whether *exc* is the file system refusing, which is no fault of the note.
 
@@ -528,6 +533,15 @@ def machine_failures(
         if ref in pending and "waits" in entry and _names_machine_failure(entry)
     ]
     return sorted(found, key=lambda entry: str(entry.get("last_failed", "")), reverse=True)
+
+
+def waiting_for_private_store(ledger: dict[str, dict[str, Any]], raw_files: list[Any]) -> int:
+    """How many notes in *raw_files* wait for a private store that was not there."""
+    pending = {raw.ref for raw in raw_files}
+    return sum(
+        ref in pending and str(entry.get("last_error")).endswith(PRIVATE_STORE_AWAY)
+        for ref, entry in ledger.items()
+    )
 
 
 def _last_failure_of(entry: dict[str, Any]) -> tuple[str, Any, Any] | None:

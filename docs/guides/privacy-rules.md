@@ -297,9 +297,10 @@ outside it is not: another machine then sees the page leave `wiki/`, and does no
 
 A later note about a page that has moved does not change the page, and does not start a second
 one: the note stays in `raw/`. A note with the page's `uid` in its frontmatter is recognised
-without a model call. Any other is recognised by the name or alias the model reads in it, so it
-is compiled again: up to three times, after which it is left until you change it, or, in batch
-mode, on every run, with the model calls that takes. A note sent out in a batch before the page
+without a model call. Any other is recognised by the name or alias the model reads in it, which
+takes model calls. After three tries a note is left until you change it, and `athenaeum doctor`
+counts it. In batch mode a note without the `uid` has no such limit: it is compiled again on
+every run. A note sent out in a batch before the page
 moved is asked about again when it may be about that page. A note that calls the page's subject by a
 name the page does not have can start a new public page. A merge or a correction that would
 start a public copy is refused.
@@ -311,10 +312,18 @@ made in the private location. Once it is there, the command records a new alias 
 When you remove a rule, its pages stay where they are and can still be read.
 
 If the location is on a disk that is not connected, this machine still knows which pages are
-there, and a note for one of them waits in `raw/`. So does a new page that belongs there. The
-list is made at the end of each run and holds no names, only hashes. When you have deleted the
-folder `whole-pages/` for good, make an empty one, or those notes wait for ever. Another
-machine that never had the location has no such list.
+there, and a note for one of them waits in `raw/`. So does a new page that belongs there. Such a
+note is tried again after an hour, then after longer pauses, up to a day, so after the disk is
+back it can take a day until it is compiled. `athenaeum doctor` counts the notes that wait. A
+note that also changed a public page is the exception: it is tried three times.
+
+The list is made at the end of each run and holds no names, only hashes. It is in athenaeum's
+cache directory, in `storage_moves/`. **If you clear the cache while the location is away, this
+machine no longer knows which pages are there, and a note can start a public page for one of
+them.** The next run with the location connected makes the list again. When the list is damaged,
+notes wait until every location your rules name is there. When you have deleted the folder
+`whole-pages/` for good, make an empty one, or those notes wait for ever. Another machine that
+never had the location has no such list.
 
 If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.
 Until then the page can be in both places.

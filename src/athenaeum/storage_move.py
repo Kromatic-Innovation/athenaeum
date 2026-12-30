@@ -528,6 +528,8 @@ class RuledPage:
     file: str = ""
     #: Rules that select it too and name another store, as a text for the report.
     also: str = ""
+    #: Other private stores a rule names that hold a page with its uid, for the report.
+    copies: str = ""
 
     @property
     def there(self) -> str:
@@ -704,6 +706,11 @@ def plan_ruled_pages(config: dict[str, Any] | None, store: StorageFacade) -> Rul
                 uid, name, title, rule.name, rule.store,
                 file="" if file == name else file,
                 also=", ".join(others),
+                copies=", ".join(
+                    repr(other)
+                    for other, there in held.items()
+                    if other != rule.store and uid in there.by_uid
+                ),
             )
         )  # fmt: skip
     for left_page, selecting in _out_of_reach(config, store, rules, set(names)):

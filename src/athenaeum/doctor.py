@@ -1636,7 +1636,11 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
     from athenaeum.run_settings import librarian_stuck_file_threshold
-    from athenaeum.stuck_ledger import load_stuck_ledger, machine_failures
+    from athenaeum.stuck_ledger import (
+        load_stuck_ledger,
+        machine_failures,
+        waiting_for_private_store,
+    )
 
     parts, fixes = [], []
     # First: a folder that takes no write takes no list of failed notes either.
@@ -1668,6 +1672,12 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"at {last.get('last_failed')} ({last.get('last_error_detail')}); they are "
             "tried again by themselves"
         )
+    if away := waiting_for_private_store(ledger, raws):
+        parts.append(
+            f"{away} note(s) wait for a private store that was not there; they are tried again "
+            "by themselves"
+        )
+        fixes.append("connect the disk of the private store")
     if closed is not None or refused:
         fixes.append("free disk space, or make the folder writable")
     if not parts:

@@ -3492,6 +3492,15 @@ def _states_for_classify_handle(
     return states, dropped
 
 
+def _in_private_store(
+    store: storage.StorageFacade, config: dict[str, Any] | None, uid: str
+) -> bool:
+    try:
+        return storage.private_page_with(store, config, uid) is not None
+    except storage.PrivateStoreAway:  # and which pages it had is not known
+        return True
+
+
 def _updates_page_that_moved(entry: dict[str, Any], moved: Callable[[str], bool]) -> bool:
     """Whether the work document *entry* of a file updates a page *moved* says yes to."""
     merges = entry.get("merges")
@@ -4023,10 +4032,9 @@ def collect_pending_batches(
                 reader=reader,
                 moved=lambda uid: (
                     index.page_for_update(uid) is None
-                    and storage.private_page_with(
+                    and _in_private_store(
                         parent_store, cast("dict[str, Any] | None", config), uid
                     )
-                    is not None
                 ),
             )
         else:

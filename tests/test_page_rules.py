@@ -976,3 +976,18 @@ def test_what_only_the_record_holds_needs_the_right_to_the_record(root: Path, va
     there.write_text(labelled().replace("type: ", "do_not_email: true\ntype: "), encoding="utf-8")
     shut = read(root, PERSON_UID, contacts_pinned_off=True)
     assert shut["do_not_email"]["marked"] is True  # the page itself says so
+
+
+def test_a_copy_in_another_private_store_is_named_in_the_report(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hr = {**VAULT_ADAPTER["vault"], "surface_root": "hr"}
+    second = {"name": "hr", "select": {"label": "hr"}, "to": {"store": "hr"}}
+    cfg = config(LABEL_RULE, second, adapters={**VAULT_ADAPTER, "hr": hr})
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (root / "hr" / "whole-pages").mkdir(parents=True)
+    copy = root / "hr" / "whole-pages" / PERSON_PAGE
+    copy.write_text(labelled("hr", body="Another version."), encoding="utf-8")
+    assert cli.main(["storage", "move-private", "--path", str(root), "--apply"]) == 0
+    assert "a page with its uid is in 'hr' too; it stays there" in capsys.readouterr().out
+    assert copy.is_file() and (root / MOVED / PERSON_PAGE).is_file()

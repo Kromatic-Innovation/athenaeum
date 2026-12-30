@@ -59,6 +59,7 @@ from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.storage import (
     MISSING,
     BackendError,
+    PrivateStoreAway,
     ReadOnlySurfaceError,
     StorageConfigError,
     compile_wiki,
@@ -74,6 +75,7 @@ from athenaeum.store_links import admit_page_write
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
+from athenaeum.stuck_ledger import PRIVATE_STORE_AWAY
 from athenaeum.tier0_marks import record_correspondent_contact, tier0_marks
 from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
@@ -120,7 +122,8 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
     """
     log.warning("  Refused (read-only surface): %s: %s", type(exc).__name__, exc)
     result.read_only_refused += 1
-    result.skipped.append("read-only-surface")
+    away = isinstance(exc, PrivateStoreAway)
+    result.skipped.append(PRIVATE_STORE_AWAY if away else "read-only-surface")
     result.retain_raw = True
     return result
 

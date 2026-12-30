@@ -60,6 +60,7 @@ from athenaeum.storage.local import area as local_area
 from athenaeum.storage.local import cache_root, probe
 from athenaeum.storage.routing import (
     WHOLE_PAGES_DIR,
+    PrivateStoreAway,
     ReadOnlySurfaceError,
     available_adapters,
     page_rule_for,
@@ -254,12 +255,12 @@ def require_whole_page_place(
     """Refuse when no whole page may be written to *location* now (athenaeum#4486).
 
     Raises as :func:`athenaeum.storage.whole_page_write_root` does, and
-    :class:`ReadOnlySurfaceError` when pages were kept there and their folder is gone: the
+    :class:`PrivateStoreAway` when pages were kept there and their folder is gone: the
     disk is not connected, and whatever is at that path now is another folder.
     """
     whole_page_write_root(location, config, _knowledge_path(store))
     if location in _away(store, config):
-        raise ReadOnlySurfaceError(
+        raise PrivateStoreAway(
             f"location {location!r} is not there: pages were kept in its folder "
             f"{WHOLE_PAGES_DIR}/, which is gone. If you removed it yourself, make an empty one"
         )
@@ -317,17 +318,25 @@ def name_key(name: str) -> str:
 
 
 def _memory(store: StorageFacade) -> dict[str, Any]:
-    """``places``: location -> the keys of the uids and names there; ``moved``: uid key -> when."""
+    """``places``: location -> the keys of the uids and names there; ``moved``: uid key -> when.
+    ``damaged`` when the list is there and cannot be used: see :func:`_away`."""
     area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
     name = f"places-{store_key(store)}.json"
     if not area.present(name):
         return {"places": {}, "moved": {}}
     try:
         found = json.loads(area.read(name))
-        return {"places": dict(found["places"]), "moved": dict(found["moved"])}
-    except (ValueError, KeyError, TypeError):
-        log.warning("the list of pages in private stores is damaged; the next run makes a new one")
-        return {"places": {}, "moved": {}}
+        places = {
+            str(location): {"uids": list(kept["uids"]), "names": list(kept["names"])}
+            for location, kept in found["places"].items()
+        }
+        return {"places": places, "moved": dict(found["moved"])}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        log.warning(
+            "the list of pages in private stores is damaged. It is made again once every such "
+            "store is there; until then notes that may be about their pages wait"
+        )
+        return {"places": {}, "moved": {}, "damaged": True}
 
 
 def _kept_in(store: StorageFacade, folder: Path) -> dict[str, _Kept]:
@@ -355,12 +364,23 @@ def _kept_in(store: StorageFacade, folder: Path) -> dict[str, _Kept]:
 
 
 def _away(store: StorageFacade, config: dict[str, Any] | None) -> dict[str, dict[str, list[str]]]:
-    """The locations with pages of which the folder is gone, and what was in it."""
+    """The locations with pages of which the folder is gone, and what was in it.
+
+    Raises :class:`PrivateStoreAway` when the list is damaged and a location a rule names
+    has no such folder: it may have held any page."""
     home = _knowledge_path(store)
     adapters = available_adapters(config)
+    memory = _memory(store)
+    if "damaged" in memory:
+        for name, folder in whole_page_folders(config, home):
+            if not probe(folder).is_dir:
+                raise PrivateStoreAway(
+                    f"location {name!r} is not there, and the list of its pages is damaged. If "
+                    f"it never had pages, make an empty folder {WHOLE_PAGES_DIR}/ in it"
+                )
     return {
         name: kept
-        for name, kept in _memory(store)["places"].items()
+        for name, kept in memory["places"].items()
         if kept["uids"]
         and name in adapters
         and not probe(adapters[name].resolve_root(home) / WHOLE_PAGES_DIR).is_dir
@@ -371,9 +391,15 @@ def remember_private_pages(
     store: StorageFacade, config: dict[str, Any] | None, *, moved: Iterable[str] = ()
 ) -> None:
     """Note which pages are in the private stores now. *moved* are the uids of those that
-    just left the wiki. A location that is not there keeps what was noted before."""
+    just left the wiki. A location that is not there keeps what was noted before, and a
+    damaged list stays as it is until every location is there."""
+    try:
+        _away(store, config)
+    except PrivateStoreAway:
+        return
     memory = _memory(store)
     before = json.dumps(memory, sort_keys=True)
+    memory.pop("damaged", None)
     for location, folder in whole_page_folders(config, _knowledge_path(store)):
         if probe(folder).is_dir:
             kept = _kept_in(store, folder).values()
@@ -421,12 +447,15 @@ def may_mean_page_moved_since(
 
     For work that was sent out while the page was public (athenaeum#4486): it names the
     page, or an address, which a contact record may tie to the page. Says yes when the page's
-    store is not there and so cannot be asked.
+    store is not there and so cannot be asked, and when the list of such pages is damaged.
     """
     since = parse_ts(when)
+    memory = _memory(store)
+    if "damaged" in memory:
+        return True
     moved = {
         key
-        for key, at in _memory(store)["moved"].items()
+        for key, at in memory["moved"].items()
         if since is None or (parse_ts(at) or since) >= since
     }
     if not moved:

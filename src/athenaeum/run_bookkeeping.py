@@ -278,8 +278,12 @@ def record_stuck_failure(
     threshold: int,
     now: datetime | None = None,
     error_detail: str | None = None,
+    wait: bool = False,
 ) -> dict[str, Any] | None:
     """Increment a raw file's consecutive-failure count in the ledger (athenaeum#663).
+
+    With *wait* the note is not at fault (athenaeum#4486): nothing is counted toward the
+    limit, and it is tried again as after a batch request error, one day later at most.
 
     Keyed by ``raw.ref`` + content hash: a content change (author re-edited the
     file) resets the count. Returns the entry when this failure is the one that
@@ -324,7 +328,8 @@ def record_stuck_failure(
         entry["cache_failures"] = _cache_failures(entry) + 1
         if entry.get("last_error") not in (None, error):
             entry["other_error"] = entry["last_error"]
-    entry["failures"] = int(entry.get("failures", 0)) + 1
+    waits = int(entry.get("waits", 0)) + 1
+    entry["failures"] = int(entry.get("failures", 0)) + (0 if wait else 1)
     entry.setdefault("first_failed", now_str)
     entry.pop("no_model", None)
     entry.pop("wrote_pages", None)
@@ -334,6 +339,8 @@ def record_stuck_failure(
     else:
         entry.pop("counted_access_error", None)
     entry.pop("waits", None)
+    if wait:
+        entry["waits"] = waits
     entry.pop("faults", None)
     entry["last_failed"] = now_str
     entry["last_error"] = error
@@ -385,6 +392,38 @@ def record_machine_failure(
     else:
         ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
     return crossed
+
+
+def store_was_away(result: Any) -> str | None:
+    """The label that says *result*'s note was kept only because a private store was not
+    there (athenaeum#4486), else ``None``. A try that wrote a page has no such label: the next
+    one merges the note into that page again, so it must not go on for ever."""
+    if result.created or result.updated:
+        return None
+    label = stuck_ledger_mod.PRIVATE_STORE_AWAY
+    return next((said for said in result.skipped if said.endswith(label)), None)
+
+
+def record_kept_notes(ctx: Any, kept: dict[str, tuple[Any, str]]) -> None:
+    """Put the notes a batch run kept for a private store, ``ref -> (raw, label)``, into the
+    stuck ledger, as a live run does (athenaeum#4486)."""
+    ledger_wiki = wiki_res_or_none(ctx)
+    if not kept or ctx.dry_run or ledger_wiki is None:
+        return
+    ledger = load_stuck_ledger(*ledger_wiki)
+    for raw, label in kept.values():
+        crossed = record_stuck_failure(
+            ledger,
+            raw,
+            error=label,
+            action="tier0_structured_upsert",
+            threshold=librarian_stuck_file_threshold(ctx.config),
+            now=ctx.now,
+            wait=label.endswith(stuck_ledger_mod.PRIVATE_STORE_AWAY),
+        )
+        if crossed is not None:
+            surface_newly_stuck(ctx, raw, crossed)
+    write_stuck_ledger(ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location)
 
 
 #: ``last_error`` prefix of a stuck-ledger entry a batch request error wrote.

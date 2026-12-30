@@ -97,6 +97,7 @@ from athenaeum.storage import (
     write_file,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.stuck_ledger import PRIVATE_STORE_AWAY
 
 if TYPE_CHECKING:
     from athenaeum.models import EntityIndex, RawFile
@@ -113,6 +114,8 @@ STATUS_REFUSED = "refused"
 #: ``skipped`` entries recorded for a refused raw are ``structured-upsert-<reason>``.
 #: The page is in a private store, or belongs in one that cannot take it (athenaeum#4486).
 REASON_PRIVATE_STORE = "private-store"
+#: That store is not there now. The note is tried again until it is.
+REASON_PRIVATE_STORE_AWAY = PRIVATE_STORE_AWAY
 REASON_TYPE_MISMATCH = "type-mismatch"
 REASON_INELIGIBLE = "ineligible"
 REASON_UNRESOLVED_UID = "unresolved-uid"
@@ -159,6 +162,8 @@ class StructuredUpsertOutcome:
     #: with. Empty for every other status/reason, including every
     #: pre-athenaeum#2197 caller's outcome.
     field_group_misfits: tuple[FieldGroupMisfit, ...] = ()
+    #: Why, for the log: set for a note kept for a private store (athenaeum#4486).
+    detail: str = ""
 
     @property
     def skipped_label(self) -> str:
@@ -460,7 +465,7 @@ def _merge_frontmatter(
     return merged
 
 
-def _kept_for_private_store(
+def kept_for_private_store(
     raw: RawFile,
     index: EntityIndex,
     store: storage.StorageFacade,
@@ -484,8 +489,9 @@ def _kept_for_private_store(
     except ReadOnlySurfaceError as exc:
         if check_tier0_bounce_conformance(raw.content).conforms:
             return None
-        log.warning("  Raw %s is kept: %s", raw.ref, exc)
-        return StructuredUpsertOutcome(STATUS_REFUSED, "", "", REASON_PRIVATE_STORE)
+        away = isinstance(exc, storage.PrivateStoreAway)
+        reason = REASON_PRIVATE_STORE_AWAY if away else REASON_PRIVATE_STORE
+        return StructuredUpsertOutcome(STATUS_REFUSED, "", "", reason, detail=str(exc))
     return None
 
 
@@ -512,8 +518,9 @@ def tier0_structured_upsert(
     what the merged page's store-boundary check runs against; the target path comes
     from *index*.
     """
-    private = _kept_for_private_store(raw, index, store, config, location)
+    private = kept_for_private_store(raw, index, store, config, location)
     if private is not None:
+        log.warning("  Raw %s is kept: %s", raw.ref, private.detail)
         return private
     specs = resolve_structured_upsert(config)
     if not specs:

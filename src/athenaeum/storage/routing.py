@@ -2145,6 +2145,11 @@ def surface_read_permitted(
     return check(location_for_class(surface_class, config))
 
 
+class PrivateStoreAway(ReadOnlySurfaceError):
+    """A private store is not there now, such as one on a disk that is not connected
+    (athenaeum#4486). A note that needs it is not at fault: it waits and is tried again."""
+
+
 class SurfaceNotIndexedError(StorageConfigError):
     """A compile write was routed to a surface that is not indexed (athenaeum#2618).
 
@@ -2223,9 +2228,9 @@ def whole_page_write_root(location: str, config: dict[str, Any] | None, home: Pa
     """The folder of *location* a page rule's pages are written to.
 
     Raises :class:`ReadOnlySurfaceError`, which every caller answers by keeping what it has,
-    when the location may not be written, is inside a folder that is read as public, or is
-    a folder elsewhere that is not there now (a disk that is not connected): making it
-    would put the page in a place that disappears under the disk.
+    when the location may not be written, is inside a folder that is read as public, or, as
+    :class:`PrivateStoreAway`, is a folder elsewhere that is not there now (a disk that is
+    not connected): making it would put the page in a place that disappears under the disk.
     """
     adapter = available_adapters(config)[location]
     root = _write_root_for_adapter(adapter, "whole page", config, home, vault_ok=True)
@@ -2234,7 +2239,7 @@ def whole_page_write_root(location: str, config: dict[str, Any] | None, home: Pa
             f"location {location!r} is inside wiki/ or raw/, so a page kept there is not private"
         )
     if not local.probe(root).is_dir and not _is_within(root, home):
-        raise ReadOnlySurfaceError(f"location {location!r} is not there: {root} does not exist")
+        raise PrivateStoreAway(f"location {location!r} is not there: {root} does not exist")
     return root / WHOLE_PAGES_DIR
 
 

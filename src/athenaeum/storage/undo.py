@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+import yaml
+
 from athenaeum.clock import now_epoch
 from athenaeum.storage import local
 from athenaeum.storage.routing import Discard, Ref
@@ -297,15 +299,23 @@ def forget_undo(
     )
 
 
-_UID_LINE = re.compile(rb"^uid:[ \t]*[\"']?([^\s\"'#]+)", re.MULTILINE)
+_UID_LINE = re.compile(rb"^uid:[ \t]*([\"']?)([^\s\"'#]+)", re.MULTILINE)
 
 
 def page_uid(data: bytes | None) -> str:
-    """The ``uid:`` in the frontmatter of the page *data*, or ``""``."""
+    """The ``uid:`` in the frontmatter of the page *data*, or ``""``: the text of the value
+    YAML reads, as every index has it (a plain ``01234567`` is the number 342391)."""
     if not data or not data.startswith(b"---"):
         return ""
     found = _UID_LINE.search(data[: max(data.find(b"\n---", 3), 0)])
-    return found.group(1).decode("utf-8", errors="replace") if found else ""
+    if found is None:
+        return ""
+    uid = found.group(2).decode("utf-8", errors="replace")
+    if not found.group(1):
+        with contextlib.suppress(yaml.YAMLError, ValueError):
+            value = yaml.safe_load(uid)
+            return "" if value is None else str(value)
+    return uid
 
 
 def forget_undo_for(

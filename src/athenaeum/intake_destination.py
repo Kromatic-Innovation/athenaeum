@@ -44,6 +44,7 @@ from athenaeum.relevance_policy import RelevancePolicy
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     PageLocator,
+    PrivateStoreAway,
     ReadOnlySurfaceError,
     StorageConfigError,
     SurfaceNotIndexedError,
@@ -90,9 +91,6 @@ class Destination:
     #: Every folder that holds only pages a privacy rule sent to a private store
     #: (athenaeum#4486): a name held in one is held, wherever this page would go.
     whole_pages: tuple[Path, ...] = ()
-    #: The names of the pages in such a folder that is not there now, a disk that is not
-    #: connected (:func:`athenaeum.storage.name_key`).
-    away: frozenset[str] = frozenset()
 
 
 def _store_word(adapter_name: str) -> str:
@@ -185,8 +183,10 @@ def destination_for_new_entity(
     ``entity.opaque_filename`` here, where the destination is resolved, so a
     caller cannot resolve a root and forget the flag. *entity_type* overrides
     ``entity.type`` when the caller routes by a different type. A privacy rule that
-    selects the page by its label or type decides before anything else. Raises exactly
-    what :func:`destination_for_entity` raises, before touching *entity*.
+    selects the page by its label or type decides before anything else. Raises what
+    :func:`destination_for_entity` raises, before touching *entity*, and
+    :class:`PrivateStoreAway` when a page with its name is in a private store that is not
+    there now (athenaeum#4486): the note must not start a second, public page.
     """
     kind = entity_type if entity_type is not None else entity.type
     # What the page will say, so that its label is read as an existing page's is.
@@ -203,8 +203,11 @@ def destination_for_new_entity(
     else:
         dest = destination_for_entity(kind, config, store, decision, tags=tuple(entity.tags))
     entity.opaque_filename = dest.opaque_filenames
-    away = private_names_away(store, config)
-    return replace(dest, whole_pages=folders, away=away) if folders or away else dest
+    if name_key(entity.name) in private_names_away(store, config):
+        raise PrivateStoreAway(
+            "a page with the name of a new page is in a private store that is not there"
+        )
+    return replace(dest, whole_pages=folders) if folders else dest
 
 
 def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) -> bool:
@@ -221,9 +224,6 @@ def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) ->
     must not start a second, public page.
     """
     if dest.vault is not None and PageLocator(dest.root, reader=reader).locate_name(name):
-        return True
-    if name_key(name) in dest.away:
-        log.warning("a page with the name of a new page is in a private store that is not there")
         return True
     for folder in dest.whole_pages:
         if PageLocator(folder, reader=reader).locate_name(name) is not None:

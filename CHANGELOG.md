@@ -169,6 +169,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   - No step starts a public page for one that is in a private store: a structured note, a merge
     answer, a correction, `owner set` and a batch that was sent before the page moved all keep
     what they have.
+  - A note that needs a private store on a disk that is not connected waits, and is tried again
+    until the store is back. `athenaeum doctor` counts such notes, and those that were left
+    because their page is private.
   - `read_entity` shows a moved page to a caller who may read its location, and joins the
     contact record under the record's own right to read, as for a public page.
   - A page that already links to a moved page can still be written. A link to a person whose

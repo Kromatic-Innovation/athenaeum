@@ -298,11 +298,13 @@ from athenaeum.run_bookkeeping import (
     model_waits,
     name_vector_cache,
     quarantine_content_hash,
+    record_kept_notes,
     record_machine_failure,
     record_model_wait,
     record_request_errors,
     record_stuck_failure,
     rekey_content_records,
+    store_was_away,
     stuck_backoff_window_open,
     stuck_content_hash,
     surface_newly_stuck,
@@ -402,6 +404,7 @@ from athenaeum.storage import (
 from athenaeum.storage import local as _storage_local
 from athenaeum.storage_settings import resolve_hold_unscreened_raw
 from athenaeum.store_access_evidence import record_fetch, record_push
+from athenaeum.structured_upsert import kept_for_private_store
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.tier0_marks import tier0_marks
 from athenaeum.tiers import (
@@ -7991,11 +7994,29 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         | set(outcome.deferred_refs)
                         | set(outcome.in_flight_refs)
                     )
+                    # athenaeum#4486: a note still there is asked about once more, so that
+                    # one kept for a private store is counted as in a live run.
+                    _kept_notes = {
+                        r.ref: (r, kept.skipped_label)
+                        for r in ctx.raw_files
+                        if r.ref not in _unfinished
+                        and _path_is_file(r.path)
+                        and (
+                            kept := kept_for_private_store(
+                                r, index, _batch_wiki.store, ctx.config, _batch_wiki.location
+                            )
+                        )
+                    }
                     record_request_errors(
                         ctx,
                         outcome.request_errors,
-                        [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
+                        [
+                            r.ref
+                            for r in ctx.raw_files
+                            if r.ref not in _unfinished and r.ref not in _kept_notes
+                        ],
                     )
+                    record_kept_notes(ctx, _kept_notes)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
@@ -8875,12 +8896,16 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
-                                    error=result.skipped[-1]
-                                    if result.skipped
-                                    else "structured-upsert-refused",
+                                    error=store_was_away(result)
+                                    or (
+                                        result.skipped[-1]
+                                        if result.skipped
+                                        else "structured-upsert-refused"
+                                    ),
                                     action="tier0_structured_upsert",
                                     threshold=stuck_threshold,
                                     now=ctx.now,
+                                    wait=store_was_away(result) is not None,
                                 )
                                 if _crossed is not None:
                                     surface_newly_stuck(ctx, raw, _crossed)

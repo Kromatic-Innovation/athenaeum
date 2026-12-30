@@ -822,6 +822,8 @@ def _print_ruled(pages: "Any", left: "Any", links: "Any", unused: "Any") -> None
         )
         if page.also:
             print(f"    also selected by {page.also}; {page.rule!r} comes first")
+        if page.copies:
+            print(f"    a page with its uid is in {page.copies} too; it stays there")
     for page in left:
         print(f"  stays {page.name}: {page.reason}")
     for rule in unused:

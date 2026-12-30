@@ -7,6 +7,7 @@ Every person, organisation and address here is invented.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ import yaml
 from athenaeum import cli, storage
 from athenaeum.batch import BatchCollectResult, _updates_page_that_moved, collect_pending_batches
 from athenaeum.models import TokenUsage, WikiEntity
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage.loading import load_config
 from athenaeum.storage_move import move_ruled_pages
 from athenaeum.store_links import admit_page_write
@@ -48,6 +50,29 @@ class Counting(Model):
 
     def respond(self, params: dict[str, Any]) -> str:
         self.questions += 1
+        return super().respond(params)
+
+
+class Creating(Counting):
+    """Reads one new person in every note. A rule keeps a page labelled personal private."""
+
+    def __init__(
+        self, answers: Any, name: str = "Neo Newcomer", access: str = "personal"
+    ) -> None:
+        super().__init__(answers)
+        self.name, self.access = name, access
+
+    def respond(self, params: dict[str, Any]) -> str:
+        self.questions += 1
+        said = params["messages"][0]["content"]
+        if "## Entity to create" in said:
+            return f"# {self.name}\n\n{LATER}\n"
+        if params["model"] == DEFAULT_CLASSIFY_MODEL and "## Person hints" not in said:
+            found = {
+                "name": self.name, "entity_type": "person", "tags": [], "access": self.access,
+                "observations": LATER,
+            }  # fmt: skip
+            return json.dumps([found])
         return super().respond(params)
 
 
@@ -349,7 +374,7 @@ def away(root: Path) -> Path:
 def test_while_the_store_is_away_a_note_starts_no_public_page(
     root: Path, cache: Path, away: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+    from athenaeum.intake_destination import destination_for_new_entity
 
     note(root, 0, labelled("internal", body=LATER))
     note(root, 1, page("cccc0005", "person", "Pat Public", "Nothing private."))
@@ -360,11 +385,10 @@ def test_while_the_store_is_away_a_note_starts_no_public_page(
     assert not (away / "whole-pages").exists()
     with opened(root) as store:
         cfg = load_config(root)
-        reader = store.content_reader()
         for name in ("ada quill", f"Q. {rules.MARKER}"):  # as the model names it, or an alias
             made = WikiEntity(uid="n1", type="person", name=name, access="internal")
-            dest = destination_for_new_entity(made, cfg, store)
-            assert dest.root == root / "wiki" and vault_page_exists(dest, name, reader=reader)
+            with pytest.raises(storage.PrivateStoreAway):
+                destination_for_new_entity(made, cfg, store)
         with pytest.raises(storage.ReadOnlySurfaceError, match="is not there"):
             private = WikiEntity(uid="n2", type="person", name="Bo Reed", access="personal")
             destination_for_new_entity(private, cfg, store)
@@ -376,6 +400,114 @@ def test_while_the_store_is_away_a_note_starts_no_public_page(
         found = storage.private_page_with(store, load_config(root), PERSON_UID)
         assert found == away / "whole-pages" / PERSON_PAGE
     assert rules.holding(cache) == set()  # what is remembered holds no text of the page
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_free_text_note_that_names_a_page_of_an_away_store_starts_no_page(
+    root: Path, away: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note(root, 0, f"Ada Quill {LATER}.\n")
+    model = Creating({}, "Ada Quill", access="internal")
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    assert model.questions and {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+    assert not list((root / "wiki").glob("*quill*"))
+
+
+def _no_pauses(root: Path) -> None:
+    """Every run tries a waiting note again."""
+    cfg = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    cfg["librarian"] = {"stuck_file_backoff_base_seconds": 0}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+
+def _doctor(root: Path) -> str:
+    from athenaeum.doctor import check_held_notes
+
+    with opened(root) as store:
+        found = check_held_notes(store, load_config(root), root / "wiki")
+    return found.detail
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("free_text", [False, True], ids=["structured", "free-text"])
+def test_a_note_that_waits_for_a_store_is_taken_when_the_store_is_back(
+    root: Path, away: Path, monkeypatch: pytest.MonkeyPatch, free_text: bool, batch: bool
+) -> None:
+    if batch and free_text:
+        pytest.skip("batch mode has no such count: it asks again on every run")
+    _no_pauses(root)
+    structured = page("cccc0001", "person", "Neo Newcomer", LATER)
+    note(root, 0, f"Neo Newcomer {LATER}.\n" if free_text else structured.replace(
+        "type: person\n", "type: person\naccess: personal\n"))  # fmt: skip
+    model = Creating({}) if free_text else Counting({})
+    for _ in range(5):  # more than the tries a note at fault has
+        compile_store(root, model, monkeypatch, batch=batch)
+    assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+    assert "1 note(s) wait for a private store" in _doctor(root)
+    shutil.rmtree(away)
+    (root.parent / "unplugged").rename(away)
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert _raws(root) == [] and len(list((away / "whole-pages").glob("*newcomer.md"))) == 1
+    assert _doctor(root) == "no note is held"
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_doctor_counts_a_note_for_a_page_that_is_private(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    _no_pauses(root)
+    move(root)
+    note(root, 0, labelled(body=LATER))
+    for _ in range(4):
+        compile_store(root, Counting({}), monkeypatch, batch=batch)
+    found = _doctor(root)
+    assert "1 note(s) held" in found and "structured-upsert-private-store=1" in found
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["{", "[]", '{"places": {"vault": []}, "moved": {}}', '{"places": [], "moved": {}}', "\xff"],
+)
+def test_a_damaged_list_makes_the_notes_wait(
+    root: Path, cache: Path, away: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any, damage: str
+) -> None:
+    (listed,) = (cache / "storage_moves").glob("places-*.json")
+    whole = json.loads(listed.read_bytes())["places"]
+    listed.write_bytes(damage.encode("latin-1"))
+    note(root, 0, labelled("internal", body=LATER))
+    note(root, 1, f"Ada Quill {LATER}.\n")
+    for _ in range(2):  # the first run must not take the damaged list for an empty one
+        assert compile_store(root, Creating({}, "Ada Quill"), monkeypatch) == 0
+    assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+    assert "list of pages in private stores is damaged" in caplog.text
+    shutil.rmtree(away)
+    (root.parent / "unplugged").rename(away)
+    move(root)
+    assert json.loads(listed.read_bytes())["places"] == whole  # made again
+
+
+def test_a_uid_that_reads_as_a_number_is_the_same_uid(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """YAML reads a plain 01234567 as 342391, and so does every index."""
+    old = root / "wiki" / PERSON_PAGE
+    old.write_text(labelled().replace(PERSON_UID, "01234567"), encoding="utf-8")
+    assert len(move(root).moved) == 1
+    note(root, 0, labelled("internal", body=LATER).replace(PERSON_UID, "01234567"))
+    compile_store(root, Counting({}), monkeypatch)
+    assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+
+
+@pytest.mark.parametrize(
+    ("line", "uid"),
+    [("01234567", "342391"), ("'01234567'", "01234567"), ("aaaa0001 # x", "aaaa0001"),
+     ("~", ""), ("12", "12"), ('"7e1"', "7e1")],
+)  # fmt: skip
+def test_the_uid_of_a_page_is_the_value_yaml_reads(line: str, uid: str) -> None:
+    from athenaeum.storage.undo import page_uid
+
+    data = f"---\nuid: {line}\nname: X\n---\n".encode()
+    assert page_uid(data) == uid == str(yaml.safe_load(f"uid: {line}")["uid"] or "")
 
 
 def test_a_new_page_of_the_wiki_waits_while_its_store_is_away(root: Path, away: Path) -> None:
