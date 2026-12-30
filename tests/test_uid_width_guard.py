@@ -25,6 +25,9 @@ ALLOWLIST: dict[tuple[str, str], str] = {
     ("intake.py", "RAW_FILE_RE"): (
         "raw-intake filename suffix (uuid8 field), not a page uid"
     ),
+    ("contact_patterns.py", "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"): (
+        "first group of a UUID, whose groups have fixed lengths; a page uid has no groups"
+    ),
     ("storage/undo.py", "_ID = re.compile"): (
         "undo-entry id's random tag (secrets.token_hex(4)), not a page uid"
     ),

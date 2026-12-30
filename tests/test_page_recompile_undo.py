@@ -1566,6 +1566,18 @@ class TestConcurrentChange:
         assert outcome.action == UNDO_QUEUED, (outcome.action, outcome.reason)
         assert (wiki / "page0001.md").read_text(encoding="utf-8") == state["last"]
 
+    def test_an_undo_that_brings_back_an_undecided_value_restores_nothing(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#4002: asked for every page before the first is written."""
+        plan_id, _before, _snapshot = _applied(wiki)
+        after = {p.name: p.read_bytes() for p in wiki.glob("*.md")}
+        store = _wiki_store(wiki)
+        monkeypatch.setattr(type(store), "would_hold", lambda *_args: True)
+        outcome = write_undo(store, plan_id=plan_id, config=None)
+        assert (outcome.action, outcome.reason) == (UNDO_REFUSED, "held_for_privacy")
+        assert {p.name: p.read_bytes() for p in wiki.glob("*.md")} == after
+
     def test_a_race_that_never_settles_restores_nothing(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

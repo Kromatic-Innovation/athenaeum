@@ -90,6 +90,25 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **A page with an email address, phone number or street address that nobody decided about
+  is no longer written.** Just before any page others may read is written, its text is
+  checked against the privacy rules. A flagged value that neither the librarian, you nor
+  `wiki/_pii-allowlist.yml` has cleared holds the whole page: nothing is taken out, the page
+  keeps what it had, and the note, answer, merge or correction it came from is kept. Values
+  already in a page's text do not hold later changes to it, but they do hold a rename that
+  changes the file name, a split, or a merge into another page. **Before the first compile
+  after upgrading, run `athenaeum privacy settle --all --dry-run`**, which only counts, to
+  see how many pages have such values; `athenaeum privacy settle --all` has the librarian
+  decide about them, at one or two model calls a page. There is no setting that turns the
+  check off (athenaeum#4002).
+- Notes taken in as they are and auto-memory pages now go through the librarian's privacy
+  decision too, at one model call for each new text with flagged values. A run without a
+  model holds those pages (athenaeum#4002).
+- `athenaeum pii-restore --apply` leaves a page as it is, and exits 1, when an address to put
+  back is not cleared. List an address from `pii.restore.safe_email_exact` in
+  `wiki/_pii-allowlist.yml` too (athenaeum#4002).
+- The text of a bounce record no longer repeats its address, which is in the `identifier`
+  field (athenaeum#4002).
 - A person page named by one word, such as a first name, is no longer matched,
   hinted or given long-note passages by that word inside a longer personal name,
   such as "Alex Longname". Some real mentions beside a capitalised word are now
@@ -121,7 +140,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
   `athenaeum doctor` shows the same. From 0.42.0, routing values on a pattern
-  match is refused. Keep the route for now: rules act only on compiled pages so far
+  match is refused. Keep the route for now: rules act only on the text of pages so far
   (athenaeum#3998).
 - `sensitivity.routing.classes.<name>.action` written as an unquoted `off`, `no`
   or `false` is now refused. It was ignored until now and the class was still
@@ -170,6 +189,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `wiki/_privacy_clears.jsonl` records the values the librarian decided may stay on a
   page, by a keyed hash and never the value. `athenaeum doctor` names the rules that do
   not act because a sensitivity class routes the same values (athenaeum#3999).
+- `athenaeum privacy settle` has the librarian decide about the flagged values on pages that
+  are already there, and `athenaeum privacy holds` lists the page writes that were held. The
+  run summary counts them and `athenaeum doctor` warns about recent ones. No value is ever
+  shown (athenaeum#4002).
+- A note or memory held for privacy is tried again as soon as something that decides about it
+  changes, such as the allowlist or a decision about its page. Until then no model is asked
+  about it again. A hold for want of an answer, or because a detector failed or a recorded
+  decision could not be read or written, does not wait for a change; it is tried again less
+  and less often (athenaeum#4002).
+- The longest wait before a failed batch, or a file that waits after a failure that was not
+  its own, is tried again is 20 hours instead of 24, so a nightly run that starts a little
+  early does not skip it (athenaeum#4002).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
   their rule stay out of every commit athenaeum makes, like the attribution files beside them.
   `athenaeum doctor` counts them (athenaeum#3999).
@@ -181,6 +212,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- The digits of a UUID, such as the session id in a footnote, are no longer taken for a phone
+  number. About one random UUID in 120 was, everywhere a phone is detected: compiled pages,
+  `athenaeum storage lint-pii` and `migrate-pii`, `athenaeum outbound-lint`, the drop log, the
+  merge queue, sync and the privacy rules. A phone number beside a UUID is still found
+  (athenaeum#4002).
 - `athenaeum doctor` no longer starts git for every committed raw file, which took
   minutes on a store with thousands of them. With a routing or discard rule
   configured, the `raw_values_in_history` row now reads them through a few shared git

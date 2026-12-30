@@ -58,6 +58,7 @@ _cmd_outbound 8 surfaces
 _cmd_owner 8 surfaces
 _cmd_pending 8 surfaces
 _cmd_pii_restore 8 surfaces
+_cmd_privacy 8 surfaces
 _cmd_provenance 8 surfaces
 _cmd_push_metrics 8 surfaces
 _cmd_quarantine 8 surfaces
@@ -307,7 +308,7 @@ person_hints 6 routines
 person_registry 4 records
 pii 4 records
 pii_attribution 6 routines
-pii_classification_decision 4 records
+pii_classification_decision 2 policy
 pii_hazard_classifier 6 routines
 pii_restore 6 routines
 pii_verdicts 4 records
@@ -317,6 +318,7 @@ preload 0 foundation
 prior_rulings 4 records
 privacy_decide 6 routines
 privacy_rules 2 policy
+privacy_settle 6 routines
 progress 0 foundation
 prompt_registry 7 orchestration
 prompt_safety 0 foundation
@@ -409,7 +411,9 @@ spend 3 provider
 spend_settings 1 settings
 status 7 orchestration
 storage 3 storage
+storage.allowed 3 storage
 storage.attribution_files 3 storage
+storage.attribution_key 3 storage
 storage.authz 3 storage
 storage.backend 0 foundation
 storage.backends 3 storage
@@ -423,6 +427,9 @@ storage.config_file 3 storage
 storage.conformance 3 storage
 storage.facade 3 storage
 storage.filestore 3 storage
+storage.flagged 3 storage
+storage.held_memory 3 storage
+storage.hold_net 3 storage
 storage.intake_roots 3 storage
 storage.keep_local 3 storage
 storage.lease 3 storage

@@ -751,7 +751,9 @@ def test_verify_write_with_a_private_value_is_refused_and_writes_nothing(tmp_pat
 def test_every_view_write_passes_the_privacy_step(tmp_path: Path, monkeypatch: Any) -> None:
     seen: list[tuple[str, str, bytes]] = []
 
-    def recorder(access: Any, treatment: str, name: str, data: bytes) -> bytes:
+    def recorder(
+        access: Any, treatment: str, name: str, data: bytes, *, chunk: Any = None
+    ) -> bytes:
         seen.append((treatment, name, data))
         return data
 
@@ -1239,7 +1241,9 @@ def test_the_treatment_is_the_same_however_the_view_is_rooted(
 ) -> None:
     seen: list[tuple[str, str]] = []
 
-    def recorder(access: Any, treatment: str, name: str, data: bytes) -> bytes:
+    def recorder(
+        access: Any, treatment: str, name: str, data: bytes, *, chunk: Any = None
+    ) -> bytes:
         seen.append((treatment, name))
         return data
 
@@ -1321,7 +1325,7 @@ def test_the_bytes_the_privacy_step_returns_are_the_bytes_stored(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """Each write stores what the step returned, never what it was given."""
-    monkeypatch.setattr(wiki_dir, "_privacy_step", lambda access, t, n, data: data.upper())
+    monkeypatch.setattr(wiki_dir, "_privacy_step", lambda access, t, n, data, **_: data.upper())
     root = tmp_path / "s"
     view = storage.dir_view(root)
     view.files.put("a.md", b"abc")
@@ -1749,7 +1753,9 @@ def test_a_case_alias_gets_the_same_treatment_and_name(tmp_path: Path, monkeypat
     store, root = _vault_store(tmp_path)
     seen: list[tuple[str, str]] = []
 
-    def recorder(access: Any, treatment: str, name: str, data: bytes) -> bytes:
+    def recorder(
+        access: Any, treatment: str, name: str, data: bytes, *, chunk: Any = None
+    ) -> bytes:
         seen.append((treatment, name))
         return data
 

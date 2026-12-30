@@ -74,6 +74,10 @@ _FIELD_GROUPS: dict[str, tuple[str, ...]] = {_CONTACT_GROUP: DEFAULT_CONTACT_RUL
 #: (a street address) has no field of its own.
 _GROUP_FIELD_OF_DETECTOR: dict[str, str] = {"email": "emails", "phone": "phones"}
 
+#: Detectors whose values :func:`~athenaeum.pii_attribution.scrub_compiled_contact_tokens`
+#: takes off the page when they stay undecided.
+SCRUBBED_DETECTORS = frozenset(_GROUP_FIELD_OF_DETECTOR)
+
 #: Fields that stay on the page: a rule for one would take it off every page.
 #: A test holds this equal to the list ``athenaeum.vault_declaration`` uses.
 _PAGE_ONLY_FIELDS = frozenset(WikiBase.model_fields) | {
@@ -612,9 +616,9 @@ def _equivalent_rule(
 def _flags_only(keep: str) -> str:
     """Said with every printed rule: following it today would stop values being moved."""
     return (
-        f"Rules act only on pages the librarian compiles so far, so keep {keep} until a "
-        "release says rules cover every page write. 'in:' already applies to the named "
-        "frontmatter field of new notes."
+        f"Rules act only on the text of pages so far, so keep {keep} until a "
+        "release says rules cover notes, questions and frontmatter too. 'in:' already "
+        "applies to the named frontmatter field of new notes."
     )
 
 

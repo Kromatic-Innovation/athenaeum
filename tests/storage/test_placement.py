@@ -511,6 +511,7 @@ _CONTACT_NAME = re.compile(
 #: file name) or point at the module that owns one; never an identifier, never another file.
 _NAME = r"[\w./{}-]+"
 _ARTIFACT_LITERALS: dict[str, tuple[str, ...]] = {
+    "allowed.py": (r"_pii-allowlist\.yml",),
     "backends/files.py": (r"_pii-allowlist\.ya?ml",),
     "local.py": (_NAME,),
     "registry.py": (_NAME, r"\w+\.py\b.*", r"storage\.local kind \w+"),

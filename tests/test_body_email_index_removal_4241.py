@@ -135,6 +135,10 @@ def test_entity_rename_with_a_new_file_name(root: Path) -> None:
     index = _planted(root, NAME)
     named = ["--uid", GONE, "--name", "New Name"]
     args = ["entity", "--path", str(root), "rename", *named, "--reslug", "--apply"]
+    assert main(args) == 1  # nobody said the address may go to a new page (athenaeum#4002)
+    assert (root / "wiki" / NAME).exists()
+    entry = f"- {{value: {ADDRESS}, reason: public}}\n"
+    (root / "wiki" / "_pii-allowlist.yml").write_text(entry, encoding="utf-8")
     assert main(args) == 0
     assert NAME not in index.read_text(encoding="utf-8")
 

@@ -406,7 +406,13 @@ def admit_page_write(
     it. Reads the page's current bytes itself, so only links the write ADDS are
     judged. Cheap when it cannot matter: no extra surface configured, or a page
     on a rank-0 surface, returns before any index is built.
+
+    A page that would have a value nobody cleared is refused first (athenaeum#4002).
     """
+    # The store reports the hold. The text is not parked: the place for refused pages is
+    # as public as the page.
+    if store.would_hold(page_path, content.encode("utf-8")):
+        return False
     wiki_dir = store.directory("wiki", location=location)
     cfg: dict[str, Any] | None = dict(config) if config is not None else None
     knowledge_root = store.directory()
