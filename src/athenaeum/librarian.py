@@ -103,6 +103,7 @@ from athenaeum import (
     identity_resolution,
     pii,
     pii_attribution,
+    privacy_decide,
     push_state,
     raw_screening,
     run_overrides,
@@ -2235,6 +2236,7 @@ class RunContext:
     resolve_client: Any = None
     reasoning_t1_client: Any = None
     reasoning_t2_client: Any = None
+    privacy_client: Any = None
     # Issue athenaeum#841 AC2: each of the five knobs' ACTUALLY resolved
     # provider, keyed by knob name — set alongside the clients above. Lets
     # the end-of-run spend recording split the ledger by provider instead of
@@ -3496,6 +3498,7 @@ def _knob_model_getters() -> dict[str, Callable[[dict[str, Any] | None], str]]:
         _get_verify_model,
     )
     from athenaeum.pii_attribution import _get_attribution_model_for_preflight
+    from athenaeum.privacy_decide import get_privacy_model
     from athenaeum.query_topics import _get_topic_model
     from athenaeum.reasoning_tiers import get_t1_model, get_t2_model
     from athenaeum.resolutions import _get_model as _get_resolve_model
@@ -3512,6 +3515,7 @@ def _knob_model_getters() -> dict[str, Callable[[dict[str, Any] | None], str]]:
         "reasoning_t2": get_t2_model,
         "rule_proposals": _get_rule_proposals_model,
         "attribution": _get_attribution_model_for_preflight,
+        "privacy": get_privacy_model,
         # athenaeum#2537: both knobs the page-recompile planner routes. The
         # ``page_recompile`` getter resolves the ``verify`` one internally
         # for its own default, so the pair cannot drift.
@@ -3617,6 +3621,7 @@ _LIBRARIAN_ROUTED_KNOBS = (
     "resolve",
     "reasoning_t1",
     "reasoning_t2",
+    "privacy",
 )
 
 #: Stable, greppable prefix on the athenaeum#1738 no-LLM-client WARNING.
@@ -3653,6 +3658,7 @@ _ROUTED_KNOB_PHASE_LABELS: dict[str, str] = {
     "resolve": "contradiction resolution",
     "reasoning_t1": "reasoning tier 1",
     "reasoning_t2": "reasoning tier 2",
+    "privacy": "privacy decisions about flagged values",
 }
 
 
@@ -7385,6 +7391,23 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         )
 
 
+def _may_ask_privacy(ctx: RunContext) -> bool:
+    """Whether the run's limits leave room for one more privacy decision (athenaeum#3999).
+
+    The limits the entity loop checks before each file, checked before each call: a file
+    already started may finish, and a value not asked about is then undecided.
+    """
+    assert ctx.max_api_calls is not None
+    if ctx.usage.api_calls >= ctx.max_api_calls or ctx.deadline_exceeded():
+        return False
+    return (
+        spend.ceiling_tripped(
+            ctx.usage, provider=ctx.provider, config=ctx.config, store=run_wiki(ctx).store
+        )
+        is None
+    )
+
+
 def _run_entity_tier_phase(ctx: RunContext) -> None:
     """The ENTITY phase (C1 raw discovery, tier1-4 routing, INCLUDING the
     Batch API fan-out branch) — issue athenaeum#461/#337/#396/#378/#236 seam.
@@ -7790,7 +7813,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         config=ctx.config,
                         person_registry=person_registry,
                         excluded_index=ExcludedRecordIndex(
-                            _contacts_folder(ctx, Path(ctx.wiki_root).parent)
+                            _contacts_folder(ctx, Path(ctx.wiki_root).parent), filing=True
                         ),
                         location=_batch_wiki.location,
                     )
@@ -7954,7 +7977,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # `None` and minting a duplicate record (athenaeum#850) —
                     # `mark_bounced` registers each record it writes back onto it.
                     excluded_index = ExcludedRecordIndex(
-                        _contacts_folder(ctx, _compile_root(ctx))
+                        _contacts_folder(ctx, _compile_root(ctx)), filing=True
                     )
                     # Issue athenaeum#968: the never-ingest class gate, entity tier.
                     # Loaded ONCE per run (mirrors excluded_index above) and
@@ -11790,7 +11813,11 @@ def _run_pipeline(
 
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
-    _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
+    # athenaeum#3999: the one phase that compiles pages, on either transport.
+    with privacy_decide.deciding(
+        ctx.privacy_client, ctx.config, ctx.usage, may_ask=lambda: _may_ask_privacy(ctx)
+    ):
+        _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
     _note_entity_pace(ctx)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4

@@ -314,6 +314,7 @@ policy_pack_edit_proposals 6 routines
 precedence 0 foundation
 preload 0 foundation
 prior_rulings 4 records
+privacy_decide 6 routines
 privacy_rules 2 policy
 progress 0 foundation
 prompt_registry 7 orchestration
@@ -415,6 +416,8 @@ storage.backends.files 0 foundation
 storage.backends.git 3 storage
 storage.backends.gitexec 3 storage
 storage.backends.memory 0 foundation
+storage.cards 3 storage
+storage.clears 3 storage
 storage.config_file 3 storage
 storage.conformance 3 storage
 storage.facade 3 storage
@@ -441,9 +444,11 @@ storage.screen 3 storage
 storage.sync_lease 3 storage
 storage.txn 3 storage
 storage.undo 3 storage
+storage.value_key 3 storage
 storage.value_routing 3 storage
 storage.vault_records 3 storage
 storage.wiki_dir 3 storage
+storage.withheld 3 storage
 storage_migrate 6 routines
 storage_move 6 routines
 storage_settings 1 settings

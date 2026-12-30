@@ -1242,7 +1242,7 @@ class ExcludedIndexCache:
         self, store: storage.StorageFacade, config: dict[str, object] | None
     ) -> "ExcludedRecordIndex":
         settings = cast("dict[str, Any] | None", config)
-        built = prepare_excluded_index(store, config=settings, cache_dir=None)
+        built = prepare_excluded_index(store, config=settings, cache_dir=None, filing=True)
         return self.indexes.setdefault(built.contacts_root, built)
 
 

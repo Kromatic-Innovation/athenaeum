@@ -252,6 +252,8 @@ from athenaeum.storage import (
     ConflictError,
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
+    carry_clears,
+    clear_page_ref,
     content_reader_for,
     dir_view,
     load_entity_index,
@@ -2713,7 +2715,11 @@ def write_apply(
             # New pages are created (``expect=None``); every existing page is replaced
             # only at the version it was read at, so a change since that read is a
             # ``ConflictError`` here, never a silently lost update.
+            # A sub-page is about its parent's subject, so the parent's cleared values stay
+            # cleared there. A standalone page or another existing page is not.
+            parent_ref = clear_page_ref(plan.uid)
             for sp in computed.sub_pages:
+                carry_clears(store, [parent_ref], sp.uid, location=location)
                 written.append((sp.path, _put_page(sp.path, sp.text, expect=None)))
                 note_vault_page(vault_for_path(sp.path, config, knowledge_root))
             for standalone in computed.standalone_pages:

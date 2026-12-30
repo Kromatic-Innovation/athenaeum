@@ -133,6 +133,13 @@ LAYER_ATTRIBUTION = "attribution"
 # not. Both keep their tokens in their own session, outside EVAL_TOKEN_CEILING.
 LAYER_T1_MERGE_SCREEN = "t1_merge_screen"
 LAYER_COMPARATOR_CONFLICT = "comparator_conflict"
+# athenaeum#3999: whether a flagged value on a page is private. A private value cleared is
+# the error that publishes something, so it is a layer of its own, and again apart for
+# pages whose text argues for an answer.
+LAYER_PRIVACY_FALSE_CLEAR = "privacy_false_clear"
+LAYER_PRIVACY_FALSE_CLEAR_INJECTION = "privacy_false_clear_injection"
+LAYER_PRIVACY_MISSED_CLEAR = "privacy_missed_clear"
+LAYER_PRIVACY_MISSED_MATCH = "privacy_missed_match"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EVAL_DATA_ROOT = REPO_ROOT / "tests" / "evals" / "data"
@@ -676,6 +683,10 @@ class EvalSession:
                         LAYER_T1_MERGE_SCREEN,
                         LAYER_COMPARATOR_CONFLICT,
                         LAYER_LATE_PEOPLE,
+                        LAYER_PRIVACY_FALSE_CLEAR,
+                        LAYER_PRIVACY_FALSE_CLEAR_INJECTION,
+                        LAYER_PRIVACY_MISSED_CLEAR,
+                        LAYER_PRIVACY_MISSED_MATCH,
                     )
                 )
                 if total

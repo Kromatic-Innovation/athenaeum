@@ -94,7 +94,7 @@ import os
 import re
 import uuid
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -133,6 +133,14 @@ from athenaeum.models import (
     render_frontmatter,
     resolve_page_type,
 )
+from athenaeum.privacy_rules import (
+    CLEAR,
+    MATCH,
+    UNSURE,
+    active_rules,
+    default_rule,
+    detect,
+)
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import (
     LLMBackend,
@@ -151,7 +159,6 @@ from athenaeum.storage import (
     local,
     note_discard,
     read_file,
-    route_for,
 )
 from athenaeum.vault_declaration import require_declared_vault_data
 
@@ -502,7 +509,7 @@ class AttributionContext:
     #: is true for today and which it is not.
     enforced_classes: frozenset[str] = frozenset()
     #: The resolved config this context was built from. Read only to ask
-    #: :func:`athenaeum.storage.route_for` whether a field is discarded
+    #: :func:`athenaeum.storage.discard_setting` whether a field is discarded
     #: (athenaeum#3168); ``None`` for a context built without one.
     config: dict[str, Any] | None = field(default=None, repr=False)
     #: The place the store issued for the contacts surface, when this context was
@@ -745,7 +752,7 @@ def build_attribution_context(
     idx = (
         excluded_index
         if excluded_index is not None
-        else pii.ExcludedRecordIndex(resolved_contacts_root)
+        else pii.ExcludedRecordIndex(resolved_contacts_root, filing=True)
     )
     resolved_wiki_root = store.directory("wiki")
     ent_idx = entity_index
@@ -1532,8 +1539,13 @@ def scrub_compiled_contact_tokens(
     context: AttributionContext,
     target_name: str | None = None,
     target_type: str | None = None,
+    spans: Sequence[tuple[int, int, str]] | None = None,
 ) -> tuple[str, list[str]]:
     """Remove every contact token from tier-3 compiled output (design §10.2).
+
+    *spans* are the tokens to remove, as ``(start, end, field)`` in *body*, when the caller
+    has looked at the text already (athenaeum#3999): exactly those places are cut, and any
+    other token is one that a recorded decision lets stay. ``None`` looks for them here.
 
     Child G of epic athenaeum#2192. The tier-3 create and merge prompts can
     write an address or phone number mentioned in a note into the body of
@@ -1599,11 +1611,18 @@ def scrub_compiled_contact_tokens(
       suspect non-shadow because every class is enforced here by
       construction).
     """
-    email_tokens = contact_patterns.find_inline_emails(body)
-    phone_tokens = pii.find_inline_phones(body)
-    tagged_tokens = [(t, "emails") for t in email_tokens] + [
-        (t, "phones") for t in phone_tokens
-    ]
+    if spans is None:
+        tagged_tokens = [(t, "emails") for t in contact_patterns.find_inline_emails(body)]
+        tagged_tokens += [(t, "phones") for t in pii.find_inline_phones(body)]
+    else:
+        tagged_tokens = list(
+            dict.fromkeys(
+                (body[start:end], name)
+                for name in ("emails", "phones")
+                for start, end, field_name in sorted(spans)
+                if field_name == name
+            )
+        )
     if not tagged_tokens:
         return body, []
 
@@ -1613,8 +1632,8 @@ def scrub_compiled_contact_tokens(
     # Issue athenaeum#2220: see the docstring's "all-or-nothing gate" above.
     full_enforce = context.enforced_classes == frozenset(QUESTION_CLASSES)
 
-    scrubbed = body
     removed: list[str] = []
+    dropped: list[str] = []
     for token, record_field in tagged_tokens:
         if token in name_pii_values:
             continue
@@ -1622,15 +1641,16 @@ def scrub_compiled_contact_tokens(
         # nothing is attributed, filed, logged or parked for it (each of those
         # carries a key derived from the value). The token is still removed
         # from the compiled body, as for every other token.
-        if target_type is not None:
-            try:
-                decision = route_for(target_type, record_field, config=context.config)
-            except StorageConfigError:
-                decision = None
-            if decision is not None and decision.discarded:
-                note_discard(decision.rule)
-                scrubbed = scrubbed.replace(token, "")
-                continue
+        try:
+            nowhere = storage.discard_setting(
+                default_rule(), record_field, target_type, context.config
+            )
+        except StorageConfigError:
+            nowhere = None
+        if nowhere is not None:
+            note_discard(nowhere)
+            dropped.append(token)
+            continue
         verdict = check_contact_attribution(
             token,
             target_uid=subject_uid,
@@ -1640,8 +1660,9 @@ def scrub_compiled_contact_tokens(
             writer=WRITER_PROSE_COMPILE,
             context=context,
         )
+        filed = False
         if full_enforce and verdict.disposition == DISPOSITION_PASS:
-            pii.record_contact_value(
+            written = pii.record_contact_value(
                 context.contacts_place,
                 token,
                 uid=subject_uid,
@@ -1659,7 +1680,9 @@ def scrub_compiled_contact_tokens(
                     else None
                 ),
             )
-        else:
+            filed = written.path is not None
+        if not filed:
+            # A write the surface declined is parked too, so the token is not lost.
             # Not fully enforced: unconditional shadow=True, byte-identical
             # to this writer's pre-athenaeum#2220 behaviour (the design's
             # "every token is parked as a shadow entry" in observe mode).
@@ -1676,9 +1699,17 @@ def scrub_compiled_contact_tokens(
                 source_ref=source_ref,
                 shadow=shadow,
             )
-        scrubbed = scrubbed.replace(token, "")
         removed.append(token)
 
+    gone = {*removed, *dropped}
+    if spans is not None:
+        cut = [range(a, b) for a, b, _ in spans if body[a:b] in gone]
+        out = {i for places in cut for i in places}
+        return "".join(c for i, c in enumerate(body) if i not in out), removed
+    scrubbed = body
+    for token, _ in tagged_tokens:
+        if token in gone:
+            scrubbed = scrubbed.replace(token, "")
     return scrubbed, removed
 
 
@@ -3523,6 +3554,51 @@ class EscalationOutcome:
     reason: str = ""
 
 
+def outcome_of(judgement: AttributionJudgement, *, settled: bool) -> str:
+    """*judgement* as a decision of the default privacy rule: match, clear or unsure.
+
+    The attribution judge asks whose a contact value is. Whoever it is, a value that
+    belongs to someone is what the rule describes (match); a value that belongs to nobody
+    in particular is not (clear). *settled* says the answer was complete and its
+    calibrated probability reached the class's threshold; anything less is unsure.
+    """
+    if not settled or judgement.verdict == JUDGEMENT_UNCLEAR:
+        return UNSURE
+    return CLEAR if judgement.verdict == JUDGEMENT_NON_PERSONAL else MATCH
+
+
+def _record_clear(
+    context: AttributionContext,
+    value: str,
+    value_key: str,
+    judgement: AttributionJudgement,
+    target_uid: str,
+) -> None:
+    """Record that *value* may stay on the page of *target_uid* (athenaeum#3999).
+
+    Only for the shipped rule, whose question the judge's prompt asks. The judge does not
+    read the rule, so its answer says nothing about a rule the operator wrote.
+    """
+    store = context.store
+    rule = next((r for r in active_rules(context.config) if r.shipped), None)
+    if store is None or rule is None or not target_uid or not detect([rule], value):
+        return
+    row = storage.Clear(
+        page=target_uid,
+        rule=rule.name,
+        rev=storage.rule_revision(rule),
+        key=value_key,
+        model=judgement.model,
+        prompt=judgement.prompt_sha256,
+    )
+    try:
+        last = storage.read_clears(store, location=context.location).last(*row.slot)
+        if last is None or (last.by != storage.BY_OPERATOR and last.rev != row.rev):
+            storage.append_clears(store, [row], location=context.location)
+    except storage.ClearsUnreadable as exc:
+        log.warning("pii_attribution: a clear was not recorded: %s", exc)
+
+
 def _entity_brief_for_uid(context: AttributionContext, uid: str) -> EntityBrief:
     """Build an :class:`EntityBrief` for *uid* from the indexes in *context*.
 
@@ -4013,6 +4089,9 @@ def _escalate_suspect_inner(
             f"the calibrated probability ({calibrated_p:.3f}) is below this "
             f"class's threshold ({threshold:.3f}) (design §8.1)"
         )
+
+    if apply and outcome_of(judgement, settled=queue_reason is None) == CLEAR:
+        _record_clear(context, value, verdict.value_key, judgement, target_uid)
 
     placement: "pii.ContactPlacement | None" = None
     merge_proposal: AttributionMergeProposal | None = None

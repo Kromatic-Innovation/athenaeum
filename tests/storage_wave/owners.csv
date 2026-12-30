@@ -57,6 +57,8 @@ wx-shared,tests/evals/test_person_company_project_eval.py
 wa1-config,tests/evals/test_person_hint_eval.py
 wa2-models,tests/evals/test_person_hint_grading.py
 wx-shared,tests/evals/test_phase2_cli.py
+wa2-models,tests/evals/test_privacy_decide_eval.py
+wa2-models,tests/evals/test_privacy_decide_eval_stub.py
 wx-shared,tests/evals/test_push_sections_pull_2310.py
 wa2-models,tests/evals/test_raw_observation_roundtrip.py
 wb16-search-index,tests/evals/test_recall_covers_grep.py
@@ -716,6 +718,12 @@ wb07-decisions-verdicts,tests/test_precedence.py
 wb07-decisions-verdicts,tests/test_preload_4410.py
 wl1-wl3-librarian,tests/test_pricing_config.py
 wb29-uncovered-modules,tests/test_prior_rulings_2077.py
+wb03-pii-attribution,tests/test_privacy_attribution_outcome.py
+wb04-pending-merges,tests/test_privacy_clears_carry.py
+wb03-pii-attribution,tests/test_privacy_decide.py
+wb03-pii-attribution,tests/test_privacy_guarantee.py
+wb03-pii-attribution,tests/test_privacy_hold.py
+wa2-models,tests/test_privacy_match_or_clear.py
 wa1-config,tests/test_privacy_rules.py
 wx-shared,tests/test_privacy_seam_inventory.py
 wa1-config,tests/test_process_cache_dir.py

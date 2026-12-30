@@ -34,7 +34,7 @@ import fcntl
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,8 +68,10 @@ __all__ = [
     "attribution_roots_for_read",
     "describe_attribution_files",
     "mark",
+    "mark_cards",
     "move_old_attribution_files",
     "own_config",
+    "settle_cards",
     "unmark",
 ]
 
@@ -179,6 +181,62 @@ def unmark(folder: Path) -> None:
     _rewrite(folder, unmarked)
 
 
+def mark_cards(folder: Path, name: str) -> None:
+    """Keep the withheld values of the rule *name* in *folder* out of a commit made by hand.
+    Idempotent. The user's own files beside them are not listed."""
+    _rewrite(folder, lambda text: _with_cards(text, {name}, lambda _name: True))
+
+
+def settle_cards(folder: Path) -> None:
+    """List in the ignore file of *folder* the withheld values that stay out of commits, and
+    no others: a setting may have chosen the folder for some since, or stopped to."""
+    if in_memory(folder):
+        return
+
+    def held(name: str) -> bool:
+        return keep_local.cards_held(folder, name)
+
+    there = {name for name in keep_local.card_names(folder) if held(name)}
+    _rewrite(folder, lambda text: _with_cards(text, there, held))
+
+
+def _with_cards(
+    text: str | None, wanted: set[str], keep: Callable[[str], bool]
+) -> str | None:
+    """*text* with one block for each name in *wanted*, and without the blocks of names that
+    *keep* refuses. Every line that is not in a block stays as it is."""
+    lines = (text or "").split("\n")
+    if not lines[-1]:
+        lines.pop()
+    kept: list[str] = []
+    listed: set[str] = set()
+    missing = set(wanted)
+    at = 0
+    while at < len(lines):
+        below = lines[at + 1] if at + 1 < len(lines) else ""
+        name = below.split("/")[2] if below.count("/") == 3 else ""
+        patterns = keep_local.card_patterns(name)
+        if lines[at] != keep_local.CARDS_MARK or below not in patterns:
+            kept.append(lines[at])
+            at += 1
+            continue
+        end = at + 1
+        for pattern in patterns:  # somebody may have taken one out
+            end += end < len(lines) and lines[end] == pattern
+        if keep(name) and name not in listed:
+            if end - at > len(patterns):
+                kept += lines[at:end]
+                listed.add(name)
+            else:
+                missing.add(name)
+        at = end
+    for name in sorted(missing - listed):
+        kept += [keep_local.CARDS_MARK, *keep_local.card_patterns(name)]
+    if kept == lines:
+        return text
+    return "\n".join(kept) + "\n" if kept else None
+
+
 def _rewrite(folder: Path, change: Callable[[str | None], str | None]) -> None:
     """Replace the ignore file of *folder* with what *change* makes of its text (``None``:
     no file). A plain write: the file is git's, not store content, and what two processes
@@ -225,13 +283,7 @@ def attribution_place(
         elif keep_local.is_marked(place.root):
             unmark(place.root)  # the operator has chosen it since
     except OSError as exc:
-        # No commit athenaeum makes depends on it.
-        log.warning(
-            "attribution files: %s could not be changed (%s), so a commit made by hand may "
-            "not treat the files in that folder as it should",
-            place.root / keep_local.IGNORE_FILE,
-            type(exc).__name__,
-        )
+        _warn_ignore_file(place.root, exc)
     for source in _old_roots(store, place.root):
         _move(source, place.root)
     stuck = [folder for folder in _old_places(store, place.root) if _has_key(folder)]
@@ -242,11 +294,26 @@ def attribution_place(
     return place
 
 
+def _warn_ignore_file(folder: Path, exc: OSError) -> None:
+    log.warning(
+        "attribution files: %s could not be changed (%s), so a commit made by hand may "
+        "not treat the files in that folder as it should",
+        folder / keep_local.IGNORE_FILE,
+        type(exc).__name__,
+    )
+
+
 def move_old_attribution_files(
     store: StorageFacade, config: dict[str, Any] | None, surface_class: str
 ) -> None:
     """:func:`attribution_place` for a run about to commit, and after a sync: does nothing,
-    and writes nothing, when no old file is there and the ignore file is as it should be."""
+    and writes nothing, when no old file is there and the ignore file is as it should be.
+    The lines for withheld values (:func:`settle_cards`) are put right by the same call."""
+    fallback_root = EXCLUDED.resolve_root(store.directory())
+    try:
+        settle_cards(fallback_root)
+    except OSError as exc:
+        _warn_ignore_file(fallback_root, exc)
     place, fallback = _configured(store, config, surface_class)
     unmarked = fallback and not keep_local.is_marked(place.root) and bool(_names(place.root))
     if unmarked or _old_places(store, place.root):
@@ -461,6 +528,13 @@ class AttributionFiles:
     ignored: bool
     #: A chosen place that lies in the store's own repository: every commit includes it.
     committed: bool
+    #: The folder in ``excluded`` for withheld values.
+    cards_root: Path
+    #: Files of withheld values (:mod:`athenaeum.storage.withheld`) in ``excluded`` that
+    #: stay out of commits, those of them git already tracks, and those some commit holds.
+    cards: int = 0
+    cards_tracked: int = 0
+    cards_in_history: int = 0
 
 
 def describe_attribution_files(
@@ -472,19 +546,24 @@ def describe_attribution_files(
     wiki = store.directory("wiki")
     names = _names(place.root)
     in_history = tracked = fallback_in_history = 0
+    cards_tracked = cards_in_history = 0
+    under = f"{EXCLUDED.surface_root}/"
     for folder in dict.fromkeys((wiki, store.directory())):
         repo = repository(folder) if has_repository(folder) else None
         if repo is None:
             continue
         prefix = "" if folder == wiki else "wiki/"
         in_history += len(repo.added_paths(f":(icase){prefix}{_FOLDER}*"))
+        if folder != wiki:
+            cards_tracked = len(_cards(store.directory(), repo.tracked_paths()))
+            withheld = f":(icase){under}{keep_local.CARDS_FOLDER}/*"
+            cards_in_history = len(_cards(store.directory(), repo.added_paths(withheld)))
         if fallback and folder != wiki:
             kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
-            under = f"{EXCLUDED.surface_root}/"
             tracked = sum(
                 1
                 for path in keep_local.held_paths(store.directory(), repo.tracked_paths())
-                if path.casefold().startswith(under)
+                if path.casefold().startswith(under) and not keep_local.is_card_path(path)
             )
             fallback_in_history = len(
                 keep_local.held_paths(store.directory(), repo.added_paths(f":(icase){kept}*"))
@@ -503,4 +582,13 @@ def describe_attribution_files(
         and has_repository(store.directory())
         and not has_repository(place.root)
         and is_within_path(place.root, store.directory()),
+        cards_root=EXCLUDED.resolve_root(store.directory()) / keep_local.CARDS_FOLDER,
+        cards=len(_cards(store.directory(), keep_local.files_in(store.directory()))),
+        cards_tracked=cards_tracked,
+        cards_in_history=cards_in_history,
     )
+
+
+def _cards(root: Path, listed: Iterable[str]) -> list[str]:
+    """The paths in *listed* of withheld values that stay out of the commits of *root*."""
+    return keep_local.held_paths(root, [rel for rel in listed if keep_local.is_card_path(rel)])

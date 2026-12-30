@@ -94,6 +94,7 @@ _OLD_WITHOUT_FREE_TEXT = frozenset(
         "_decision_budget_shapes.jsonl",
         "_triage_agreement.jsonl",  # athenaeum#4360
         "_triage_settled.jsonl",  # athenaeum#4361
+        "_privacy_clears.jsonl",  # athenaeum#3999
         "_raise_ledger.jsonl",
         "_raise_acceptance.jsonl",
         # In the store since athenaeum#3662; ``verify`` before and after the move.

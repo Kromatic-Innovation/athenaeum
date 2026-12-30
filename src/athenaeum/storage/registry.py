@@ -233,6 +233,7 @@ LEDGERS_WITHOUT_FREE_TEXT: frozenset[str] = frozenset(
         "_decision_budget_shapes.jsonl",
         "_triage_agreement.jsonl",
         "_triage_settled.jsonl",
+        "_privacy_clears.jsonl",
         "_raise_ledger.jsonl",
         "_raise_acceptance.jsonl",
         "_decay_sweep_records.jsonl",
@@ -254,6 +255,7 @@ OUT_OF_STORE_LEDGERS: frozenset[str] = frozenset(
         "_attribution_observe_report_acks.jsonl",
         "_attribution_observe_reports.jsonl",
         "_contact_record_retirements.jsonl",
+        "_index.jsonl",
         "_last_turn_topics.jsonl",
         "_ledger.jsonl",
         "_observation_supersessions.jsonl",
@@ -1580,6 +1582,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="privacy-clears-ledger",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="storage/clears.py CLEARS_FILENAME (athenaeum#3999)",
+        face="store",
+        namespace="ledgers",
+        anchor="knowledge-root",
+        path="wiki/_privacy_clears.jsonl",
+        owners=(
+            "storage/clears.py:CLEARS_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="decision-presentations-ledger",
         persistence_class="operational",
         operational_scope="store-durable",
@@ -2277,6 +2293,24 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_KEY_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="privacy-card-index",
+        persistence_class="derived",
+        operational_scope=None,
+        location="a private location's root",
+        source_ref=(
+            "storage/cards.py _INDEX_FILENAME (sensitivity/<rule>/_index.jsonl, "
+            "athenaeum#3999), rebuilt from the cards beside it"
+        ),
+        face="store",
+        namespace="pages",
+        anchor="excluded-surface",
+        path="sensitivity/<rule>/_index.jsonl",
+        private=True,
+        owners=(
+            "storage/cards.py:_INDEX_FILENAME",
         ),
     ),
     ArtifactDeclaration(

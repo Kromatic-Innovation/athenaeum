@@ -8,6 +8,7 @@ the place for private records. Synthetic fixtures only.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -257,6 +258,21 @@ def test_a_half_written_ledger_is_held_too(tmp_path: Path) -> None:
     (root / "excluded" / ".gitignore").unlink()
     _snapshot(root)
     assert _private(_committed_paths(root)) == []
+
+
+def test_a_store_below_a_folder_of_that_name(tmp_path: Path) -> None:
+    """The commit functions of the repository around the store hold them too."""
+    outer = tmp_path / "repo"
+    root = _knowledge(outer / "_attribution")
+    shutil.rmtree(root / ".git")
+    _git(outer, "init", "-q")
+    _git(outer, "config", "user.name", "Test")
+    _git(outer, "config", "user.email", "test@example.com")
+    _park(_context(root))
+    (root / "excluded" / ".gitignore").unlink()
+    _snapshot(outer)
+    committed = _committed_paths(outer)
+    assert committed and not {p for p in committed if "/excluded/_attribution" in p}
 
 
 # -- the marker decides nothing else -------------------------------------------

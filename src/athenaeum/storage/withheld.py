@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Cards: where a value a privacy rule takes off a page is found again (athenaeum#3999).
+
+A withheld value leaves a pointer on the page (:func:`athenaeum.storage.markers.pointer_text`,
+with the rule's name as its class). The pointer names a card,
+``sensitivity/<rule>/<record id>.md`` in the rule's private location. The card holds the
+value in its body, or its ``held_in`` names the contact record that holds it, never both.
+
+This module has the format of a card and how one is read. :mod:`athenaeum.storage.cards`
+writes them. :func:`card_location` is the one answer to where a card is, for that writer
+and for the reader (:meth:`athenaeum.storage.facade.VaultSpace.read`).
+:func:`discard_setting` is the one answer to whether a value is kept at all.
+
+Layering: the storage seam (tier 3).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from athenaeum.config_core import StorageConfigError
+from athenaeum.contact_patterns import normalize_identifier
+from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.privacy_rules import PrivacyRule, active_rules, default_place, default_rule
+from athenaeum.sensitivity import SensitivityConfigError, available_classes
+from athenaeum.storage import keep_local
+from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, field_class_name, pointer_text
+from athenaeum.storage.routing import (
+    EXCLUDED,
+    available_adapters,
+    placement_for,
+    route_for,
+    route_for_sensitivity_class,
+    same_folder,
+    settings_over,
+)
+from athenaeum.storage.screen import vault_read_targets
+from athenaeum.storage.value_key import check_of
+from athenaeum.storage.vault_records import value_from_vault_body
+
+__all__ = [
+    "Card",
+    "HeldIn",
+    "STATE_MATCHED",
+    "STATE_UNSURE",
+    "card_from",
+    "card_location",
+    "chosen_by",
+    "discard_setting",
+    "held_value",
+    "is_class",
+    "kept_by_class",
+    "read_locations",
+    "rule_named",
+]
+
+STATE_MATCHED = "matched"
+STATE_UNSURE = "unsure"
+_BODY_LEAD = (
+    "A value kept off the page it was found on, by a privacy rule. This record is "
+    "outside the corpus: not embedded, recalled, or merge-eligible."
+)
+
+
+@dataclass(frozen=True)
+class HeldIn:
+    """The contact record that holds a card's value.
+
+    ``record`` and ``location`` say where it was; ``check`` finds the value in it again
+    (:func:`athenaeum.storage.value_key.check_of`). ``filed_here`` is set when this match
+    put the value there.
+    """
+
+    uid: str
+    field: str
+    key: str
+    location: str
+    record: str
+    filed_here: bool = False
+
+
+@dataclass(frozen=True)
+class Card:
+    """One card. ``value`` is the body; ``None`` when ``held_in`` says who holds it.
+
+    ``pages`` is a hint of which pages have carried the pointer, never a count.
+    """
+
+    record_id: str
+    rule: str
+    rule_field: str
+    state: str
+    pages: tuple[str, ...] = ()
+    held_in: HeldIn | None = None
+    value: str | None = None
+
+    @property
+    def pointer(self) -> str:
+        return pointer_text(self.rule, self.record_id)
+
+    def held_meta(self, value: str) -> dict[str, Any]:
+        """``held_in`` as a card has it, with the check that finds *value* again."""
+        held = {k: v for k, v in vars(self.held_in).items() if v is not False}
+        return {**held, "check": check_of(self.record_id, value)}
+
+    def render(self, value: str) -> str:
+        """The card's text. *value* itself is in it only when no record holds it."""
+        meta: dict[str, Any] = {
+            "record_id": self.record_id,
+            "sensitivity_class": self.rule,
+            SENSITIVITY_ROUTED_FLAG: True,
+            "rule_field": self.rule_field,
+            "pages": list(self.pages),
+            "state": self.state,
+        }
+        body = f"{_BODY_LEAD}\n"
+        if self.held_in is not None:
+            meta["held_in"] = self.held_meta(value)
+        else:
+            body += f"\n{self.value}\n"
+        return render_frontmatter(meta) + "\n" + body
+
+
+def rule_named(name: str, config: dict[str, Any] | None) -> PrivacyRule | None:
+    """The rule in effect called *name*; ``None`` when there is none or none can be read."""
+    try:
+        return next((r for r in active_rules(config) if r.name == name), None)
+    except StorageConfigError:
+        return None
+
+
+def is_class(name: str, config: dict[str, Any] | None) -> bool:
+    """Whether *name* is a sensitivity class; so is any name while they cannot be read."""
+    try:
+        return name in available_classes(config)
+    except (SensitivityConfigError, ValueError):
+        return True
+
+
+def kept_by_class(name: str, config: dict[str, Any] | None) -> bool:
+    """Whether a sensitivity class called *name* says where records under that name are.
+
+    Not when a privacy rule has the name too and no setting gives the class a place: then
+    the rule says it.
+    """
+    if not is_class(name, config):
+        return False
+    unplaced = ((), (EXCLUDED.name,))
+    return (
+        rule_named(name, config) is None or vault_read_targets(name, config) not in unplaced
+    )
+
+
+def discard_setting(
+    rule: PrivacyRule, field: str | None, page_type: str | None, config: dict[str, Any] | None
+) -> str | None:
+    """The setting that stores a value of *rule* nowhere on a page of *page_type*, if any.
+
+    *field* is the one the value belongs in (:meth:`PrivacyRule.field_of`). This is the
+    only answer that lets a value be dropped; :func:`card_location` never does.
+    """
+    if rule.page_type is not None:
+        placed = placement_for(config, page_type=rule.page_type)
+    elif field is not None:
+        placed = placement_for(config, page_type=page_type, field=field)
+    else:
+        return None
+    return placed.rule if placed.discarded else None
+
+
+def _place_of_the_group(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
+    """The place of the fields a written rule stands for, for a value that has none of them.
+
+    Fields kept for every page type share one location.
+    """
+    if rule.uses_default_place:
+        return None
+    placed = (placement_for(config, field=name).location for name in rule.fields)
+    return next((name for name in placed if name is not None), None)
+
+
+def _chosen_for(name: str, config: dict[str, Any] | None) -> set[str]:
+    """The locations a setting names for what the rule or class *name* keeps.
+
+    Empty when it is in ``excluded`` only for want of a place.
+    """
+    found: set[str | None] = set()
+    if is_class(name, config):
+        decision = route_for_sensitivity_class(name, config) or route_for(name, config=config)
+        if decision.rule is not None:
+            found.update(decision.targets)
+    rule = rule_named(name, config)
+    if rule is not None:
+        found |= {rule.location, default_place(rule, config)}
+        found |= {placement_for(config, field=field).location for field in rule.fields}
+        if rule.page_type is not None:
+            found.add(placement_for(config, page_type=rule.page_type).location)
+    return {location for location in found if location is not None}
+
+
+def chosen_by(name: str, config: dict[str, Any] | None, folder: Path, root: Path) -> bool:
+    """Whether the settings of the store at *root* choose *folder* for the cards of *name*.
+
+    A frontmatter field of a page (:func:`~athenaeum.storage.markers.field_class_name`) is in
+    a private location only because a route or a mapping sent it there. No rule can have
+    such a name; a class can, and then the class answers.
+    """
+    if name.startswith(field_class_name("")) and not is_class(name, config):
+        return True
+    adapters = available_adapters(config)
+    return any(
+        same_folder(adapters[location].resolve_root(root), folder)
+        for location in _chosen_for(name, config)
+        if location in adapters
+    )
+
+
+keep_local.set_cards_chosen(
+    lambda folder, name: any(
+        chosen_by(name, config, folder, root) for root, config in settings_over(folder)
+    )
+)
+
+
+def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] | None) -> str:
+    """The private location that keeps a card of *rule* for a value that belongs in *field*.
+
+    A sensitivity class of the same name keeps its own place. Otherwise it is where the
+    rule's page type, or *field* on every page type, is placed. A value of the shipped
+    rule with no field of its own goes to :func:`~athenaeum.privacy_rules.default_place`.
+    For any other rule it goes where the rule's fields are. A value none of these gives a
+    private place goes to the built-in ``excluded`` location. The page's type does not
+    count, so that a value has one card on all pages.
+
+    Raises:
+        StorageConfigError: a class keeps its records in a location that is unknown or not
+            private.
+    """
+    of_class = kept_by_class(rule.name, config)
+    name: str | None = None
+    if of_class:
+        name = vault_read_targets(rule.name, config)[0]
+    elif rule.location is not None:
+        name = rule.location
+    elif rule.page_type is not None:
+        name = placement_for(config, page_type=rule.page_type).location
+    elif field is not None:
+        name = placement_for(config, field=field).location
+    else:
+        name = default_place(rule, config) or _place_of_the_group(rule, config)
+    name = name or EXCLUDED.name
+    adapter = available_adapters(config).get(name)
+    if adapter is not None and adapter.sensitive and not adapter.corpus_policy.in_corpus:
+        return name
+    if of_class:
+        raise StorageConfigError(
+            f"privacy rule {rule.name!r}: location {name!r} is unknown or not private"
+        )
+    return EXCLUDED.name
+
+
+def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
+    """The locations the records a pointer names under *name* are read from, primary first.
+
+    *name* is a sensitivity class or a privacy rule; a class comes first. The cards of a
+    rule can be in one place for each of its fields.
+    """
+    rule = rule_named(name, config)
+    if rule is None or kept_by_class(name, config):
+        return vault_read_targets(name, config)
+    found: dict[str, None] = {}
+    for field in (*rule.fields, None):
+        try:
+            found[card_location(rule, field, config)] = None
+        except StorageConfigError:
+            continue
+    return tuple(found)
+
+
+def card_from(text: str, rule: str) -> Card | None:
+    meta, body = parse_frontmatter(text)
+    if not isinstance(meta, dict) or str(meta.get("sensitivity_class") or "") != rule:
+        return None
+    pages = meta.get("pages")
+    held = meta.get("held_in")
+    if isinstance(held, dict):
+        try:
+            held_in = HeldIn(
+                **{k: str(held[k]) for k in ("uid", "field", "key", "location", "record")},
+                filed_here=held.get("filed_here") is True,
+            )
+        except KeyError:
+            return None
+        value = None
+    else:
+        held_in, value = None, value_from_vault_body(body)
+        if value is None:
+            return None
+    return Card(
+        record_id=str(meta.get("record_id") or ""),
+        rule=rule,
+        rule_field=str(meta.get("rule_field") or ""),
+        state=str(meta.get("state") or STATE_MATCHED),
+        pages=tuple(str(p) for p in pages) if isinstance(pages, list) else (),
+        held_in=held_in,
+        value=value,
+    )
+
+
+def held_value(
+    meta: Mapping[str, Any],
+    *,
+    read: Callable[[str], bytes | None],
+    names: Callable[[], list[str]],
+) -> str | None:
+    """The value a card's ``held_in`` leads to, or ``None``.
+
+    *read* gives a record of the location ``held_in`` names and *names* lists its records.
+    The record and field named are tried first, then the others, because contact records
+    are merged and renamed, and an address that is replaced moves to another field.
+    Only the very value the card was made for is an answer.
+    """
+    held = meta.get("held_in")
+    record_id = str(meta.get("record_id") or "")
+    if not isinstance(held, dict):
+        return None
+    field, check = str(held.get("field") or ""), held.get("check")
+
+    def value_in(name: str) -> str | None:
+        raw = read(name)
+        if raw is None:
+            return None
+        try:
+            record, _ = parse_frontmatter(raw.decode("utf-8"))
+        except ValueError:
+            return None
+        if not isinstance(record, dict):
+            return None
+        for name_of_list in dict.fromkeys((field, *default_rule().fields)):
+            listed = record.get(name_of_list)
+            for item in listed if isinstance(listed, list) else []:
+                if normalize_identifier(str(item)) and check_of(record_id, str(item)) == check:
+                    return str(item)
+        return None
+
+    first = str(held.get("record") or "")
+    found = value_in(first) if first else None
+    if found is not None:
+        return found
+    others = (n for n in names() if n != first and "/" not in n and n.endswith(".md"))
+    return next((v for v in map(value_in, others) if v is not None), None)

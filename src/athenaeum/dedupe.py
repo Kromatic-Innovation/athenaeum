@@ -1907,6 +1907,9 @@ def _perform_merge(
             _add_counts(dropped, plan_dropped)
             return f"REFUSED_STORE_LINK:{absorbed_uid}->{canonical_uid}"
         merged_outcome = f"MERGED:{absorbed_uid}->{canonical_uid}"
+        if store is not None:
+            # Both pages are about one person, so what was cleared on one stays cleared.
+            storage.carry_clears(store, [absorbed_uid], canonical_uid, location=location)
         try:
             written = canonical_pages.put(
                 canonical_path.name,

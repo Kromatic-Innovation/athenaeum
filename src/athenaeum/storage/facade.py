@@ -62,6 +62,7 @@ from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage import undo as _undo
+from athenaeum.storage import withheld as _withheld
 from athenaeum.storage.authz import (
     OWNER_CALLERS,
     WRITE_OPERATIONS,
@@ -190,6 +191,8 @@ _Names = list[str]
 
 #: System callers that are the install's owner: trusted for every class, as the command line is.
 _OWNER_SYSTEM_CALLERS = OWNER_CALLERS
+#: How many pointers inside revealed values one read of a text follows.
+_NESTED_READS = 100
 #: System callers that are the pipeline (a scheduled job, the compile run): they read pointers
 #: as stored and are never handed a value, whatever they are entitled to (athenaeum#3524).
 _PIPELINE_SYSTEM_CALLERS = frozenset({"scheduled", "librarian"})
@@ -2314,8 +2317,12 @@ class VaultSpace:
         self._facade = facade
 
     def locations(self, sensitivity_class: str) -> tuple[str, ...]:
-        """The locations *sensitivity_class* is stored in, primary first."""
-        return _screen.vault_read_targets(sensitivity_class, self._facade._config)
+        """The locations *sensitivity_class* is stored in, primary first.
+
+        A pointer left by a privacy rule names the rule instead of a class
+        (athenaeum#3999).
+        """
+        return _withheld.read_locations(sensitivity_class, self._facade._config)
 
     def may_read(self, location: str, caller: RequestContext | None = None) -> bool:
         """Whether *caller* (the ambient one by default) may read the vault *location*.
@@ -2375,14 +2382,6 @@ class VaultSpace:
             return None
         if authorized is not None and not authorized(sensitivity_class):
             return None
-        targets = self.locations(sensitivity_class)
-        if not targets or targets[0] not in facade._locations:
-            return None
-        location = targets[0]
-        try:
-            facade._gate(caller, "read", [location])
-        except AccessDenied:
-            return None
         keys = []
         if owner is not None:
             try:
@@ -2390,14 +2389,21 @@ class VaultSpace:
             except _screen.ScreeningError:
                 pass  # an id the owned layout does not hold: the unowned key only
         keys.append(_screen.unowned_record_key(sensitivity_class, record_id))
-        backend = facade._locations[location].backend
         raw = None
-        for key in keys:
+        for location in self._read_order(sensitivity_class):
             try:
-                raw = backend.read(key)
-                break
-            except (OSError, KeyError, ValueError):
+                facade._gate(caller, "read", [location])
+            except AccessDenied:
                 continue
+            backend = facade._locations[location].backend
+            for key in keys:
+                try:
+                    raw = backend.read(key)
+                    break
+                except (OSError, KeyError, ValueError):
+                    continue
+            if raw is not None:
+                break
         if raw is None:
             return None
         try:
@@ -2410,7 +2416,58 @@ class VaultSpace:
             return None
         if str(meta.get("sensitivity_class", "")).strip() != sensitivity_class:
             return None
+        if "held_in" in meta:
+            return self._held_value(caller, meta)
         return _screen.value_from_vault_body(body)
+
+    def _read_order(self, name: str) -> list[str]:
+        """The locations one record of *name* is looked for in, in order.
+
+        A class has one. A name that is no class came from a privacy rule, which may have
+        moved or gone since: its own locations are tried first, then every other private
+        one (athenaeum#3999).
+        """
+        facade = self._facade
+        first = [n for n in self.locations(name) if n in facade._locations]
+        if _withheld.kept_by_class(name, facade._config):
+            return first[:1]
+        rest = (
+            n
+            for n, loc in facade._locations.items()
+            if loc.adapter.sensitive and not loc.adapter.corpus_policy.in_corpus
+        )
+        return list(dict.fromkeys([*first, *sorted(rest)]))
+
+    def _held_value(self, caller: RequestContext, card: Mapping[str, Any]) -> str | None:
+        """The value of a card whose contact record holds it (athenaeum#3999), or ``None``.
+
+        One step, to the location the card names, which is checked and audited like the
+        card's own.
+        """
+        facade = self._facade
+        held = card.get("held_in")
+        location = held.get("location") if isinstance(held, Mapping) else None
+        if not isinstance(location, str) or location not in facade._locations:
+            return None
+        if not facade._sensitive(location):
+            return None
+        try:
+            facade._gate(caller, "read", [location])
+        except AccessDenied:
+            return None
+        backend = facade._locations[location].backend
+
+        def read(name: str) -> bytes | None:
+            try:
+                return backend.read(Key("pages", name))
+            except (OSError, KeyError, ValueError):
+                return None
+
+        return _withheld.held_value(
+            card,
+            read=read,
+            names=lambda: [m.key.name for m in _backend.list_all(backend, "pages", "")],
+        )
 
     def resolve(
         self,
@@ -2431,6 +2488,12 @@ class VaultSpace:
     ) -> str:
         """Replace each resolvable pointer in *text* with its value; leave the rest.
 
+        A value may hold a pointer itself, when text around one was withheld later
+        (athenaeum#3999). It is followed too, each with its own check and audit row, but
+        not to a value it is inside of, and at most :data:`_NESTED_READS` times for one
+        text: a value may hold many pointers to values that hold many. What is not
+        followed stays a pointer.
+
         A pointer that is withheld, missing or mismatched stays exactly as it was, so the
         three cannot be told apart. Each revealed value is prefixed with
         :data:`~athenaeum.storage.screen.REVEALED_MARK`, and a write refuses text that
@@ -2438,11 +2501,25 @@ class VaultSpace:
         was read from (see :meth:`read`).
         """
 
-        def sub(match: re.Match[str]) -> str:
-            value = self.read(match.group(1), match.group(2), authorized=authorized, owner=owner)
-            return match.group(0) if value is None else _screen.REVEALED_MARK + value
+        left = _NESTED_READS
 
-        return _screen._POINTER_RE.sub(sub, text)
+        def reveal(part: str, following: tuple[tuple[str, str], ...]) -> str:
+            def sub(match: re.Match[str]) -> str:
+                nonlocal left
+                name, record_id = match.group(1), match.group(2)
+                if following:
+                    if (name, record_id) in following or left <= 0:
+                        return match.group(0)
+                    left -= 1
+                value = self.read(name, record_id, authorized=authorized, owner=owner)
+                if value is None:
+                    return match.group(0)
+                inner = reveal(value, (*following, (name, record_id)))
+                return _screen.REVEALED_MARK + inner
+
+            return _screen._POINTER_RE.sub(sub, part)
+
+        return reveal(text, ())
 
     def read_page(
         self,
@@ -2670,11 +2747,17 @@ class StorageFacade:
         )
         from athenaeum import sensitivity_routing
 
-        return bool(
-            sensitivity_routing.class_read_authorized(
-                sensitivity_class, self._config, unrestricted=unrestricted
-            )
-        )
+        if sensitivity_routing.class_read_authorized(
+            sensitivity_class, self._config, unrestricted=unrestricted
+        ):
+            return True
+        if _withheld.is_class(sensitivity_class, self._config):
+            return False
+        # A privacy rule has no read policy: like a built-in class, the grant on its
+        # location decides. A name that is neither, a rule since removed, is for the
+        # install's owner (athenaeum#3999).
+        owner = caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS
+        return owner or _withheld.rule_named(sensitivity_class, self._config) is not None
 
     def _sensitive(self, location: str) -> bool:
         return self._locations[location].adapter.sensitive

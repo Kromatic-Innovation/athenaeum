@@ -24,6 +24,7 @@ All model values are free-form model-id strings passed to the Anthropic SDK. One
 | Reasoning tier 2 | `ATHENAEUM_REASONING_T2_MODEL` | `models.reasoning_t2` | `claude-opus-4-8` | Escalation model for the reasoning-tier chain. |
 | Rule proposals | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `models.rule_proposals` | `claude-opus-4-8` | Rule-proposal drafting call. |
 | Triage page reader | `ATHENAEUM_TRIAGE_MODEL` | `models.triage` | `claude-sonnet-5` | `athenaeum triage run` with `triage.researcher: page-reader`. |
+| Privacy decisions | `ATHENAEUM_PRIVACY_MODEL` | `models.privacy` | `claude-haiku-4-5-20251001` | Whether a value a privacy rule flagged on a compiled page is private. Does not follow `models.classify`. |
 
 ## `access`
 
@@ -6709,11 +6710,13 @@ replaces each value recognised in free text with a fixed marker naming the
 class and saying the value was not stored, with no record written. A page
 type rule with ``to: []`` is not captured: the intake decision drops it,
 naming the rule. Each discard is counted per rule in the run summary (the
-``discard`` phase), with no value and no hash of one. Only a rule discards:
-a field, page type or class that no rule names is ordinary content. **The
-limit:** this governs what the compile run writes. A value already in a raw
-file is not removed by it; that is the write-time screen and the screening
-phase.
+``discard`` phase), with no value and no hash of one. The same holds for a value
+that a privacy rule's detector flags on a compiled page: when any rule that flags
+it sends its field nowhere for that page, the value is cut before a model is asked
+about it. Only a rule discards: a field, page type or class that no rule names is
+ordinary content. **The limit:** this governs what the compile run writes. A
+value already in a raw file is not removed by it; that is the write-time screen
+and the screening phase.
 
 **One destination.** A rule names exactly one location, because one piece of
 information has one place; backups are the storage medium's job. A ``to`` that
@@ -7048,6 +7051,9 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PRINCIPALS` | `src/athenaeum/config.py` |
+| `ATHENAEUM_PRIVACY_MAX_TOKENS` | `src/athenaeum/privacy_decide.py` |
+| `ATHENAEUM_PRIVACY_MODEL` | `src/athenaeum/privacy_decide.py` |
+| `ATHENAEUM_PRIVACY_THINKING` | `src/athenaeum/privacy_decide.py` |
 | `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/run_settings.py` |
 | `ATHENAEUM_PYTHON` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/run_settings.py` |

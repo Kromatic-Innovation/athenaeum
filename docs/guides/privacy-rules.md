@@ -3,10 +3,9 @@
 # Privacy rules
 
 A privacy rule says what one kind of private information is and the one place it
-goes. This release reads and checks the rules, and reports which detectors match a
-text. It does not yet act on a match: no value is moved or removed because a
-detector found it. `to.in` is not about matches: it already applies to the named
-frontmatter field of new notes.
+goes. When the librarian compiles a page, it looks at each value a rule's detectors
+flag and decides whether the rule describes it. `to.in` is not about matches: it
+applies to the named frontmatter field of new notes.
 
 ## Write a rule
 
@@ -56,6 +55,139 @@ loading. So does any other file in that folder or in a folder inside it, such as
 | `to` | Exactly one of `field` or `page_type`. A field that belongs on the page, such as `uid`, `type` or `name`, is refused. |
 | `to.in` | For a field: the location that keeps it. It must be `sensitive: true` and outside the corpus. |
 
+## What happens to a flagged value
+
+A detector only flags. A company's general address on the company's page and a
+person's home address look the same to a pattern, so the librarian reads the rule's
+description and the page, and decides:
+
+- **match**: the value is what the rule describes. It moves to the rule's private
+  place, and a pointer stands where it stood:
+  `[sensitive:contact-details:<id> — value withheld; read this page with
+  include_sensitive=true to resolve]`. `read_entity` with `include_sensitive=true`
+  shows the value to a caller who may read that place.
+- **clear**: the page shows that the value is not what the rule describes. It stays on
+  the page.
+- **unsure**: everything else, such as a failed model call, a spend limit that was
+  reached or an answer that cannot be read. The value does not stay on the page. An
+  email address or phone number is set aside as before; any other value gets a pointer.
+  It is asked about again when it turns up again.
+
+When two flagged values share text, for example a line about pay that ends inside an
+address, and one of them leaves the page, the other leaves with it, also when it was
+clear. Only what a detector flags is decided about. When a value leaves the page, the
+same text leaves the other places on the page where it stands, whether a detector
+flagged it there or not. It stays where it is only a part of a longer word or number:
+taking out `flu` does not harm `fluent`, nor `12 Harbour Road` the text `212 Harbour
+Roadway`. It also stays inside a longer value of the same kind that was cleared: when
+`12 Harbour Road` is private and `12 Harbour Road, Springfield, IL 62704` is not, the
+longer address keeps its text. Another flagged value written against it does not count
+as such a part. An email address or phone number leaves every place, inside a word too.
+Chinese, Japanese, Thai, Korean and similar text does not show where a word ends, so
+next to such a character the value leaves as well. Text that no detector flags anywhere
+on the page stays, unless it lies inside something that leaves.
+
+A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
+Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
+it, for example in a run without a model. Nothing is lost: the pointer's record holds the
+exact text, and `include_sensitive=true` shows it. This version does not put such text
+back on the page by itself.
+
+A matched email address or phone number is filed on the person's contact record when a
+setting keeps that field off the page and it is clear whose it is. In every other case
+it is kept in a record of its own. The place is that of the value's own field: the
+`emails` of `contact_details` for an address, `phones` for a number, and the rule's
+field or page type for any other rule. A street address flagged by `contact-details` has
+no field of its own. It goes where the store keeps its contact details, the location
+`storage.mapping.pii` names. For another rule with `to: {field: contact_details}` it
+goes where that rule's fields are. A value that none of these gives a private place goes
+to the built-in `excluded` location.
+
+When no setting names a place for a rule, the values it withholds are in `excluded` only for
+want of a place, and they stay on this machine: no commit athenaeum makes includes them, and
+`excluded/.gitignore` lists them for commits you make by hand. A route for one page type,
+such as the `emails` of `person`, names no place for the rule, because a withheld value has
+one record for all pages. The pointers are committed, so on another machine they do not
+resolve. Back the folder up, or name a private location for the values. A location you name,
+`excluded` included, is committed like any other folder of the store, from the next run on.
+Your own files in these folders are committed as before. `athenaeum doctor` counts the values
+that stay here in its `attribution_files` row.
+
+A pointer keeps working when the contact record is renamed or the value moves to another
+contact field, such as `former_emails`. When you take a value off a contact record, older
+pointers to it stop resolving and stay that way. If a note brings the value in again, it is
+kept in a record of its own and gets a new pointer; it is not put back on the contact record.
+
+Text around a pointer can be withheld later, for example a whole line about pay that names
+a person's address. The new pointer's record then holds the line with the older pointer in
+it, and `include_sensitive=true` shows both values. When you remove or rename a rule, its
+pointers stay on the pages, and only the owner of the install can still resolve them.
+
+A pointer inside a withheld value is followed as well, at most 100 of them for one page;
+the rest stay pointers.
+
+A record that is not text is passed over with a warning that names its file, and is left
+as it is. A contact record that is not text is passed over in the same way when a run files
+values. If a new contact record is then made, a warning says that one of the unread files
+may be for the same person. Do-not-email and bounce marks in such a file are not applied, so
+a read that could say whether somebody may be contacted stops with an error until the
+file is repaired.
+
+An email address or number whose owner is not clear is also set aside as a suspect, as
+before, so for now it is stored in two private places.
+
+Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed
+hash of the value, never the value. It holds for that page only, and it goes along when
+the page is merged into another or split into sub-pages. The question comes back when you
+change the rule's description or detectors. A value listed in `wiki/_pii-allowlist.yml`
+is cleared on every page for as long as the entry is there, also when the librarian
+decided otherwise before. A pointer that is already on a page stays; the value is kept
+when a note brings it in again. If the file is damaged, no
+clear in it counts until it is repaired, so values are held back, not published.
+
+The librarian makes one model call for a compiled text that has flagged values without a
+decision, and none for any other. That is one call for a page. When a merge raises a
+question for you instead, the question text goes through the same step, and so does the
+page text the model returned with it, with at most one call each. A sentence that was
+clear and lost a private value inside it is asked about once more. One call covers at
+most 40 values, about 8,000 characters of values and about 12,000 characters of the
+page: its start and the text around each value. A value that does not fit is unsure this
+time. Each call counts against the run's spend limits. Set `models.privacy` to choose
+its model. Without it the call uses the built-in small model,
+`claude-haiku-4-5-20251001`; `models.classify` does not change it.
+
+This applies to pages the librarian compiles from notes. Notes that are taken in without
+the model, auto-memory pages and pages written directly are not looked at yet.
+
+## Values that are not kept at all
+
+A `storage.routes` entry with `to: []` stores a field nowhere. A flagged value whose field is
+stored nowhere for that page is **discarded**: it is cut before the model is asked,
+nothing keeps it, nobody is asked about it, and the run summary counts it. It never stops
+a page from being written. One such rule is enough, also when another rule that flags the
+same value keeps it, and an entry for `page_type: "*"` covers pages with no `type:` too.
+
+```yaml
+privacy:
+  rules:
+    - name: badge-numbers
+      description: The number on a visitor's badge.
+      detectors: [badge-number]
+      to: {field: badge_numbers}
+
+storage:
+  routes:
+    - {page_type: "*", fields: [badge_numbers], to: []}
+```
+
+**Everything the detectors of such a rule flag is lost for good, look-alikes included.** The
+rule's description is not used, because no model reads it, and there is no pointer to
+follow. Use a precise detector: a loose one deletes ordinary text from your pages. To have
+each value decided first, give the field a private location instead.
+
+A pointer inside discarded text stays on the page, because the value it leads to was kept by
+another decision.
+
 ## Where a field goes
 
 - `to: {field: F, in: L}` keeps the frontmatter field `F` of every page type in `L`.
@@ -79,7 +211,9 @@ supported yet and are refused.
 athenaeum ships one rule, `contact-details`, whose detectors are `email`, `phone`
 and `street-address`. It changes nothing about where contact details are placed
 today: that is still `storage.mapping.pii`, `access.contact_details` and your
-`storage.routes`.
+`storage.routes`. While a sensitivity class routes values by pattern (for example
+`access.contact_details: protect`), the rule does not act on what that class finds;
+`athenaeum doctor` says so.
 
 `access.contact_details: readable` does not turn this rule off. It only stops
 values being routed by pattern. To turn the rule off, write a rule with the same
@@ -101,9 +235,9 @@ A `storage.routes` entry with `sensitivity_class` (with
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
 the same. From 0.42.0, routing values on a pattern match is refused.
 
-**Do not remove a class route yet.** A detector match moves nothing yet, so a rule
+**Do not remove a class route yet.** Rules act only on compiled pages so far, so a rule
 in place of the route would leave a value found in text on the page. Keep the route
-until a release says rules act on matches. `in:` already applies to the named
+until a release says rules cover every page write. `in:` already applies to the named
 frontmatter field of new notes.
 
 When you switch, set the class's action to `"off"`, with the quotes. Without them

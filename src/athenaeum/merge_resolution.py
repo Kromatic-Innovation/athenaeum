@@ -949,6 +949,28 @@ def _hold_refusal(
     }
 
 
+def _carry_to_merged_page(
+    store: storage.StorageFacade,
+    sources: list[str],
+    target_path: Path,
+    pm: PendingMerge,
+    *,
+    location: str | None,
+) -> None:
+    """Carry the cleared values of *sources* to the page a merge creates (athenaeum#3999)."""
+    refs = []
+    for source in sources:
+        try:
+            text = read_file_text(Path(source))
+        except READ_ERRORS:
+            continue
+        meta, _ = parse_frontmatter(text)
+        refs.append(storage.clear_page_ref(meta.get("uid"), Path(source).stem))
+    draft_meta, _ = parse_frontmatter(pm.draft_merged_body)
+    target = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
+    storage.carry_clears(store, refs, target, location=location)
+
+
 def _apply_fold_into_existing(
     pm: PendingMerge,
     *,
@@ -1719,6 +1741,21 @@ def _apply_fold_into_existing(
 
     # athenaeum#4151: the bytes to put back if the alias step below refuses.
     prior_target_bytes = None if prior_target_version is None else read_file_bytes(target_path)
+
+    # athenaeum#3999: the folded pages and the canonical are one subject, so a value
+    # cleared on any of them stays cleared on the page written below.
+    storage.carry_clears(
+        store,
+        [
+            storage.clear_page_ref(prior_meta.get("uid"), target_path.stem),
+            *(
+                storage.clear_page_ref(meta.get("uid"), Path(src).stem)
+                for src, meta in source_metas.items()
+            ),
+        ],
+        storage.clear_page_ref(draft_meta.get("uid"), target_path.stem),
+        location=location,
+    )
 
     # Step 1 — write the merged (coordinate-widened) draft body to the
     # canonical target.
@@ -2726,6 +2763,7 @@ def resolve_merge(
             ]
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
                 return refusal
+            _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)
             try:
                 write_text(target_path, target_pm.draft_merged_body, expect=None)
             except ConflictError:

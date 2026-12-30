@@ -27,6 +27,31 @@ import importlib
 from typing import Any
 
 __all__ = [
+    # athenaeum#3999
+    "ANY_PAGE",
+    "BY_ALLOWLIST",
+    "BY_LIBRARIAN",
+    "BY_NAME_FIELD",
+    "BY_OPERATOR",
+    "Cards",
+    "Clear",
+    "Clears",
+    "ClearsUnreadable",
+    "HeldIn",
+    "OUTCOME_CLEAR",
+    "OUTCOME_REVOKED",
+    "STATE_MATCHED",
+    "STATE_UNSURE",
+    "ValueKey",
+    "append_clears",
+    "carry_clears",
+    "clear_page_ref",
+    "discard_setting",
+    "open_value_key",
+    "placeholder_spans",
+    "read_clears",
+    "reconcile_allowlist",
+    "rule_revision",
     "ANY",
     "ARTIFACT_REGISTRY",
     "BUILTIN_BACKING_STORES",
@@ -502,9 +527,54 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "SensitivityRoutingError",
             "class_routing_action",
             "field_class_name",
+            "placeholder_spans",
             "pointer_pattern",
         ),
         ("athenaeum.storage.markers", ""),
+    ),
+    # athenaeum#3999: the recorded clears, the cards of withheld values and the key both use.
+    **dict.fromkeys(
+        (
+            "ANY_PAGE",
+            "BY_ALLOWLIST",
+            "BY_LIBRARIAN",
+            "BY_NAME_FIELD",
+            "BY_OPERATOR",
+            "Clear",
+            "Clears",
+            "ClearsUnreadable",
+            "OUTCOME_CLEAR",
+            "OUTCOME_REVOKED",
+            "append_clears",
+            "carry_clears",
+            "clear_page_ref",
+            "read_clears",
+            "reconcile_allowlist",
+            "rule_revision",
+        ),
+        ("athenaeum.storage.clears", ""),
+    ),
+    **dict.fromkeys(
+        (
+            "HeldIn",
+            "STATE_MATCHED",
+            "STATE_UNSURE",
+            "discard_setting",
+        ),
+        ("athenaeum.storage.withheld", ""),
+    ),
+    **dict.fromkeys(
+        (
+            "ValueKey",
+            "open_value_key",
+        ),
+        ("athenaeum.storage.value_key", ""),
+    ),
+    **dict.fromkeys(
+        (
+            "Cards",
+        ),
+        ("athenaeum.storage.cards", ""),
     ),
     # Where the attribution files are kept, and moving old ones there.
     **dict.fromkeys(

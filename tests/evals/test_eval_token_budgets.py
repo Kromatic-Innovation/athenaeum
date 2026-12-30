@@ -13,6 +13,7 @@ from pathlib import Path
 
 from tests.evals import test_comparator_conflict_eval as comparator
 from tests.evals import test_merge_escalate_quote_eval as quote
+from tests.evals import test_privacy_decide_eval as privacy
 from tests.evals import test_t1_merge_screen_eval as screen
 from tests.evals import test_triage_page_reader_eval as triage
 from tests.evals.harness import EVAL_TOKEN_CEILING
@@ -40,6 +41,10 @@ _SHARED_TOKENS = 197_596 + 12_000
 #: One read per case, input and output together. An estimate, taken high: no paid
 #: run of the triage page reader exists yet.
 _TRIAGE_TOKENS = 4_000
+#: One question per page, input and output together. An estimate, taken at about twice
+#: what the text suggests: the prompt and a page are about 3,500 characters, and one long
+#: page has more.
+_PRIVACY_TOKENS = 1_500
 
 #: Files that count against ``EVAL_TOKEN_CEILING``.
 SHARED_FILES = {
@@ -59,6 +64,7 @@ SHARED_FILES = {
 OWN_CEILING_FILES = {
     "test_comparator_conflict_eval.py",
     "test_merge_escalate_quote_eval.py",
+    "test_privacy_decide_eval.py",
     "test_t1_merge_screen_eval.py",
     "test_triage_page_reader_eval.py",
 }
@@ -99,6 +105,10 @@ def test_each_module_stays_under_its_ceiling_with_room() -> None:
         "merge screen": (screened * _SCREEN_TOKENS, PROBE_TOKEN_CEILING),
         "escalation quotes": (_quote(), quote.QUOTE_TOKEN_CEILING),
         "shared session": (_SHARED_TOKENS, EVAL_TOKEN_CEILING),
+        "privacy decisions": (
+            len(privacy.load_cases()) * privacy.TRIALS * _PRIVACY_TOKENS,
+            privacy.PRIVACY_TOKEN_CEILING,
+        ),
         "triage page reader": (len(triage.CASES) * _TRIAGE_TOKENS, triage.TRIAGE_TOKEN_CEILING),
     }
 

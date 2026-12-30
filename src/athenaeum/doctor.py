@@ -2397,6 +2397,26 @@ def check_sensitivity_routing(config: dict) -> list[CheckResult]:
     return []
 
 
+def check_sleeping_privacy_rules(config: dict) -> list[CheckResult]:
+    """One INFO-level row naming the privacy rules that do not act, and why (athenaeum#3999)."""
+    from athenaeum import privacy_rules
+    from athenaeum.storage import StorageConfigError
+
+    try:
+        rules = privacy_rules.active_rules(config)
+    except StorageConfigError:
+        return []  # the store does not open on it, which says more
+    asleep = privacy_rules.sleeping_detectors(config)
+    lines = [
+        f"'{rule.name}' does not act on {detector}: sensitivity class "
+        f"'{asleep[detector]}' routes those values by pattern"
+        for rule in rules
+        for detector in rule.detectors
+        if detector in asleep
+    ]
+    return [CheckResult("privacy_rules", "ok", "; ".join(lines))] if lines else []
+
+
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     """One WARN row when a sensitivity class routes values on a pattern match alone.
 
@@ -2912,6 +2932,31 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
             "to a location outside this repository that you keep private (`pii: excluded` "
             "names this same folder and makes athenaeum commit the files)"
         )
+    if found.cards_in_history:
+        problems.append(
+            f"earlier commits hold {found.cards_in_history} file(s) of values taken off a page, "
+            f"under {found.cards_root}"
+        )
+        fixes.append(
+            "if anyone else can read this repository or a remote it was pushed to, treat those "
+            "values as disclosed"
+        )
+    if found.cards:
+        problems.append(
+            f"{found.cards} file(s) of values taken off a page are in {found.cards_root}, on "
+            "this machine only: no setting names a place for the rule that withheld them, so "
+            "athenaeum leaves them out of every commit it makes"
+        )
+        fixes.append(
+            "back up excluded/ outside this repository, or name a private location for them in "
+            "athenaeum.yaml (storage.mapping.pii for contact details; a route for one page type "
+            "names none for a rule)"
+        )
+    if found.cards_tracked:
+        problems.append(
+            f"git already tracks {found.cards_tracked} of those; athenaeum commits no change "
+            "to them"
+        )
     if found.tracked:
         problems.append(
             f"git already tracks {found.tracked} of those in excluded/; it keeps the versions "
@@ -3293,6 +3338,7 @@ def _checks_without_store(
             check_placement_conflicts(config),
             *check_sensitivity_routing(config),
             *check_class_route_deprecation(config),
+            *check_sleeping_privacy_rules(config),
             check_unmarked_vault_locations(config),
         ]
     )
@@ -3556,6 +3602,7 @@ def run_checks(
         check_placement_conflicts(config),
         *check_sensitivity_routing(config),
         *check_class_route_deprecation(config),
+        *check_sleeping_privacy_rules(config),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),

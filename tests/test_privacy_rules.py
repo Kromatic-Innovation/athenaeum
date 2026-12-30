@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from athenaeum import privacy_rules, sensitivity, vault_declaration
-from athenaeum.doctor import check_class_route_deprecation
+from athenaeum.doctor import check_class_route_deprecation, check_sleeping_privacy_rules
 from athenaeum.privacy_rules import (
     Hit,
     PrivacyRuleError,
@@ -473,7 +473,8 @@ def test_class_route_warns_and_still_routes(
         "routing on a pattern match will be refused in 0.42.0. Use a privacy rule instead"
         in caplog.text
     )
-    assert "A detector match moves nothing yet, so keep the class route" in caplog.text
+    advice = "Rules act only on pages the librarian compiles so far, so keep the class route"
+    assert advice in caplog.text
     (row,) = check_class_route_deprecation(cfg)
     assert row.status == "warn" and "'pii'" in row.detail
 
@@ -519,7 +520,7 @@ def test_following_the_printed_advice_keeps_stored_values_readable(
             "classes": {class_name: {"read_policy": {"access": "open"}}},
         }
     (message,) = _notices(cfg)
-    block, tail = message.split("instead: \n")[1].split("\nA detector match")
+    block, tail = message.split("instead: \n")[1].split("\nRules act only")
     printed = yaml.safe_load(block)
     # Exactly what the message says, read as YAML text the way an operator pastes it.
     off = tail.split("set sensitivity.routing.classes.")[1].split('"off"')[0]
@@ -779,3 +780,16 @@ def test_no_contact_literal_in_storage_placement() -> None:
     root = Path(__file__).parents[1] / "src/athenaeum/storage"
     for name in ("placement.py", "place.py", "routing.py"):
         assert _contact_names_in_code(root / name) == [], name
+
+
+def test_doctor_names_the_rules_a_class_route_puts_to_sleep() -> None:
+    assert check_sleeping_privacy_rules({}) == []
+    (row,) = check_sleeping_privacy_rules(
+        {
+            "storage": {"mapping": {"pii": "excluded"}},
+            "access": {"contact_details": {"protect": "excluded"}},
+        }
+    )
+    assert row.status == "ok"
+    assert "'contact-details' does not act on email" in row.detail
+    assert "class 'pii' routes those values by pattern" in row.detail
