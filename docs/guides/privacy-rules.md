@@ -208,9 +208,11 @@ the page, the rule and the kind of value, never the value; `read_entity` with
 
 - `private`: the value stays off this page and nobody asks again, also when an allowlist entry
   covers it.
-- `not private`: the value goes back on this page, exactly where its pointer stands, and a
-  note that brings the value in again keeps it. The answer is for this page only: on another
-  page the same value stays behind its pointer until you answer for that page.
+- `not private`: the value goes back on this page in the place of its pointer, **at once**, and
+  a note that brings the value in again keeps it. Whoever may read the page can read the value
+  from then on. The answer is for this page only: on another page the same value stays behind
+  its pointer until you answer for that page. See also [if you change your
+  mind](#if-you-change-your-mind).
 
 When one run finds more than three such values of one rule on one page, you get one question
 for all of them. It says how many there are. `private` and `not private` are then about all of
@@ -269,10 +271,15 @@ public contact and somebody's own at once.
 
 The page and the record are written together. If the machine stops in between, the next write
 to the store finishes it, so the value is never lost. When the page was edited or renamed
-since, the value still goes where the pointer is. When the text was merged into another page,
-your answer went along and the value goes back there. If the page or the pointer is gone,
+since, the next run starts anew and the value still goes where the pointer is. When athenaeum
+merged the page into another, or split it, your answer went along and the value goes back there.
+Text you moved to another page yourself gets a question there. If the page or the pointer is gone,
 there is no place to put the value: you are told, and the value stays in its private record.
 It goes back when the page returns. The record of a deleted page stays for now.
+
+In the text of a page nothing but the pointer changes. When the pointer is in the frontmatter,
+the frontmatter is written anew, as when a note is merged into the page: every field keeps its
+value, but comments go and a value can be written in another way, such as with other quotes.
 
 When you wrote the value on the page yourself, only the record is removed.
 
@@ -280,6 +287,20 @@ A value that a model finds harmless on a later try, as after an outage, does not
 itself. `athenaeum privacy put-back` lists how many wait, by page and rule, and changes nothing.
 `athenaeum privacy put-back <uid>` or `--all` puts them back, after you typed `yes` at a
 terminal. It never touches a value nobody has decided about.
+
+### If you change your mind
+
+After `not private`, no command takes the value off again yet. By hand, in this order:
+
+1. In `wiki/_privacy_clears.jsonl`, delete the lines that have the page's uid as `page` and
+   `operator` as `by`, on every computer the store is synced to. No line shows a value. While
+   such a line is there, the next note that has the value brings it back. After a merge each
+   of the two pages has its own line.
+2. Take the value out of the page.
+
+A later note that brings it in again then leaves a pointer, and you are not asked a second time.
+What was read, copied or synced meanwhile, the history of the store and its undo copies still
+have the value.
 
 ### Frontmatter fields
 
