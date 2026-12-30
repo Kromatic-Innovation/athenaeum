@@ -102,6 +102,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
+- A link from a public page to a private one is now refused only when the write adds it. A
+  page that had such a link before could not be written at all (athenaeum#4486).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
   indexed, the ones marked `never` included. Compiled pages are indexed as
@@ -156,6 +158,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- Whole pages can be kept in a private store. A privacy rule with
+  `select: {label: ...}` or `select: {page_type: ...}` and `to: {store: ...}` picks pages by
+  their label or type; `privacy.labels.key` names the frontmatter key of the label (default
+  `access`). `athenaeum run` moves the pages at its end: they leave `wiki/`, the search
+  index and the undo copies, and no page's label or text changes. Earlier git commits still
+  hold them, and there is no undo command, so look first with `athenaeum storage
+  move-private`, which lists the pages, what would stay and why, and the links to them, and
+  moves with `--apply`. Without such a rule nothing changes. See
+  [Privacy rules](docs/guides/privacy-rules.md#keep-whole-pages-in-a-private-store)
+  (athenaeum#4486).
 - Privacy rules: `privacy.rules` in `athenaeum.yaml`, or one rule per file in
   `privacy-rules/*.yaml` or `*.yml`. A rule has a name, a description, optional detectors and
   exactly one destination, and a bad rule is refused when it is loaded. One rule

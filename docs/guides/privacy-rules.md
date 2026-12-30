@@ -5,7 +5,8 @@
 A privacy rule says what one kind of private information is and the one place it
 goes. When the librarian compiles a page, it looks at each value a rule's detectors
 flag and decides whether the rule describes it. `to.in` is not about matches: it
-applies to the named frontmatter field of new notes.
+applies to the named frontmatter field of new notes. A rule with `select` is about
+[whole pages](#keep-whole-pages-in-a-private-store).
 
 ## Write a rule
 
@@ -52,7 +53,7 @@ loading. So does any other file in that folder or in a folder inside it, such as
 | `name` | Lower-case letters, digits and hyphens, at most 64, starting with a letter. Keep it: a later release records it next to the values it files. |
 | `description` | Required. What is, and is not, this kind of information. |
 | `detectors` | Optional names of recognisers: `email`, `phone`, `street-address`, or one your code registers. A detector only flags. |
-| `to` | Exactly one of `field` or `page_type`. A field that belongs on the page, such as `uid`, `type` or `name`, is refused. |
+| `to` | Exactly one of `field` or `page_type` (or `store`, in a rule with `select`). A field that belongs on the page, such as `uid`, `type` or `name`, is refused. |
 | `to.in` | For a field: the location that keeps it. It must be `sensitive: true` and outside the corpus. |
 
 ## What happens to a flagged value
@@ -203,8 +204,84 @@ another decision.
 
 A rule whose matches could stay public is refused, with the fix in the message.
 
-Whole-page rules (`select`, `to: {store: ...}`) and `privacy.labels` are not
-supported yet and are refused.
+## Keep whole pages in a private store
+
+A rule with `select` picks pages by their label or their type and keeps each of them,
+whole, in one private location:
+
+```yaml
+privacy:
+  labels:
+    key: access
+  rules:
+    - name: personal-pages
+      select: {label: personal}
+      to: {store: private-vault}
+
+    - name: hr-pages
+      select: {page_type: hr-record}
+      to: {store: private-vault}
+```
+
+| Key | Meaning |
+|---|---|
+| `select` | Exactly one of `label` or `page_type`. Upper and lower case make no difference in a label. |
+| `to.store` | The location. It must be `sensitive: true` and outside the corpus. |
+| `privacy.labels.key` | The frontmatter key that holds a page's label. Without it: `access`. |
+
+Such a rule takes no `detectors`, and needs no `description`. A label is your own setting
+that picks a rule. It does not say who may read a page, and athenaeum never changes the
+label of a page because of a rule. A page that a label rule and a type rule both pick
+follows the label rule. Two rules that send one label, or one type, to two locations are
+refused.
+
+**Look before the first run.** `athenaeum run` moves the pages at its end, all of them at
+once after you add a rule. `athenaeum storage move-private` shows which pages would move,
+which would stay and why, and which links lead to them. It changes nothing without
+`--apply`.
+
+What happens to a page:
+
+- It goes to the folder `whole-pages/` of the location, with its text, name and uid
+  unchanged. A new page that a rule picks is written there from the start.
+- It leaves `wiki/`, `wiki/_index.md` and the search index, and its undo copies and the
+  copies in `wiki/_type_rejected/`, `wiki/_field_constraint_rejected/` and
+  `wiki/_store_link_rejected/` are deleted. **There is no undo command.** To take a page
+  back, change the rule or the label, then move the file to `wiki/` yourself.
+- `read_entity` with `include_sensitive=true` shows it to a caller who may read the
+  location. Anyone else learns that the page exists and is withheld, and whether it has a
+  do-not-email mark. Contact details of the same person are shown with the page when they are
+  in the same location; otherwise the answer says how many there are.
+- Links to it stay on the other pages, which can still be written. The report lists them. A
+  *new* link from a public page to a private one is refused, as before.
+- A question in the queue that quotes the page moves to `whole-pages/_questions.md`, word for
+  word. It is not asked any more.
+
+What stays behind:
+
+- **Earlier commits.** If the wiki is in a git repository, commits made before the move
+  still hold the page, and so does every copy they were pushed to. The report says so.
+  Nothing here changes commits.
+- **Records and notes.** Run records in `wiki/` (files such as `_drops.jsonl`) that quote the
+  page are listed by the report and not rewritten. Raw notes under `raw/` are not looked at.
+- **Pages that cannot move** are listed with the reason: the location is read-only, is on a
+  disk that is not connected or is inside `wiki/` or `raw/`; the page has no `uid`; its
+  frontmatter cannot be read; or `whole-pages/` already holds another version of it, for
+  example after a sync. They stay public until you act.
+- **Pages in other searchable stores.** Only pages of `wiki/` move.
+
+A location inside the knowledge folder is committed and pushed with the rest. A location
+outside it is not: another machine then sees the page leave `wiki/`, and does not have it.
+
+A later note about a page that has moved does not change the page, and does not start a second
+one: the note stays in `raw/`, and each run reads it again. When you remove a rule, its pages stay
+where they are and can still be read.
+
+If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.
+Until then the page can be in both places.
+
+`privacy.labels` takes no other key yet, and `select: {page_type: auto-memory}` is refused:
+those pages are built again from their notes.
 
 ## The shipped rule
 
