@@ -1,0 +1,19 @@
+# Label pairs for privacy.labels (athenaeum#4490). `note` and `page` are what the
+# frontmatter says; `~` is no label. `joins` is whether the note may join the page.
+order: [open, internal, confidential, personal]
+unlabelled: internal
+cases:
+  - {note: ~, page: ~, joins: true}
+  - {note: open, page: open, joins: true}
+  - {note: ~, page: open, joins: false}
+  - {note: internal, page: open, joins: false}
+  - {note: confidential, page: ~, joins: false}
+  - {note: confidential, page: internal, joins: false}
+  - {note: confidential, page: confidential, joins: true}
+  - {note: confidential, page: personal, joins: true}
+  - {note: personal, page: confidential, joins: false}
+  - {note: ~, page: personal, joins: true}
+  - {note: mystery, page: confidential, joins: false}
+  - {note: mystery, page: personal, joins: true}
+  - {note: open, page: mystery, joins: false}
+  - {note: "[confidential]", page: confidential, joins: false}

@@ -5046,7 +5046,8 @@ Precedence: yaml ``privacy.rules`` > code default (no written rules; the shipped
 rule still applies). No environment variable.
 
 ``privacy.labels`` (``key``, ``order``, ``unlabelled``, ``private_part.store``) keeps
-a note with a stricter label off a looser page; see
+a note with a stricter label off a looser page, and keeps such a note out of commits
+of `raw/`; see
 `athenaeum.page_labels`. Without ``order``, ``unlabelled`` and ``private_part``
 it does nothing.
 

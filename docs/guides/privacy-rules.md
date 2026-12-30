@@ -292,7 +292,7 @@ storage:
 privacy:
   labels:
     key: access                              # the default
-    order: [open, internal, confidential]    # least strict first
+    order: [open, internal, confidential, personal]    # least strict first
     unlabelled: internal                     # what a page or note with no label counts as
     private_part: {store: vault}
 ```
@@ -301,17 +301,33 @@ privacy:
 is off. A label selects a rule. It is not access control.
 
 A note joins a page only when the page's label is at least as strict as the
-note's. A note whose label cannot be read, or is not in `order`, counts as the
-strictest. A page whose label cannot be read, or is not in `order`, takes no
-note.
+note's. A note whose label cannot be told counts as the strictest, and a page
+whose label cannot be told takes no note. A label cannot be told when it is not
+in `order`, or when it is not one plain entry of the frontmatter the text opens
+with: frontmatter that does not parse, the key twice or in a second block, the
+key written in another case or under another key, a blank line or other text
+before the block, or a label in a row of a `.jsonl` file.
+
+Athenaeum writes `internal`, `confidential` and `personal` itself. Keep them in
+`order`, or a page labelled with a missing one takes no note. Loading a rule that
+leaves one out logs a warning.
 
 When a page may not take a note, the note is not sent to the model for that
 page. The whole note is kept on a card in the `private_part` location, and the
 page gets one line that points to it
 (`[sensitive:stricter-note:<id> — ...]`), which `include_sensitive=true`
-resolves for a caller who may read that location. No page's label changes. A new page made from a note gets a label at least as strict as
-the note's. If the card or the pointer cannot be written, the note stays in
-`raw/`.
+resolves for a caller who may read that location. A note has one card, and an
+edited note updates it. No page's label changes. A new page made from a note
+gets a label at least as strict as the note's. If the card or the pointer cannot
+be written, the note stays in `raw/` and is tried again later, each time after a
+longer wait. A page whose label, or a note whose label, changes while the note is
+compiled is not written; the next run decides again.
+
+A note stricter than `unlabelled` is not committed in `raw/`, unless
+`librarian.hold_unscreened_raw` is off. The card is a file in the private
+location. When that location lies inside the repository and git does not ignore
+it, the card is committed like any other file there: put the location outside the
+repository, or ignore it, if the private part must not be in history.
 
 The same labels also limit other writes:
 
@@ -320,11 +336,23 @@ The same labels also limit other writes:
 - An answer or a correction is not written onto a page looser than
   `unlabelled`, or one whose label is unknown.
 - A question raised by a note stricter than `unlabelled` does not repeat the
-  note's text; it points to the card.
+  note's text. Its page, kind and claims are on the card, and listing the
+  decisions with `include_sensitive` shows them.
 - An opt-out in a stricter note still sets `do_not_email: true` on the page;
   its wording and date go to the card.
 - A memory stricter than `unlabelled` is left out of the page compiled from its
-  cluster, and stays in `raw/`. A warning gives the count.
+  cluster, and stays in `raw/`. A warning gives the count. A compiled page that
+  is written again keeps its label and its pointers.
+- A memory copied into intake, such as by the owner bridge, keeps its label, and
+  so does a note saved with `remember`.
+- A shape rule does not apply to a note stricter than `unlabelled`; the note is
+  compiled as usual.
+
+The files a run keeps for itself do not name a stricter note: the list of failed
+notes and the ledgers of refused writes use the raw file's ref, and `_index.md`
+leaves out a page stricter than `unlabelled`. A refused new page from such a
+note is not copied aside; the note stays in `raw/`. The log on this machine can
+name the pages a note is about.
 
 Pages compiled before you added the rule are not changed or split, and
 questions already open keep their text.
