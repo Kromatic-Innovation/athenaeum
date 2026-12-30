@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -663,6 +664,68 @@ def test_the_child_is_handed_dev_null_even_when_the_parents_stdin_is_live(
         for fd in (saved, read_end, write_end):
             os.close(fd)
     assert json.loads(seen.read_text()) == {"read": "", "devnull": True}
+
+
+# -- one git for many reads (athenaeum#4504) ------------------------------------------------
+
+
+def test_the_object_reader_times_out_kills_git_and_starts_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_git(
+        tmp_path,
+        monkeypatch,
+        "sys.stdout.write('partial'); sys.stdout.flush(); time.sleep(30)",
+    )
+    started: list[subprocess.Popen[bytes]] = []
+    real = subprocess.Popen
+
+    def recording(argv: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        started.append(real(argv, **kwargs))  # type: ignore[call-overload]
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    with gitexec.ObjectReader(tmp_path, timeout=0.5) as reader:
+        for _ in range(2):
+            with pytest.raises(gitexec.GitTimeoutError) as raised:
+                reader.read(b"0" * 40)
+            assert raised.value.command == "git cat-file --batch"
+            assert started[-1].returncode == -signal.SIGKILL
+    assert len(started) == 2
+
+
+def test_the_object_reader_starts_git_like_the_runner_and_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = init_repo(tmp_path / "repo")
+    oid = gitexec.run_git(repo, "hash-object", "-w", "--stdin", input=b"kept\n").stdout.strip()
+    started: list[tuple[subprocess.Popen[bytes], dict[str, object]]] = []
+    real = subprocess.Popen
+
+    def recording(argv: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        proc = real(argv, **kwargs)  # type: ignore[call-overload]
+        started.append((proc, {"options": argv[1 : argv.index("cat-file")], **kwargs}))
+        return proc
+
+    gitexec.run_git(repo, "cat-file", "-t", oid.decode())
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    gitexec.run_git(repo, "cat-file", "-t", oid.decode())
+    with gitexec.ObjectReader(repo) as reader:
+        assert reader.read(oid) == b"kept\n" == reader.read(oid)
+        assert reader.read(b"0" * 40) is None  # no such object: git goes on
+        assert reader.read(oid) == b"kept\n"
+    (_, runner), (proc, ours) = started
+    for same in ("options", "env", "start_new_session"):
+        assert ours[same] == runner[same]
+    assert proc.returncode == 0  # ended by itself, not killed
+
+
+def test_the_object_reader_is_never_started_for_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("git was started"))
+    with gitexec.ObjectReader(tmp_path):
+        pass
 
 
 # -- no git subprocess in the storage package bypasses the runner -------------------------------

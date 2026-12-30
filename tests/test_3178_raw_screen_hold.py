@@ -16,9 +16,16 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import raw_screening, run_bookkeeping, sensitivity, storage
+from athenaeum import (
+    raw_screening,
+    run_bookkeeping,
+    sensitivity,
+    sensitivity_routing,
+    storage,
+)
 from athenaeum.config_core import StorageConfigError
 from athenaeum.init import init_knowledge_dir
+from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     Resolved,
@@ -902,6 +909,205 @@ def test_doctor_is_ok_when_no_committed_raw_file_holds_a_value(
     open_store(cfg, kb).snapshot("snap")
     assert doctor.check_raw_values_in_history(cfg, open_test_store(kb)).status == "ok"
     assert doctor.check_raw_values_in_history({}, open_test_store(kb)).status == "ok"
+
+
+# ---------------------------------------------------------------------------
+# The doctor row reads history in bulk (athenaeum#4504)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def git_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The git command lines this process starts, without the runner's ``-c`` options."""
+    started: list[str] = []
+
+    class Recording(subprocess.Popen):  # type: ignore[type-arg]
+        def __init__(self, args: Any, *rest: Any, **kwargs: Any) -> None:
+            argv = [str(a) for a in args] if isinstance(args, (list, tuple)) else [str(args)]
+            if Path(argv[0]).name == "git":
+                while argv[1:2] == ["-c"]:
+                    del argv[1:3]
+                started.append(" ".join(argv))
+            super().__init__(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", Recording)
+    return started
+
+
+def _one_file_at_a_time(cfg: dict, store: storage.StorageFacade) -> list[tuple[str, list[str]]]:
+    """What ``committed_raw_with_values`` did before athenaeum#4504: one read per file."""
+    root = Path(store.directory())
+    prefixes = raw_hold.prefixes_at(root)
+    excluded = raw_hold.out_of_scope_sources(cfg)
+    repo = storage.repository(root)
+    assert repo is not None
+    found: list[tuple[str, list[str]]] = []
+    for rel in sorted(path for prefix in prefixes for path in repo.tracked_paths(prefix)):
+        if not raw_hold.in_scope(rel, excluded, prefixes):
+            continue
+        try:
+            raw = repo.read_path_at(rel, "HEAD")
+        except storage.HistoryError:
+            continue
+        except PermissionError:
+            found.append((rel, [raw_screening.REFUSED_CLASS]))
+            continue
+        text = "" if raw is None else raw.decode("utf-8", errors="replace")
+        classes = sensitivity_routing.routed_classes_in(text, config=cfg) if text else []
+        if classes:
+            found.append((rel, classes))
+    return found
+
+
+def _mixed_history(kb: Path) -> None:
+    """Commit raw files of every kind the row has to tell apart, most holding a value."""
+    held = f"Mail {ROUTED}.\n"
+    folder = _put_raw(kb, held, "a-plain.md").parent
+    _put_raw(kb, "nothing to see\n", "b-clean.md")
+    _put_raw(kb, "", "c-empty.md")
+    (folder / "d-not-utf8.md").write_bytes(b"\xff\xfe " + DISCARDED.encode() + b"\x00\r\n")
+    _put_raw(kb, held, "e-new\nline.md")
+    _put_raw(kb, held, "f-return.md\r")
+    _put_raw(kb, held, "g spaces 'and' \"quotes\" [x]*.md")
+    _put_raw(kb, f"{'0' * 40} blob 3\nabc\n{'0' * 40} missing\n{held.rstrip()}", "h-header.md")
+    _put_raw(kb, held, "i-deleted.md")
+    (folder / "j-link.md").symlink_to(DISCARDED)
+    _put_raw(kb, held, "k-broken.fail")
+    _put_raw(kb, "the filter adds the value\n", "l-grows.up")
+    _put_raw(kb, held + "x" * 5000, "m-shrinks.down")
+    _put_raw(kb, held, "z-last.md")
+    # The link matches a filter too: git filters what it checks out as a file, never a link.
+    (kb / ".gitattributes").write_text(
+        "*.up filter=up\n*.down filter=down\n*.fail filter=broken\nj-link.md filter=down\n",
+        encoding="utf-8",
+    )
+    _git(kb, "config", "filter.up.smudge", f"cat; echo {DISCARDED}")
+    _git(kb, "config", "filter.down.smudge", "cat >/dev/null; echo gone")
+    _git(kb, "add", "-f", "-A", "--", "raw", ".gitattributes")
+    blob = _git(kb, "rev-parse", ":raw/src/a-plain.md").strip()
+    commit = _git(kb, "rev-parse", "HEAD").strip()
+    entries = f"160000 {commit}\traw/src/n-module\0100644 {blob}\traw/src/o-".encode()
+    subprocess.run(
+        ["git", "-C", str(kb), "update-index", "-z", "--index-info"],
+        input=entries + b"\xe9.md\0",  # a name that is not UTF-8
+        check=True,
+    )
+    _git(kb, "commit", "-qm", "raw")
+    (folder / "i-deleted.md").unlink()
+    _put_raw(kb, held, "p-staged-only.md")
+    _git(kb, "add", "-f", "--", "raw/src/p-staged-only.md")
+    # Last: with it set, git cannot add anything while it re-checks that file.
+    _git(kb, "config", "filter.broken.smudge", "false")
+    _git(kb, "config", "filter.broken.required", "true")
+
+
+def test_the_row_starts_the_same_git_processes_for_few_and_many_raw_files(
+    open_test_store,
+    tmp_path: Path,
+    git_starts: list[str],
+) -> None:
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    store = open_test_store(kb)
+
+    def starts_with(total: int) -> list[str]:
+        for number in range(total):
+            _put_raw(kb, f"Mail {ROUTED}.\n", f"{number:04}.md")
+        _git(kb, "add", "-A")
+        _git(kb, "commit", "-qm", f"{total} files")
+        git_starts.clear()
+        assert len(raw_screening.committed_raw_with_values(cfg, store)) == total
+        return [" ".join(line.split()[:3]) for line in git_starts]
+
+    few = starts_with(3)
+    many = starts_with(60)
+    assert few == many, "the number of git processes must not follow the number of raw files"
+    assert len(many) <= 6, many
+
+
+def test_the_row_reports_what_reading_one_file_at_a_time_reported(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _mixed_history(kb)
+    store = open_test_store(kb)
+    found = raw_screening.committed_raw_with_values(cfg, store)
+    assert found == _one_file_at_a_time(cfg, store)
+    assert {path.removeprefix("raw/src/") for path, _ in found} == {
+        "a-plain.md",
+        "d-not-utf8.md",
+        "e-new\nline.md",
+        "f-return.md\r",
+        "g spaces 'and' \"quotes\" [x]*.md",
+        "h-header.md",
+        "i-deleted.md",
+        "j-link.md",
+        "l-grows.up",
+        "z-last.md",
+    }
+
+
+def test_the_row_reports_a_refused_file_and_still_reads_the_others(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    """A file gone from the working tree cannot be placed in a location, so the whole
+    repository is asked about, and a caller who may not read all of it is refused."""
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _mixed_history(kb)
+    store = open_test_store(kb)
+    with acting_as(Caller.system("serve")):
+        found = raw_screening.committed_raw_with_values(cfg, store)
+        assert found == _one_file_at_a_time(cfg, store)
+    classes = dict(found)
+    assert classes["raw/src/i-deleted.md"] == [raw_screening.REFUSED_CLASS]
+    assert classes["raw/src/a-plain.md"] == classes["raw/src/z-last.md"] == ["pii"]
+
+
+def test_the_row_is_empty_in_a_repository_with_no_commit(open_test_store, tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, f"Mail {ROUTED}.\n")
+    _git(kb, "add", "-A")
+    _git(kb, "update-ref", "-d", "HEAD")
+    assert raw_screening.committed_raw_with_values(cfg, open_test_store(kb)) == []
+
+
+def test_no_doctor_row_starts_git_once_per_file(
+    open_test_store,
+    tmp_path: Path,
+    git_starts: list[str],
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    (tmp_path / "claude").mkdir()
+
+    def starts_with(total: int) -> list[str]:
+        for number in range(total):
+            _put_raw(kb, f"Mail {ROUTED}.\n", f"{number:04}.md")
+            page = kb / "wiki" / f"page-{number:04}.md"
+            page.write_text(f"---\nname: Page {number}\n---\nText.\n", encoding="utf-8")
+        _git(kb, "add", "-A")
+        _git(kb, "commit", "-qm", f"{total} files")
+        git_starts.clear()
+        results = doctor.run_checks(
+            open_test_store(kb),
+            cache_dir=tmp_path / "cache",
+            claude_config_dir=tmp_path / "claude",
+            fetch=lambda url, timeout: b"{}",
+            home=tmp_path,
+        )
+        row = next(r for r in results if r.name == "raw_values_in_history")
+        assert row.status == "warn" and row.detail.startswith(f"{total} committed raw file(s)")
+        return [" ".join(line.split()[:3]) for line in git_starts]
+
+    starts_with(3)  # what a process looks up once is looked up here
+    assert starts_with(4) == starts_with(40)
 
 
 def test_config_reference_documents_the_setting() -> None:

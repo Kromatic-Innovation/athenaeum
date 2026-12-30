@@ -15,6 +15,7 @@ import pytest
 from athenaeum import storage
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import facade as facade_module
+from athenaeum.storage.backends import git as git_module
 from athenaeum.storage.backends.git import Repository
 from tests.storage.facade_support import RecordingAuthorizer, _store_locations  # noqa: F401
 from tests.storage.test_git_backend import git, init_repo
@@ -331,6 +332,42 @@ def test_a_symlink_inside_a_refused_location_does_not_move_the_question(
                 lambda: repo.tracked_paths(where),
             ):
                 assert _refused_on(call) == excluded
+
+
+def test_a_read_of_many_paths_asks_about_each_and_reads_no_refused_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    write(root / "raw" / "b.md", "b\n")
+    commit_all(root, "b")
+    inner = next(p.parent.name for p in root.glob("*/x.md"))
+    paths = ["raw/a.md", f"{inner}/x.md", "raw/gone.md", "raw/b.md"]
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        authorizer.deny = {("history.read", excluded)}
+        authorizer.asked.clear()
+        for path in paths:
+            try:
+                repo.read_path_at(path, "HEAD")
+            except storage.AccessDenied:
+                pass
+        one_by_one = list(authorizer.asked)
+        authorizer.asked.clear()
+        read: list[str] = []
+        real = git_module.read_files_at_revision
+        monkeypatch.setattr(
+            git_module,
+            "read_files_at_revision",
+            lambda at, rev, rels: (read.extend(rels), real(at, rev, rels))[1],
+        )
+        refused: list[str] = []
+        found = list(repo.read_paths_at(paths, "HEAD", on_refused=refused.append))
+        assert authorizer.asked == one_by_one
+        assert refused == [f"{inner}/x.md", "raw/gone.md"]
+        assert found == [("raw/a.md", b"raw\n"), ("raw/b.md", b"b\n")]
+        assert read == ["raw/a.md", "raw/b.md"]
+        assert _refused_on(lambda: repo.read_paths_at(paths, "HEAD")) == excluded
 
 
 def test_a_path_that_is_not_in_the_working_tree_asks_about_the_whole_repository(

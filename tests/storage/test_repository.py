@@ -166,6 +166,80 @@ def test_changed_paths_includes_paths_no_namespace_owns(root: Path) -> None:
     assert [str(key) for key in keys] == ["pages:bob.md"]
 
 
+def _outcome(read: Any) -> Any:
+    try:
+        return read()
+    except storage.HistoryError:
+        return "failed"
+
+
+def test_read_paths_at_gives_what_read_path_at_gives(repo: Repository, root: Path) -> None:
+    payloads = {
+        "wiki/empty.md": b"",
+        "wiki/bytes.bin": b"\xff\x00\r\n",
+        "wiki/no-newline.md": b"a\n\nb",
+        "wiki/new\nline.md": b"1\n",
+        "wiki/return.md\r": b"2\n",
+        "wiki/ two  blanks .md ": b"3\n",
+        "wiki/[a]*?.md": b"4\n",
+        " leading.md": b"5\n",
+        ":colon.md": b"6\n",
+        "wiki/bad.fail": b"7\n",
+        "wiki/after.md": b"8\n",
+        "wiki/large.md": b"0123456789\n" * 30_000,
+        "wiki/changed.up": b"9\n",
+    }
+    for rel, data in payloads.items():
+        write(root / rel, data)
+    (root / "wiki" / "link.up").symlink_to("target")
+    write(root / ".gitattributes", "*.up filter=up\n*.fail filter=broken\n")
+    rev = commit_all(root, "mixed")
+    git(root, "config", "filter.up.smudge", "cat; echo added by the filter")
+    git(root, "config", "filter.broken.smudge", "false")
+    git(root, "config", "filter.broken.required", "true")
+    asked = [*sorted(payloads), "wiki/link.up", "wiki", "wiki/absent.md", "wiki/after.md"]
+    for at in (rev, "HEAD", "no-such-revision"):
+        together = [
+            (path, "failed" if isinstance(data, storage.HistoryError) else data)
+            for path, data in repo.read_paths_at(asked, at)
+        ]
+        assert together == [
+            (path, _outcome(lambda path=path: repo.read_path_at(path, at)))  # type: ignore[misc]
+            for path in asked
+        ]
+        found = dict(together)
+        if at != "no-such-revision":
+            assert found["wiki/link.up"] == b"target" and found["wiki/bad.fail"] == "failed"
+            assert found["wiki/changed.up"] == b"9\nadded by the filter\n"
+            assert found["wiki/after.md"] == b"8\n" and found["wiki/absent.md"] is None
+    with pytest.raises(ValueError):
+        repo.read_paths_at(["wiki/ada.md", "../elsewhere.md"], "HEAD")
+
+
+def test_read_paths_at_reads_the_rest_when_an_object_or_a_folder_is_damaged(
+    repo: Repository, root: Path
+) -> None:
+    for name in ("a", "b", "c"):
+        write(root / "raw" / f"{name}.md", f"{name}\n")
+    write(root / "other" / "x.md", "x\n")
+    commit_all(root, "seed")
+
+    def drop(spec: str) -> None:
+        oid = git(root, "rev-parse", spec)
+        (root / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+
+    drop("HEAD:raw/b.md")
+    asked = ["raw/a.md", "raw/b.md", "raw/c.md"]
+
+    def check() -> None:
+        first, second, third = (data for _, data in repo.read_paths_at(asked, "HEAD"))
+        assert (first, third) == (b"a\n", b"c\n") and isinstance(second, storage.HistoryError)
+
+    check()
+    drop("HEAD:other")  # now the listing of the whole tree fails
+    check()
+
+
 def test_read_path_at_missing_revision_is_none_and_bytes_are_raw(
     repo: Repository, root: Path
 ) -> None:
@@ -890,6 +964,7 @@ _OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
         ("changed_paths", ("a", "b")),
         ("list_paths_at", ("HEAD",)),
         ("read_path_at", ("x", "HEAD")),
+        ("read_paths_at", (["x"], "HEAD")),
         ("content_id", ("x",)),
         ("content_id_at", ("x", "HEAD")),
         ("content_id_of", (b"",)),

@@ -3,7 +3,9 @@
 (storage epic athenaeum#3221, athenaeum#3507).
 
 Every git call in :mod:`athenaeum.storage.backends.git` goes through
-:func:`run_git`. A bare ``subprocess.run(["git", ...])`` inherits the caller's
+:func:`run_git`, or through :class:`ObjectReader` when one git answers many reads
+(athenaeum#4504); both start git the same way. A bare
+``subprocess.run(["git", ...])`` inherits the caller's
 terminal, standard input and environment, so a git that wants a password, a
 host-key answer or a commit-signing passphrase can hang a nightly run forever,
 and a repository's own hooks run with the operator's privileges. The runner
@@ -38,11 +40,14 @@ from __future__ import annotations
 
 import atexit
 import os
+import secrets
+import selectors
 import shutil
 import signal
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Mapping
 from typing import Literal, cast, overload
 
@@ -56,6 +61,7 @@ __all__ = [
     "GitTimeoutError",
     "HistoryError",
     "NETWORK_TIMEOUT",
+    "ObjectReader",
     "hooks_and_signing_enabled",
     "run_git",
     "set_repo_hooks_and_signing",
@@ -363,3 +369,108 @@ def run_git(
         "subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]",
         subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr),
     )
+
+
+class ObjectReader:
+    """One ``git cat-file --batch`` that answers many reads, one object at a time.
+
+    Started on the first :meth:`read`, with the environment and options of
+    :func:`run_git`, and started again after a git that stopped. Use it as a context
+    manager: leaving it ends git. *options* are added to the command (``--filters``).
+
+    A reply is not delimited by the size git announces: with ``--filters`` that is the
+    size before the filter ran. Each request is followed by one for a name nothing has,
+    random per git process, and the reply ends where git says that name is missing.
+    """
+
+    def __init__(
+        self, repo: str | os.PathLike[str], *options: str, timeout: float | None = None
+    ) -> None:
+        self._repo = os.fspath(repo)
+        self._asked = ["git", "cat-file", "--batch", *options]
+        self._limit = DEFAULT_TIMEOUT if timeout is None else timeout
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._end = b""
+
+    def __enter__(self) -> ObjectReader:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def read(self, oid: bytes, path: bytes = b"") -> bytes | None:
+        """The content of blob *oid* (as *path*, with ``--filters``), or ``None``.
+
+        ``None`` when git did not answer with that blob, or stopped: the caller reads the
+        object on its own to learn why. *path* must fit on one line and not begin with a
+        blank. Raises :class:`GitTimeoutError` when one read runs past the timeout.
+        """
+        proc = self._proc or self._start()
+        assert proc.stdin is not None and proc.stdout is not None
+        tail = b"\n" + self._end + b" missing\n"
+        request = oid + (b" " + path if path else b"") + b"\n" + self._end + b"\n"
+        reply = bytearray()
+        deadline = time.monotonic() + self._limit
+        try:
+            proc.stdin.write(request)
+            with selectors.DefaultSelector() as ready:
+                ready.register(proc.stdout, selectors.EVENT_READ)
+                while not reply.endswith(tail):
+                    if not ready.select(max(0.0, deadline - time.monotonic())):
+                        self._kill()
+                        raise GitTimeoutError(self._limit, self._asked, b"", b"", argv=self._argv())
+                    chunk = os.read(proc.stdout.fileno(), 1 << 16)
+                    if not chunk:
+                        self._kill()
+                        return None
+                    reply += chunk
+        except BrokenPipeError:
+            self._kill()
+            return None
+        except BaseException:
+            self._kill()
+            raise
+        head, newline, content = bytes(reply[: -len(tail)]).partition(b"\n")
+        return content if newline and head.startswith(oid + b" blob ") else None
+
+    def close(self) -> None:
+        """End git: it stops by itself when its input ends, and is killed if it does not."""
+        proc = self._proc
+        if proc is None:
+            return
+        assert proc.stdin is not None
+        proc.stdin.close()
+        try:
+            proc.wait(_REAP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+        self._kill()
+
+    def _argv(self) -> list[str]:
+        options = _hardening_options(hooks_and_signing_enabled(self._repo))
+        return ["git", *options, *self._asked[1:]]
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        self._end = b"end." + secrets.token_hex(16).encode()
+        self._proc = subprocess.Popen(
+            self._argv(),
+            cwd=self._repo,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+            env=_environment(None),
+            start_new_session=True,
+        )
+        return self._proc
+
+    def _kill(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            _kill_tree(proc)
+        proc.wait()
+        for pipe in (proc.stdin, proc.stdout):
+            if pipe is not None:
+                pipe.close()

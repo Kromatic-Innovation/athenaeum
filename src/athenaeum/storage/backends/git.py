@@ -43,7 +43,7 @@ import stat
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -70,6 +70,7 @@ from athenaeum.storage.backends.gitexec import (
     GitCommandError,
     GitTimeoutError,
     HistoryError,
+    ObjectReader,
     run_git,
     set_repo_hooks_and_signing,
 )
@@ -438,6 +439,56 @@ def read_file_at_revision(repo: Path, rev: str, path: str) -> bytes | None:
     if len(meta) != 3 or meta[1] != b"blob":
         return None
     return _git_out(repo, "cat-file", "--filters", f"{rev}:{path}")
+
+
+def read_files_at_revision(
+    repo: Path, rev: str, rels: Sequence[str]
+) -> Iterator[bytes | HistoryError | None]:
+    """:func:`read_file_at_revision` of each of *rels*, in order, from a few git processes.
+
+    One content is held at a time. A read that fails gives its :class:`HistoryError` in
+    place of the content, and the next one goes on. A file the shared git cannot be asked
+    for on one line, or did not answer for, is read by :func:`read_file_at_revision`.
+    """
+    wanted = {os.fsencode(rel) for rel in rels}
+    blobs: dict[bytes, tuple[bytes, bytes]] | None = {}
+    try:
+        listed = _git_out(repo, "ls-tree", "-r", "-z", rev).split(b"\0")
+    except GitTimeoutError as exc:
+        yield from (exc for _ in rels)
+        return
+    except GitCommandError:
+        # A damaged folder anywhere fails the listing; a file elsewhere may still be read.
+        blobs, listed = None, []
+    for entry in listed:
+        meta, _, name = entry.partition(b"\t")
+        if blobs is not None and name in wanted:
+            mode, kind, oid = meta.split()
+            if kind == b"blob":
+                blobs[name] = (mode, oid)
+    del listed
+    # A symlink's target is never filtered, but a filtering batch takes every blob for a
+    # regular file: links are read by a git without filters.
+    with ObjectReader(repo, "--filters") as files, ObjectReader(repo) as links:
+        for rel in rels:
+            name = os.fsencode(rel)
+            try:
+                content = None
+                if blobs is not None:
+                    if name not in blobs:
+                        yield None
+                        continue
+                    mode, oid = blobs[name]
+                    if mode == b"120000":
+                        content = links.read(oid)
+                    elif not (b"\n" in name or name.endswith(b"\r") or name[:1] in b" \t:"):
+                        content = files.read(oid, name)
+                if content is None:
+                    content = read_file_at_revision(repo, rev, rel)
+            except HistoryError as exc:
+                yield exc
+            else:
+                yield content
 
 
 def changed_paths(repo: Path, rev_a: str, rev_b: str) -> list[str]:
@@ -1841,10 +1892,10 @@ class Repository:
     ``history.commit`` for the writes, ``sync.fetch`` for :meth:`fetch`, :meth:`pull`,
     :meth:`rewritten_since` and :meth:`remote_url`, and ``sync.push`` for :meth:`push`,
     :meth:`integrate` and :meth:`fast_forward`. That is also what refuses a write on a
-    read-only surface. :meth:`tracked_paths` with a prefix and :meth:`read_path_at` name
-    where they read, so for a path that is in the working tree and reached through no
-    symlink they ask only about the locations that hold it (and, for a prefix, the ones
-    below it); every other call asks about the whole repository.
+    read-only surface. :meth:`tracked_paths` with a prefix, :meth:`read_path_at` and
+    :meth:`read_paths_at` name where they read, so for a path that is in the working tree
+    and reached through no symlink they ask only about the locations that hold it (and,
+    for a prefix, the ones below it); every other call asks about the whole repository.
     A repository no store was opened on in this process is the transitional equivalent
     of the direct git call it replaces. The caller rule is the facade's own: a call
     with no ambient caller is refused (athenaeum#3225) and the authorizer decides for
@@ -2138,6 +2189,55 @@ class Repository:
             if known.returncode != 0:
                 return None
         return read_file_at_revision(self.root, rev, rel)
+
+    def read_paths_at(
+        self,
+        paths: Iterable[str | os.PathLike[str]],
+        rev: str,
+        *,
+        on_refused: Callable[[str], None] | None = None,
+    ) -> Iterator[tuple[str, bytes | HistoryError | None]]:
+        """``(path, content)`` for each of *paths* at *rev*, in order, as :meth:`read_path_at`.
+
+        For many files: a few git processes serve them all, and one content is held at a
+        time (athenaeum#4504). A read that fails gives its :class:`~.gitexec.HistoryError`
+        as the content.
+
+        Every path is authorized by itself, exactly as :meth:`read_path_at` does it, by this
+        call and before anything is read. A refusal is raised; with *on_refused* the refused
+        path is passed to it instead, is not read, and the others are.
+        """
+        allowed: list[tuple[str, str]] = []
+        for path in paths:
+            try:
+                rel = self._ask_at("history.read", path)
+            except PermissionError:
+                if on_refused is None:
+                    raise
+                on_refused(os.fspath(path))
+            else:
+                allowed.append((os.fspath(path), rel))
+        return self._read_allowed(allowed, rev)
+
+    def _read_allowed(
+        self, allowed: list[tuple[str, str]], rev: str
+    ) -> Iterator[tuple[str, bytes | HistoryError | None]]:
+        if not allowed:
+            return
+        # Named once, so every file is read from the same commit.
+        try:
+            known = run_git(
+                self.root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False
+            )
+        except GitTimeoutError as exc:
+            yield from ((path, exc) for path, _ in allowed)
+            return
+        if known.returncode != 0:
+            yield from ((path, None) for path, _ in allowed)
+            return
+        commit = known.stdout.decode().strip()
+        contents = read_files_at_revision(self.root, commit, [rel for _, rel in allowed])
+        yield from zip((path for path, _ in allowed), contents, strict=True)
 
     def content_id(self, path: str | os.PathLike[str]) -> str:
         """The blob id the working file's bytes have, committed or not."""
