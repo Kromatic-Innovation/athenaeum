@@ -50,7 +50,7 @@ and says the built-ins "wrap ``find_inline_emails``/``find_inline_phones``" —
 but those functions return ``list[str]``, deduped and order-preserving, with
 no offsets, so a wrapper over them can never populate ``span`` and collapses
 repeated occurrences of one value into a single match. This module picks
-**option (a)**: the built-ins iterate :data:`athenaeum.contact_patterns.EMAIL_RE` /
+**option (a)**: the built-ins iterate :func:`athenaeum.contact_patterns.iter_email_spans` /
 :func:`athenaeum.contact_patterns.iter_phone_spans` (which applies the phone
 false-positive suppression and is shared with
 :func:`athenaeum.pii.find_inline_phones`) directly, yielding a real
@@ -86,7 +86,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from athenaeum.contact_patterns import EMAIL_RE, iter_phone_spans
+from athenaeum.contact_patterns import iter_email_spans, iter_phone_spans
 from athenaeum.screening import _ACCESS_RANK
 from athenaeum.storage_settings import (
     CONTACT_DETAILS_CLASS,
@@ -210,9 +210,9 @@ def available_recognizers(config: dict[str, Any] | None) -> dict[str, Sensitivit
 class _EmailRecognizer:
     """Built-in ``email`` recogniser.
 
-    Iterates :data:`athenaeum.contact_patterns.EMAIL_RE` directly rather than calling
+    Reads :func:`athenaeum.contact_patterns.iter_email_spans` rather than calling
     :func:`athenaeum.contact_patterns.find_inline_emails` (see this module's docstring for
-    why — the span decision) — same compiled pattern, so "what an
+    why — the span decision) — the same detector, so "what an
     email looks like" still has exactly one definition. Scans ``text`` only;
     ``frontmatter`` is accepted for protocol conformance but not consulted
     (this recogniser reports no ``field``-carrying matches).
@@ -226,9 +226,9 @@ class _EmailRecognizer:
         source = text or ""
         return [
             SensitivityMatch(
-                recognizer=self.name, value=m.group(0), span=(m.start(), m.end())
+                recognizer=self.name, value=source[start:end], span=(start, end)
             )
-            for m in EMAIL_RE.finditer(source)
+            for start, end in iter_email_spans(source)
         ]
 
 
@@ -333,7 +333,7 @@ _STREET_ADDRESS_RE = re.compile(
     + r"))(?![A-Za-z])\.?"
     r"(?:[,\s]+(?P<unit_kw>(?:"
     + "|".join(sorted(_UNIT_TYPES, key=len, reverse=True))
-    + r"))(?![A-Za-z])\.?\s*#?\s*(?P<unit_no>[A-Za-z0-9-]+)"
+    + r"))(?![A-Za-z])\.?\s*(?:#\s*)?(?P<unit_no>[A-Za-z0-9-]+)"
     r"|[,\s]+#\s*(?P<hash_unit_no>[A-Za-z0-9-]+))?"
     r"(?:,\s*(?P<city>" + _TITLE_WORD + r"(?:\s+" + _TITLE_WORD + r"){0,2})"
     r",\s*(?P<state>(?:" + "|".join(_US_STATE_ABBREVIATIONS) + r"))"
