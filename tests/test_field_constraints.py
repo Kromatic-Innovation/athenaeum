@@ -435,6 +435,12 @@ class TestGuardEntityFieldConstraintsPopulatedSchema:
 # ---------------------------------------------------------------------------
 
 
+def _allow_the_address(wiki_root: Path) -> None:
+    """The owner says the address may be on a page (athenaeum#4002)."""
+    entry = "- {value: bob@example.com, reason: public}\n"
+    (wiki_root / "_pii-allowlist.yml").write_text(entry, encoding="utf-8")
+
+
 class TestWritePathIntegrationEmptySchema:
     """AC2, at the real write boundary: no declared constraints -> a
     Tier-3 create AND a Tier-3 merge both behave exactly as before
@@ -445,6 +451,7 @@ class TestWritePathIntegrationEmptySchema:
         self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
+        _allow_the_address(wiki_root)
         index = wiki_index(wiki_root, reader=content_reader)
         result = ProcessingResult(raw_file=_raw(content_reader=content_reader))
         entity = WikiEntity(
@@ -473,6 +480,7 @@ class TestWritePathIntegrationEmptySchema:
         self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
+        _allow_the_address(wiki_root)
         index = wiki_index(wiki_root, reader=content_reader)
         existing = _write_page(
             wiki_root,

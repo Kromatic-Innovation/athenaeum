@@ -98,6 +98,8 @@ vector_manifest,umask,baseline
 fts5_build_lock,private,baseline
 vector_write_lock,private,baseline
 view_privacy_audit,private,athenaeum.storage.wiki_dir._privacy_audit (athenaeum#3522: born in storage; no pre-storage writer)
+privacy_holds,private,athenaeum.storage.hold_net.record_hold (athenaeum#4002: born in storage; no pre-storage writer)
+privacy_held,private,athenaeum.storage.held_memory.HeldMemory (athenaeum#4002: born in storage; no pre-storage writer)
 name_embeddings,private,born in name_embeddings (athenaeum#4190: no pre-storage writer)
 failed_comparisons,umask,born in wiki_dedupe (athenaeum#4226: no pre-storage writer)
 wiki_dedupe_embeddings,umask,baseline

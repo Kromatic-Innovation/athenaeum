@@ -1823,7 +1823,8 @@ def _perform_merge(
     def take_back() -> None:
         # Nothing of this merge may stay behind when the absorbed page is not removed.
         if written is not None:
-            with contextlib.suppress(ConflictError):
+            # Held (athenaeum#4002): it then keeps the text of both pages, so none is lost.
+            with contextlib.suppress(ConflictError, storage.HeldPublicWrite):
                 canonical_pages.put(canonical_path.name, canonical_raw, expect=written)
 
     for _attempt in range(_REWRITE_ATTEMPTS):
@@ -1892,6 +1893,10 @@ def _perform_merge(
             run.plan(absorbed_path, None)
             return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
 
+        if store is not None:
+            # Both pages are about one person, so what was cleared on one stays cleared.
+            # Before the check below, which asks what is cleared.
+            storage.carry_clears(store, [absorbed_uid], canonical_uid, location=location)
         if (
             store is not None
             and wiki_path is not None
@@ -1907,9 +1912,6 @@ def _perform_merge(
             _add_counts(dropped, plan_dropped)
             return f"REFUSED_STORE_LINK:{absorbed_uid}->{canonical_uid}"
         merged_outcome = f"MERGED:{absorbed_uid}->{canonical_uid}"
-        if store is not None:
-            # Both pages are about one person, so what was cleared on one stays cleared.
-            storage.carry_clears(store, [absorbed_uid], canonical_uid, location=location)
         try:
             written = canonical_pages.put(
                 canonical_path.name,
@@ -2418,7 +2420,8 @@ def merge_duplicate_persons(
                 continue
             if outcome.startswith("REFUSED_STORE_LINK"):
                 report.errors.append(
-                    f"{pair.absorbed_uid}: refused, the merge would link to a more private store"
+                    f"{pair.absorbed_uid}: refused, the merged page would link to a more private "
+                    "store or has a value nobody cleared (the log says which)"
                 )
             elif outcome.startswith("SKIP_TOMBSTONE"):
                 report.errors.append(f"{pair.absorbed_uid}: one of the pages is folded or retired")

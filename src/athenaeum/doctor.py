@@ -2417,6 +2417,29 @@ def check_sleeping_privacy_rules(config: dict) -> list[CheckResult]:
     return [CheckResult("privacy_rules", "ok", "; ".join(lines))] if lines else []
 
 
+def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
+    """One WARN row when page writes were held in the last week (athenaeum#4002)."""
+    from datetime import datetime, timedelta, timezone
+
+    from athenaeum.privacy_settle import grouped_holds
+    from athenaeum.storage import hold_rows
+
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    recent = [r for r in hold_rows(cache_dir) if str(r.get("at") or "") >= since]
+    if not recent:
+        return []
+    pages = {g["page"] for g in grouped_holds(recent)}
+    return [
+        CheckResult(
+            "privacy_holds",
+            "warn",
+            f"{len(pages)} page(s) were not written in the last 7 days, because nobody has "
+            "decided about a value on them",
+            fix="run 'athenaeum privacy holds' to see which",
+        )
+    ]
+
+
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     """One WARN row when a sensitivity class routes values on a pattern match alone.
 
@@ -3499,6 +3522,7 @@ def _checks_without_store(
             *check_sensitivity_routing(config),
             *check_class_route_deprecation(config),
             *check_sleeping_privacy_rules(config),
+            *check_privacy_holds(resolved_cache_dir),
             check_unmarked_vault_locations(config),
         ]
     )
@@ -3763,6 +3787,7 @@ def run_checks(
         *check_sensitivity_routing(config),
         *check_class_route_deprecation(config),
         *check_sleeping_privacy_rules(config),
+        *check_privacy_holds(resolved_cache_dir),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),

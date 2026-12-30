@@ -42,6 +42,7 @@ from typing import Any
 
 from athenaeum.config_core import ConfigFileError, UnusableConfig
 from athenaeum.storage import keep_local, local
+from athenaeum.storage.attribution_key import KEY_NAME, AttributionKeyError
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.git import has_repository, repository
 from athenaeum.storage.backends.gitexec import HistoryError
@@ -79,7 +80,6 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _FOLDER = keep_local.FOLDER
-_KEY = f"{_FOLDER}/_key"
 
 #: The attribution ledgers, one JSON row a line, beside the ``_attribution/`` folder.
 ATTRIBUTION_LEDGERS = keep_local.LEDGERS
@@ -88,23 +88,6 @@ _MOVE_ERRORS = (OSError, BackendKeyError, ConflictError, local.LocalRefusal, Uni
 _MAX_ATTEMPTS = 100
 #: How long a move waits for another process that is moving the same file.
 _LOCK_SECONDS = 30.0
-
-
-class AttributionKeyError(Exception):
-    """The key that protects the hashes of the set-aside values is there and cannot be used.
-
-    Never answered by making another: the set-aside values and the logged hashes match
-    the old key only.
-    """
-
-    def __init__(self, key: Path, why: str) -> None:
-        super().__init__(
-            f"{key} is the key behind the hashes of the values set aside, and {why}. No new key "
-            "was made, because the values set aside so far would not match it. Restore the "
-            "file from a backup, or give this user the right to read and move it, and run "
-            "the command again. If the key is lost, move the file out of the store: the next "
-            "run makes a new key, and values set aside before then no longer match"
-        )
 
 
 def _same(one: Path, other: Path) -> bool:
@@ -290,7 +273,7 @@ def attribution_place(
     stuck = [folder for folder in _old_places(store, place.root) if _has_key(folder)]
     if stuck and not _has_key(place.root):
         raise AttributionKeyError(
-            stuck[0] / _KEY, f"it could not be moved to {place.root}, where it belongs"
+            stuck[0] / KEY_NAME, f"it could not be moved to {place.root}, where it belongs"
         )
     return place
 
@@ -346,8 +329,8 @@ def _there(folder: Path, name: str) -> bool:
 
 def _has_key(folder: Path) -> bool:
     if in_memory(folder):
-        return dir_view(folder).files.meta(_KEY) is not None
-    return local.probe(folder / _KEY).exists
+        return dir_view(folder).files.meta(KEY_NAME) is not None
+    return local.probe(folder / KEY_NAME).exists
 
 
 def _old_roots(store: StorageFacade, root: Path) -> list[Path]:
