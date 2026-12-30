@@ -88,6 +88,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-29
+
+**Summary.** 0.39.1 is a security release. It fixes two problems, each with its own
+advisory: private contact files were committed to the store's git history by default
+([GHSA-jwh6-r966-mx84](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-jwh6-r966-mx84)),
+and the HTTP server started without sign-in when `athenaeum.yaml` could not be read
+([GHSA-f9x6-pg9r-rj9q](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-f9x6-pg9r-rj9q)).
+Upgrading is not enough on its own: read "What to do" under `### Security`.
+
 ### Changed
 
 - `athenaeum run`, `athenaeum ingest` and `athenaeum session-end` exit with 1, and write or commit nothing in the store, when `athenaeum.yaml` is there but cannot be read or parsed. The message names the file and, for a YAML mistake, the line. `session-end` still refreshes the search index. While the file is broken, commits and writes made through the store are refused. `athenaeum serve --transport http` does not start. `athenaeum description backfill --apply` and `athenaeum recover-parked --apply` exit with 1 instead of 0. Everything else behaves as before and now logs a warning. A missing or empty file still means the defaults. See `### Security`.
@@ -3527,7 +3536,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...HEAD
+[0.39.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.36.0...v0.37.0
