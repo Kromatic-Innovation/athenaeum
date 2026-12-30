@@ -109,7 +109,9 @@ one record for all pages. The pointers are committed, so on another machine they
 resolve. Back the folder up, or name a private location for the values. A location you name,
 `excluded` included, is committed like any other folder of the store, from the next run on.
 Your own files in these folders are committed as before. `athenaeum doctor` counts the values
-that stay here in its `attribution_files` row.
+that stay here in its `attribution_files` row. The same row warns when git ignores files in a
+location you named, because of an edited `.gitignore` block or a line of your own: it gives a
+count and the ignore file, and athenaeum does not remove lines it did not write.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older
