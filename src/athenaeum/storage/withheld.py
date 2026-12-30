@@ -31,7 +31,9 @@ from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, field_class_name,
 from athenaeum.storage.routing import (
     EXCLUDED,
     available_adapters,
+    configured_routes,
     placement_for,
+    resolve_storage_mapping,
     route_for,
     route_for_sensitivity_class,
     same_folder,
@@ -55,6 +57,7 @@ __all__ = [
     "kept_by_class",
     "read_locations",
     "rule_named",
+    "value_locations",
 ]
 
 STATE_MATCHED = "matched"
@@ -277,6 +280,24 @@ def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
             found[card_location(rule, field, config)] = None
         except StorageConfigError:
             continue
+    return tuple(found)
+
+
+def value_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
+    """Every location a value can be in whose pointer names *name*.
+
+    The records are in :func:`read_locations`. The value itself can be on the contact record
+    of whoever has it, which is where the rule's field goes for the type of their page.
+    """
+    found = dict.fromkeys(read_locations(name, config))
+    rule = rule_named(name, config)
+    if rule is not None and not kept_by_class(name, config):
+        types = {route.page_type for route in configured_routes(config) if route.page_type}
+        for page_type in sorted({*types, *resolve_storage_mapping(config)}):
+            for field in rule.fields:
+                place = placement_for(config, page_type=page_type, field=field).location
+                if place is not None:
+                    found[place] = None
     return tuple(found)
 
 

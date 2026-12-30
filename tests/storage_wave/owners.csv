@@ -716,6 +716,7 @@ wb03-pii-attribution,tests/test_pii_restore_tool.py
 wb02-pii,tests/test_pii_scan_exclude.py
 wb03-pii-attribution,tests/test_pii_verdicts.py
 wx-shared,tests/test_pin_parity_ci_wiring.py
+wb16-search-index,tests/test_pointer_compare.py
 wb27-cli-ledgers,tests/test_policy_pack_edit_proposals.py
 wb07-decisions-verdicts,tests/test_precedence.py
 wb07-decisions-verdicts,tests/test_preload_4410.py
