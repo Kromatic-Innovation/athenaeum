@@ -487,13 +487,12 @@ class TestFullNamePagesKeepTheirPassages:
     )
     def test_excerpt_and_late_passages(self, said: str) -> None:
         note = self._note(said)
-        excerpt, left = note_excerpt(note, "alex longname", first_name="alex")
-        assert "FACTX" in excerpt or any("FACTX" in text for _at, text in left)
-        passages, _uids, late_left = late_person_passages(
+        excerpt, _left = note_excerpt(note, "alex longname", first_name="alex")
+        assert "FACTX" in excerpt
+        passages, _uids, _late_left = late_person_passages(
             note, [("u", "Alex Longname", ())], read_end=2000
         )
-        listed = [text for rest in late_left.values() for _at, text in rest]
-        assert "FACTX" in passages or any("FACTX" in text for text in listed)
+        assert "FACTX" in passages
 
     def test_a_one_word_alias_of_a_full_name_page_keeps_them_too(
         self, tmp_path: Path, content_reader
@@ -503,10 +502,10 @@ class TestFullNamePagesKeepTheirPassages:
         note = self._note("Robin Alex said FACTX.")
         path = index.lookup("alex").path
         assert "alex" not in first_names([("alex", "aaaa0002", path)], index)
-        passages, _uids, late_left = late_person_passages(
+        passages, _uids, _late_left = late_person_passages(
             note, [("u", "Alex Longname", ("Alex",))], read_end=2000
         )
-        assert "FACTX" in passages or "FACTX" in str(late_left)
+        assert "FACTX" in passages
 
 
 class TestSkippedOnlyPastTheReadLimit:
@@ -547,11 +546,11 @@ def test_a_pair_keeps_its_passage_in_a_long_note(pair: str) -> None:
     filler = "".join(f"Para {i}. " + "Nothing to report here. " * 40 + "\n\n" for i in range(12))
     note = f"Alex opened.\n\n{filler}{pair}: FACTX. {'It went on. ' * 70}\n\n{filler}End."
 
-    excerpt, left = note_excerpt(note, "alex", first_name="alex")
-    passages, _uids, late_left = late_person_passages(note, [("u", "Alex", ())], read_end=2000)
+    excerpt, _left = note_excerpt(note, "alex", first_name="alex")
+    passages, _uids, _late_left = late_person_passages(note, [("u", "Alex", ())], read_end=2000)
 
-    assert "FACTX" in excerpt or "FACTX" in str(left)
-    assert "FACTX" in passages or "FACTX" in str(late_left)
+    assert "FACTX" in excerpt
+    assert "FACTX" in passages
 
 
 def test_the_live_eval_body_runs_offline(
