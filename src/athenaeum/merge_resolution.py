@@ -26,6 +26,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Literal, ParamSpec
@@ -126,7 +127,7 @@ from athenaeum.store_boundary import (
     assert_same_surface,
     locator_for,
 )
-from athenaeum.stricter_note import label_rule, labels_differ
+from athenaeum.stricter_note import keep_pointers, label_rule, labels_differ
 from athenaeum.undone_folds import (
     ERROR_UNDONE_BEFORE,
     UNDONE_BEFORE_MESSAGE,
@@ -963,6 +964,18 @@ def _label_refusal(
         "message": "the pages have different labels (privacy.labels). Nothing was merged",
         "resolved_block": None,
     }
+
+
+def _with_pointers(sources: list[str], target: Path, pm: PendingMerge) -> PendingMerge:
+    """*pm* with every pointer to a kept-off note that its pages have (athenaeum#4490)."""
+    have: list[str] = []
+    for path in dict.fromkeys([target, *(Path(s) for s in sources)]):
+        try:
+            have.append(read_file_text(path))
+        except READ_ERRORS:
+            continue
+    draft = keep_pointers("\n".join(have), pm.draft_merged_body)
+    return pm if draft == pm.draft_merged_body else replace(pm, draft_merged_body=draft)
 
 
 def _held_refusal(exc: storage.HeldPublicWrite) -> dict:
@@ -2613,6 +2626,7 @@ def resolve_merge(
             ]
             if refusal := _label_refusal(store, _fold_sources, resolved_target):
                 return refusal
+            target_pm = _with_pointers(_fold_sources, resolved_target, target_pm)
             # Issue athenaeum#4152: no writer's draft drops a value unasked.
             if refusal := drop_refusal(
                 target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
@@ -2793,6 +2807,7 @@ def resolve_merge(
             ]
             if refusal := _label_refusal(store, _sources, target_path):
                 return refusal
+            target_pm = _with_pointers(_sources, target_path, target_pm)
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
                 return refusal
             _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)

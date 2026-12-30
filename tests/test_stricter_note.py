@@ -18,9 +18,11 @@ from athenaeum.config_core import StorageConfigError
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.librarian import run
 from athenaeum.merge import merge_cluster_row
+from athenaeum.merge_resolution import _with_pointers
 from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.page_labels import may_join
 from athenaeum.page_recompile_apply import access_widening_reason
+from athenaeum.pending_merges import PendingMerge
 from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.storage import content_reader_for, load_config
 from athenaeum.storage.markers import pointer_text
@@ -496,3 +498,21 @@ def test_screening_does_not_loosen_a_configured_label(
         screened_access=screened, labels=rule,
     )
     assert parse_frontmatter(text)[0]["access"] == kept
+
+
+def test_a_folded_draft_keeps_the_pointers_of_its_pages(tmp_path: Path) -> None:
+    pointer = pointer_text("stricter-note", "1" * 32)
+    page = tmp_path / "page.md"
+    page.write_text(f"body\n\n{pointer}\n")
+    pm = PendingMerge(
+        id="m1",
+        merge_target_name="page",
+        sources=[str(page)],
+        rationale="",
+        confidence=1.0,
+        draft_merged_body="draft\n",
+        created_at="",
+        resolved=False,
+        raw_block="",
+    )
+    assert pointer in _with_pointers([str(page)], page, pm).draft_merged_body
