@@ -69,6 +69,7 @@ from athenaeum.storage import (
     compile_wiki,
     content_reader_for,
     discarded_page_types,
+    hold_counts,
     load_config,
     note_vault_page,
     off_page_fields,
@@ -129,6 +130,7 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
     away = isinstance(exc, PrivateStoreAway)
     result.skipped.append(PRIVATE_STORE_AWAY if away else "read-only-surface")
     result.retain_raw = True
+    result.refused_otherwise = True
     return result
 
 
@@ -336,6 +338,7 @@ def _apply_tier3_results(
             escalations.append(_shrunk)
             if raw is None:
                 result.retain_raw = True
+                result.refused_otherwise = True
             continue
         _field_admitted.append(_update_idx)
 
@@ -402,12 +405,14 @@ def _apply_tier3_results(
             log.warning("  Refused (read-only surface): %s", _ro_refusal)
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
             continue
+        _held = hold_counts()
         if not admit_page_write(
             _wres.store, _update_path, _update_content, index=index, config=config,
             source="tier3-merge", location=_wres.location,
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
+            result.refused_otherwise |= hold_counts() == _held
             continue
         write_page_text(_update_path, _update_content)
         result.pages_written += 1
@@ -469,6 +474,7 @@ def _apply_tier3_results(
                 result.retain_raw = True
                 if _dest.whole_pages:
                     result.skipped.append(PRIVATE_PAGE_EXISTS)
+                result.refused_otherwise = True
                 _create_vaults.append(None)
                 _create_roots[-1] = None
             else:
@@ -551,6 +557,7 @@ def _apply_tier3_results(
             continue
         # Store-boundary link guard (athenaeum#2619): refuse a page that links
         # to a page on a more private surface than the one it lands on.
+        _held = hold_counts()
         if not admit_page_write(
             _wres.store,
             page_path,
@@ -562,6 +569,7 @@ def _apply_tier3_results(
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
+            result.refused_otherwise |= hold_counts() == _held
             continue
         write_page_text(page_path, rendered)
         result.pages_written += 1

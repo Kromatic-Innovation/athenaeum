@@ -83,6 +83,7 @@ def _argv(root: Path) -> dict[str, list[str]]:
         "recompile": ["recompile", "plan", "--path", r, "--uid", "p-0001"],
         "audit": ["audit", "--path", r],
         "description": ["description", "backfill", "--path", r],
+        "privacy": ["privacy", "settle", "--all", "--path", r],
         "decisions recompare": ["decisions", "recompare", "--path", r],
     }
 
@@ -95,6 +96,7 @@ _NAMES = [
     "recompile",
     "audit",
     "description",
+    "privacy",
     "decisions recompare",
 ]
 
@@ -104,6 +106,7 @@ _REPORTED = {
     "dedupe": "dedupe wiki-pages",
     "recompile": "recompile plan",
     "description": "description backfill",
+    "privacy": "privacy settle",
 }
 
 
@@ -248,6 +251,7 @@ _GUARDED = {
     "_cmd_audit",
     "_cmd_curate",
     "_cmd_description",
+    "_cmd_privacy",
     "_cmd_drain",  # via librarian.run_drain
     "_cmd_index",  # via librarian.ingest
     "_cmd_merges",

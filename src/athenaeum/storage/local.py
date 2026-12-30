@@ -563,6 +563,16 @@ register_kind(
 register_kind(
     "view_privacy_audit", private=True, relpath="view-privacy-audit.jsonl", apis=("ledger",)
 )
+# Page writes held because they had a value nobody cleared (athenaeum#4002). Private: a row
+# names the page by its uid or file name, the rule and a count, never a value.
+register_kind(
+    "privacy_holds", private=True, relpath="privacy-holds.jsonl", apis=("ledger",)
+)
+# What was held and on what grounds (athenaeum#4002), so that it is tried again only when
+# those change. Private: a row names the page and has keyed hashes, never a value.
+register_kind(
+    "privacy_held", private=True, relpath="privacy-held.jsonl", apis=("ledger",)
+)
 # ``create_mode=0o644``: the old appenders (``store.append_line_durable``) created these
 # ``0644``; a new file keeps exactly that, whatever the umask (file modes never loosen,
 # epic Kromatic-Innovation/athenaeum#3221).
@@ -1741,7 +1751,7 @@ def _tolerant_row(line: bytes) -> dict[str, Any] | None:
         return None
     try:
         row = json.loads(line.decode("utf-8", errors="replace"))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return row if isinstance(row, dict) else None
 
@@ -1800,7 +1810,7 @@ class Ledger:
                 continue
             try:
                 row = json.loads(line.decode("utf-8", errors="replace"))
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(row, dict):
                 rows.append(row)

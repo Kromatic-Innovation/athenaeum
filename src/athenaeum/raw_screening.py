@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -558,44 +558,46 @@ def unscreened_raw_files(
 def mark_processed(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
-    path: Path,
+    path: Path | Iterable[Path],
     *,
     cache_dir: Path | None = None,
+    unless_picked: bool = False,
 ) -> bool:
     """Record that a raw file that could not be screened has now been processed.
 
     Only a file that needed processing to be screened is marked; one whose
     screening failed stays held until a later run screens it (processing it does
-    not remove a value from the file). Returns whether the file was marked.
+    not remove a value from the file). Returns whether the file was marked, for several
+    whether any was: they take one write of the ledger. With *unless_picked* a file that a
+    privacy rule itself picks for a private store is left out (athenaeum#4486).
     """
-    knowledge_dir = store.directory()
+    knowledge_dir = Path(store.directory())
     if not hold_active(config):
         return False
-    knowledge_dir = Path(knowledge_dir)
+    root = local.probe(knowledge_dir).resolved
+    view = dir_view(knowledge_dir)
+    excluded, prefixes = raw_hold.out_of_scope_sources(config), _prefixes(store)
+    whole, labels = whole_page_types(config), label_rules(config)
+    marked: dict[str, dict[str, str]] = {}
+    for each in [path] if isinstance(path, Path) else path:
+        try:
+            rel = local.probe(Path(each)).resolved.relative_to(root).as_posix()
+            data = view.files.read(rel)
+            text = None if data is None else data.decode("utf-8")
+        except (*raw_hold.STORAGE_ERRORS, ValueError):
+            continue
+        if data is None or text is None or not raw_hold.in_scope(rel, excluded, prefixes):
+            continue
+        meta, _body = parse_frontmatter(text)
+        if not _needs_processing(meta, whole, labels):
+            continue
+        if unless_picked and labels.rule_for(meta) is not None:
+            continue
+        marked[rel] = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
+    if not marked:
+        return False
     try:
-        rel = (
-            local.probe(Path(path))
-            .resolved.relative_to(local.probe(knowledge_dir).resolved)
-            .as_posix()
-        )
-        data = dir_view(knowledge_dir).files.read(rel)
-        if data is None:
-            return False
-        text = data.decode("utf-8")
-    except (*raw_hold.STORAGE_ERRORS, ValueError):
-        return False
-    if not raw_hold.in_scope(rel, raw_hold.out_of_scope_sources(config), _prefixes(store)):
-        return False
-    meta, _body = parse_frontmatter(text)
-    if not _needs_processing(meta, whole_page_types(config), label_rules(config)):
-        return False
-    entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
-
-    def apply(fresh: dict[str, dict[str, str]]) -> None:
-        fresh[rel] = entry
-
-    try:
-        _update_ledger(store, cache_dir, apply)
+        _update_ledger(store, cache_dir, lambda fresh: fresh.update(marked))
     except OSError:
         return False
     return True

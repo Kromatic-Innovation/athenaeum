@@ -269,6 +269,23 @@ def materialise_members(
     return members
 
 
+#: The settings of a store over a scratch folder of cases. The shipped privacy rule is off:
+#: the cases are made up, and nobody decides about the numbers in them (athenaeum#4002).
+SCRATCH_CONFIG: dict[str, Any] = {
+    "storage": {"history": "none"},
+    "privacy": {
+        "rules": [
+            {
+                "name": "contact-details",
+                "description": "The cases of this measurement are made up.",
+                "detectors": [],
+                "to": {"field": "contact_details"},
+            }
+        ]
+    },
+}
+
+
 @contextlib.contextmanager
 def _scratch_store(scratch: Path) -> Iterator[StorageFacade]:
     """A store over the run's scratch folder, for the block (athenaeum#3919).
@@ -277,7 +294,7 @@ def _scratch_store(scratch: Path) -> Iterator[StorageFacade]:
     the operator's real folders, so the store takes none of them: files only, no history.
     Its verdict ledger is under ``<scratch>/wiki/``.
     """
-    store = open_facade({"storage": {"history": "none"}}, scratch)
+    store = open_facade(SCRATCH_CONFIG, scratch)
     try:
         yield store
     finally:
@@ -1094,7 +1111,7 @@ def run_shadow_parity(
     """
     scratch = workdir.root
     projection = project_shadow_parity(
-        cases, config=config, workdir=scratch, reader=content_reader_for(scratch)
+        cases, config=config, workdir=scratch, reader=content_reader_for(scratch, SCRATCH_CONFIG)
     )
     corpus_digest = _corpus_digest_for_cases(cases)
 
@@ -1154,7 +1171,7 @@ def run_shadow_parity(
     # loop, mirrors merge_clusters_to_wiki's caller-held lock lifecycle --
     # see this function's own docstring.
     workdir.ensure_dir()
-    reader = content_reader_for(scratch)
+    reader = content_reader_for(scratch, SCRATCH_CONFIG)
     with RunLock(scratch) as lock, _scratch_store(scratch) as workdir_store:
         for case in cases:
             dest_dir = _case_scope_dir(scratch, case)

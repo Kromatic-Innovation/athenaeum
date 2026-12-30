@@ -193,7 +193,9 @@ def test_a_transaction_asks_the_authorizer_before_any_backend(tmp_path: Path) ->
     authz = RecordingAuthorizer(deny={("put", "wiki-markdown-embedded")})
     store = facade(tmp_path, authorizer=authz)
     t = store.transaction(None)
-    t.put("wiki-markdown-embedded", Key("pages", "a.md"), b"a", expect=None)
+    with pytest.raises(AccessDenied):  # when staged: its check reads the page (athenaeum#4002)
+        t.put("wiki-markdown-embedded", Key("pages", "a.md"), b"a", expect=None)
+    t.put("wiki-markdown-embedded", Key("queue", "_q.md"), b"a", expect=None)
     with pytest.raises(AccessDenied):
         t.commit()
     assert ("put", "wiki-markdown-embedded") in [(op, loc) for _, op, loc in authz.asked]

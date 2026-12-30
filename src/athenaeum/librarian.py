@@ -290,6 +290,7 @@ from athenaeum.run_bookkeeping import (
     STUCK_FILE_PREFIX,
     clear_model_waits,
     handle_bound_violation,
+    hold_out_privacy,
     hold_out_unworkable_raw,
     load_never_ingest_holdouts,
     load_quarantine_candidates,
@@ -297,7 +298,9 @@ from athenaeum.run_bookkeeping import (
     log_only_held_files,
     model_waits,
     name_vector_cache,
+    note_privacy_hold,
     quarantine_content_hash,
+    record_batch_holds,
     record_kept_notes,
     record_machine_failure,
     record_model_wait,
@@ -390,6 +393,7 @@ from athenaeum.storage import (
     compile_wiki,
     content_reader_for,
     discard_counts,
+    hold_counts,
     load_config,
     load_entity_index,
     load_schema_list,
@@ -2608,6 +2612,9 @@ class RunContext:
     # the lists above, so this hold-out is surfaced loudly rather than
     # silently swallowed.
     never_ingest_held_out_files: list[dict[str, Any]] = field(default_factory=list)
+    #: athenaeum#4002: refs left out because their page was held for privacy before and
+    #: nothing that decides about it has changed. No failure, and no model call.
+    privacy_held_files: list[str] = field(default_factory=list)
     # athenaeum#3316: ``source/filename`` refs of raw files set aside this run because
     # they declare an unaccepted format version. Exported to
     # ``out_run_stats["unsupported_format_files"]`` and counted in the entity
@@ -3152,6 +3159,15 @@ class RunContext:
                 self.run_profile.append(("discard", 0.0, {"reason": "completed", **_discards}))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: discard counters skipped: %s", exc)
+        # athenaeum#4002: page writes held because of a value nobody cleared.
+        try:
+            _held_pages = hold_counts()
+            if _held_pages:
+                self.run_profile.append(
+                    ("privacy-holds", 0.0, {"reason": "completed", "held": _held_pages})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: privacy holds skipped: %s", exc)
         # athenaeum#3178: the raw-intake screening phase. Counts and paths only; with
         # the hold off, each raw file left unscreened (and so committed as it is) is
         # named. Omitted when no routing or discard rule is configured.
@@ -7214,6 +7230,8 @@ def _report_held_targeted(ctx: RunContext, named: list[RawFile]) -> None:
             reason = "backoff"
         elif raw.ref in never_ingest:
             reason = "never-ingest"
+        elif raw.ref in ctx.privacy_held_files:
+            reason = "privacy"
         else:
             reason = "batch-lease"
         ctx.note_outcome(raw, "held", reason)
@@ -7469,6 +7487,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
     record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
+    record_batch_holds(ctx, outcome.privacy_held)
     record_kept_notes(ctx, outcome.kept_notes)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
@@ -7501,6 +7520,13 @@ def _may_ask_privacy(ctx: RunContext) -> bool:
             ctx.usage, provider=ctx.provider, config=ctx.config, store=run_wiki(ctx).store
         )
         is None
+    )
+
+
+def _deciding_privacy(ctx: RunContext) -> contextlib.AbstractContextManager[None]:
+    """The run's client and limits for the privacy decisions of a phase that writes pages."""
+    return privacy_decide.deciding(
+        ctx.privacy_client, ctx.config, ctx.usage, may_ask=lambda: _may_ask_privacy(ctx)
     )
 
 
@@ -7629,6 +7655,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # held_stuck=N` rather than a bare, unexplained `considered=0`.
         total_intake = len(ctx.raw_files)
         n_stuck_held, n_backoff_held, n_never_ingest_held = hold_out_unworkable_raw(ctx)
+        hold_out_privacy(ctx)
         if ctx.targeted:
             _report_held_targeted(ctx, _targeted_named)
         # Issue athenaeum#1295: bound here (empty), OUTSIDE the `if
@@ -7663,7 +7690,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             if not log_only_held_files(ctx):
                 log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
-            if ctx.collected_refs and not ctx.dry_run:
+            # athenaeum#4002: also when the note stays, held, and another page of it was written.
+            _applied = ctx.collected_refs or ctx.total_created or ctx.total_updated
+            if _applied and not ctx.dry_run:
                 _cwiki = run_wiki(ctx)
                 if ctx.total_created or ctx.total_updated:
                     rebuild_index(_cwiki.store, config=ctx.config, location=_cwiki.location)
@@ -7995,6 +8024,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         set(outcome.failed_refs)
                         | set(outcome.deferred_refs)
                         | set(outcome.in_flight_refs)
+                        | set(outcome.privacy_held)
                     )
                     # athenaeum#4486: a note still there is asked about once more, so that
                     # one kept for a private store is counted as in a live run.
@@ -8018,6 +8048,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             if r.ref not in _unfinished and r.ref not in _kept_notes
                         ],
                     )
+                    record_batch_holds(ctx, outcome.privacy_held)
                     record_kept_notes(ctx, _kept_notes)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished and _raw.ref not in _kept_notes:
@@ -8373,6 +8404,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 break
 
                         log.info("Processing: %s", raw.ref)
+                        privacy_decide.starting()
                         # Issue athenaeum#898: snapshot THIS file's starting cost and pass
                         # it (plus the resolved bounds) straight into process_one,
                         # which checks them itself — AFTER this file's LLM calls,
@@ -8730,6 +8762,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # outside the tier-3 action loop.
                             if ctx.dry_run:
                                 pass
+                            elif isinstance(
+                                exc, _storage.HeldPublicWrite | privacy_decide.UndecidedText
+                            ):
+                                note_privacy_hold(ctx, stuck_ledger, raw)
                             elif stuck_ledger_mod.is_machine_failure(exc):
                                 _crossed = record_machine_failure(
                                     stuck_ledger,
@@ -8894,7 +8930,18 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # toward the stuck-file threshold/backoff: every
                             # never-ingest file would otherwise inevitably
                             # cross it purely by being what it is.
-                            if not getattr(result, "retain_raw_by_design", False):
+                            # athenaeum#4002: not when another page was refused for
+                            # another reason, which would then wait as well.
+                            if privacy_decide.was_held() and not getattr(
+                                result, "refused_otherwise", False
+                            ):
+                                note_privacy_hold(
+                                    ctx,
+                                    stuck_ledger,
+                                    raw,
+                                    written=bool(getattr(result, "pages_written", 0)),
+                                )
+                            elif not getattr(result, "retain_raw_by_design", False):
                                 _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
@@ -9349,7 +9396,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         elif (
             ctx.processed_count == 0
             and _entity_attempted == 0
-            and (ctx.stuck_files or ctx.backoff_skipped_files)
+            and (ctx.stuck_files or ctx.backoff_skipped_files or ctx.privacy_held_files)
         ):
             # Issue athenaeum#1322: a pass that filled its window, skipped
             # every slot as stuck/in-backoff, and attempted nothing is NOT
@@ -10113,7 +10160,10 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             current_snapshot = _auto_memory_hash_snapshot(
                 auto_memory_files, run_knowledge_store(ctx)
             )
-            _write_auto_memory_manifest(auto_memory_manifest_path, current_snapshot)
+            _write_auto_memory_manifest(
+                auto_memory_manifest_path,
+                _without_held(current_snapshot, _merge_stats, run_knowledge_store(ctx)),
+            )
         except Exception as exc:  # noqa: BLE001 — stamp write must not break the run
             log.warning("auto-memory delta baseline write failed (non-fatal): %s", exc)
         if not _delta_taken_out.get("taken", False):
@@ -11683,6 +11733,7 @@ def _run_pipeline(
     reset_t1_census()
     # athenaeum#3168: the per-rule discard counters are run-scoped, same reasoning.
     reset_discard_counts()
+    hold_counts(reset=True)
     reset_blank_identity_pages()
     reset_vault_page_counts()
 
@@ -11912,7 +11963,8 @@ def _run_pipeline(
 
     if merge_only:
         # merge_only short-circuits the rest of the pipeline entirely.
-        return _timed_phase(ctx, "merge_only", _run_merge_only_phase)
+        with _deciding_privacy(ctx):  # it writes the auto-memory pages (athenaeum#4002)
+            return _timed_phase(ctx, "merge_only", _run_merge_only_phase)
 
     # Issue athenaeum#461: shared state hoisted above BOTH the entity phase and the
     # auto-memory block. Safe defaults so the finalize return-code logic
@@ -11935,10 +11987,8 @@ def _run_pipeline(
 
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
-    # athenaeum#3999: the one phase that compiles pages, on either transport.
-    with privacy_decide.deciding(
-        ctx.privacy_client, ctx.config, ctx.usage, may_ask=lambda: _may_ask_privacy(ctx)
-    ):
+    # athenaeum#3999: the phase that compiles pages, on either transport.
+    with _deciding_privacy(ctx):
         _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
     _note_entity_pace(ctx)
 
@@ -11950,7 +12000,8 @@ def _run_pipeline(
         return _timed_phase(ctx, "finalize", _run_finalize_phase)
 
     if not ctx.deadline_tripped and not narrow:
-        _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
+        with _deciding_privacy(ctx):
+            _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
             return _rc
 
@@ -12667,6 +12718,26 @@ def _auto_memory_hash_snapshot(
     return snapshot
 
 
+def _without_held(
+    snapshot: dict[str, str], stats: dict[str, Any], store: _storage.StorageFacade
+) -> dict[str, str]:
+    """*snapshot* without the files of a cluster whose page was held (athenaeum#4002).
+
+    A file the stamp does not name counts as changed, so the next nightly run tries it again.
+    ``ingest`` has a stamp of its own and does not: it runs on every tick. The try asks no
+    model while nothing that decides about the page has changed.
+    """
+    held = {resolved_path(path) for path in stats.get("held_members", ())}
+    if not held:
+        return snapshot
+    knowledge_root = root_arg(store, "knowledge_root")
+    return {
+        rel: digest
+        for rel, digest in snapshot.items()
+        if resolved_path(knowledge_root / rel) not in held
+    }
+
+
 def _load_auto_memory_manifest(path: Path) -> dict[str, str] | None:
     """Load the auto-memory stamp's ``relpath -> hash`` map.
 
@@ -12918,6 +12989,7 @@ def _classify_ingest_backlog(
             raws,
             stuck_threshold=librarian_stuck_file_threshold(config),
             location=wiki_at.location,
+            config=config,
         )
         pending, set_aside = classify_waiting(
             files,
@@ -12966,6 +13038,7 @@ def _split_raws_by_takeable(
                 raws,
                 stuck_threshold=librarian_stuck_file_threshold(config),
                 location=wiki_at.location,
+                config=config,
             )
         )
         ledger = load_stuck_ledger(wiki_at.store, wiki_at.location)

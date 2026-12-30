@@ -105,6 +105,9 @@ PRIVATE_STORE_AWAY = "private-store-away"
 #: can add to that page, so the note is kept (athenaeum#4486).
 PRIVATE_PAGE_EXISTS = "private-page-exists"
 
+#: Every label of such a note: the second is that of one with the ``uid`` of the page.
+PRIVATE_PAGE_LABELS = (PRIVATE_PAGE_EXISTS, "structured-upsert-private-store")
+
 
 def is_machine_failure(exc: BaseException) -> bool:
     """Whether *exc* is the file system refusing, which is no fault of the note.

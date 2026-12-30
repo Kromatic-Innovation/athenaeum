@@ -241,6 +241,10 @@ REASON_ALREADY_UNDONE = "already_undone"
 #: written are put back as it found them.
 REASON_CONFLICT = "concurrent_change"
 
+#: A page would get back a value nobody has cleared (athenaeum#4002). Checked before the
+#: first write, so nothing is restored.
+REASON_HELD = "held_for_privacy"
+
 #: How many times :func:`write_undo` re-decides after a page changed underneath it.
 _MAX_UNDO_ATTEMPTS = 5
 
@@ -1250,6 +1254,15 @@ def write_undo(
                 # success path; `id` is accepted as a fallback so a future rename
                 # degrades to an empty string rather than a KeyError.
                 queued_item_id=str(item.get("decision_id") or item.get("id") or ""),
+            )
+
+        held = [r for r in computed.restores if store.would_hold(r.path, r.text.encode("utf-8"))]
+        if held:
+            return UndoOutcome(
+                action=UNDO_REFUSED,
+                reason=REASON_HELD,
+                plan_id=computed.plan_id,
+                uid=computed.uid,
             )
 
         # AC11 of issue athenaeum#2548: "an attach is undone by a detach", and

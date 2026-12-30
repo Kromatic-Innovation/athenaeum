@@ -157,15 +157,85 @@ time. Each call counts against the run's spend limits. Set `models.privacy` to c
 its model. Without it the call uses the built-in small model,
 `claude-haiku-4-5-20251001`; `models.classify` does not change it.
 
-This applies to pages the librarian compiles from notes. Notes that are taken in without
-the model, auto-memory pages and pages written directly are not looked at yet.
+This applies to pages the librarian compiles from notes, to notes that are taken in as
+they are, and to auto-memory pages. A page written in any other way is not decided about,
+but it is checked, as the next section says.
+
+## A page that is held
+
+Just before a page others may read is written, athenaeum checks the text under its
+frontmatter once more. If a rule flags a value there and nobody has decided that it may
+stay, the page is not written at all. Nothing is taken out or changed: the page keeps what
+it had, and what it was to be written from stays where it is.
+
+- A note stays in `raw/`. If athenaeum keeps a note out of git until it is processed
+  (`librarian.hold_unscreened_raw`), a held one stays out. The run that held it exits `1` when
+  the note was taken in as it is, and `0` when the librarian had written the page from it.
+  Later runs leave it alone, ask no model about it and exit `0`, until something changes that
+  decides about it: the note, the allowlist, a "not PII" verdict, a recorded decision about its page, a privacy rule or
+  another setting, or the version of athenaeum. The next run after that tries it again.
+- An auto-memory page works the same way, on the nightly runs.
+- When the model could not be asked, or its reply could not be read, that is no answer: the
+  note is tried again without a change. After three replies in a row that could not be read
+  it waits for one.
+- When a detector failed, or a recorded decision or the key could not be read, the note is
+  tried again without a change too, for as long as that lasts. The time between two tries
+  grows to 20 hours, so a nightly run finds it due; an auto-memory page is tried on each
+  nightly run. `athenaeum privacy holds` then also names the note itself, but an auto-memory
+  page not when its name may have a flagged value in it.
+- When the librarian decided and the decision could not be written down, it is asked twice
+  more, and after that once every 20 hours or more. The log and `athenaeum privacy holds`
+  (`decision-not-recorded`) say so.
+- When another page of the same note was written, that page gets the note again on each
+  try. So a try that failed for one of these reasons is made three times at most; then the
+  note is set aside as any that keeps failing, until you edit it. A change that decides
+  about the held page also has the whole note taken in once more.
+- An edit you make while a run is reading the note counts as a change.
+- When another page of the same note was refused for a different reason, the note is tried
+  again as it would be without the held page.
+- An answer stays open, an approved merge is not done, and a correction keeps its batch.
+- A rename, a split or a merge stops before it changes a page.
+- An undo that would bring such a value back restores nothing.
+
+A value that is already in the text of a page does not hold a later change to that page.
+It does hold the page when its text would go to a new page, as in a rename that changes the
+file name. `athenaeum privacy settle <uid>` has the librarian decide about the values on a
+page that is already there, and `athenaeum privacy settle --all` about every page. Both ask
+the model. With `--dry-run` they count the values and write nothing.
+
+A page you have had for a long time can be held in this way after an upgrade, because newer
+versions find more ways to write a phone number. Nothing on the page has changed. Run
+`athenaeum privacy settle --all --dry-run` to see how many of your pages have such values.
+
+`athenaeum privacy holds` lists the held pages by page, rule and detector. The run summary
+counts them as `privacy-holds`, and `athenaeum doctor` warns about those of the last week.
+None of them shows a value. When you know that a value may be public, list it in
+`wiki/_pii-allowlist.yml`; your entry counts for more than what the librarian decided.
+
+When athenaeum cannot tell what was decided, because `wiki/_privacy_clears.jsonl` or its key
+is damaged or missing, it holds each page that has a new flagged value and writes the others.
+The check never makes a key. When `athenaeum.yaml` itself cannot be used, no page is written
+at all, and that is reported as an error in the file and not as a held page.
+There is no setting that turns the check off. A rule whose `detectors` list is empty flags
+nothing, so it holds nothing: such a rule is in effect a switch that turns the check off for
+what the rule is about.
+
+What is not checked:
+
+- The frontmatter, and the lists of questions and merges. Only the text under the
+  frontmatter is.
+- File names. A page called `ann-example-com.md` is written.
+- An address or a number that is the page's own name. It may also stand in the text of that
+  page, because its name shows it already.
+- Pages set aside, such as the copies in `wiki/_type_rejected/`. Search does not show them.
+- Pages that arrive by git, through a pull or a sync.
 
 ## Values that are not kept at all
 
 A `storage.routes` entry with `to: []` stores a field nowhere. A flagged value whose field is
 stored nowhere for that page is **discarded**: it is cut before the model is asked,
-nothing keeps it, nobody is asked about it, and the run summary counts it. It never stops
-a page from being written. One such rule is enough, also when another rule that flags the
+nothing keeps it, nobody is asked about it, and the run summary counts it. A page the
+librarian writes is not held for it; one written in another way is. One such rule is enough, also when another rule that flags the
 same value keeps it, and an entry for `page_type: "*"` covers pages with no `type:` too.
 
 ```yaml
@@ -307,10 +377,21 @@ moved is asked about again when it may be about that page. A note that calls the
 name the page does not have can start a new public page. A merge or a correction that would
 start a public copy is refused.
 
-A note kept for a private store is not committed by athenaeum while it is in `raw/`. With a rule
-that picks pages by label, a note without a label is committed only after it is compiled, and
-one with a label no rule picks as usual. With a rule that picks a page type, the same goes for
-the note's `type:`. `librarian.hold_unscreened_raw: false` turns this off.
+athenaeum does not commit a note in `raw/` that a rule may pick:
+
+- With a rule for a label: a note with that label, and a note with no label.
+- With a rule for a page type: a note with that `type:`, and a note with none.
+
+A note with a label or a type that no rule picks is committed as usual, before athenaeum knows
+which page it is about, also when that page turns out to be in the private store. A note that
+is not committed is deleted once it is compiled, as every note is, and is then in no commit:
+you can bring it back only within `librarian.undo_window_days`. Memory files under
+`raw/auto-memory/` stay, and are committed once their page is in `wiki/`.
+`librarian.hold_unscreened_raw: false` turns all of this off.
+
+A page that is private as a whole keeps the email addresses and phone numbers in its text. They
+are not set aside on contact records, and the model is not asked about them. The whole page is
+shown only to a caller who may read the location.
 
 `athenaeum owner set` labels your own page `personal`. If a rule picks that label, the page is
 made in the private location. Once it is there, the command records a new alias in
@@ -368,10 +449,10 @@ A `storage.routes` entry with `sensitivity_class` (with
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
 the same. From 0.42.0, routing values on a pattern match is refused.
 
-**Do not remove a class route yet.** Rules act only on compiled pages so far, so a rule
-in place of the route would leave a value found in text on the page. Keep the route
-until a release says rules cover every page write. `in:` already applies to the named
-frontmatter field of new notes.
+**Do not remove a class route yet.** Rules act only on the text of pages so far. A class
+route also covers other frontmatter fields, raw notes and the lists of questions and
+merges. Keep the route until a release says rules cover those too. `in:` already applies to
+the named frontmatter field of new notes.
 
 When you switch, set the class's action to `"off"`, with the quotes. Without them
 YAML reads `off` as false, which is refused:

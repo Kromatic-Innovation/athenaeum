@@ -448,6 +448,9 @@ CORRECTION_OPS: tuple[str, ...] = ("set", "add", "remove")
 #: Envelope ``defaults`` keys §3.2 permits to be hoisted into a record.
 HOISTABLE_DEFAULT_KEYS: frozenset[str] = frozenset({"source", "observed_at", "op", "field"})
 
+#: The disposition of a record whose page write was held (athenaeum#4002).
+HELD_FOR_PRIVACY = "held-for-privacy"
+
 #: The closed §5.3 disposition vocabulary — every record ends in exactly one.
 DISPOSITIONS: frozenset[str] = frozenset(
     {
@@ -459,6 +462,9 @@ DISPOSITIONS: frozenset[str] = frozenset(
         "routed-elsewhere",
         "held-schema-proposal",
         "recorded-as-prose",
+        # athenaeum#4002: the page would get a value nobody cleared, so nothing was written.
+        # Not terminal: the batch is kept and the record tried again.
+        HELD_FOR_PRIVACY,
         # athenaeum#3168: the field is discarded by a `storage.routes` rule with
         # `to: []`. The record keeps no value and no id computed from one.
         "discarded",
@@ -2628,6 +2634,8 @@ def _process_correction_record(
                     )
                 except ConflictError:
                     return _replan()
+                except storage.HeldPublicWrite as exc:
+                    return _result(HELD_FOR_PRIVACY, str(exc))
             return _result(
                 "recorded-as-prose", f"no schema slot for {field_name!r}; recorded as prose"
             )
@@ -4408,6 +4416,10 @@ def retry_parked_corrections(
                 removed.add(correction_id)
             # Rate-cap miss: leave the row parked untouched for next run.
             continue
+
+        if result.disposition == HELD_FOR_PRIVACY:
+            counts[HELD_FOR_PRIVACY] = counts.get(HELD_FOR_PRIVACY, 0) + 1
+            continue  # the row stays parked for the next run
 
         outcome = _row_outcome(row, envelope, result)
         if result.disposition == "raised-tier":

@@ -103,6 +103,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry, PersonRegistryEntry
+from athenaeum.privacy_decide import settle_parts
 from athenaeum.recovery_yield import evaluate as evaluate_recovery_yield
 from athenaeum.recovery_yield import resolve_threshold as resolve_recovery_yield_threshold
 from athenaeum.recovery_yield import write_state as write_recovery_yield_state
@@ -1953,6 +1954,19 @@ def tier0_passthrough(
     if dry_run:
         return entity if private is None else nameless
 
+    # athenaeum#4002: nothing else decides about a flagged value of this text. One that
+    # stays undecided holds the page: the write raises and the raw file is kept.
+    if private is None:  # a page that starts in a private store is asked about nowhere
+        (body,) = settle_parts(
+            [body],
+            store=store,
+            page=uid,
+            page_type=etype,
+            page_name=name,
+            source_ref=raw.ref,
+            entity_index=index,
+        )
+        entity.body = body
     target_view.pages.put(filename, (render_frontmatter(meta) + "\n" + body).encode("utf-8"))
     if private is not None:
         storage.note_vault_page(private.location)

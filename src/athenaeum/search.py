@@ -91,6 +91,7 @@ from athenaeum.hook_status import (
 )
 from athenaeum.models import (
     audience_index_string,
+    is_surface_page,
     parse_access,
     parse_deprecated,
     parse_frontmatter,
@@ -817,11 +818,9 @@ def _extra_page_kept(
     layout (auto-memory's ``_unscoped/`` holds real notes), so it is exempt.
     Globs match ``<root_name>/<rel>``.
     """
-    if not rel.endswith(".md"):
+    if not (rel.endswith(".md") if is_intake else is_surface_page(rel)):
         return False
     if Path(rel).name in _INTAKE_SKIP_NAMES:
-        return False
-    if not is_intake and underscore_segment_excluded(Path(rel).parent.parts):
         return False
     return _passes_globs(f"{root_name}/{rel}", include, exclude)
 

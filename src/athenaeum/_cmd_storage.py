@@ -1129,6 +1129,11 @@ def _run_rename_slice(
                 print(f"  {page_path.name}\t{reason}")
     if not args.apply and report.renamed:
         print("re-run with --apply to write the renames.")
+    if report.held:
+        print(
+            f"NOTE: {len(report.held)} page(s) were not renamed, because their text has a value "
+            "nobody cleared. See 'athenaeum privacy holds'."
+        )
     return report
 
 
@@ -1268,13 +1273,14 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     # athenaeum#745: the rename slice, scoped to this one page. Runs BEFORE the body
     # migration because a rename moves the file — planning a migration against a
     # path the rename is about to invalidate would be reading a stale target.
-    renamed_this_run = False
+    renamed_this_run = rename_held = False
     if getattr(args, "rename_name_email", False):
         rename_report = _run_rename_slice(args, store, config, [page_path])
         if getattr(args, "rename_only", False):
             if args.apply and rename_report.renamed:
                 _post_apply_index_step(args, store, config)
-            return 0
+            return 1 if rename_report.held else 0
+        rename_held = bool(rename_report.held)
         if args.apply and rename_report.renamed:
             # The page MOVED. Retarget the body migration at its new path
             # rather than skipping it: --rename-name-email without
@@ -1344,8 +1350,10 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     _apply_plan(plan, attribution_context=attribution_context)
     print(f"migrated PII off {page_path}\n{summary}")
     _scrub_merge_sidecar(store, plan.emails + plan.phones, apply=True)
+    if rename_held:  # by a value that the body migration has now taken off (athenaeum#4002)
+        rename_held = bool(_run_rename_slice(args, store, config, [page_path]).held)
     _post_apply_index_step(args, store, config)
-    return 0
+    return 1 if rename_held else 0
 
 
 def _resolve_bulk_pages(args: argparse.Namespace, store: StorageFacade) -> list[Path]:
@@ -1419,7 +1427,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         report = _run_rename_slice(args, store, config, pages)
         if args.apply and report.renamed:
             _post_apply_index_step(args, store, config)
-        return 0
+        return 1 if report.held else 0
 
     total = len(pages)
     selector = args.glob if args.glob is not None else "--all (entity pages)"
@@ -1553,7 +1561,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         print("re-run with --apply to write the changes.")
     if args.apply and (affected or (rename_report and rename_report.renamed)):
         _post_apply_index_step(args, store, config)
-    return 1 if conflicted else 0
+    return 1 if conflicted or (rename_report and rename_report.held) else 0
 
 
 def _annotate_p_yes(

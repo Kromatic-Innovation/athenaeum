@@ -250,6 +250,7 @@ from athenaeum.screening import more_restrictive
 from athenaeum.storage import (
     AccessDenied,
     ConflictError,
+    HeldPublicWrite,
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
     carry_clears,
@@ -365,8 +366,13 @@ def _rollback_apply(
     A page is put back (or removed) only while it is still the version this apply wrote
     there: one that changed since belongs to whoever changed it and is left alone. A
     storage refusal is raised once the rest of the rollback has run.
+
+    A page whose old text is held (athenaeum#4002) keeps the new text, and the pages this
+    apply made then stay too: they may have the only copy of what moved. The old text is
+    in the undo area.
     """
     refusal: AccessDenied | None = None
+    held = False
     for target, version in reversed(restored):
         try:
             _put_page(target.path, target.pre_text, expect=version)
@@ -374,8 +380,13 @@ def _rollback_apply(
             log.warning("page-recompile rollback: %s changed since it was written", target.path)
         except AccessDenied as exc:
             refusal = refusal or exc
+        except HeldPublicWrite:
+            held = True
         except OSError:  # pragma: no cover - defensive
             pass
+    if held:
+        log.error("page-recompile rollback: not complete, because an old page text is held")
+        written = ()
     removed: list[Path] = []
     for path, version in reversed(written):
         try:
@@ -2646,8 +2657,15 @@ def write_apply(
                     uid=plan.uid,
                 )
 
+        # A sub-page is about its parent's subject, so the parent's cleared values stay
+        # cleared there. A standalone page or another existing page is not. Before the
+        # check below, which asks what is cleared.
+        for sp in computed.sub_pages:
+            carry_clears(store, [clear_page_ref(plan.uid)], sp.uid, location=location)
+
         # athenaeum#2619: refuse the whole apply, before anything is written, if any
-        # page it would write links to a page on a more private store.
+        # page it would write links to a page on a more private store, or has a value
+        # nobody cleared (athenaeum#4002).
         for _path, _text in (
             [(sp.path, sp.text) for sp in computed.sub_pages]
             + [(sp.path, sp.text) for sp in computed.standalone_pages]
@@ -2667,8 +2685,9 @@ def write_apply(
                 return ApplyOutcome(
                     ok=False,
                     reason=(
-                        f"store-boundary: {_path.name} would link to a page on a more "
-                        "private store; nothing was written"
+                        "store-boundary: a page of this plan would link to a page on a more "
+                        "private store or has a value nobody cleared (the log says which); "
+                        "nothing was written"
                     ),
                     plan_id=resolved_plan_id,
                     uid=plan.uid,
@@ -2716,11 +2735,7 @@ def write_apply(
             # New pages are created (``expect=None``); every existing page is replaced
             # only at the version it was read at, so a change since that read is a
             # ``ConflictError`` here, never a silently lost update.
-            # A sub-page is about its parent's subject, so the parent's cleared values stay
-            # cleared there. A standalone page or another existing page is not.
-            parent_ref = clear_page_ref(plan.uid)
             for sp in computed.sub_pages:
-                carry_clears(store, [parent_ref], sp.uid, location=location)
                 written.append((sp.path, _put_page(sp.path, sp.text, expect=None)))
                 note_vault_page(vault_for_path(sp.path, config, knowledge_root))
             for standalone in computed.standalone_pages:

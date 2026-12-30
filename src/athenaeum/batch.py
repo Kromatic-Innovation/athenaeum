@@ -77,7 +77,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 
-from athenaeum import batch_state, spend, storage
+from athenaeum import batch_state, privacy_decide, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.authority import AuthorityManifest
@@ -163,6 +163,7 @@ from athenaeum.storage import (
     dir_view,
     discarded_page_types,
     facade_for,
+    hold_counts,
     local,
     note_vault_page,
     off_page_fields,
@@ -953,6 +954,9 @@ class BatchRunResult:
     #: ``ref -> (raw, label, whether a page was written)`` of notes kept for a private store
     #: (athenaeum#4486), for the ledger a live run keeps of them.
     kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
+    #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
+    #: privacy, by ref. One that also failed is in ``failed_refs`` too.
+    privacy_held: dict[str, HeldNote] = field(default_factory=dict)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
     #: wall-clock deadline arrived. Kept SEPARATE from ``failed_refs`` (which
@@ -1253,6 +1257,49 @@ class ExcludedIndexCache:
         return self.indexes.setdefault(built.contacts_root, built)
 
 
+@dataclass(frozen=True)
+class HeldNote:
+    """A note in ``raw/`` because a page of it was held for privacy (athenaeum#4002)."""
+
+    raw: RawFile
+    #: The next runs leave it alone until something that decides about it changes.
+    remembered: bool
+    #: Another page of it was written.
+    written: bool
+    #: Not remembered, and nothing else is known to be wrong with it: it is tried again later.
+    waits: bool
+
+
+def _note_held(
+    result: BatchRunResult,
+    raw: RawFile,
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    failure: Exception | None = None,
+    *,
+    written: bool = False,
+    other: bool = False,
+) -> None:
+    """When a page of *raw* was held for privacy, say so in *result* and let the next run
+    leave the note alone until something that decides about it changes (athenaeum#4002).
+
+    That it does not when the note ended with a *failure* of another kind, or with an *other*
+    page refused: the rest of it is tried again.
+    """
+    if not privacy_decide.was_held():
+        return
+    other |= failure is not None and not isinstance(
+        failure, storage.HeldPublicWrite | privacy_decide.UndecidedText
+    )
+    remembered = not other and privacy_decide.remember_held(
+        privacy_decide.held_memory(store, config),
+        subject=raw.ref,
+        digest=raw.read_hash,
+        written=written,
+    )
+    result.privacy_held[raw.ref] = HeldNote(raw, remembered, written, waits=not other)
+
+
 def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
@@ -1472,6 +1519,7 @@ def process_batch_run(
         st = _FileState(raw=raw)
         states.append(st)
         log.info("Processing (batch): %s", raw.ref)
+        privacy_decide.starting()
         try:
             # Issue athenaeum#3168: the same first-read screen process_one runs
             # (free-text value routing, then dropping fields a `to: []` rule
@@ -1577,6 +1625,7 @@ def process_batch_run(
             )
             if su_outcome is not None:
                 if su_outcome.status == STATUS_REFUSED:
+                    _note_held(result, raw, facade_for(wiki_dir.parent, config), config)
                     st.skipped.append(su_outcome.skipped_label)
                     st.retain_raw = True
                     if su_outcome.field_group_misfits:
@@ -1600,8 +1649,9 @@ def process_batch_run(
             if tier0_marks is not None:
                 try:
                     marked = tier0_marks(raw)
-                except Exception:  # one file's failure, as in the synchronous loop
+                except Exception as exc:  # one file's failure, as in the synchronous loop
                     log.exception("Failed to process %s", raw.ref)
+                    _note_held(result, raw, facade_for(wiki_dir.parent, config), config, exc)
                     st.failed = True
                     continue
                 if marked is not None:
@@ -1693,8 +1743,9 @@ def process_batch_run(
                             ),
                         )
                     )
-        except Exception:
+        except Exception as exc:
             log.exception("Failed to process %s", raw.ref)
+            _note_held(result, raw, facade_for(wiki_dir.parent, config), config, exc)
             st.failed = True
             if st.t2_id is not None:
                 t2_raw_by_cid.pop(st.t2_id, None)  # no request was built for it
@@ -2674,6 +2725,7 @@ def process_batch_run(
             (result.in_flight_refs if held else deferred_now).append(st.raw.ref)
             continue
         finalized_any = True
+        privacy_decide.starting()
         # Budget gate for the same-page synchronous merges below: each one
         # is a live API call at finalize time, so over-cap files defer here
         # too (their batched tier-3 spend is wasted — acceptable, the next
@@ -2725,6 +2777,7 @@ def process_batch_run(
             remove_file(st.raw.path)
             log.info("  Deleted: %s", st.raw.path)
             continue
+        _wrote = False
         try:
             new_entities: list[WikiEntity] = []
             pending_updates: list[tuple[Path, str]] = []
@@ -3089,6 +3142,8 @@ def process_batch_run(
             # write; the raw is then retained, never deleted.
             _link_refused = False
             _private_exists = False
+            # athenaeum#4002: set when one was refused for another reason than privacy.
+            _refused_otherwise = st.retain_raw
             _prevented_uids: list[str] = []
             _ro_refused = 0
             for _update_idx, (path, content) in enumerate(pending_updates):
@@ -3106,6 +3161,7 @@ def process_batch_run(
                     log.warning("  Refused (read-only surface): %s", _ro_refusal)
                     _ro_refused += 1
                     continue
+                _held = hold_counts()
                 if not admit_page_write(
                     store,
                     path,
@@ -3116,8 +3172,10 @@ def process_batch_run(
                     location=location,
                 ):
                     _link_refused = True
+                    _refused_otherwise |= hold_counts() == _held
                     continue
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
+                _wrote = True
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
             # Issue athenaeum#1576: the same compile-time ``related:`` stamp
@@ -3150,7 +3208,7 @@ def process_batch_run(
                         reader=content_reader_for(wiki_dir.parent, resolved_config),
                     ):
                         log.warning("  Refused (page already in vault %s)", _dest.vault)
-                        _link_refused = True
+                        _link_refused = _refused_otherwise = True
                         _private_exists = _private_exists or bool(_dest.whole_pages)
                         _create_roots[-1] = None
                         _create_vaults.append(None)
@@ -3197,6 +3255,7 @@ def process_batch_run(
                     log.warning("  Refused (read-only surface): %s", _ro_refusal)
                     _ro_refused += 1
                     continue
+                _held = hold_counts()
                 if not admit_page_write(
                     store,
                     _create_root / entity.filename,
@@ -3207,10 +3266,12 @@ def process_batch_run(
                     location=location,
                 ):
                     _link_refused = True
+                    _refused_otherwise |= hold_counts() == _held
                     continue
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
                 )
+                _wrote = True
                 if _create_vault is None:
                     index.register(entity, root=_create_root)
                 else:
@@ -3261,7 +3322,15 @@ def process_batch_run(
                 result.read_only_refused += _ro_refused
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
-                log.warning("  Retained (store-boundary link refused): %s", st.raw.path)
+                _note_held(
+                    result,
+                    st.raw,
+                    facade_for(wiki_dir.parent, config),
+                    config,
+                    written=_wrote,
+                    other=_refused_otherwise,
+                )
+                log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             else:
@@ -3283,8 +3352,11 @@ def process_batch_run(
                 type(exc.last_error).__name__,
             )
             result.failed_refs.append(st.raw.ref)
-        except Exception:
+        except Exception as exc:
             log.exception("Failed to process %s", st.raw.ref)
+            _note_held(
+                result, st.raw, facade_for(wiki_dir.parent, config), config, exc, written=_wrote
+            )
             result.failed_refs.append(st.raw.ref)
 
     # Intake order: files deferred at phase-2/finalize precede the tail
@@ -3351,6 +3423,9 @@ class BatchCollectResult:
     kept_refs: list[str] = field(default_factory=list)
     #: As :attr:`BatchRunResult.kept_notes`.
     kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
+    #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
+    #: privacy, by ref. One that also failed is in ``failed_refs`` too.
+    privacy_held: dict[str, HeldNote] = field(default_factory=dict)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).
     in_flight_refs: list[str] = field(default_factory=list)
@@ -3405,22 +3480,27 @@ def _raw_file_from_record(
     path = Path(record.path)
     if dir_view(path.parent).files.stamp(path.name) is None:
         return None, "raw-missing"
-    if record.content_hash and batch_state.content_hash(path) != record.content_hash:
-        return None, "raw-mutated"
     from athenaeum.intake import RAW_FILE_RE
 
     source = record.ref.split("/", 1)[0] if "/" in record.ref else path.parent.name
     m = RAW_FILE_RE.match(path.name)
-    return (
-        RawFile(
-            path=path,
-            source=source,
-            timestamp=m.group(1) if m else "",
-            uuid8=m.group(2) if m else "",
-            reader=reader,
-        ),
-        None,
+    raw = RawFile(
+        path=path,
+        source=source,
+        timestamp=m.group(1) if m else "",
+        uuid8=m.group(2) if m else "",
+        reader=reader,
     )
+    if record.content_hash:
+        # The bytes compared are the ones used from here on, so an edit made after the
+        # comparison counts as an edit (athenaeum#4002).
+        try:
+            _ = raw.content
+        except (OSError, ValueError, BackendError, local.LocalRefusal):
+            return None, "raw-mutated"
+        if (raw.read_hash or "")[: len(record.content_hash)] != record.content_hash:
+            return None, "raw-mutated"
+    return raw, None
 
 
 def _log_discard(reason: str, ref: str, batch_id: str) -> None:
@@ -4197,6 +4277,7 @@ def collect_pending_batches(
         out.type_rejected += applied.type_rejected  # issue athenaeum#1196
         out.failed_refs.extend(applied.failed_refs)
         out.request_errors.update(applied.request_errors)
+        out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)
         out.kept_notes.update(applied.kept_notes)
         unresolved = (
@@ -4204,6 +4285,7 @@ def collect_pending_batches(
             | set(applied.kept_notes)
             | set(applied.deferred_refs)
             | set(applied.in_flight_refs)
+            | set(applied.privacy_held)
         )
         collected = sorted({st.raw.ref for st in states} - unresolved)
         out.collected_refs.extend(collected)

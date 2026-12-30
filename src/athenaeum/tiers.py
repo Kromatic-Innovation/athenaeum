@@ -5561,6 +5561,29 @@ def _scrub_prose_compile_body(
     return scrubbed
 
 
+def _not_for_the_wiki(
+    entity: WikiEntity, config: dict[str, Any] | None, context: AttributionContext | None
+) -> bool:
+    """Whether the new page *entity* goes whole to a private store, or belongs to a page that
+    is in one (athenaeum#4486). The librarian is then not asked about its values
+    (athenaeum#4002). The write decides the place again, and a public one is checked there.
+    """
+    said, _ = parse_frontmatter(entity.render())
+    if storage.page_rule_for(said, config) is not None:
+        return True
+    if context is None or context.store is None:
+        return False
+    from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+
+    try:
+        dest = destination_for_new_entity(entity, config, context.store)
+    except storage.ReadOnlySurfaceError:
+        return True  # refused again at the write, and the note kept
+    return bool(dest.whole_pages) and vault_page_exists(
+        dest, entity.name, reader=context.store.content_reader()
+    )
+
+
 def tier3_entity_from_response(
     action: EntityAction,
     response: Any,
@@ -5609,6 +5632,8 @@ def tier3_entity_from_response(
             "before any page content was emitted"
         )
     entity = tier3_entity_from_text(action, text, usage=usage, config=config)
+    if _not_for_the_wiki(entity, config, attribution_context):
+        return entity
     scrubbed_body = _scrub_prose_compile_body(
         entity.body,
         subject_uid=entity.uid,

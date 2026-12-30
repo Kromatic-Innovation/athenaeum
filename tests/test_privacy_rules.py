@@ -22,6 +22,7 @@ from athenaeum.privacy_rules import (
     parse_rules,
 )
 from athenaeum.storage import (
+    HeldPublicWrite,
     PlacementConflictError,
     StorageConfigError,
     UndeclaredVaultDataError,
@@ -487,14 +488,16 @@ def test_a_detector_that_raises_is_flagged_not_clean(
     assert "ada@" not in caplog.text
 
 
-def test_detector_match_without_decision_changes_nothing(tmp_path: Path) -> None:
+def test_detector_match_without_decision_holds_the_page(tmp_path: Path) -> None:
+    """A match alone moves nothing and changes nothing; the page is not written (athenaeum#4002)."""
     cfg = _load(tmp_path, _cfg(_rule(detectors=["email", "phone", "street-address"])))
     (tmp_path / "wiki").mkdir()
     page = f"---\nuid: aaaa0001\ntype: person\nname: Ada Example\n---\n\n{TEXT}\n"
     store = facade_for(tmp_path, cfg)
-    store.pages.put("ada.md", page.encode("utf-8"), page_type="person")
+    with pytest.raises(HeldPublicWrite):
+        store.pages.put("ada.md", page.encode("utf-8"), page_type="person")
     assert detect(active_rules(cfg), page)
-    assert (tmp_path / "wiki" / "ada.md").read_text(encoding="utf-8") == page
+    assert not (tmp_path / "wiki" / "ada.md").exists()
     assert not list((tmp_path / "vault").rglob("*.md"))
 
 
@@ -539,7 +542,7 @@ def test_class_route_warns_and_still_routes(
         "routing on a pattern match will be refused in 0.42.0. Use a privacy rule instead"
         in caplog.text
     )
-    advice = "Rules act only on pages the librarian compiles so far, so keep the class route"
+    advice = "Rules act only on the text of pages so far, so keep the class route"
     assert advice in caplog.text
     (row,) = check_class_route_deprecation(cfg)
     assert row.status == "warn" and "'pii'" in row.detail

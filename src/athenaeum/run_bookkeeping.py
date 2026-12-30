@@ -24,12 +24,12 @@ import hashlib
 import json
 import logging
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum import batch_state, raw_screening
+from athenaeum import batch_state, privacy_decide, raw_screening
 from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.batch_state import is_about_the_request
@@ -372,7 +372,7 @@ def record_machine_failure(
     """Record that the machine refused a write while *raw* compiled.
 
     Nothing is counted toward the limit; the note waits as after a batch request error,
-    longer each time and one day at most. A try that had already written some of the
+    longer each time and less than a day. A try that had already written some of the
     note's pages does count: the next one merges the note into them again, so it must
     not go on for ever. Returns what :func:`record_stuck_failure` does.
     """
@@ -560,10 +560,10 @@ def surface_newly_stuck(ctx: Any, raw: Any, entry: dict[str, Any]) -> None:
             "error_detail": entry.get("last_error_detail"),
         }
     )
-    if entry.get("last_error") == stuck_ledger_mod.PRIVATE_PAGE_EXISTS:
+    if entry.get("last_error") in stuck_ledger_mod.PRIVATE_PAGE_LABELS:
         log.warning(
-            "%s: %s names a page that is in a private store. What it says about public pages "
-            "is written; it is not tried again until its text changes",
+            "%s: %s names a page that is in a private store. Anything it says about public "
+            "pages is written; it is not tried again until its text changes",
             STUCK_FILE_PREFIX,
             raw.ref,
         )
@@ -1207,6 +1207,102 @@ def hold_out_unworkable_raw(ctx: Any) -> tuple[int, int, int]:
     return (n_stuck, n_backoff, n_never_ingest)
 
 
+def hold_out_privacy(ctx: Any) -> int:
+    """Leave out the notes held for privacy about which nothing has changed (athenaeum#4002).
+
+    They stay in ``raw/`` and cost no model call. Each is reported again as held, with the
+    command that settles it. How many there were.
+    """
+    if ctx.dry_run or not ctx.raw_files:
+        return 0
+    store = _storage.facade_for(ctx.knowledge_root, ctx.config)
+    memory = privacy_decide.held_memory(store, ctx.config)
+    if not memory:
+        return 0
+    kept: list[RawFile] = []
+    for raw in ctx.raw_files:
+        before = memory.held(raw.ref, functools.partial(_storage.read_file, raw.path))
+        if before is None:
+            kept.append(raw)
+            continue
+        ctx.privacy_held_files.append(raw.ref)
+        log.info("librarian-privacy-hold: %s waits; nothing about it has changed", raw.ref)
+        for page, held in before:
+            _storage.record_hold(page, held, writer="librarian", cache_dir=ctx.cache_dir)
+    ctx.raw_files = kept
+    return len(ctx.privacy_held_files)
+
+
+def note_privacy_hold(
+    ctx: Any,
+    ledger: dict[str, dict[str, Any]],
+    raw: Any,
+    *,
+    written: bool = False,
+) -> None:
+    """Record that a page of *raw* was held for privacy.
+
+    It is left alone until something that decides about it changes
+    (:func:`hold_out_privacy`). When nobody answered the question about its values, or
+    something the check needs could not be read, see :func:`wait_for_privacy`. *written*:
+    another page of the note was.
+    """
+    store = _storage.facade_for(ctx.knowledge_root, ctx.config)
+    kept = privacy_decide.remember_held(
+        privacy_decide.held_memory(store, ctx.config),
+        subject=raw.ref,
+        digest=raw.read_hash,
+        written=written,
+    )
+    if kept:
+        ledger.pop(raw.ref, None)
+    else:
+        wait_for_privacy(ctx, ledger, raw, written=written)
+
+
+def wait_for_privacy(
+    ctx: Any, ledger: dict[str, dict[str, Any]], raw: Any, *, written: bool
+) -> None:
+    """Let *raw* wait as after a batch request error: longer each time, less than a day.
+
+    That is never counted as a failure, unless another page of the note was *written*. That
+    page gets the note again on each try, so the note has as many as any that fails.
+    """
+    entry = ledger.get(raw.ref)
+    digest = stuck_content_hash(raw)
+    earlier = entry if isinstance(entry, dict) and entry.get("hash") == digest else {}
+    # Read now: the call below changes the entry in place.
+    failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
+    crossed = record_stuck_failure(
+        ledger,
+        raw,
+        error="HeldPublicWrite",
+        action="privacy decision",
+        threshold=librarian_stuck_file_threshold(ctx.config) if written else sys.maxsize,
+        now=ctx.now,
+        error_detail="the values on its page could not be decided about this time",
+    )
+    if not written:
+        ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    elif crossed is not None:
+        surface_newly_stuck(ctx, raw, crossed)
+
+
+def record_batch_holds(ctx: Any, held: Mapping[str, Any]) -> None:
+    """:func:`note_privacy_hold` for the notes a batch kept (``BatchRunResult.privacy_held``),
+    which it has let the record of holds know about itself."""
+    ledger_wiki = wiki_res_or_none(ctx)
+    if ctx.dry_run or not held or ledger_wiki is None:
+        return
+    ledger = load_stuck_ledger(*ledger_wiki)
+    for ref, note in held.items():
+        if note.remembered:
+            ledger.pop(ref, None)
+        elif note.waits:
+            wait_for_privacy(ctx, ledger, note.raw, written=note.written)
+    write_stuck_ledger(ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location)
+
+
 def log_only_held_files(ctx: Any) -> bool:
     """Say how many files are on hold, and until when, on a run that found no other.
 
@@ -1215,7 +1311,8 @@ def log_only_held_files(ctx: Any) -> bool:
     waiting = len(ctx.backoff_skipped_files)
     stuck = len(ctx.stuck_files)
     refused = len(ctx.never_ingest_held_out_files)
-    if not waiting + stuck + refused:
+    private = len(ctx.privacy_held_files)
+    if not waiting + stuck + refused + private:
         return False
     parts = []
     if waiting:
@@ -1230,9 +1327,14 @@ def log_only_held_files(ctx: Any) -> bool:
         parts.append(f"{stuck} failed too many times and will not be tried again until edited")
     if refused:
         parts.append(f"{refused} matched a never-ingest rule and will not be compiled")
+    if private:
+        parts.append(
+            f"{private} held for privacy ('athenaeum privacy holds' lists them) and will be "
+            "tried again when something that decides about them changes"
+        )
     log.info(
         "Nothing compiled: %d raw file(s) found, all on hold. %s.",
-        waiting + stuck + refused,
+        waiting + stuck + refused + private,
         "; ".join(parts),
     )
     return True

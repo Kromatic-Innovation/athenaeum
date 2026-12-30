@@ -18,7 +18,7 @@ import yaml
 from athenaeum import cli, storage
 from athenaeum.batch import BatchCollectResult, _updates_page_that_moved, collect_pending_batches
 from athenaeum.doctor import check_held_notes
-from athenaeum.models import TokenUsage, WikiEntity
+from athenaeum.models import TokenUsage, WikiEntity, parse_frontmatter
 from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage.loading import load_config
 from athenaeum.storage_move import move_ruled_pages
@@ -507,7 +507,7 @@ def test_doctor_counts_a_note_for_a_page_that_is_private(
     for _ in range(4):
         compile_store(root, Counting({}), monkeypatch, batch=batch)
     found = _doctor(root)
-    assert "1 note(s) held" in found and "structured-upsert-private-store=1" in found
+    assert "1 note(s) name a page that is in a private store" in found
 
 
 @pytest.mark.parametrize(
@@ -596,6 +596,58 @@ def test_a_note_kept_for_a_private_store_is_not_committed(
         compile_store(git_root, Counting({}), monkeypatch, batch=batch)
     assert len(_raws(git_root)) == 1
     assert git(git_root, "log", "--all", "--format=%h", "-S", LATER) == ""
+
+
+@pytest.mark.parametrize("label", ["", "access: personal\n"], ids=["no-label", "picked-label"])
+def test_a_memory_file_is_committed_once_its_page_is_in_the_wiki(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    cfg = config(LABEL_RULE, history="git")
+    (git_root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    folder = git_root / "raw" / "auto-memory" / "scope"
+    folder.mkdir(parents=True)
+    said = f"---\nname: Kettle\ntype: feedback\n{label}---\n\n{LATER}.\n"
+    for name in ("a", "b"):
+        (folder / f"feedback_{name}.md").write_text(said, encoding="utf-8")
+    for _ in range(3):
+        assert compile_store(git_root, Counting({}), monkeypatch) == 0
+    assert len(list((git_root / "wiki").glob("auto-*.md"))) == 1
+    assert len(list(folder.glob("*.md"))) == 2
+    committed = git(git_root, "log", "--all", "--format=%h", "-S", LATER, "--", "raw")
+    assert (committed != "") is (label == "")
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("said", ["structured", "free-text"])
+def test_a_page_private_as_a_whole_keeps_contact_details_and_nobody_is_asked(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, said: str, batch: bool
+) -> None:
+    value = "bo.reed@home.example.com"
+
+    class Quoting(Creating):
+        def respond(self, params: dict[str, Any]) -> str:
+            return super().respond(params).replace(LATER, f"{LATER} {value}")
+
+    if said == "structured":
+        text = labelled(body=f"{LATER} {value}").replace(PERSON_UID, "cccc0009")
+        note(root, 0, text.replace("Ada Quill", "Bo Reed"))
+    else:
+        note(root, 0, f"Bo Reed: {LATER} {value}.\n")
+    model = Quoting({}, "Bo Reed")
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    (page_name,) = holding(root, value)
+    assert page_name.startswith(MOVED) and model.asked == []
+    assert not [name for name in holding(cache, value) if not name.startswith("undo/")]
+    uid = str(parse_frontmatter((root / page_name).read_text(encoding="utf-8"))[0]["uid"])
+    for ask in (
+        {},
+        {"include_excluded": True, "vault_read_allowed": lambda vault: False},
+        {"include_excluded": True, "vault_read_allowed": lambda vault: False,
+         "contacts_pinned_off": True},
+    ):  # fmt: skip
+        shut = rules.read(root, uid, **ask)
+        assert shut["withheld"] is True and value not in json.dumps(shut)
+    assert value in rules.read(root, uid, include_excluded=True)["body"]
 
 
 def test_a_uid_that_reads_as_a_number_is_the_same_uid(

@@ -1637,7 +1637,7 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.librarian import _WRITE_CHECK_BYTES
     from athenaeum.run_settings import librarian_stuck_file_threshold
     from athenaeum.stuck_ledger import (
-        PRIVATE_PAGE_EXISTS,
+        PRIVATE_PAGE_LABELS,
         load_stuck_ledger,
         machine_failures,
         waiting_for_private_store,
@@ -1654,7 +1654,7 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         store, raws, stuck_threshold=librarian_stuck_file_threshold(config)
     )
     stuck = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
-    private = [r for r in stuck if ledger[r].get("last_error") == PRIVATE_PAGE_EXISTS]
+    private = [r for r in stuck if ledger[r].get("last_error") in PRIVATE_PAGE_LABELS]
     held = [ref for ref in stuck if ref not in private]
     refused = machine_failures(ledger, raws)
     if held:
@@ -1670,8 +1670,8 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         )
     if private:
         parts.append(
-            f"{len(private)} note(s) name a page that is in a private store: what they say "
-            "about public pages is written, the part for the private page waits in raw/"
+            f"{len(private)} note(s) name a page that is in a private store: anything they "
+            "say about public pages is written, the part for the private page waits in raw/"
         )
         fixes.append(
             "add that part to the private page by hand and delete the note; an edited note is "
@@ -1689,7 +1689,10 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"{away} note(s) wait for a private store that was not there or takes no page; "
             "they are tried again by themselves"
         )
-        fixes.append("connect the disk of the private store, or make the location writable")
+        fixes.append(
+            "connect the disk of the private store, or make the location writable. A private "
+            "location inside wiki/ or raw/ takes no page: move it out"
+        )
     if closed is not None or refused:
         fixes.append("free disk space, or make the folder writable")
     if not parts:
@@ -2437,6 +2440,29 @@ def check_sleeping_privacy_rules(config: dict) -> list[CheckResult]:
         if detector in asleep
     ]
     return [CheckResult("privacy_rules", "ok", "; ".join(lines))] if lines else []
+
+
+def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
+    """One WARN row when page writes were held in the last week (athenaeum#4002)."""
+    from datetime import datetime, timedelta, timezone
+
+    from athenaeum.privacy_settle import grouped_holds
+    from athenaeum.storage import hold_rows
+
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    recent = [r for r in hold_rows(cache_dir) if str(r.get("at") or "") >= since]
+    if not recent:
+        return []
+    pages = {g["page"] for g in grouped_holds(recent)}
+    return [
+        CheckResult(
+            "privacy_holds",
+            "warn",
+            f"{len(pages)} page(s) were not written in the last 7 days, because nobody has "
+            "decided about a value on them",
+            fix="run 'athenaeum privacy holds' to see which",
+        )
+    ]
 
 
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
@@ -3361,6 +3387,7 @@ def _checks_without_store(
             *check_sensitivity_routing(config),
             *check_class_route_deprecation(config),
             *check_sleeping_privacy_rules(config),
+            *check_privacy_holds(resolved_cache_dir),
             check_unmarked_vault_locations(config),
         ]
     )
@@ -3625,6 +3652,7 @@ def run_checks(
         *check_sensitivity_routing(config),
         *check_class_route_deprecation(config),
         *check_sleeping_privacy_rules(config),
+        *check_privacy_holds(resolved_cache_dir),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),
