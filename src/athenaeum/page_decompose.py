@@ -1201,8 +1201,11 @@ def apply_report(
             + "; ".join(invalid_pages)
         )
 
-    loaded = getattr(store, "loaded_config", None)  # no store: nothing to read it from
-    rule = None if loaded is None else label_rule(loaded())
+    loaded = getattr(store, "loaded_config", None)
+    if loaded is None:  # a wiki folder given as a path: the settings are its root's
+        rule = label_rule(None, Path(str(store)).parent)
+    else:
+        rule = label_rule(loaded())
     if rule is not None and source_path is not None:
         source_meta_now = _read_page(source_path)[0]
         for bullet, target_path in plans:
