@@ -375,6 +375,7 @@ def splice_cluster_report(
                 # Issue athenaeum#1032: pre-athenaeum#1032 rows have no "embedder" key —
                 # default to EMBEDDER_UNKNOWN so old JSONL lines still splice.
                 embedder=str(row.get("embedder", EMBEDDER_UNKNOWN)),
+                stricter_members=int(row.get("stricter_members", 0) or 0),
             )
         )
     spliced.extend(new_partial)

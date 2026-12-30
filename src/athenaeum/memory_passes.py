@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +49,51 @@ from athenaeum.run_settings import (
 )
 from athenaeum.storage import load_config, load_entity_index, resolve_locator_surfaces, root_arg
 from athenaeum.storage import local as _storage_local
+from athenaeum.stricter_note import label_rule, note_fits_unlabelled
 
 log = logging.getLogger(__name__)
+
+
+def _without_stricter(
+    clusters: list,
+    auto_memory_files: list[AutoMemoryFile],
+    config: dict[str, object] | None,
+    indexed_roots: list[Path],
+) -> list:
+    """*clusters* as the report keeps them: the report is committed, and a file name can say
+    what a note is about, so a memory stricter than a compiled page takes is only counted
+    (athenaeum#4490)."""
+    rule = label_rule(config)
+    if rule is None:
+        return clusters
+    private = {
+        _relpath_for(am.path, indexed_roots)  # as the report names a member
+        for am in auto_memory_files
+        if not note_fits_unlabelled(am.path, rule)
+    }
+    kept: list = []
+    for cluster in clusters:
+        members = [m for m in cluster.member_paths if m not in private]
+        left_out = len(cluster.member_paths) - len(members)
+        if not left_out:
+            kept.append(cluster)
+        elif members:
+            # The rationale quotes words the members share, so it goes too.
+            kept.append(
+                replace(
+                    cluster,
+                    member_paths=members,
+                    rationale="stricter members left out",
+                    stricter_members=cluster.stricter_members + left_out,
+                )
+            )
+    if private:
+        log.info(
+            "cluster pass: %d memory file(s) have a label stricter than a compiled page "
+            "takes (privacy.labels); the cluster report does not name them",
+            len(private),
+        )
+    return kept
 
 
 def _write_cluster_report_and_prune(
@@ -193,7 +237,10 @@ def _run_cluster_pass(
     )
 
     _write_cluster_report_and_prune(
-        clusters, output_path, store, resolved_config
+        _without_stricter(clusters, auto_memory_files, resolved_config, indexed_roots),
+        output_path,
+        store,
+        resolved_config,
     )
     return None
 
@@ -240,6 +287,10 @@ def _delta_cluster_pass(
         threshold=threshold,
         out_embedder_counts=out_embedder_counts,
     )
+    # athenaeum#4490: what follows sees what the report holds.
+    new_partial = _without_stricter(
+        new_partial, auto_memory_files, resolved_config, indexed_roots
+    )
     spliced = splice_cluster_report(prior_rows, scope.affected_ids, new_partial)
 
     # Issue athenaeum#681: complete-linkage formation splits a re-clustered pool into
@@ -272,7 +323,10 @@ def _delta_cluster_pass(
         len(spliced),
     )
     _write_cluster_report_and_prune(
-        spliced, output_path, store, resolved_config
+        _without_stricter(spliced, auto_memory_files, resolved_config, indexed_roots),
+        output_path,
+        store,
+        resolved_config,
     )
     return recompile_ids
 

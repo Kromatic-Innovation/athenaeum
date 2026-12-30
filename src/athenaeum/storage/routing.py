@@ -2547,7 +2547,9 @@ def raw_hold_for(
 ) -> RawHold | None:
     """The hold *config* asks for over *root_view* (see
     :func:`athenaeum.storage.raw_hold.make_raw_hold`), or ``None``."""
-    return make_raw_hold(root_view, config) if hold_active(config) else None
+    if hold_active(config) or labelled(config):  # athenaeum#4490
+        return make_raw_hold(root_view, config)
+    return None
 
 
 def _store_factory_for(adapters: Mapping[str, StorageAdapter]) -> StoreFactory:

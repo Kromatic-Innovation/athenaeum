@@ -58,6 +58,7 @@ from athenaeum.models import (
     slugify,
     tombstone_target,
 )
+from athenaeum.page_labels import labels_of
 from athenaeum.storage import RunLock
 from athenaeum.supersession import (
     SUPERSESSION_APPLIED,
@@ -891,7 +892,9 @@ def _apply(
     detail = f"{sides[winner].page_id} supersedes {loser.page_id}"
     if unrecorded:
         detail += f" (the supersession ledger row was not written: {failure})"
-    if claim_for(loser.page.meta, loser.page.body, winning.meta, passages) != passages:
+    labels = labels_of(store.loaded_config())
+    stored = claim_for(loser.page.meta, loser.page.body, winning.meta, passages, labels=labels)
+    if stored != passages:
         detail += (
             f"; the passage of {sides[winner].page_id} is not stored on {loser.page_id}, "
             "which more people may read"

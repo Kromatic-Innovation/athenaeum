@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 import athenaeum.storage.registry as _registry
 from athenaeum.config import resolve_access_declared
 from athenaeum.config_core import ConfigFileError, UnusableConfig
-from athenaeum.page_labels import STRICTER_NOTE, held_back
+from athenaeum.page_labels import STRICTER_NOTE, held_back, labelled
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -622,7 +622,9 @@ def open_store(
         None if config is None else resolve_storage_git_hooks_and_signing(config)
     )
     modes = _checked_modes(namespace_modes)
-    if seed_message is not None and RawScreening(config, root, cache_dir=cache_dir).active:
+    if seed_message is not None and (
+        labelled(config) or RawScreening(config, root, cache_dir=cache_dir).active
+    ):
         raise ValueError(
             "seed_message is refused while raw screening is configured: it would commit "
             "unscreened raw files; open without it and call history(...).seed(message)"
@@ -705,7 +707,7 @@ def open_store(
             intake_roots=intake,
         )
         note_private_root(config, Path(root))
-        if store._screening.active and not has_raw_hold(root):
+        if (store._screening.active or labelled(config)) and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())

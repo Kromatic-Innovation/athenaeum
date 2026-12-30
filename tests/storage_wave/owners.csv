@@ -964,7 +964,7 @@ wb19-sync-federation,tests/test_store_smudge_filter.py
 wx-shared,tests/test_store_support.py
 wx-shared,tests/test_store_sync_read.py
 wx-shared,tests/test_store_sync_write.py
-wl1-wl3-librarian,tests/test_stricter_note.py
+wb10-merge-dedupe,tests/test_stricter_note.py
 wb13-page-structure,tests/test_structured_upsert.py
 wb15-raw-recovery,tests/test_stuck_ledger_retired_entries.py
 wb15-raw-recovery,tests/test_stuck_ledger_versioned_write.py

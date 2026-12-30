@@ -16,18 +16,31 @@ import anthropic as anthropic_mod
 import pytest
 import yaml
 
-from athenaeum import batch_state, embedding, run_bookkeeping, storage
+from athenaeum import batch_state, embedding, memory_passes, run_bookkeeping, storage
 from athenaeum.answer_ingest import _writeback_source
 from athenaeum.answers import PendingQuestion
 from athenaeum.batch import collect_pending_batches, process_batch_run
+from athenaeum.clusters import Cluster
+from athenaeum.comparator import CompareOutcome
 from athenaeum.config_core import StorageConfigError
+from athenaeum.content_hashing import content_hash
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
+from athenaeum.delta import _relpath_for
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
 from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki
 from athenaeum.merge_resolution import _with_pointers
-from athenaeum.models import EscalationItem, RawFile, TokenUsage, parse_frontmatter
+from athenaeum.models import (
+    AutoMemoryFile,
+    EscalationItem,
+    RawFile,
+    TokenUsage,
+    is_tombstone,
+    parse_frontmatter,
+    render_frontmatter,
+    stamp_tombstone,
+)
 from athenaeum.page_labels import may_join
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
@@ -36,6 +49,7 @@ from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import content_reader_for, load_config
 from athenaeum.storage.markers import pointer_text
+from athenaeum.storage.raw_hold import make_raw_hold
 from athenaeum.storage.routing import configured_routes
 from athenaeum.storage.withheld import card_from, read_locations
 from athenaeum.stricter_note import (
@@ -45,6 +59,7 @@ from athenaeum.stricter_note import (
     label_rule,
     takes_unlabelled,
 )
+from athenaeum.unfold import UNFOLD_DIRECT, unfold_page
 from athenaeum.wiki_index import rebuild_index
 from tests.store_support import wiki_index
 from tests.test_batch_mode import (
@@ -57,7 +72,9 @@ from tests.test_batch_mode import (
     _seed_root,
     _store_over,
 )
+from tests.test_comparator_question_answers import _answer, _ingest, _meta, _raise
 from tests.test_librarian_auto_memory import _write_am, _write_clusters
+from tests.test_unfold import _base_record, _write_fold_record
 
 SENTINEL = "QUARTZHERON"
 ORDER = ["open", "internal", "confidential"]
@@ -1094,3 +1111,171 @@ def test_a_released_quarantined_note_stays_off_the_looser_page(
 
     assert SENTINEL not in _outside(root)
     assert not any(SENTINEL in request for request in _merge_requests(asked))
+
+
+# -- the switch for unscreened files does not switch the label hold off --------
+
+_SWITCH_OFF = {
+    **CONFIG,
+    "storage": {k: v for k, v in CONFIG["storage"].items() if k != "history"},
+    "librarian": {"hold_unscreened_raw": False},
+}
+
+
+@BOTH
+def test_the_label_hold_ignores_the_unscreened_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path, [], _SWITCH_OFF)
+    for i, note in enumerate(
+        [_note("zq000001", "confidential", extra="x: [\n"), _note("zq000002", "confidential")]
+    ):
+        (root / "raw" / "sessions" / f"20240411T12000{i}Z-aabbcce{i}.md").write_text(note)
+    _compile(root, monkeypatch, batch)
+
+    history = subprocess.run(
+        ["git", "log", "-p", "--all", "--", "raw"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert SENTINEL not in history
+
+
+def test_with_the_switch_off_only_stricter_notes_are_held(tmp_path: Path) -> None:
+    root = _root(tmp_path, [], _SWITCH_OFF)
+    (root / "raw" / "sessions" / "a.md").write_text(_note("zq000001", "confidential"))
+    (root / "raw" / "sessions" / "b.md").write_text(_note("zq000001", "internal"))
+    names = ["raw/sessions/a.md", "raw/sessions/b.md"]
+    hold = make_raw_hold(lambda: storage.dir_view(root), load_config(root))
+
+    assert hold(root, names) == ["raw/sessions/a.md"]
+
+
+# -- the committed cluster report ----------------------------------------------
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["plain", "linked"])
+@pytest.mark.parametrize("delta", [False, True], ids=["full", "delta"])
+def test_the_cluster_report_does_not_name_a_stricter_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delta: bool, linked: bool
+) -> None:
+    root = _root(tmp_path, [])
+    scope = root / "raw" / "auto-memory" / "-scope"
+    scope.parent.mkdir(parents=True)
+    if linked:  # a memory directory symlinked in from elsewhere
+        (tmp_path / "elsewhere").mkdir()
+        scope.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    paths = [
+        _write_am(
+            scope,
+            f"feedback_{name}.md",
+            name=name,
+            session="s",
+            turn=1,
+            body="words",
+            extra_fm=f"access: {label}\n",
+        )
+        for name, label in [
+            ("open_one", "internal"),
+            ("quartz_merger", "confidential"),
+            ("heron_alone", "confidential"),
+        ]
+    ]
+    rel = [_relpath_for(p, [scope.parent]) for p in paths]
+    found = [
+        Cluster("scope-1", rel[:2], rationale="members share tokens: merger"),
+        Cluster("scope-2", rel[2:], rationale="singleton; scope=-scope"),
+    ]
+    monkeypatch.setattr(memory_passes, "cluster_auto_memory_files", lambda *a, **k: found)
+    monkeypatch.setattr(
+        memory_passes,
+        "compute_affected_clusters",
+        lambda *a, **k: SimpleNamespace(pool=[], affected_ids={"scope-1"}),
+    )
+    reader = content_reader_for(root)
+    files = [AutoMemoryFile(p, "-scope", "feedback", p.stem, reader=reader) for p in paths]
+
+    def run_pass(changed: set[Path] | None) -> set[str] | None:
+        return memory_passes._run_cluster_pass(
+            files, _store(root), config=load_config(root), changed_paths=changed
+        )
+
+    ids = run_pass(None)
+    if delta:  # over the report just written, with a stricter member changed
+        ids = run_pass({paths[1]})
+
+    report = (root / "raw" / "_librarian-clusters.jsonl").read_text()
+    assert "quartz" not in report and "heron" not in report and "merger" not in report
+    [row] = [json.loads(line) for line in report.splitlines()]
+    assert row["member_paths"] == rel[:1]
+    assert row["stricter_members"] == 1
+    assert ids == (None if not delta else set())  # only the left-out member changed
+
+
+# -- unfold and comparator answers ---------------------------------------------
+
+
+def test_unfold_gives_back_a_stricter_page_with_its_label(tmp_path: Path) -> None:
+    # A fold of two labels is refused now; this is one made before the rule.
+    root = _root(tmp_path, [])
+    wiki = root / "wiki"
+    canonical = wiki / "zq000001-thornhollow.md"
+    source = wiki / "zq000002-vantor.md"
+    meta, body = parse_frontmatter(source.read_text())
+    source.write_text(render_frontmatter(stamp_tombstone(dict(meta), canonical.stem)) + body)
+    before = canonical.read_text()
+    _write_fold_record(
+        wiki,
+        _base_record(
+            canonical_slug=canonical.stem,
+            folded_sources=[source.name],
+            aliases_added=[],
+            links_rewritten=[],
+            canonical_content_hash=content_hash(before),
+            coordinates_widened={},
+        ),
+    )
+
+    result = unfold_page(source, store=_store(root), cache_dir=tmp_path / "cache-unfold")
+
+    assert result.action == UNFOLD_DIRECT, result
+    restored, restored_body = parse_frontmatter(source.read_text())
+    assert not is_tombstone(restored)
+    assert restored["access"] == "confidential"
+    assert restored_body.strip() == body.strip()
+    assert canonical.read_text() == before
+
+
+@pytest.mark.parametrize("key", ["access", "sensitivity"])
+def test_a_superseding_answer_neither_copies_nor_loosens(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    config = {**CONFIG, "privacy": {"labels": {**LABELS, "key": key}}}
+    root = _root(tmp_path, [], config)
+    passages = [f"The price is {SENTINEL}.", "Ship on Mondays."]
+    pages = {}
+    for name, label, text in [
+        ("zulu-page", "confidential", passages[0]),
+        ("alpha-page", "internal", passages[1]),
+    ]:
+        pages[name] = root / "wiki" / f"{name}.md"
+        pages[name].write_text(f"---\nname: {name}\n{key}: {label}\n---\n\n{text}\n")
+    _raise(
+        root,
+        pages["zulu-page"],
+        pages["alpha-page"],
+        CompareOutcome(
+            verdict="contradiction", conflicting_passages=passages, conflict_type="principled"
+        ),
+    )
+    _answer(root, "A supersedes B")
+
+    _ingest(root, capsys)
+
+    loser, winner = _meta(pages["alpha-page"]), _meta(pages["zulu-page"])
+    assert loser["superseded_by"] == "zulu-page"
+    assert SENTINEL not in pages["alpha-page"].read_text()
+    assert (loser[key], winner[key]) == ("internal", "confidential")
+    assert passages[0] in pages["zulu-page"].read_text()

@@ -323,13 +323,21 @@ be written, the note stays in `raw/` and is tried again later, each time after a
 longer wait. A page whose label, or a note whose label, changes while the note is
 compiled is not written; the next run decides again.
 
-A note stricter than `unlabelled` is not committed in `raw/`, unless
-`librarian.hold_unscreened_raw` is off. Such a note that runs over a per-file
+A note stricter than `unlabelled` is not committed in `raw/`. This does not
+follow `librarian.hold_unscreened_raw`: that switch is about values not yet
+screened, and a label rule is your own wish. With the switch off, stricter notes
+are still held and other raw files are committed. Such a note that runs over a per-file
 bound is not quarantined, which would move it under `wiki/`: it stays in `raw/`
 and, after a model-call or time bound, is tried again a week later. The card is a file in the private
 location. When that location lies inside the repository and git does not ignore
 it, the card is committed like any other file there: put the location outside the
 repository, or ignore it, if the private part must not be in history.
+
+The cluster report under `raw/` is committed, and a file name can say what a note
+is about. A memory stricter than `unlabelled` is left out of it; a cluster it was
+in keeps a count (`stricter_members`), and the log gives the total. An answer that
+lets one page supersede another does not copy the passage of a stricter page onto
+a looser one, and changes neither label.
 
 The same labels also limit other writes:
 

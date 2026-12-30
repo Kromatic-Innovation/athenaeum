@@ -930,7 +930,7 @@ def merge_cluster_row(
     members: list[tuple[str, AutoMemoryFile]] = []
     resolved_member_paths: list[str] = []
     rule = label_rule(config)
-    stricter = 0
+    stricter = int(row.get("stricter_members", 0) or 0)  # left out of the report
     for mp in member_paths_raw:
         resolved = resolve_member_path(mp, indexed_roots)
         if resolved is None:

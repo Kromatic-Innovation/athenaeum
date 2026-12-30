@@ -58,7 +58,7 @@ from athenaeum.intake_settings import (
     resolve_raw_file_max_bytes,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.page_labels import labelled
+from athenaeum.page_labels import held_back, labelled
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.markers import (  # the facade reads these names from here
@@ -861,6 +861,8 @@ class RawScreening:
     def hold(self) -> Callable[[Path, list[str]], list[str]]:
         """The whole-directory-commit hold the git backend consults (athenaeum#3178)."""
 
+        switch = hold_requested(self.config)
+
         def held(repo: Path, rel_paths: list[str]) -> list[str]:
             ledger = self.load()
             out: list[str] = []
@@ -875,7 +877,11 @@ class RawScreening:
                     data: bytes | None = path.read_bytes()
                 except OSError:
                     data = None
-                if self.is_unadopted(name, data, ledger):
+                # athenaeum#4490: a stricter note is held whatever the switch says.
+                stricter = data is None or held_back(self.config, data.decode("utf-8", "replace"))
+                if labelled(self.config) and stricter and self.in_scope(name):
+                    out.append(rel)
+                elif switch and self.is_unadopted(name, data, ledger):
                     out.append(rel)
             return out
 

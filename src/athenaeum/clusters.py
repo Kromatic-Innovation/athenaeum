@@ -135,9 +135,12 @@ class Cluster:
     # pre-athenaeum#1032 JSONL rows (and any caller that hasn't been updated to pass
     # ``embedder_sources``) still deserialize without a KeyError.
     embedder: str = EMBEDDER_UNKNOWN
+    # athenaeum#4490: members left out of the report because their label is stricter
+    # than a compiled page takes.
+    stricter_members: int = 0
 
     def to_row(self) -> dict[str, Any]:
-        return {
+        row = {
             "cluster_id": self.cluster_id,
             "member_paths": list(self.member_paths),
             "centroid_score": float(self.centroid_score),
@@ -145,6 +148,9 @@ class Cluster:
             "rationale": self.rationale,
             "embedder": self.embedder,
         }
+        if self.stricter_members:
+            row["stricter_members"] = self.stricter_members
+        return row
 
 
 def _indexed_id_for(am: AutoMemoryFile, indexed_roots: Sequence[Path]) -> str | None:

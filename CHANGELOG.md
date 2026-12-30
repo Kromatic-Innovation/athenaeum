@@ -205,7 +205,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `privacy.labels` keeps a note with a stricter label off a looser page. The note goes to
   the private location `private_part` names and the page gets a pointer to it; the note is
   not sent to the merge model for that page, and no page's label changes. A label that
-  cannot be told counts as the strictest, a stricter note is not committed in `raw/`, and
+  cannot be told counts as the strictest, a stricter note is not committed in `raw/` (also
+  with `librarian.hold_unscreened_raw: false`, which is about unscreened values), the
+  committed cluster report counts stricter memories instead of naming them, and
   two pages with different labels are not merged. Off unless `order`, `unlabelled` and
   `private_part` are set; before this, `privacy.labels` was refused. See
   [privacy rules](docs/guides/privacy-rules.md) (athenaeum#4490).
