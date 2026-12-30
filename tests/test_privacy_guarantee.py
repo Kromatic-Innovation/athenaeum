@@ -63,6 +63,7 @@ DETECTORS = {
     "state-and-next": r"IL \d{5}\W+\S+",
     "illness": r"\bgripe\b",
     "code": r"(?<=code )\d+",
+    "hall-noted": r"(?<=note )Maple Hall \w+|(?<=ref )MAPLE HALL",
     "illness-in-asia": r"(?<=病:)流感|(?<=โรค:)ไข้หวัด",
 }
 #: The rules a case may have, with the detector of each.
@@ -70,6 +71,7 @@ RULES = {
     "client": "email", "pay": "salary", "earner": "earns", "halls": "hall", "ids": "id-number",
     "tails": "state-and-next", "places": "street-address", "ill": "illness", "codes": "code",
     "ring": "phone", "asia": "illness-in-asia",
+    "noted": "hall-noted",
 }  # fmt: skip
 CONTACT = {"email": "emails", "phone": "phones"}
 
@@ -109,7 +111,8 @@ LONGER = [
 WORDS = [
     "Ring", "ask", "first", "Salary: 90k, ask", "earns 90k", "Maple Hall", "MAPLE HALL",
     "123-45-6789", "and", "the 1989 Garden Square meeting", "ref", "IL 62704", "note 7",
-    "gripe", "a gripe", "code 7215",
+    "gripe", "a gripe", "code 7215", "GRIPE", "Gripe", "maple hall", "note Maple Hall bob",
+    "ref MAPLE HALL", "See Maple Hall bob@x.test",
 ]  # fmt: skip
 #: Text in languages that put no spaces between words.
 UNSPACED = [
@@ -489,6 +492,12 @@ class Expected:
         contacts = {_norm(self.rest(s.start, s.end)) for s in live if s.contact}
         #: Every place of a live value: the characters that are left of it, and its fate.
         fates: list[tuple[frozenset[int], tuple[int, int], str]] = []
+        owned = {
+            place
+            for span in live
+            for place in self._places(span)
+            if _norm(self.rest(*place)) == _norm(self.rest(span.start, span.end))
+        }
         for span in live:
             value = self.rest(span.start, span.end)
             if not re.search(r"\w", value):
@@ -502,7 +511,7 @@ class Expected:
                 fate = "withheld"
             for start, end in self._places(span):
                 # A place that lost a value may hold another flagged text now: that one's.
-                if _norm(self.rest(start, end)) in said.keys() - {_norm(value)}:
+                if (start, end) in owned and _norm(self.rest(start, end)) != _norm(value):
                     continue
                 left = frozenset(i for i in range(start, end) if not self.dropped[i])
                 if not left:
@@ -656,6 +665,8 @@ def check(case: Case, root: Path) -> None:
                 for p in root.rglob("*")
                 if p.is_file() and p.name not in ("athenaeum.yaml", "_pii-allowlist.yml")
             )
+            # A hash or a time may hold the digits of a value by chance.
+            files = re.sub(r"[0-9a-f]{16,}|\d{4}-\d\d-\d\dT[\d:.]+", "", files)
             # A contact record is named after its address, with hyphens for all but letters,
             # and the log names records.
             files, logged = (re.sub(r"contact-[\w-]+\.md", "", t) for t in (files, log.text))

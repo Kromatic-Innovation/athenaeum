@@ -1101,6 +1101,20 @@ def test_a_decision_counts_for_the_very_text_it_was_made_about(
         assert store.step(page, client) == page and len(client.requests) == asked
 
 
+def test_a_place_that_lost_a_value_belongs_to_somebody(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is left there is another flagged text but for the case of its letters."""
+    _register(monkeypatch, "hall", r"(?<=note )Maple Hall bob|(?<=ref )MAPLE HALL")
+    routes = [{"page_type": "*", "fields": ["emails"], "to": []}]
+    rule = _rule("halls", ["hall"], field="hall_notes", **{"in": "vault"})
+    storage = {"history": "none", "adapters": MAPPED["storage"]["adapters"], "routes": routes}
+    store = make({"storage": storage, "privacy": {"rules": [rule]}})
+    text = "note Maple Hall bob. ref MAPLE HALL. See Maple Hall bob@x.test now."
+    page = store.step(text, Client(lambda items: _answer(items, MATCH)))
+    assert "maple hall" not in page.lower(), page
+
+
 @pytest.mark.parametrize("place", ["route", "in"])
 def test_an_address_flagged_by_a_rule_with_the_contact_fields_goes_where_they_are(
     make: Callable[[dict[str, Any]], Store], place: str

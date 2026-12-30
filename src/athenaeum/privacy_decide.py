@@ -602,11 +602,16 @@ class _Reading:
             if new.contact and end - start < span.end - span.start:
                 self.cut.add(new)
         # Where a value was taken out of a place, what is left there may be another flagged
-        # text. A decision counts for the text it was made about, so the place is that one's.
-        norms = {self.norm(span) for span in self.spans}
+        # text. A decision counts for the text it was made about, so the place is that one's,
+        # if that text has the place.
+        own = {
+            (a, b)
+            for span, there in self.places.items()
+            for a, b in there
+            if _norm(self.text[a:b]) == self.norm(span)
+        }
         for span, there in self.places.items():
-            others = norms - {self.norm(span)}
-            there -= {(a, b) for a, b in there if _norm(self.text[a:b]) in others}
+            there -= {p for p in there & own if _norm(self.text[slice(*p)]) != self.norm(span)}
         self.items = self._items()
 
     def _detected(
