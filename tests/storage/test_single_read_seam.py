@@ -331,8 +331,9 @@ def _calls_by_function(path: Path, predicate: Any) -> set[str]:
 def test_only_the_delivery_edges_consult_the_class_policy() -> None:
     """The store's class policy is read by ``VaultSpace.read`` alone, reached only from the edges.
 
-    The class policy therefore decides nothing for recall, decision or
-    listing reads: those ask ``vault.read_check()`` / ``may_read``, the location authorizer,
+    The class policy therefore decides nothing for recall, or for decision or
+    listing reads of a field-correction question: those ask ``vault.read_check()`` /
+    ``may_read``, the location authorizer,
     which the class policy does not change.
     """
 
@@ -357,6 +358,8 @@ def test_only_the_delivery_edges_consult_the_class_policy() -> None:
     assert value_reads == {
         "recall_service.py::entity_read",
         "_cmd_query.py::_read_entity_to_stdout",
+        # The owner's list of open decisions, with include_sensitive only (athenaeum#4000).
+        "privacy_questions.py::values_asked_about",
     }
 
 
