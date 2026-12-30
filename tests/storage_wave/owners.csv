@@ -85,6 +85,7 @@ wb24-metrics,tests/evals/test_shadow_parity_recast.py
 wb27-cli-ledgers,tests/evals/test_t1_merge_screen_eval.py
 wx-shared,tests/evals/test_t1_merge_screen_eval_stub.py
 wb07-decisions-verdicts,tests/evals/test_triage_page_reader_eval.py
+wb07-decisions-verdicts,tests/evals/test_triage_page_reader_eval_stub.py
 wx-shared,tests/evals/test_trust_override_eval.py
 wb18-relevance-rules,tests/evals/test_type_guidance_eval_stub.py
 wa2-models,tests/evals/test_underdetermined_eval.py
