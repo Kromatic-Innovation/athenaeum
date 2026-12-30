@@ -25,9 +25,11 @@ from athenaeum.models import (
     render_frontmatter,
     validity_bound_str,
 )
+from athenaeum.page_labels import Labels, may_join
 from athenaeum.provenance import resolve_remember_extras, resolve_remember_sources
 from athenaeum.recall_service import failure_detail, required_store
 from athenaeum.storage import local, write_raw_intake
+from athenaeum.stricter_note import label_rule
 
 log = logging.getLogger(__name__)
 
@@ -484,6 +486,7 @@ def remember_write(
         field_sources_map,
         extras,
         screened_access=screened_access,
+        labels=label_rule(config, store_root),
     )
     override_error = _audit_relevance_override(
         store, final_content, audit_transport, as_operator=as_operator, location=wiki_location
@@ -570,6 +573,7 @@ def _inject_provenance_frontmatter(
     field_sources_map: dict | None,
     extras: dict | None = None,
     screened_access: str | None = None,
+    labels: Labels | None = None,
 ) -> str:
     """Stamp ``source`` / ``field_sources`` / channel-split extras into frontmatter.
 
@@ -612,7 +616,13 @@ def _inject_provenance_frontmatter(
 
         existing_access = meta.get("access")
         existing = existing_access if isinstance(existing_access, str) else ""
-        meta["access"] = more_restrictive(existing, screened_access)
+        if labels is None or labels.key != "access" or not existing:
+            meta["access"] = more_restrictive(existing, screened_access)
+        else:  # athenaeum#4490: the configured order says which of the two is stricter
+            own = labels.of_meta({"access": existing})
+            screened = labels.of_meta({"access": screened_access})
+            if own is not None and (screened is None or may_join(own, screened, labels.order)):
+                meta["access"] = screened_access
     if has_frontmatter:
         return render_frontmatter(meta) + body
     # No prior frontmatter — prepend a fresh block. Preserve a blank

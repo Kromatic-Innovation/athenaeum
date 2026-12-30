@@ -257,8 +257,63 @@ another decision.
 
 A rule whose matches could stay public is refused, with the fix in the message.
 
-Whole-page rules (`select`, `to: {store: ...}`) and `privacy.labels` are not
-supported yet and are refused.
+Whole-page rules (`select`, `to: {store: ...}`) are not supported yet and are
+refused.
+
+## Keep a stricter note off a looser page
+
+`privacy.labels` says which frontmatter key holds a page's label, the order of
+the labels, and where a note goes that is too strict for its page:
+
+```yaml
+storage:
+  adapters:
+    vault:
+      backing_store: markdown
+      surface_root: vault
+      sensitive: true
+      corpus_policy: {embedded: false, recallable: false, merge_eligible: false}
+privacy:
+  labels:
+    key: access                              # the default
+    order: [open, internal, confidential]    # least strict first
+    unlabelled: internal                     # what a page or note with no label counts as
+    private_part: {store: vault}
+```
+
+`order`, `unlabelled` and `private_part` go together; with `key` alone the rule
+is off. A label selects a rule. It is not access control.
+
+A note joins a page only when the page's label is at least as strict as the
+note's. A note whose label cannot be read, or is not in `order`, counts as the
+strictest. A page whose label cannot be read, or is not in `order`, takes no
+note.
+
+When a page may not take a note, the note is not sent to the model for that
+page. The whole note is kept on a card in the `private_part` location, and the
+page gets one line that points to it
+(`[sensitive:stricter-note:<id> — ...]`), which `include_sensitive=true`
+resolves for a caller with access to that location. A grant for the class
+`stricter-note` is what lets a caller other than the owner read it. No page's
+label changes. A new page made from a note gets a label at least as strict as
+the note's. If the card or the pointer cannot be written, the note stays in
+`raw/`.
+
+The same labels also limit other writes:
+
+- Two pages with different labels are not merged, and the question stays open.
+- Content is not moved from one page to a looser one.
+- An answer or a correction is not written onto a page looser than
+  `unlabelled`, or one whose label is unknown.
+- A question raised by a note stricter than `unlabelled` does not repeat the
+  note's text; it points to the card.
+- An opt-out in a stricter note still sets `do_not_email: true` on the page;
+  its wording and date go to the card.
+- A memory stricter than `unlabelled` is left out of the page compiled from its
+  cluster, and stays in `raw/`. A warning gives the count.
+
+Pages compiled before you added the rule are not changed or split, and
+questions already open keep their text.
 
 ## The shipped rule
 

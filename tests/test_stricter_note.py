@@ -21,6 +21,7 @@ from athenaeum.merge import merge_cluster_row
 from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.page_labels import may_join
 from athenaeum.page_recompile_apply import access_widening_reason
+from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.storage import content_reader_for, load_config
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.routing import configured_routes
@@ -475,3 +476,23 @@ def test_a_page_takes_unlabelled_text_only_when_its_label_does(tmp_path: Path) -
     assert takes == {"zq000001": True, "zq000002": True, "zq000003": False, "zq000004": True}
     assert access_widening_reason({"access": "confidential"}, {"access": "internal"}, rule)
     assert not access_widening_reason({"access": "internal"}, {"access": "internal"}, rule)
+
+
+@pytest.mark.parametrize(
+    "own,screened,kept",
+    [
+        ("secret", "confidential", "secret"),
+        ("mystery", "confidential", "mystery"),
+        ("internal", "confidential", "confidential"),
+    ],
+)
+def test_screening_does_not_loosen_a_configured_label(
+    own: str, screened: str, kept: str
+) -> None:
+    order = [*ORDER, "secret"]
+    rule = label_rule({"privacy": {"labels": {**LABELS, "order": order}}})
+    text = _inject_provenance_frontmatter(
+        f"---\naccess: {own}\n---\n\nx\n", None, None, None,
+        screened_access=screened, labels=rule,
+    )
+    assert parse_frontmatter(text)[0]["access"] == kept

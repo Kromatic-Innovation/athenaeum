@@ -5045,6 +5045,11 @@ each ``privacy-rules/*.yaml`` file of the knowledge root.
 Precedence: yaml ``privacy.rules`` > code default (no written rules; the shipped
 rule still applies). No environment variable.
 
+``privacy.labels`` (``key``, ``order``, ``unlabelled``, ``private_part.store``) keeps
+a note with a stricter label off a looser page; see
+`athenaeum.page_labels`. Without ``order``, ``unlabelled`` and ``private_part``
+it does nothing.
+
 ## `push_budget`
 
 ### `resolve_push_token_budget`

@@ -197,6 +197,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - When a run files contact values, a contact record that is not text is passed over with a
   warning instead of stopping the run. Reads that say whether somebody may be contacted
   still stop at such a file (athenaeum#3999).
+- `privacy.labels` keeps a note with a stricter label off a looser page. The note goes to
+  the private location `private_part` names and the page gets a pointer to it; the note is
+  not sent to the merge model for that page, and no page's label changes. Two pages with
+  different labels are not merged. Off unless `order`, `unlabelled` and `private_part` are
+  set; before this, `privacy.labels` was refused (athenaeum#4490).
 - Eval harness: a layer for privacy decisions that reports how often a private value is
   wrongly cleared apart from everything else (athenaeum#3999).
 
@@ -222,6 +227,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#4492).
 - When a store lies below a folder that is itself called `_attribution`, a commit athenaeum
   makes in the repository around it leaves out the attribution files too (athenaeum#3999).
+
+### Security
+
+- With `privacy.labels` configured, a note with a stricter label is no longer compiled
+  onto a looser page (athenaeum#4490).
 
 ## [0.39.1] - 2026-12-29
 

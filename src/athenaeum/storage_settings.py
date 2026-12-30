@@ -689,6 +689,11 @@ def resolve_privacy_rules(config: dict[str, Any] | None) -> Any:
 
     Precedence: yaml ``privacy.rules`` > code default (no written rules; the shipped
     rule still applies). No environment variable.
+
+    ``privacy.labels`` (``key``, ``order``, ``unlabelled``, ``private_part.store``) keeps
+    a note with a stricter label off a looser page; see
+    :mod:`athenaeum.page_labels`. Without ``order``, ``unlabelled`` and ``private_part``
+    it does nothing.
     """
     return config.get("privacy") if isinstance(config, dict) else None
 
