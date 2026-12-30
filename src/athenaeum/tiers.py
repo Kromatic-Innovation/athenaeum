@@ -168,7 +168,13 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.name_embeddings import NameVectorCache
-from athenaeum.name_mentions import ANY_NAME, PersonNames, own_mentions
+from athenaeum.name_mentions import (
+    ANY_NAME,
+    Namesakes,
+    PersonNames,
+    own_mentions,
+    quoted,
+)
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
     derive_description_from_body,
@@ -3092,7 +3098,7 @@ def tier2_request_params(
         person_candidates_section=_render_person_candidates_section(
             person_candidates, relevance_policy
         )
-        + _namesake_candidate_lines(person_candidates, raw.content),
+        + _namesake_candidate_lines(person_candidates),
     )
     return {
         "model": _get_classify_model(config),
@@ -6174,60 +6180,42 @@ NAMESAKE_NOTE = (
 )
 
 
-def mark_namesakes(actions: Sequence[EntityAction], content: str, index: Any) -> None:
-    """Set :attr:`EntityAction.others` on each update of a person page named by one word.
+def mark_namesakes(
+    actions: Sequence[EntityAction], content: str, index: Any, registry: Any = None
+) -> None:
+    """Set :attr:`EntityAction.others` on each update of a person page that needs it.
 
     *content* is the whole note: the names come from it and from nowhere else.
     """
-    updates = [a for a in actions if a.kind == "update" and a.existing_uid]
-    if not updates:
-        return
-    people = [
-        (key, entry[0], entry[1])
-        for key, entry in index.items()
-        if getattr(entry, "type", None) == "person"
-    ]
-    names: PersonNames | None = None
-    for action in updates:
-        mine = [(key, path) for key, uid, path in people if uid == action.existing_uid]
-        if not mine or any(len(key.split()) > 1 for key, _path in mine):
-            continue
-        if names is None:
-            names = PersonNames((key, path) for key, _uid, path in people)
-        found = {o: None for key, path in mine for o in names.others(content, key, path)}
-        action.others = tuple(found)
+    namesakes = Namesakes(content, index, registry)
+    for action in actions:
+        if action.kind == "update" and action.existing_uid:
+            action.others = namesakes.of(action.existing_uid)
 
 
-#: Said to the classifier under the hint list, for a candidate named by one word when the
-#: note also names others with that word (athenaeum#4511): what it claims for the page is
-#: all a hinted merge is given. Inline for the same reason as :data:`NAMESAKE_NOTE`.
+#: Said to the classifier under the hint list, for a candidate the note also names others
+#: like (athenaeum#4511): what it claims for the page is all a hinted merge is given.
+#: Inline for the same reason as :data:`NAMESAKE_NOTE`.
 NAMESAKE_CLASSIFY_NOTE = (
     "In this file, {others} is not candidate {uid}. Leave what the file says about them "
     "out of that candidate's claim, and give it under their own name."
 )
 
 
-def _namesake_candidate_lines(
-    candidates: "list[dict[str, str]] | None", content: str
-) -> str:
+def _namesake_candidate_lines(candidates: "list[dict[str, str]] | None") -> str:
     """:data:`NAMESAKE_CLASSIFY_NOTE` for each candidate it applies to, else ``""``."""
-    lines = ""
-    for candidate in candidates or ():
-        name = candidate["name"].casefold()
-        if len(name.split()) != 1:
-            continue
-        others = PersonNames([(name, candidate["uid"])]).others(content, name, candidate["uid"])
-        if others:
-            note = NAMESAKE_CLASSIFY_NOTE.format(others=", ".join(others), uid=candidate["uid"])
-            lines += f"{note}\n"
-    return lines
+    return "".join(
+        NAMESAKE_CLASSIFY_NOTE.format(others=c["others"], uid=c["uid"]) + "\n"
+        for c in candidates or ()
+        if c.get("others")
+    )
 
 
 def _namesake_section(action: EntityAction) -> str:
     """:data:`NAMESAKE_NOTE` as a block of a merge request, ``""`` without other people."""
     if not action.others:
         return ""
-    return "\n" + NAMESAKE_NOTE.format(names=", ".join(action.others)) + "\n"
+    return "\n" + NAMESAKE_NOTE.format(names=quoted(action.others)) + "\n"
 
 
 def _merge_type_guidance_section(

@@ -35,7 +35,7 @@ _SUPPLIED_TOKENS = 5_234 / 10
 _SCREEN_TOKENS = 46_553 / 55
 #: The module used 139,903 in run 51894083846, about 3,400 a call, taken high.
 _QUOTE_TOKENS = 3_500
-#: One first-name case, two to four calls, taken high: not yet run.
+#: One run of a first-name case, two to four calls, taken high: three used 14,039.
 _FIRST_NAME_TOKENS = 8_000
 #: Every file on the shared session together, in run 51881029525, plus 12,000 for
 #: the two long-note cases added since (estimated from their request sizes, taken high).
@@ -109,7 +109,7 @@ def test_each_module_stays_under_its_ceiling_with_room() -> None:
         "merge screen": (screened * _SCREEN_TOKENS, PROBE_TOKEN_CEILING),
         "escalation quotes": (_quote(), quote.QUOTE_TOKEN_CEILING),
         "first names": (
-            len(first_name.load_cases()) * _FIRST_NAME_TOKENS,
+            sum(case.get("trials", 1) for case in first_name.load_cases()) * _FIRST_NAME_TOKENS,
             first_name.FIRST_NAME_TOKEN_CEILING,
         ),
         "shared session": (_SHARED_TOKENS, EVAL_TOKEN_CEILING),

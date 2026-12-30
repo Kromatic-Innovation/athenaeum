@@ -28,6 +28,9 @@ name, is not given long-note passages) where the word is part of another indexed
 name, stands beside a word that reads as a name, or sits in an address or path naming someone
 else. Common words are mostly English. Each skip is logged. A note with a skipped mention past
 the classifier's read limit and none counted is also counted, as a rough signal.
+Where the note also names such other people, the merge into the page, and the classifier for a
+hinted page, are each told their names, quoted, and to leave their facts out. This applies to
+any person page with a one-word name or alias.
 
 **Sensitivity routing** decides whether a matched sensitive value is written into
 the wiki at all. `screen_raw_for_read` (`storage/value_routing.py`) runs at the top

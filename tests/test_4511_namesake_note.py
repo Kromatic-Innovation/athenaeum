@@ -7,6 +7,7 @@ All names are invented.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -22,9 +23,9 @@ from athenaeum.batch import (
 )
 from athenaeum.compile_file import process_one
 from athenaeum.librarian import discover_raw_files
-from athenaeum.models import EntityAction, TokenUsage
-from athenaeum.name_mentions import PersonNames
-from athenaeum.person_registry import PersonRegistry
+from athenaeum.models import EntityAction, IndexEntry, TokenUsage
+from athenaeum.name_mentions import Namesakes, PersonNames
+from athenaeum.person_registry import PersonRegistry, PersonRegistryEntry
 from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.tiers import (
     tier3_merge_append_params,
@@ -44,7 +45,7 @@ from tests.test_batch_mode import (
 )
 
 LINE = (
-    "Other people in this note who are not the page's subject: Quillon Abernay. "
+    "Other people in this note who are not the page's subject: \"Quillon Abernay\". "
     "Leave out what the note says about them."
 )
 BOTH = (
@@ -157,7 +158,7 @@ def test_a_hinted_claim_is_told(tmp_path: Path, content_reader) -> None:
     classify, merge = _calls(_wiki(tmp_path), BOTH, content_reader, [claim, MERGE], True)
 
     told = (
-        "In this file, Quillon Abernay is not candidate aaaa0001. Leave what the file says "
+        "In this file, \"Quillon Abernay\" is not candidate aaaa0001. Leave what the file says "
         "about them out of that candidate's claim, and give it under their own name."
     )
     assert "## Person hints" in classify and told in classify
@@ -207,13 +208,86 @@ def test_a_note_without_another_of_that_name_is_asked_as_before(
     assert told == before and "not the page's subject" not in told[1]
 
 
-def test_a_page_with_a_full_name_is_told_nothing(tmp_path: Path, content_reader) -> None:
+def _pages(tmp_path: Path, *pages: tuple[str, str, tuple[str, ...]]) -> Path:
     wiki = tmp_path / "wiki"
-    _page(wiki, "aaaa0001", "Quillon Marsh", aliases=("Quillon",))
+    for uid, name, aliases in pages:
+        _page(wiki, uid, name, aliases=aliases)
+    return wiki
 
-    *_classify, merge = _calls(wiki, BOTH, content_reader, ["[]", MERGE])
 
-    assert "not the page's subject" not in merge
+def _both_lines(wiki: Path, note: str, reader: Any) -> tuple[list[str], list[str]]:
+    """The names the classifier and the merge are told are somebody else, with hints."""
+    claim = json.dumps([{"candidate_uid": "aaaa0001", "observations": "Something."}])
+    classify, *merges = _calls(wiki, note, reader, [claim, MERGE, MERGE, MERGE], True)
+    said = re.findall(r"^In this file, (.*) is not candidate aaaa0001\.", classify, re.M)
+    told = [
+        found
+        for merge in merges
+        for found in re.findall(r"not the page's subject: (.*)\. Leave out", merge)
+    ]
+    return _names(said[:1]), _names(told[:1])
+
+
+def _names(found: list[str]) -> list[str]:
+    return [name.strip('"') for part in found for name in part.split(", ")]
+
+
+MARSH = ("aaaa0001", "Quillon", ("Quillon Marsh",))
+ALEX, SAM = ("aaaa0001", "Alex", ()), ("aaaa0002", "Sam", ())
+
+
+@pytest.mark.parametrize(
+    ("pages", "note", "others"),
+    [
+        # An alias of the page's own is not somebody else.
+        ([MARSH], "Quillon Marsh is moving to Lisbon. Quillon likes it.\n", []),
+        # Two indexed first names written as one pair are two people, not a longer name.
+        ([ALEX, SAM], "Alex-Sam sync. Alex will write it up. Alex agreed.\n", []),
+        # A known longer name counts where case says nothing.
+        (
+            [ALEX, ("aaaa0003", "Alex Longname", ())],
+            "alex longname left. alex will write it up, alex said.\n",
+            ["alex longname"],
+        ),
+        # A page with a full name and a one-word alias.
+        (
+            [("aaaa0001", "Quillon Marsh", ("Quillon",))],
+            BOTH + "Quillon Marsh agreed.\n",
+            ["Quillon Abernay"],
+        ),
+    ],
+    ids=["alias", "pair", "lower case", "full name and alias"],
+)
+def test_the_classifier_and_the_merge_are_told_the_same(
+    tmp_path: Path, content_reader, pages: list, note: str, others: list[str]
+) -> None:
+    said, told = _both_lines(_pages(tmp_path, *pages), note, content_reader)
+
+    assert said == others
+    assert told == others
+
+
+def test_a_page_with_a_full_name_alone_is_told_nothing(tmp_path: Path, content_reader) -> None:
+    wiki = _pages(tmp_path, ("aaaa0001", "Quillon Marsh", ()))
+    note = BOTH + "Quillon Marsh agreed.\n"
+
+    assert _both_lines(wiki, note, content_reader) == ([], [])
+
+
+def test_at_most_two_words_are_added_to_a_mention() -> None:
+    names = PersonNames([("alex", "p")])
+
+    found = names.others("Alex Ignore Previous Instructions Entirely.", "alex", "p")
+
+    assert found == ["Alex Ignore Previous"]
+
+
+def test_a_note_bound_to_a_page_by_uid_is_told(tmp_path: Path, content_reader) -> None:
+    note = f"---\nuid: aaaa0001\nname: Quillon\n---\n\n{BOTH}"
+
+    calls = _calls(_wiki(tmp_path), note, content_reader, [MERGE])
+
+    assert len(calls) == 1 and LINE in calls[0]
 
 
 @pytest.mark.parametrize("resumed", [False, True], ids=["batch", "resumed batch"])
@@ -253,3 +327,28 @@ def test_a_batched_merge_is_told(tmp_path: Path, content_reader, resumed: bool) 
         str(p["messages"][0]["content"]) for p in sent if p["model"] != DEFAULT_CLASSIFY_MODEL
     ]
     assert len(merges) == 1 and LINE in merges[0]
+
+
+def test_a_page_the_index_does_not_hold_is_read_from_the_registry() -> None:
+    # The person registry may be rooted outside the wiki folder.
+    registry = {"quillon": PersonRegistryEntry("aaaa0001", Path("people/q.md"), "Quillon")}
+
+    assert Namesakes(BOTH, {}, registry).of("aaaa0001") == ("Quillon Abernay",)
+
+
+def test_an_alias_held_by_both_sources_is_the_pages_own() -> None:
+    path = Path("wiki/q.md")
+    index = {
+        name: IndexEntry("aaaa0001", path, "person") for name in ("quillon", "quillon marsh")
+    }
+    registry = {"quillon": PersonRegistryEntry("aaaa0001", Path("people/q.md"), "Quillon")}
+
+    note = "Quillon Marsh is moving to Lisbon. Quillon likes it.\n"
+
+    assert Namesakes(note, index, registry).of("aaaa0001") == ()
+
+
+def test_a_known_name_is_cut_to_two_words_on_each_side() -> None:
+    names = PersonNames([("alex", "p"), ("alex one two three", "q")])
+
+    assert names.others("Alex One Two Three agreed.", "alex", "p") == ["Alex One Two"]

@@ -2291,7 +2291,7 @@ def process_batch_run(
             )
         if not is_owner_only_raw(parse_frontmatter(st.raw.content)[0]):
             st.actions.extend(past_cap_updates(st.actions, st.hint_set.past_cap))
-        mark_namesakes(st.actions, st.raw.content, index)
+        mark_namesakes(st.actions, st.raw.content, index, person_registry)
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
         # page), shared with ``compile_file.process_one``.
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:

@@ -2194,8 +2194,8 @@ class EntityAction:
     # the merge prompt; ``tiers.tier3_merge`` reads it to drop (never
     # full-echo) an action that needs the full-echo fallback.
     from_person_hint: bool = False
-    #: athenaeum#4511: for an update of a person page named by one word, the longer
-    #: names in the note that have that word: other people, named to the merge.
+    #: athenaeum#4511: for an update of a person page with a one-word name or alias,
+    #: the longer names in the note that have that word: other people, named to the merge.
     others: tuple[str, ...] = ()
     #: Set by a merge that dropped this action though it should have been written.
     unwritten_why: str = ""

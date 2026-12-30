@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Hashable, Iterable, Sequence
+from typing import Any
 
 #: Reasons a mention does not count, as they are logged. Neither quotes the note.
 KNOWN_NAME = "inside another person's known name"
@@ -338,19 +339,22 @@ def own_mentions(
 
 
 #: The most words added to a mention on either side, and the most longer names given.
-_EXTRA_WORDS = 4
+_EXTRA_WORDS = 2
 _LONGER_NAMES = 8
 _LONGEST_NAME = 80
 
 
-def _name_words(written: str, parts: list[str]) -> str:
+def _name_words(written: str, parts: list[str], word: str) -> str:
     """The words of the known name *parts* as *written* has them, in the order it does.
 
-    Nothing else of *written* is taken: what stands between the parts of a name is
+    At most :data:`_EXTRA_WORDS` on each side of *word* are kept. Nothing else of *written* is taken: what stands between the parts of a name is
     free text of the note, and the name is said outside the note.
     """
     found = [re.search(re.escape(part), written, re.IGNORECASE) for part in parts]
-    return " ".join(m[0] for m in sorted(filter(None, found), key=lambda m: m.start()))
+    names = [m[0] for m in sorted(filter(None, found), key=lambda m: m.start())]
+    wanted = word.casefold()
+    at = next((i for i, name in enumerate(names) if wanted in name.casefold()), 0)
+    return " ".join(names[max(0, at - _EXTRA_WORDS) : at + _EXTRA_WORDS + 1])
 
 
 def _longer_name(content: str, start: int, end: int, own: frozenset[str]) -> str:
@@ -456,7 +460,7 @@ class PersonNames:
             if addresses.plain(start, end) or addresses.longer(start, end):
                 continue
             if around is not None:
-                name = _name_words(content[around[0] : around[1]], around[2])
+                name = _name_words(content[around[0] : around[1]], around[2], word)
             elif beside_name_word(content, start, end, own, self._firsts, addresses):
                 name = _longer_name(content, start, end, own)
             else:
@@ -481,3 +485,50 @@ class PersonNames:
             found = re.finditer(_known_pattern(parts), content, re.IGNORECASE)
             known += [(*m.span(), parts) for m in found]
         return own, known
+
+
+def quoted(names: Sequence[str]) -> str:
+    """*names* as they are said outside a note: each in quotation marks."""
+    return ", ".join('"{}"'.format(name.replace('"', "")) for name in names)
+
+
+class Namesakes:
+    """For each person page, the others its one-word names could be taken for.
+
+    What a merge and the classifier are told comes from here, so both are told the same.
+    *index* is the entity index, of which the person pages are read, and *registry* the
+    person registry, which may hold pages the index does not. Both are read once, when
+    first asked.
+    """
+
+    def __init__(self, content: str, index: Any, registry: Any = None) -> None:
+        self._content, self._index, self._registry = content, index, registry
+        self._people: list[tuple[str, str, Hashable]] | None = None
+        self._names: PersonNames | None = None
+
+    def _read(self) -> list[tuple[str, str, Hashable]]:
+        """``(name or alias, uid, page)``, a page being its uid, or its path without one."""
+        entries = [
+            (key, entry[0], entry[0] or entry[1])
+            for key, entry in self._index.items()
+            if getattr(entry, "type", None) == "person"
+        ]
+        if self._registry is not None:
+            entries += [(k, e.uid, e.uid or e.path) for k, e in self._registry.items()]
+        return list(dict.fromkeys(entries))
+
+    def of(self, uid: str) -> tuple[str, ...]:
+        """The longer names in the note that have a one-word name or alias of page *uid*."""
+        if self._people is None:
+            self._people = self._read()
+        single = [(k, page) for k, u, page in self._people if u == uid and len(k.split()) == 1]
+        if not single:
+            return ()
+        if self._names is None:
+            self._names = PersonNames((key, page) for key, _uid, page in self._people)
+        found = {
+            name.casefold(): name
+            for key, page in single
+            for name in self._names.others(self._content, key, page)
+        }
+        return tuple(found.values())
