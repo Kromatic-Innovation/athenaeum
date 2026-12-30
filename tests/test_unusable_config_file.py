@@ -456,6 +456,34 @@ def test_an_apply_that_can_write_nothing_fails(
     assert _state(broken) == before
 
 
+def test_doctor_fails_and_names_the_file(broken: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["doctor", "--path", str(broken)]) == 1
+    out = capsys.readouterr().out
+    assert any(
+        line.startswith("[FAIL]") and f"{broken / 'athenaeum.yaml'} cannot be used" in line
+        for line in out.splitlines()
+    ), out
+    assert SECRET not in out
+
+
+def test_the_session_start_hook_says_the_file_is_unusable(
+    broken: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+    import json
+
+    from athenaeum import claude_code_lifecycle
+
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(broken))
+    # A real rebuild would outlive the test.
+    monkeypatch.setattr(claude_code_lifecycle, "spawn_rebuild", lambda *_a: None)
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"source": "startup"}'))
+    assert claude_code_lifecycle.main(["index-check"]) == 0
+    out = capsys.readouterr().out
+    assert str(broken / "athenaeum.yaml") in json.loads(out)["systemMessage"]
+    assert SECRET not in out
+
+
 def test_the_hooks_do_not_fail_a_session(
     broken: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
