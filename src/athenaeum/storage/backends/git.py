@@ -2117,6 +2117,30 @@ class Repository:
         raw = _git_out(self.root, *args)
         return sorted(p.decode(errors="replace") for p in raw.split(b"\0") if p)
 
+    def committed_files(self, prefix: str = "") -> list[str]:
+        """Sorted paths of the files ``HEAD`` holds, under *prefix* when given; empty when
+        there is no commit yet. Authorized as :meth:`tracked_paths` is.
+
+        Read from ``HEAD``, not from the index, so an empty answer means nothing is
+        committed: a commit, a folder or a branch git cannot read is a
+        :class:`~.gitexec.HistoryError`.
+        """
+        args = ["ls-tree", "-r", "-z", "HEAD"]
+        if prefix:
+            args += ["--", self._ask_at("history.read", prefix)]
+        else:
+            self._ask("history.read")
+        try:
+            raw = _git_out(self.root, *args)
+        except GitCommandError:
+            # git says this only of a branch with no commit, not of one it cannot read
+            log = run_git(self.root, "log", "-1", "--format=%H", check=False)
+            if b"does not have any commits yet" in log.stderr:
+                return []
+            raise
+        entries = (entry.partition(b"\t") for entry in raw.split(b"\0") if entry)
+        return sorted(os.fsdecode(name) for meta, _, name in entries if meta.split()[1] == b"blob")
+
     def is_ignored(self, path: str | os.PathLike[str]) -> bool:
         """Whether an ignore rule excludes *path* (``git check-ignore``)."""
         self._ask("history.read")
@@ -2199,6 +2223,7 @@ class Repository:
         rev: str,
         *,
         on_refused: Callable[[str], None] | None = None,
+        on_unplaced: Callable[[str], None] | None = None,
     ) -> Iterator[tuple[str, bytes | HistoryError | None]]:
         """``(path, content)`` for each of *paths* at *rev*, in order, as :meth:`read_path_at`.
 
@@ -2209,15 +2234,20 @@ class Repository:
         Every path is authorized by itself, exactly as :meth:`read_path_at` does it: by this
         call, before anything is read, and again just before its own read, so access
         withdrawn in between is noticed. A refusal is raised; with *on_refused* the refused
-        path is passed to it instead, is not read, and the others are.
+        path is passed to it instead, is not read, and the others are. A path that cannot be
+        placed in the repository (a link that leads out of it) raises as well, or goes to
+        *on_unplaced* in the same way.
         """
         # A list: the first round is over when this call returns.
         named = (os.fspath(path) for path in paths)
-        allowed = [path for path, _ in self._ask_each(named, on_refused)]
-        return self._read_allowed(allowed, rev, on_refused)
+        allowed = [path for path, _ in self._ask_each(named, on_refused, on_unplaced)]
+        return self._read_allowed(allowed, rev, on_refused, on_unplaced)
 
     def _ask_each(
-        self, paths: Iterable[str], on_refused: Callable[[str], None] | None
+        self,
+        paths: Iterable[str],
+        on_refused: Callable[[str], None] | None,
+        on_unplaced: Callable[[str], None] | None,
     ) -> Iterator[tuple[str, str]]:
         """``(path, repository-relative path)`` of each of *paths* that may be read now."""
         for path in paths:
@@ -2227,11 +2257,19 @@ class Repository:
                 if on_refused is None:
                     raise
                 on_refused(path)
+            except (ValueError, OSError):
+                if on_unplaced is None:
+                    raise
+                on_unplaced(path)
             else:
                 yield path, rel
 
     def _read_allowed(
-        self, allowed: list[str], rev: str, on_refused: Callable[[str], None] | None
+        self,
+        allowed: list[str],
+        rev: str,
+        on_refused: Callable[[str], None] | None,
+        on_unplaced: Callable[[str], None] | None,
     ) -> Iterator[tuple[str, bytes | HistoryError | None]]:
         if not allowed:
             return
@@ -2239,7 +2277,7 @@ class Repository:
 
         def rels() -> Iterator[str]:
             nonlocal reading
-            for reading, rel in self._ask_each(allowed, on_refused):
+            for reading, rel in self._ask_each(allowed, on_refused, on_unplaced):
                 yield rel
 
         # Named once, so every file is read from the same commit.

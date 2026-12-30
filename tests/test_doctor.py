@@ -29,6 +29,7 @@ import io
 import json
 import logging
 import sqlite3
+import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -1175,6 +1176,8 @@ def test_removed_config_key_warns_in_doctor(
     healthy_install: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stand_in_removed_key(monkeypatch)
+    # the fixture's bare .git is not a repository git can read, which warns too
+    subprocess.run(["git", "init", "-q", str(healthy_install["knowledge_root"])], check=True)
     cfg_path = healthy_install["knowledge_root"] / "athenaeum.yaml"
     existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
     cfg_path.write_text(

@@ -888,3 +888,47 @@ def test_a_whole_run_moves_the_old_files_before_its_first_commit(
     assert not _attribution_in_wiki(root)
     assert pii_attribution.read_suspect(root / "excluded", suspect_id) is not None
     assert not [p for p in _committed_paths(root) if "_attribution" in p]
+
+
+# -- git could not be read (athenaeum#4508) ----------------------------------
+
+
+def _row(root: Path) -> doctor.CheckResult:
+    return doctor.check_attribution_files(load_config(root), facade_for(root))
+
+
+def _head_object(root: Path) -> Path:
+    oid = _git(root, "rev-parse", "HEAD").strip()
+    return root / ".git" / "objects" / oid[:2] / oid[2:]
+
+
+@pytest.mark.parametrize("damage", ["missing-commit", "garbage-index", "no-git"])
+def test_doctor_is_not_ok_when_git_cannot_say_what_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    root = _knowledge(tmp_path, MAPPED)
+    _park(_context(root))
+    _snapshot(root)
+    store = facade_for(root)
+    config = load_config(root)
+    if damage == "missing-commit":
+        _head_object(root).unlink()
+    elif damage == "garbage-index":
+        (root / ".git" / "index").write_text("nonsense", encoding="utf-8")
+    else:
+        monkeypatch.setenv("PATH", str(tmp_path / "no-such-folder"))
+    row = doctor.check_attribution_files(config, store)
+    assert row.status == "warn"
+    assert "git could not" in row.detail
+    assert VALUE not in row.detail + row.fix
+
+def test_doctor_says_that_a_shallow_clone_hides_older_commits(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path, MAPPED)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "one")
+    _git(root, "commit", "-qm", "two", "--allow-empty")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", root.as_uri(), str(clone))
+    row = _row(clone)
+    assert row.status == "warn"
+    assert "shallow clone" in row.detail and "git could not" not in row.detail

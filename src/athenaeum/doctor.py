@@ -2824,17 +2824,27 @@ def check_multi_target_divergence(
     )
 
 
+#: How many unread files the raw history row names.
+_UNREAD_NAMED = 20
+
+
 def check_raw_values_in_history(
     config: dict,
     store: StorageFacade,
 ) -> CheckResult:
-    """WARN listing committed raw files that hold a routed or discarded value (athenaeum#3178).
+    """WARN listing committed raw files that hold a routed or discarded value (athenaeum#3178),
+    or that git could not read (athenaeum#4508).
 
     By path and class only, never a value, so an operator can see what history
-    holds. Reads each tracked raw file as committed at ``HEAD``; a value that an
-    earlier commit held and a later one removed is not listed. Read-only.
+    holds. Reads each raw file as committed at ``HEAD``; a value that an earlier
+    commit held and a later one removed is not listed. Read-only.
     """
-    from athenaeum.raw_screening import committed_raw_with_values
+    from athenaeum.raw_screening import (
+        REFUSED_CLASS,
+        UNLISTED_CLASS,
+        UNREAD_CLASS,
+        committed_raw_with_values,
+    )
 
     if not rules_configured(config):
         return CheckResult(
@@ -2847,13 +2857,59 @@ def check_raw_values_in_history(
             "ok",
             "no committed raw file holds a routed or discarded value",
         )
-    listing = "; ".join(f"{path} ({', '.join(classes)})" for path, classes in found)
+    holding: list[str] = []
+    unread: list[str] = []
+    unlisted: list[str] = []
+    closed: list[str] = []
+    refused = broken = False
+    for path, classes in found:
+        # a file name need not be UTF-8, and the report has to print
+        shown = path.encode("utf-8", "replace").decode("utf-8")
+        refused = refused or REFUSED_CLASS in classes
+        broken = broken or classes in ([UNREAD_CLASS], [UNLISTED_CLASS])
+        if classes == [REFUSED_CLASS, UNLISTED_CLASS]:
+            closed.append(shown)
+        elif classes == [UNLISTED_CLASS]:
+            unlisted.append(shown)
+        elif classes in ([UNREAD_CLASS], [REFUSED_CLASS]):
+            unread.append(shown)
+        else:
+            holding.append(f"{shown} ({', '.join(classes)})")
+    problems: list[str] = []
+    fixes: list[str] = []
+    if holding:
+        problems.append(
+            f"{len(holding)} committed raw file(s) hold a routed or discarded value: "
+            + "; ".join(holding)
+        )
+        fixes.append(
+            "a value already committed stays in history; screening a file does not rewrite "
+            "commits that hold it"
+        )
+    if unread:
+        names = "; ".join(unread[:_UNREAD_NAMED])
+        if len(unread) > _UNREAD_NAMED:
+            names += f"; and {len(unread) - _UNREAD_NAMED} more"
+        problems.append(f"{len(unread)} committed raw file(s) could not be read: {names}")
+    if unlisted:
+        problems.append(
+            f"git could not list what is committed under: {', '.join(unlisted)} "
+            "(none of it was checked)"
+        )
+    if closed:
+        problems.append(
+            f"this caller may not read what is committed under: {', '.join(closed)} "
+            "(none of it was checked)"
+        )
+    if broken:
+        fixes.append(
+            "check that git runs and reads this repository (`git fsck`; a partial clone may "
+            "need its remote), then run `athenaeum doctor` again"
+        )
+    if refused:
+        fixes.append(f"what this caller may not read: {REFUSED_CLASS}")
     return CheckResult(
-        "raw_values_in_history",
-        "warn",
-        f"{len(found)} committed raw file(s) hold a routed or discarded value: {listing}",
-        fix="a value already committed stays in history; screening a file does not rewrite "
-        "commits that hold it",
+        "raw_values_in_history", "warn", "; ".join(problems), fix="; ".join(fixes)
     )
 
 
@@ -2890,6 +2946,17 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
         )
     problems: list[str] = []
     fixes: list[str] = []
+    for folder in found.git_unread:
+        problems.append(
+            f"git could not read the repository at {folder}, so what it tracks and what "
+            "its commits hold was not fully checked"
+        )
+        fixes.append("check that git runs and reads that repository (`git fsck`)")
+    for folder in found.shallow:
+        problems.append(
+            f"the repository at {folder} is a shallow clone, so older commits were not looked at"
+        )
+        fixes.append("run `git fetch --unshallow` there, then `athenaeum doctor` again")
     unusable = False
     try:
         require_usable_key(store, config)

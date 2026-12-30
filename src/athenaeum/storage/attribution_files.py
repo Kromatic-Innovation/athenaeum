@@ -44,6 +44,7 @@ from athenaeum.config_core import ConfigFileError, UnusableConfig
 from athenaeum.storage import keep_local, local
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.git import has_repository, repository
+from athenaeum.storage.backends.gitexec import HistoryError
 from athenaeum.storage.config_file import require_usable_config_file
 from athenaeum.storage.facade import AccessDenied, StorageFacade
 from athenaeum.storage.filestore import atomic_write_bytes
@@ -535,6 +536,10 @@ class AttributionFiles:
     cards: int = 0
     cards_tracked: int = 0
     cards_in_history: int = 0
+    #: Folders whose git could not be read, so the counts from git may be short.
+    git_unread: tuple[Path, ...] = ()
+    #: Folders whose repository is a shallow clone, so older commits were not looked at.
+    shallow: tuple[Path, ...] = ()
 
 
 def describe_attribution_files(
@@ -548,26 +553,41 @@ def describe_attribution_files(
     in_history = tracked = fallback_in_history = 0
     cards_tracked = cards_in_history = 0
     under = f"{EXCLUDED.surface_root}/"
+    unread: list[Path] = []
+    shallow: list[Path] = []
     for folder in dict.fromkeys((wiki, store.directory())):
-        repo = repository(folder) if has_repository(folder) else None
-        if repo is None:
+        if not has_repository(folder):
             continue
-        prefix = "" if folder == wiki else "wiki/"
-        in_history += len(repo.added_paths(f":(icase){prefix}{_FOLDER}*"))
-        if folder != wiki:
-            cards_tracked = len(_cards(store.directory(), repo.tracked_paths()))
-            withheld = f":(icase){under}{keep_local.CARDS_FOLDER}/*"
-            cards_in_history = len(_cards(store.directory(), repo.added_paths(withheld)))
-        if fallback and folder != wiki:
-            kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
-            tracked = sum(
-                1
-                for path in keep_local.held_paths(store.directory(), repo.tracked_paths())
-                if path.casefold().startswith(under) and not keep_local.is_card_path(path)
-            )
-            fallback_in_history = len(
-                keep_local.held_paths(store.directory(), repo.added_paths(f":(icase){kept}*"))
-            )
+        try:
+            repo = repository(folder)
+            if repo is None or not is_within_path(repo.root, folder):
+                unread.append(folder)
+                continue
+            repo.committed_files()  # raises when HEAD cannot be read
+            if repo.is_shallow():
+                shallow.append(folder)
+            prefix = "" if folder == wiki else "wiki/"
+            in_history += len(repo.added_paths(f":(icase){prefix}{_FOLDER}*"))
+            if folder != wiki:
+                cards_tracked = len(_cards(store.directory(), repo.tracked_paths()))
+                withheld = f":(icase){under}{keep_local.CARDS_FOLDER}/*"
+                cards_in_history = len(_cards(store.directory(), repo.added_paths(withheld)))
+            if fallback and folder != wiki:
+                kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
+                tracked = sum(
+                    1
+                    for path in keep_local.held_paths(store.directory(), repo.tracked_paths())
+                    if path.casefold().startswith(under) and not keep_local.is_card_path(path)
+                )
+                fallback_in_history = len(
+                    keep_local.held_paths(
+                        store.directory(), repo.added_paths(f":(icase){kept}*")
+                    )
+                )
+        except AccessDenied:
+            raise
+        except (HistoryError, OSError):
+            unread.append(folder)
     return AttributionFiles(
         root=place.root,
         fallback=fallback,
@@ -586,6 +606,8 @@ def describe_attribution_files(
         cards=len(_cards(store.directory(), keep_local.files_in(store.directory()))),
         cards_tracked=cards_tracked,
         cards_in_history=cards_in_history,
+        git_unread=tuple(unread),
+        shallow=tuple(shallow),
     )
 
 

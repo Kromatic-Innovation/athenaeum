@@ -294,6 +294,7 @@ __all__ = [
     "WorkingTreeNotCleanError",
     "has_raw_hold",
     "has_repository",
+    "is_within_path",
     "note_no_restore_point",
     "register_known_commands",
     "release_all_leases",

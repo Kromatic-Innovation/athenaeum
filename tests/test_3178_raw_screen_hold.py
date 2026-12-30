@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import gc
 import logging
+import os
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -963,12 +964,13 @@ def _one_file_at_a_time(cfg: dict, store: storage.StorageFacade) -> list[tuple[s
     repo = storage.repository(root)
     assert repo is not None
     found: list[tuple[str, list[str]]] = []
-    for rel in sorted(path for prefix in prefixes for path in repo.tracked_paths(prefix)):
+    for rel in sorted(path for prefix in prefixes for path in repo.committed_files(prefix)):
         if not raw_hold.in_scope(rel, excluded, prefixes):
             continue
         try:
             raw = repo.read_path_at(rel, "HEAD")
         except storage.HistoryError:
+            found.append((rel, [raw_screening.UNREAD_CLASS]))
             continue
         except PermissionError:
             found.append((rel, [raw_screening.REFUSED_CLASS]))
@@ -1007,7 +1009,7 @@ def _mixed_history(kb: Path) -> None:
     _git(kb, "add", "-f", "-A", "--", "raw", ".gitattributes")
     blob = _git(kb, "rev-parse", ":raw/src/a-plain.md").strip()
     commit = _git(kb, "rev-parse", "HEAD").strip()
-    entries = f"160000 {commit}\traw/src/n-module\0100644 {blob}\traw/src/o-".encode()
+    entries = f"160000 {commit}\traw/src/n-module\x00100644 {blob}\traw/src/o-".encode()
     subprocess.run(
         ["git", "-C", str(kb), "update-index", "-z", "--index-info"],
         input=entries + b"\xe9.md\0",  # a name that is not UTF-8
@@ -1066,7 +1068,9 @@ def test_the_row_reports_what_reading_one_file_at_a_time_reported(
         "h-header.md",
         "i-deleted.md",
         "j-link.md",
+        "k-broken.fail",  # its filter fails: not read, and said so (athenaeum#4508)
         "l-grows.up",
+        "o-\udce9.md",  # a name that is not UTF-8 is read too
         "z-last.md",
     }
 
@@ -1223,3 +1227,188 @@ def test_whole_page_type_hold_does_not_lapse_on_a_multi_destination_config(
     from athenaeum.storage import screen
 
     assert screen.needs_processing({"type": "note"}, screen.whole_page_types(cfg))
+
+
+# ---------------------------------------------------------------------------
+# A row that could not look never says ok (athenaeum#4508)
+# ---------------------------------------------------------------------------
+
+
+def _committed_value(tmp_path: Path) -> tuple[dict, Path]:
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, f"Mail {ROUTED}.\n")
+    _git(kb, "add", "-f", "-A", "--", "raw")
+    _git(kb, "commit", "-qm", "raw")
+    return cfg, kb
+
+
+def _object(kb: Path, rev: str) -> Path:
+    oid = _git(kb, "rev-parse", rev).strip()
+    return kb / ".git" / "objects" / oid[:2] / oid[2:]
+
+
+def _lose_object(rev: str) -> Any:
+    def damage(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _object(kb, rev).unlink()
+
+    return damage
+
+
+def _close_object(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _object(kb, f"HEAD:{RAW_REL}")
+    path.chmod(0)
+    if os.access(path, os.R_OK):
+        pytest.skip("this user can read a file with no read permission")
+
+
+def _write_ref(text: str) -> Any:
+    def damage(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        name = _git(kb, "symbolic-ref", "HEAD").strip()
+        (kb / ".git" / name).write_text(text, encoding="utf-8")
+
+    return damage
+
+
+def _no_git(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(kb / "no-such-folder"))
+
+
+def _time_out(kb: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from athenaeum.storage.backends import gitexec
+
+    monkeypatch.setattr(gitexec, "DEFAULT_TIMEOUT", 0.000001)
+
+
+@pytest.mark.parametrize(
+    ("damage", "named"),
+    [
+        (_lose_object(f"HEAD:{RAW_REL}"), f"1 committed raw file(s) could not be read: {RAW_REL}"),
+        (_close_object, f"1 committed raw file(s) could not be read: {RAW_REL}"),
+        (_lose_object("HEAD:raw/src"), "could not list what is committed under: raw"),
+        (_lose_object("HEAD"), "could not list what is committed under: raw"),
+        (_write_ref(""), "could not list what is committed under: raw"),
+        (_write_ref("nonsense\n"), "could not list what is committed under: raw"),
+        (_no_git, "could not list what is committed under: raw"),
+        (_time_out, "could not list what is committed under: raw"),
+    ],
+    ids=[
+        "missing-file-object",
+        "file-object-not-readable",
+        "missing-folder-object",
+        "missing-commit",
+        "empty-branch-file",
+        "garbage-branch-file",
+        "no-git",
+        "timeout",
+    ],
+)
+def test_doctor_is_not_ok_when_git_cannot_read_what_is_committed(
+    open_test_store,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damage: Any,
+    named: str,
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _committed_value(tmp_path)
+    store = open_test_store(kb)
+    damage(kb, monkeypatch)
+    result = doctor.check_raw_values_in_history(cfg, store)
+    assert result.status == "warn"
+    assert named in result.detail
+    assert "hold a routed or discarded value" not in result.detail
+    assert ROUTED not in result.detail + result.fix
+
+
+def test_doctor_names_an_unread_file_beside_one_that_holds_a_value(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _committed_value(tmp_path)
+    _put_raw(kb, "nothing to see\n", "b.md")
+    _git(kb, "add", "-f", "-A", "--", "raw")
+    _git(kb, "commit", "-qm", "another")
+    store = open_test_store(kb)
+    _object(kb, "HEAD:raw/src/b.md").unlink()
+    result = doctor.check_raw_values_in_history(cfg, store)
+    assert f"1 committed raw file(s) hold a routed or discarded value: {RAW_REL}" in result.detail
+    assert "1 committed raw file(s) could not be read: raw/src/b.md" in result.detail
+
+
+def test_doctor_reads_a_file_whose_removal_is_only_staged(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _committed_value(tmp_path)
+    _git(kb, "rm", "-q", "--cached", "--", RAW_REL)
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn" and RAW_REL in result.detail
+
+
+def test_doctor_is_ok_where_there_is_nothing_committed_to_read(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, "", "empty.md")
+    _git(kb, "add", "-f", "-A", "--", "raw")
+    _git(kb, "commit", "-qm", "empty")
+    _put_raw(kb, f"Mail {ROUTED}.\n", "staged.md")
+    _git(kb, "add", "-f", "-A", "--", "raw")
+    assert doctor.check_raw_values_in_history(cfg, open_test_store(kb)).status == "ok"
+    _git(kb, "update-ref", "-d", "HEAD")
+    assert doctor.check_raw_values_in_history(cfg, open_test_store(kb)).status == "ok"
+
+
+def test_doctor_reads_the_other_files_beside_a_link_that_leads_out(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    """A path that cannot be placed in the repository is unread, not the end of the row."""
+    from athenaeum import doctor
+
+    cfg, kb = _committed_value(tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    (kb / "raw" / "src" / "linked").symlink_to(tmp_path / "elsewhere")
+    _git(kb, "add", "-f", "-A", "--", "raw")
+    _git(kb, "commit", "-qm", "link")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert f"hold a routed or discarded value: {RAW_REL}" in result.detail
+    assert "1 committed raw file(s) could not be read: raw/src/linked" in result.detail
+
+
+def test_doctor_reads_a_healthy_shallow_clone(open_test_store, tmp_path: Path) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _committed_value(tmp_path)
+    _put_raw(kb, "nothing to see\n")
+    _git(kb, "add", "-f", "-A", "--", "raw")
+    _git(kb, "commit", "-qm", "screened")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", kb.as_uri(), str(clone))
+    assert doctor.check_raw_values_in_history(cfg, open_test_store(clone)).status == "ok"
+
+
+def test_doctor_reads_a_store_opened_through_a_case_alias(
+    open_test_store,
+    tmp_path: Path,
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _committed_value(tmp_path)
+    alias = kb.with_name(kb.name.upper())
+    if not alias.exists():
+        pytest.skip("this volume does not fold case")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(alias))
+    assert f"hold a routed or discarded value: {RAW_REL}" in result.detail
+    assert "could not list" not in result.detail

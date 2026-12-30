@@ -1003,6 +1003,7 @@ _OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
         ("first_commit", ("x",)),
         ("log", ("x",)),
         ("added_paths", ("x",)),
+        ("committed_files", ("x",)),
         ("addition_order", ("x",)),
         ("is_shallow", ()),
         ("deletion_messages", ("x", "a", "b")),

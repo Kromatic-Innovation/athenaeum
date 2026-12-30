@@ -176,6 +176,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `athenaeum doctor` no longer says `ok` when git could not look. The
+  `raw_values_in_history` row warns, and says how many committed raw files could not
+  be read and which raw folders git could not list (a damaged or partial repository,
+  a permission error, a timeout, no `git`). It now reads the files `HEAD` holds, so
+  one whose removal is only staged is still read. The `attribution_files` row warns
+  the same way when git cannot say what it tracks or what its commits hold, and
+  in a shallow clone, where older commits cannot be seen (athenaeum#4508).
 - `athenaeum doctor` no longer starts git for every committed raw file, which took
   minutes on a store with thousands of them. With a routing or discard rule
   configured, the `raw_values_in_history` row now reads them through a few shared git
