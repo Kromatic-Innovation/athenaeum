@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import config_core, run_settings
+from athenaeum.clock import LONGEST_WAIT
 from athenaeum.storage import ANY, BackendError, local, read_file
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ _TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 #: athenaeum#4189: the wait after a batch's second consecutive failed attempt;
 #: it doubles with each further one, up to the cap.
 BACKOFF_BASE_SECONDS = 3600.0
-BACKOFF_CAP_SECONDS = 86400.0
+BACKOFF_CAP_SECONDS = LONGEST_WAIT.total_seconds()
 
 
 def backoff_seconds(failed_attempts: int) -> float:

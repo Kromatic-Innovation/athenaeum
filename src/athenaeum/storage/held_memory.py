@@ -20,11 +20,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 import athenaeum
-from athenaeum.clock import now_iso
+from athenaeum.clock import LONGEST_WAIT, now_iso
 from athenaeum.config_core import ConfigFileError
 from athenaeum.storage import local
 from athenaeum.storage.allowed import allowed_values
@@ -32,6 +32,7 @@ from athenaeum.storage.clears import read_clears
 from athenaeum.storage.hold_net import (
     NOT_RECORDED,
     READ_ERRORS,
+    UNNAMED_PAGE,
     UNREADABLE,
     Checked,
     Held,
@@ -46,9 +47,6 @@ __all__ = ["HeldBefore", "HeldMemory"]
 HELD_KIND = "privacy_held"
 #: How often a question whose reply could not be read is asked before the hold is kept.
 _UNREADABLE_TRIES = 3
-#: How long a note then waits whose decisions could not be written down. That can end without
-#: a change to anything that decides about it.
-_NOT_RECORDED_WAIT = timedelta(days=1)
 
 #: What was held: each page as a report shows it, with what on it nobody cleared.
 HeldBefore = tuple[tuple[str, tuple[Held, ...]], ...]
@@ -74,9 +72,13 @@ def _usable(row: dict[str, Any]) -> bool:
 
 
 def _is_over(at: Any) -> bool:
-    """Whether the wait that began *at* is over; also when that is no time."""
+    """Whether the wait that began *at* is over; also when that is no time.
+
+    A note waits like this when a decision about it could not be written down. That can end
+    without a change to anything that decides about it.
+    """
     try:
-        return datetime.now(timezone.utc) - datetime.fromisoformat(str(at)) >= _NOT_RECORDED_WAIT
+        return datetime.now(timezone.utc) - datetime.fromisoformat(str(at)) >= LONGEST_WAIT
     except (TypeError, ValueError):
         return True
 
@@ -146,9 +148,18 @@ class HeldMemory:
                 return before
         return None
 
-    def report(self, subject: str, why: str, *, counted: bool) -> None:
+    def report(
+        self, subject: str, why: str, found: Sequence[Checked], *, counted: bool
+    ) -> None:
         """List *subject*, the note itself, as held, for *why*: :data:`~.hold_net.UNREADABLE`
-        or what else the detector of a row says. *counted*: no page of it was."""
+        or what else the detector of a row says. *counted*: no page of it was.
+
+        A note is named by its folder and file. A subject without a folder is the page of a
+        memory, whose name may have a flagged value in it: it is not shown when that of a page
+        in *found* is not, which is so too when a detector failed.
+        """
+        if "/" not in subject and any(one.page == UNNAMED_PAGE for one in found):
+            subject = UNNAMED_PAGE
         held = (Held(UNREADABLE, why),)
         cache_dir = self._store._cache_dir
         record_hold(subject, held, writer="librarian", cache_dir=cache_dir, counted=counted)
@@ -164,7 +175,7 @@ class HeldMemory:
     ) -> bool:
         """Write down that *subject* was held. *answered*: whether whoever was asked gave an
         answer that could be read. One that did not is asked again, a few times. So is one
-        whose answer could not be *recorded*, and after that once a day.
+        whose answer could not be *recorded*, and after that once a night.
 
         *digest* is the SHA-256 of the bytes the pages were made from and *found* what the
         checks read, not what is there now: either may have changed in the meantime, and

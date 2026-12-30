@@ -512,11 +512,11 @@ def test_a_detector_that_works_again_releases_the_memory(
     for _ in range(2):
         compile_store(root, Model({}), monkeypatch, retire=False)
     assert not list((root / "wiki").glob("auto-*.md"))
-    (named,) = {row["page"] for row in hold_rows()}
+    # Its name could not be checked for a value either.
+    assert {row["page"] for row in hold_rows()} == {"(a page whose name is not shown)"}
     failing[0] = False
     compile_store(root, Model({}), monkeypatch, retire=False)
-    (made,) = (root / "wiki").glob("auto-*.md")
-    assert made.name == named
+    assert len(list((root / "wiki").glob("auto-*.md"))) == 1
 
 
 @TRANSPORTS
@@ -752,7 +752,7 @@ def test_a_decision_that_cannot_be_written_down_is_asked_for_three_times_and_the
         assert "could not be written down" in caplog.text and EMAIL not in caplog.text
     assert len(model.asked) == 3
     assert "decision-not-recorded" in {row["detector"] for row in hold_rows()}
-    monkeypatch.setattr(held_memory, "_NOT_RECORDED_WAIT", timedelta(0))  # a day later
+    monkeypatch.setattr(held_memory, "LONGEST_WAIT", timedelta(0))  # the next night
     failing[0] = False
     once()
     assert len(model.asked) == 4
@@ -804,3 +804,40 @@ def test_what_the_owner_decides_while_the_model_is_asked_stands(
     for _ in range(2):
         compile_store(root, model, monkeypatch, batch=batch)
     assert not (root / "wiki" / PAGE).exists()
+
+
+@pytest.mark.parametrize("why", ["not written", "not read", "detector"])
+def test_a_memory_named_like_a_value_is_not_named_in_a_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    flaky_rule: Any,
+    why: str,
+) -> None:
+    from tests.test_librarian_auto_memory import _write_am
+
+    number = "4155550134"
+    config = {
+        **(flaky_rule[0] if why == "detector" else MAPPED),
+        "recall": {"extra_intake_roots": ["raw/auto-memory"]},
+    }
+    root = seed(tmp_path / "k", config, pages={})
+    scope = root / "raw" / "auto-memory" / "-home-code"
+    line = f"Call {number} first."
+    _write_am(scope, f"feedback_{number}.md", name=number, session="s-1", turn=1, body=line)
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(5, "Input/output error")
+
+    if why == "not written":
+        monkeypatch.setattr(privacy_decide, "append_clears", failing)
+    elif why == "not read":
+        for module in (privacy_decide, hold_net):
+            monkeypatch.setattr(module, "read_clears", failing)
+    caplog.clear()
+    compile_store(root, Model({number: "clear"}), monkeypatch, retire=False)
+    rows = hold_rows()
+    assert rows and not any(number in json.dumps(row) for row in rows)
+    privacy = [r.getMessage() for r in caplog.records if r.getMessage().startswith("privacy")]
+    assert privacy and not any(number in text for text in privacy)
+    assert "(a page whose name is not shown)" in {row["page"] for row in rows}

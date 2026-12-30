@@ -193,6 +193,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   about it again. A hold for want of an answer, or because a detector failed or a recorded
   decision could not be read or written, does not wait for a change; it is tried again less
   and less often (athenaeum#4002).
+- The longest wait before a failed batch, or a file that waits after a failure that was not
+  its own, is tried again is 20 hours instead of 24, so a nightly run that starts a little
+  early does not skip it (athenaeum#4002).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
   their rule stay out of every commit athenaeum makes, like the attribution files beside them.
   `athenaeum doctor` counts them (athenaeum#3999).
