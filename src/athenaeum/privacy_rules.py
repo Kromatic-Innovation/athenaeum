@@ -206,6 +206,15 @@ class PageRules:
         """
         return next(iter(self.rules_for(meta)), None)
 
+    def label_may_select(self, meta: Mapping[str, Any]) -> bool:
+        """Whether a label rule selects a page made of the note *meta*, or may: a note
+        without a label gets that of what is read in it."""
+        if all(rule.label is None for rule in self.rules):
+            return False
+        raw = meta.get(self.key)
+        labelled = any(label_key(v) for v in (raw if isinstance(raw, list) else [raw]))
+        return not labelled or any(r.label is not None for r in self.rules_for(meta))
+
     def rules_for(self, meta: Mapping[str, Any] | None) -> tuple[PageRule, ...]:
         """Every rule that selects the page, the one that places it first."""
         if not self.rules or not isinstance(meta, Mapping):

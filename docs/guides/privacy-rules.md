@@ -299,11 +299,18 @@ A later note about a page that has moved does not change the page, and does not 
 one: the note stays in `raw/`. A note with the page's `uid` in its frontmatter is recognised
 without a model call. Any other is recognised by the name or alias the model reads in it, which
 takes model calls. After three tries a note is left until you change it. A note that also
-changed a public page is left after the first, so its text is not added there twice.
+changed a public page is left after the first, so its text is not added there twice. **If you
+edit that note it is tried again, and adds its public text again.** Add its private part to the
+private page yourself and delete the note.
 `athenaeum doctor` counts the notes that are left, in live and batch mode. A note sent out in a batch before the page
 moved is asked about again when it may be about that page. A note that calls the page's subject by a
 name the page does not have can start a new public page. A merge or a correction that would
 start a public copy is refused.
+
+A note kept for a private store is not committed by athenaeum while it is in `raw/`. With a rule
+that picks pages by label, a note without a label is committed only after it is compiled, and
+one with a label no rule picks as usual. With a rule that picks a page type, the same goes for
+the note's `type:`. `librarian.hold_unscreened_raw: false` turns this off.
 
 `athenaeum owner set` labels your own page `personal`. If a rule picks that label, the page is
 made in the private location. Once it is there, the command records a new alias in
@@ -312,7 +319,8 @@ made in the private location. Once it is there, the command records a new alias 
 When you remove a rule, its pages stay where they are and can still be read.
 
 If the location is on a disk that is not connected, this machine still knows which pages are
-there, and a note for one of them waits in `raw/`. So does a new page that belongs there. Such a
+there, and a note for one of them waits in `raw/`. So does a new page that belongs there, also
+while the location is read-only. Such a
 note is tried again after an hour, then after longer pauses, up to a day, so after the disk is
 back it can take a day until it is compiled. Until then nothing of the note is written, also not
 what it says about public pages. `athenaeum doctor` counts the notes that wait.
@@ -321,8 +329,7 @@ The list is made at the end of each run and holds no names, only hashes. It is i
 cache directory, in `storage_moves/`. **If you clear the cache while the location is away, this
 machine no longer knows which pages are there, and a note can start a public page for one of
 them.** The next run with the location connected makes the list again. When the list is damaged,
-notes wait until every location your rules name is there. With no rule that picks pages the list is
-only made again. When you have deleted the folder
+notes wait until every location your rules name is there. When you have deleted the folder
 `whole-pages/` for good, make an empty one, or those notes wait for ever. Another machine that
 never had the location has no such list.
 

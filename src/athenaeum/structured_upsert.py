@@ -489,7 +489,7 @@ def kept_for_private_store(
     except ReadOnlySurfaceError as exc:
         if check_tier0_bounce_conformance(raw.content).conforms:
             return None
-        away = isinstance(exc, storage.PrivateStoreAway)
+        away = not isinstance(exc, storage.PrivatePageExists)
         reason = REASON_PRIVATE_STORE_AWAY if away else REASON_PRIVATE_STORE
         return StructuredUpsertOutcome(STATUS_REFUSED, "", "", reason, detail=str(exc))
     return None

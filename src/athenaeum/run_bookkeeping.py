@@ -560,6 +560,14 @@ def surface_newly_stuck(ctx: Any, raw: Any, entry: dict[str, Any]) -> None:
             "error_detail": entry.get("last_error_detail"),
         }
     )
+    if entry.get("last_error") == stuck_ledger_mod.PRIVATE_PAGE_EXISTS:
+        log.warning(
+            "%s: %s names a page that is in a private store. What it says about public pages "
+            "is written; it is not tried again until its text changes",
+            STUCK_FILE_PREFIX,
+            raw.ref,
+        )
+        return
     log.warning(
         "%s: %s has now failed %d consecutive run(s) on action %s (%s) — STUCK; "
         "it will be skipped until its content changes or a human intervenes "

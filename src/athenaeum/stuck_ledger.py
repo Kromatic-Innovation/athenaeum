@@ -97,7 +97,8 @@ _OS_ERROR_NAMES = frozenset({"OSError", "PermissionError", "AccessDenied"})
 
 
 #: The end of a ``skipped`` label, and of a ``last_error``, that says a private store was not
-#: there (athenaeum#4486). The note is not at fault, so it waits and is never set aside.
+#: there or takes no page (athenaeum#4486). The note is not at fault, so it waits and is never
+#: set aside.
 PRIVATE_STORE_AWAY = "private-store-away"
 
 #: The ``skipped`` label of a note that names a page which is in a private store: no compile

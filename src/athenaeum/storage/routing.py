@@ -2219,6 +2219,15 @@ def page_rule_for(
     return privacy_rules.page_rules(config).rule_for(meta)
 
 
+def label_rules(config: dict[str, Any] | None) -> privacy_rules.PageRules:
+    """The privacy rules that pick whole pages; none when they cannot be read, which
+    :func:`whole_page_types` answers by holding every raw file."""
+    try:
+        return privacy_rules.page_rules(config)
+    except StorageConfigError:
+        return privacy_rules.PageRules()
+
+
 def whole_page_name(filename: str) -> str:
     """The ``pages`` name of the page file *filename* in a location that keeps it whole."""
     return f"{WHOLE_PAGES_DIR}/{filename}"
@@ -2567,7 +2576,8 @@ def rules_configured(config: dict[str, Any] | None) -> bool:
     """True when at least one routing or discard rule is configured.
 
     A rule is ``sensitivity.routing.enabled`` (value routing) or any
-    ``storage.routes`` entry (a field, page-type or class route, or a discard). A
+    ``storage.routes`` entry (a field, page-type or class route, or a discard), or a
+    privacy rule that picks whole pages. A
     configuration that cannot be read counts as configured: the hold then errs
     toward keeping values out of commits.
     """
@@ -2577,7 +2587,7 @@ def rules_configured(config: dict[str, Any] | None) -> bool:
     except ValueError:
         return True
     try:
-        return bool(configured_routes(config))
+        return bool(configured_routes(config) or privacy_rules.page_rules(config))
     except StorageConfigError:
         return True
 

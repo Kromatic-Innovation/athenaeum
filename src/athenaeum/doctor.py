@@ -1637,6 +1637,7 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.librarian import _WRITE_CHECK_BYTES
     from athenaeum.run_settings import librarian_stuck_file_threshold
     from athenaeum.stuck_ledger import (
+        PRIVATE_PAGE_EXISTS,
         load_stuck_ledger,
         machine_failures,
         waiting_for_private_store,
@@ -1652,7 +1653,9 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     reasons = held_raw_refs(
         store, raws, stuck_threshold=librarian_stuck_file_threshold(config)
     )
-    held = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
+    stuck = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
+    private = [r for r in stuck if ledger[r].get("last_error") == PRIVATE_PAGE_EXISTS]
+    held = [ref for ref in stuck if ref not in private]
     refused = machine_failures(ledger, raws)
     if held:
         kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
@@ -1665,6 +1668,15 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             "`last_error_detail` in wiki/_stuck_files.json says why; edit a note to "
             "have it tried again"
         )
+    if private:
+        parts.append(
+            f"{len(private)} note(s) name a page that is in a private store: what they say "
+            "about public pages is written, the part for the private page waits in raw/"
+        )
+        fixes.append(
+            "add that part to the private page by hand and delete the note; an edited note is "
+            "tried again and adds its public text again"
+        )
     if refused:
         last = refused[0]
         parts.append(
@@ -1674,10 +1686,10 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         )
     if away := waiting_for_private_store(ledger, raws):
         parts.append(
-            f"{away} note(s) wait for a private store that was not there; they are tried again "
-            "by themselves"
+            f"{away} note(s) wait for a private store that was not there or takes no page; "
+            "they are tried again by themselves"
         )
-        fixes.append("connect the disk of the private store")
+        fixes.append("connect the disk of the private store, or make the location writable")
     if closed is not None or refused:
         fixes.append("free disk space, or make the folder writable")
     if not parts:

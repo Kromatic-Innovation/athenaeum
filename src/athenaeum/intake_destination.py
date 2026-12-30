@@ -214,7 +214,7 @@ def store_away_for(
     entities: Iterable[WikiEntity], config: dict[str, Any] | None, store: StorageFacade
 ) -> PrivateStoreAway | None:
     """Why a note with the new pages *entities* has to wait: one of them needs a private store
-    that is not there now (athenaeum#4486); ``None`` when none does.
+    that is not there now or takes no page (athenaeum#4486); ``None`` when none does.
 
     Asked before anything of the note is written, so a later try adds nothing twice.
     """
@@ -223,7 +223,11 @@ def store_away_for(
             destination_for_new_entity(entity, config, store)
         except PrivateStoreAway as exc:
             return exc
-        except (ReadOnlySurfaceError, StorageConfigError):
+        except ReadOnlySurfaceError as exc:
+            meta, _ = parse_frontmatter(entity.render())
+            if page_rule_for(meta, config) is not None:
+                return PrivateStoreAway(str(exc))
+        except StorageConfigError:
             continue  # answered where the page is written
     return None
 

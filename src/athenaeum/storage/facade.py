@@ -3707,7 +3707,8 @@ class StorageFacade:
                 continue
             from athenaeum.models import parse_frontmatter
 
-            if _screen.needs_processing(parse_frontmatter(text)[0], screening.whole):
+            said = parse_frontmatter(text)[0]
+            if _screen.needs_processing(said, screening.whole, screening.labels):
                 report.needs_processing.append(item)
                 continue
             ref = Ref("raw", item, None, home)
@@ -3896,7 +3897,7 @@ class StorageFacade:
             meta = parse_frontmatter(data.decode("utf-8"))[0]
         except UnicodeDecodeError as exc:
             raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
-        if _screen.needs_processing(meta, screening.whole):
+        if _screen.needs_processing(meta, screening.whole, screening.labels):
             raise ScreeningError(
                 f"raw:{name} cannot be screened without being processed; it stays unadopted"
             )

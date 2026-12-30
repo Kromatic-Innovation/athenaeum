@@ -17,6 +17,7 @@ import yaml
 
 from athenaeum import cli, storage
 from athenaeum.batch import BatchCollectResult, _updates_page_that_moved, collect_pending_batches
+from athenaeum.doctor import check_held_notes
 from athenaeum.models import TokenUsage, WikiEntity
 from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage.loading import load_config
@@ -33,6 +34,7 @@ from tests.privacy_support import (
     note,
     opened,
     page,
+    seed,
 )
 from tests.store_support import wiki_index
 from tests.test_batch_mode import _open_stores  # noqa: F401 - its stores end with the test
@@ -492,7 +494,7 @@ def test_a_note_that_names_a_private_page_has_a_limit_and_is_added_once(
     company = (root / "wiki" / COMPANY_PAGE).read_text(encoding="utf-8")
     assert company.count(LATER) == int(public)
     assert len(_raws(root)) == 1 and asked[-1] == asked[0 if public else 2]
-    assert "private-page-exists=1" in _doctor(root)
+    assert "1 note(s) name a page that is in a private store" in _doctor(root)
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
@@ -530,7 +532,7 @@ def test_a_damaged_list_makes_the_notes_wait(
     assert json.loads(listed.read_bytes())["places"] == whole  # made again
 
 
-def test_a_damaged_list_without_a_page_rule_stops_nothing_and_is_mended(
+def test_a_damaged_list_stops_nothing_without_a_page_rule(
     root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     move(root)
@@ -541,7 +543,44 @@ def test_a_damaged_list_without_a_page_rule_stops_nothing_and_is_mended(
         cfg, asked = load_config(root), ("2026-01-01T00:00:00Z", "Ada Quill a@example.com")
         assert not storage.may_mean_page_moved_since(store, cfg, *asked)
     assert compile_store(root, Counting({}), monkeypatch) == 0
-    assert set(json.loads(listed.read_bytes())["places"]) == {"vault"}
+    assert listed.read_text(encoding="utf-8") == "{"  # kept, for when there is a rule again
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_note_for_a_store_that_takes_no_page_is_written_nowhere_and_counted(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    vault = {**VAULT_ADAPTER["vault"], "read_only": True}
+    cfg = config(LABEL_RULE, adapters={"vault": vault}, history="none")
+    cfg["librarian"] = {"stuck_file_backoff_base_seconds": 0}
+    root = seed(tmp_path / "k", cfg, pages={})
+    note(root, 0, f"Neo Newcomer and Glaze Method: {LATER}.\n")
+    for _ in range(4):
+        compile_store(root, Creating({}, also="Glaze Method"), monkeypatch, batch=batch)
+    assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+    with opened(root) as store:
+        found = check_held_notes(store, load_config(root), root / "wiki")
+    assert "1 note(s) wait for a private store" in found.detail
+    assert "make the location writable" in str(found.fix)
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("label", ["", "access: internal\n"], ids=["no-label", "other-label"])
+def test_with_a_label_rule_a_note_that_waits_is_not_committed(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch, label: str, batch: bool
+) -> None:
+    vault = {"vault": {**VAULT_ADAPTER["vault"], "read_only": True}}
+    cfg = config(LABEL_RULE, adapters=vault, history="git")
+    (git_root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    said = f"---\n{label}topic: x\n---\n\nNeo Newcomer: {LATER}.\n"
+    note(git_root, 0, said)
+    for _ in range(3):
+        compile_store(git_root, Creating({}), monkeypatch, batch=batch)
+    if not label:
+        assert len(_raws(git_root)) == 1
+        assert git(git_root, "log", "--all", "--format=%h", "-S", LATER) == ""
+    else:  # it says that it is not of the picked label
+        assert git(git_root, "log", "--all", "--format=%h", "-S", LATER, "--", "raw") != ""
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])

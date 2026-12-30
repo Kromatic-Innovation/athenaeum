@@ -85,7 +85,6 @@ __all__ = [
     "location_destination",
     "location_root",
     "may_mean_page_moved_since",
-    "mend_private_pages",
     "move_record",
     "name_key",
     "place_of_new_page",
@@ -414,13 +413,6 @@ def remember_private_pages(
     if after != before:
         area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
         area.put(f"places-{store_key(store)}.json", after.encode("utf-8"))
-
-
-def mend_private_pages(store: StorageFacade, config: dict[str, Any] | None) -> None:
-    """Make a damaged list again. For a store with no page rule: there no page is kept back
-    for the list, and no move makes it again."""
-    if "damaged" in _memory(store):
-        remember_private_pages(store, config)
 
 
 def private_names_away(store: StorageFacade, config: dict[str, Any] | None) -> frozenset[str]:

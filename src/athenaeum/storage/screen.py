@@ -58,6 +58,7 @@ from athenaeum.intake_settings import (
     resolve_raw_file_max_bytes,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.privacy_rules import PageRules, page_rules
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.markers import (  # the facade reads these names from here
@@ -86,6 +87,7 @@ from athenaeum.storage.routing import (
     StorageAdapter,
     available_adapters,
     configured_routes,
+    label_rules,
     note_discard,
     route_for,
     route_for_sensitivity_class,
@@ -221,8 +223,8 @@ def _takes_frontmatter(classifier: Classifier) -> bool:
 def rules_configured(config: dict[str, Any] | None) -> bool:
     """True when at least one routing or discard rule is configured.
 
-    A rule is ``sensitivity.routing.enabled`` (value routing) or any
-    ``storage.routes`` entry. A configuration that cannot be read counts as
+    A rule is ``sensitivity.routing.enabled`` (value routing), any ``storage.routes`` entry,
+    or a privacy rule that picks whole pages. A configuration that cannot be read counts as
     configured, so the hold errs toward keeping values out of commits.
     """
     try:
@@ -231,7 +233,7 @@ def rules_configured(config: dict[str, Any] | None) -> bool:
     except ValueError:
         return True
     try:
-        return bool(configured_routes(config))
+        return bool(configured_routes(config) or page_rules(config))
     except StorageConfigError:
         return True
 
@@ -280,12 +282,17 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     return frozenset(types)
 
 
-def needs_processing(meta: Mapping[str, Any], whole: frozenset[str]) -> bool:
+def needs_processing(
+    meta: Mapping[str, Any], whole: frozenset[str], labels: PageRules = PageRules()
+) -> bool:
     """A raw that cannot be screened without being processed.
 
     On an installation that routes or discards a whole page type: a file with no
-    declared page type and a file whose declared type is one of those page types.
+    declared page type and a file whose declared type is one of those page types. The same
+    holds for the label where a privacy rule picks pages by label (athenaeum#4486).
     """
+    if labels.label_may_select(meta):
+        return True
     if not whole:
         return False
     if HOLD_ALL in whole:
@@ -800,6 +807,7 @@ class RawScreening:
         self.active = hold_active(config)
         self.max_bytes = resolve_raw_file_max_bytes(config)
         self.whole = whole_page_types(config)
+        self.labels = label_rules(config)
         self._filename = ledger_filename(self.knowledge_root)
 
     @staticmethod

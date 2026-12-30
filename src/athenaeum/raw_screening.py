@@ -56,6 +56,7 @@ from athenaeum import sensitivity_routing, storage
 from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
+from athenaeum.privacy_rules import PageRules
 from athenaeum.storage import (
     ConflictError,
     HistoryError,
@@ -65,6 +66,7 @@ from athenaeum.storage import (
     has_repository,
     hold_active,
     hold_requested,
+    label_rules,
     local,
     raw_hold,
     raw_hold_for,
@@ -141,13 +143,18 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     return frozenset(types)
 
 
-def _needs_processing(meta: dict[str, Any], whole: frozenset[str]) -> bool:
+def _needs_processing(
+    meta: dict[str, Any], whole: frozenset[str], labels: PageRules = PageRules()
+) -> bool:
     """A raw that cannot be screened without being processed.
 
     On an installation that routes or discards a whole page type, a file with no
     declared page type (its type is only known once it is classified) and a file
-    whose declared type is one of those page types.
+    whose declared type is one of those page types. The same holds for the label where a
+    privacy rule picks pages by label (athenaeum#4486).
     """
+    if labels.label_may_select(meta):
+        return True
     if not whole:
         return False
     if "*" in whole:  # rules that cannot be read: every file is held
@@ -411,6 +418,7 @@ def screen_raw_intake(
     ledger = _load_ledger(store, cache_dir)
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)
+    labels = label_rules(config)
     excluded = raw_hold.out_of_scope_sources(config)
     max_bytes = resolve_raw_file_max_bytes(config)
     # athenaeum#3523: the storage package's intake screen, by this call's config.
@@ -447,7 +455,7 @@ def screen_raw_intake(
             log.warning("raw screening: %s is not UTF-8 text; it stays unscreened", rel)
             return False
         meta, _body = parse_frontmatter(text)
-        if _needs_processing(meta, whole):
+        if _needs_processing(meta, whole, labels):
             report.needs_processing.append(rel)
             return False
         rewrite: RawRewrite | None = None
@@ -579,7 +587,7 @@ def mark_processed(
     if not raw_hold.in_scope(rel, raw_hold.out_of_scope_sources(config), _prefixes(store)):
         return False
     meta, _body = parse_frontmatter(text)
-    if not _needs_processing(meta, whole_page_types(config)):
+    if not _needs_processing(meta, whole_page_types(config), label_rules(config)):
         return False
     entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
 
