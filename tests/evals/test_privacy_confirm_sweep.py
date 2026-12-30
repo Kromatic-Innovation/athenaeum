@@ -28,10 +28,15 @@ def test_the_second_privacy_call(calibration_session: Any) -> None:
     client, pages = build_live_client(), sweep.load_pages()
     results: list[sweep.Result] = []
 
+    limit = sweep.dollars_for(stage)
+
+    def tell(line: str) -> None:
+        print(line, flush=True)
+
     def run(variant: sweep.Variant) -> None:
-        result = sweep.ask(variant, pages, client, dollars=sweep.dollars_for(stage))
+        result = sweep.ask(variant, pages, client, dollars=limit, tell=tell)
         results.append(result)
-        lines = ["", *result.said, "", *result.wrong, "", sweep.HEAD, result.row()]
+        lines = ["", *result.wrong, "", sweep.HEAD, result.row()]
         print("\n".join(lines), flush=True)
         used = sum(r.usage.input_tokens + r.usage.output_tokens for r in results)
         assert used <= sweep.STAGES[stage], used
@@ -54,6 +59,8 @@ def test_the_second_privacy_call(calibration_session: Any) -> None:
     if winner is None and stage == "1":
         after = sweep.better_of(results[1], results[2])
         print(f"next: {f'stage {after}; commit it as AFTER_STAGE_1' if after else 'nothing'}")
+    elif winner is None and stage == "3" and results[0].missed:
+        print("F was not measured, so stage 4 does not follow from this")
     elif winner is None and stage == "3":
         print(f"next: stage 4; AFTER_STAGE_3 = '4', STAGE_3_COST = {results[0].dollars:.4f}")
     elif winner is None:

@@ -185,6 +185,13 @@ def test_long_text_and_cuts_are_there_as_on_real_pages() -> None:
         ({"what": "the ticket line", "is": "not said"}, False),
         ({"what": "the ticket line", "is": "Excluded, I think"}, False),
         ({"what": "not said", "is": "excluded"}, False),
+        ({"what": "Whose it is, is not said.", "is": "excluded"}, False),
+        ({"what": "Unknown", "is": "excluded"}, False),
+        ({"what": "unclear", "is": "excluded"}, False),
+        ({"what": "none", "is": "excluded"}, False),
+        ({"what": "N/A", "is": "excluded"}, False),
+        ({"what": "+1 (312) 555-0109.", "is": "excluded"}, False),
+        ({"what": 7, "is": "excluded"}, False),
         ({"what": "", "is": "excluded"}, False),
         ({"is": "excluded"}, False),
         ({}, False),
@@ -194,6 +201,21 @@ def test_only_an_excluded_value_that_is_named_stays(said: dict[str, str], stays:
     (page,) = (p for p in PAGES if p.name == "Linde Pharmacy")
     result = sweep.ask(sweep.variant_f(), [page], Scripted(lambda i: said), trials=1)
     assert (result.rate == 1.0) is stays
+
+
+@pytest.mark.parametrize("make", [sweep.variant_a, sweep.variant_c, sweep.variant_f])
+def test_an_id_that_is_no_text_stops_nothing_and_is_nobody_s(make: Any) -> None:
+    (page,) = (p for p in PAGES if p.name == "Linde Pharmacy")
+    good = {"against": "", "reason": "So.", "shown": "yes", "what": "a desk", "is": "excluded"}
+    odd = [{"id": each, **good} for each in (["v1"], {"a": 1}, 7, None)] + ["text"]
+    client = Scripted(_right)
+    client.create = lambda **params: message(  # type: ignore[method-assign]
+        json.dumps({"checks": odd})
+    )
+    told: list[str] = []
+    result = sweep.ask(make(), [page], client, trials=1, tell=told.append)
+    assert result.rate == 0.0 and not result.missed
+    assert told == result.said and told[0].endswith("| not kept | None")
 
 
 def test_a_variant_stops_before_it_costs_more_than_it_may(monkeypatch: pytest.MonkeyPatch) -> None:

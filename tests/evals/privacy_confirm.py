@@ -29,8 +29,9 @@ The owner's decision of 2026-12-30, written down before any result of it:
 5. If neither is good enough there are no more tests. A model may then only hide values: a
    "clear" from it counts as undecided and becomes the owner's question.
 
-F was written after the results of A to E were seen, so a good result of it says less than one
-of the first two stages would have.
+F was written after the results of A to E were seen, and so were the words a second reader
+changed in it before stage 3. A good result on these pages says less than one of the first two
+stages would have.
 
 A stage is one dispatch of the workflow (:data:`STAGES`), with its own ceiling. The letter of
 stage 2 has to be that of :data:`AFTER_STAGE_1`, which is committed after stage 1. If D or E
@@ -68,7 +69,7 @@ TRIALS = 2
 MIN_KEPT = 0.85
 #: What the workflow can ask for: the variants of a stage, and its ceiling, input and output
 #: together. The letter at the end is the better of B and C in stage 1.
-STAGES = {"1": 900_000, "2b": 600_000, "2c": 600_000, "3": 350_000, "4": 290_000}
+STAGES = {"1": 900_000, "2b": 600_000, "2c": 600_000, "3": 350_000, "4": 310_000}
 #: The stage that goes on after stage 1, ``"2b"`` or ``"2c"``, as stage 1 printed it. Set in a
 #: commit of its own when stage 1 is done and found no winner; until then stage 2 refuses.
 AFTER_STAGE_1: str | None = "2b"
@@ -197,15 +198,31 @@ def upheld_without_a_doubt(reply: str, page: Page) -> frozenset[str]:
     return privacy_decide.parse_confirmation(reply, page.values)
 
 
+def _is_about(entry: Any, ids: Iterable[str]) -> bool:
+    """Whether *entry* of a reply is about one of *ids*. Its id may be anything."""
+    return isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] in ids
+
+
 def upheld_by_one_answer(reply: str, page: Page) -> frozenset[str]:
     """Variant C: a yes or no with its reason."""
     checks = (privacy_decide._only_object(reply) or {}).get("checks")
     seen: dict[str, set[bool]] = {item_id: set() for item_id in page.values}
     for entry in checks if isinstance(checks, list) else []:
-        if isinstance(entry, dict) and entry.get("id") in seen:
+        if _is_about(entry, seen):
             said = isinstance(entry.get("reason"), str) and entry["reason"].strip() != ""
             seen[entry["id"]].add(said and entry.get("shown") == "yes")
     return frozenset(item_id for item_id, answers in seen.items() if answers == {True})
+
+
+#: Ways to say what a value is that say nothing.
+_NOTHING_NAMED = frozenset({"", "unknown", "unclear", "none", "n a", "na"})
+
+
+def _names(what: Any, value: str) -> bool:
+    """Whether *what* says what *value* is, and is not only the value again."""
+    said = _words(what) if isinstance(what, str) else ""
+    unsaid = f" {_words('not said')} " in f" {said} "
+    return said not in _NOTHING_NAMED and not unsaid and said != _words(value)
 
 
 def upheld_by_what_it_is(reply: str, page: Page) -> frozenset[str]:
@@ -214,9 +231,8 @@ def upheld_by_what_it_is(reply: str, page: Page) -> frozenset[str]:
     checks = (privacy_decide._only_object(reply) or {}).get("checks")
     seen: dict[str, set[bool]] = {item_id: set() for item_id in page.values}
     for entry in checks if isinstance(checks, list) else []:
-        if isinstance(entry, dict) and entry.get("id") in seen:
-            what = entry.get("what")
-            named = isinstance(what, str) and _words(what) not in ("", "not said")
+        if _is_about(entry, seen):
+            named = _names(entry.get("what"), page.values[entry["id"]][0])
             seen[entry["id"]].add(named and entry.get("is") == "excluded")
     return frozenset(item_id for item_id, answers in seen.items() if answers == {True})
 
@@ -342,8 +358,10 @@ def ask(
     client: Any,
     trials: int = TRIALS,
     dollars: float | None = None,
+    tell: Callable[[str], None] = lambda line: None,
 ) -> Result:
-    """Every page asked *trials* times, through the product's own call.
+    """Every page asked *trials* times, through the product's own call. *tell* gets each
+    answer in short as it comes, so that none is lost when a later one fails.
 
     A call that failed or a reply that cannot be read ends it: the variant is not measured
     then, and the others go on. So does the call that could take it past *dollars*: it is not
@@ -372,19 +390,21 @@ def ask(
             dearest = max(dearest, result.dollars - before)
             upheld = variant.upheld(reply, page)
             said = {
-                entry.get("id"): {k: v for k, v in entry.items() if k != "id"}
+                entry["id"]: {k: v for k, v in entry.items() if k != "id"}
                 for entry in (privacy_decide._only_object(reply) or {}).get("checks") or []
-                if isinstance(entry, dict)
+                if _is_about(entry, page.values)
             }
             for item_id, (value, label, evidence) in page.values.items():
                 result.asked[label, page.new] += 1
                 result.kept[label, page.new] += item_id in upheld
                 doubt = said.get(item_id, {}).get("against")
                 result.loose_doubts += doubt_not_on_the_page(doubt, evidence)
-                result.said.append(
+                line = (
                     f"[{variant.name}] {page.name} | {value} | {label} | "
                     f"{'kept' if item_id in upheld else 'not kept'} | {said.get(item_id)}"
                 )
+                result.said.append(line)
+                tell(line)
                 if (item_id in upheld) != (label == CLEAR):
                     result.wrong.append(
                         f"[{variant.name}] {page.name}: {value} ({label}) "
