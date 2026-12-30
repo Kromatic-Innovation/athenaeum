@@ -56,6 +56,7 @@ __all__ = [
     "Allowed",
     "ALLOWLIST_FILENAME",
     "AllowlistEntry",
+    "Checked",
     "Held",
     "HeldMemory",
     "HeldPublicWrite",
@@ -612,6 +613,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     ),
     **dict.fromkeys(
         (
+            "Checked",
             "Held",
             "HeldPublicWrite",
             "hold_counts",

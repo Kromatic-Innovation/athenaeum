@@ -187,7 +187,7 @@ def read_clears(store: StorageFacade, *, location: str | None = None) -> Clears:
             continue
         try:
             rows.append(_from_row(json.loads(line)))
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             raise ClearsUnreadable(f"line {number} of {CLEARS_FILENAME} is damaged") from None
     return Clears(rows)
 

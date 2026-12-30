@@ -32,7 +32,7 @@ from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from athenaeum.clock import now_iso
 from athenaeum.config_core import ConfigFileError, StorageConfigError
@@ -46,11 +46,17 @@ from athenaeum.privacy_rules import (
 )
 from athenaeum.sensitivity import SensitivityConfigError
 from athenaeum.storage import local
-from athenaeum.storage.allowed import ALLOWLIST_FILENAME, allowed_values, allowlist_matches
+from athenaeum.storage.allowed import (
+    ALLOWLIST_FILENAME,
+    Allowed,
+    allowed_values,
+    allowlist_matches,
+)
 from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.files import wiki_class
 from athenaeum.storage.clears import (
+    ANY_PAGE,
     BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
@@ -75,10 +81,12 @@ from athenaeum.storage.withheld import STATE_MATCHED, card_from, card_location
 StorageFacade = Any
 
 __all__ = [
+    "Checked",
     "Held",
     "HeldPublicWrite",
     "READ_ERRORS",
     "UNNAMED_PAGE",
+    "decisions_state",
     "hold_counts",
     "hold_rows",
     "is_public_page",
@@ -130,6 +138,40 @@ class Held:
     def decisions_unreadable(self) -> bool:
         """Whether this says that the recorded decisions could not be read."""
         return self.detector == DECISIONS
+
+
+class Checked(NamedTuple):
+    """What the check of one page found: its name in a report and what is held on it.
+
+    ``state`` is :func:`decisions_state` of the records the check itself read. ``None``: one
+    could not be read, so the same page may be let through next time.
+    """
+
+    page: str
+    held: tuple[Held, ...]
+    state: str | None = None
+
+
+def decisions_state(
+    config: dict[str, Any] | None, clears: Clears, allowed: Allowed, page: str
+) -> str:
+    """What the rules, *clears* and *allowed* say about *page*, hashed.
+
+    Of the records only those about this page or every page, so that a run that decides
+    about other pages does not count as a change. For :data:`UNNAMED_PAGE`, all of them.
+    """
+    pages = None if page == UNNAMED_PAGE else {page, ANY_PAGE}
+    said = [
+        [[rule.name, rule_revision(rule)] for rule in active_rules(config)],
+        sorted(
+            (c.page, c.rule, c.rev, c.key, c.outcome, c.by)
+            for c in clears
+            if pages is None or c.page in pages
+        ),
+        sorted(p for p in allowed.pairs if pages is None or p[0] in pages),
+        sorted(str(entry.pattern) for entry in allowed.patterns),
+    ]
+    return hashlib.sha256(json.dumps(said).encode("utf-8")).hexdigest()
 
 
 class HeldPublicWrite(ScreeningError, OSError):
@@ -231,7 +273,7 @@ def uncleared(
     stored: bytes | None,
     *,
     routed: bool,
-) -> tuple[str, tuple[Held, ...]]:
+) -> Checked:
     """How the page is named in a report, and what in *data* nobody cleared.
 
     *name* is the page's name and *stored* what it has now. *routed* says that the
@@ -240,11 +282,11 @@ def uncleared(
     unreadable = (Held(UNREADABLE, UNREADABLE),)
     parts = _parts(data)
     if parts is None:
-        return UNNAMED_PAGE, unreadable
+        return Checked(UNNAMED_PAGE, unreadable)
     before = None if stored is None else _parts(stored)
     meta, body = parts
     if before is not None and before[1] == body:
-        return "", ()
+        return Checked("", ())
     stem = PurePosixPath(name).name.removesuffix(".md")
     uid = str(meta.get("uid") or "").strip()
     # A uid of that form is the name of another page's clears.
@@ -260,7 +302,7 @@ def uncleared(
     except ConfigFileError:
         raise  # no decision about this page: nothing can be written
     except READ_ERRORS:
-        return _shown(ref, ()), unreadable
+        return Checked(_shown(ref, ()), unreadable)
     held: list[Held] = []
     if flags.failed:
         held.append(Held(UNREADABLE, UNREADABLE))
@@ -281,7 +323,7 @@ def uncleared(
         if s.dropped is not None
         and (same := _identity(body[s.start : s.end], s.detector)) not in public
     }
-    decided = _Decided.load(store, config, rules, ref, meta) if values else None
+    decided = _Decided.load(store, config, rules, ref, meta) if values or dropped else None
     open_values = [
         v
         for v in values
@@ -292,8 +334,12 @@ def uncleared(
         counts[(STORED_NOWHERE, STORED_NOWHERE)] += len(dropped)
     if values and decided is None:
         held.append(Held(UNREADABLE, DECISIONS, 0))
+    elif decided is not None and decided.unreadable:
+        held.append(Held(UNREADABLE, DECISIONS, 0))
     held += [Held(rule, detector, count) for (rule, detector), count in sorted(counts.items())]
-    return _shown(ref, (s for v in values for s in v.spellings)), tuple(held)
+    shown = _shown(ref, (s for v in values for s in v.spellings))
+    state = None if decided is None or not held else decided.state_for(shown)
+    return Checked(shown, tuple(held), state)
 
 
 def _shown(ref: str, values: Iterable[str]) -> str:
@@ -334,12 +380,16 @@ class _Decided:
         names: str,
         key: ValueKey,
         clears: Clears,
-        patterns: Sequence[Any],
+        allowed: Allowed,
+        said: Clears,
     ) -> None:
         self._store, self._config, self._ref = store, config, ref
         self._rules = {rule.name: rule for rule in rules}
         self._names = names
-        self._key, self._clears, self._patterns = key, clears, patterns
+        self._key, self._clears, self._patterns = key, clears, allowed.patterns
+        self._allowed, self._said = allowed, said
+        #: Whether a record could not be read after all, so that the value was held.
+        self.unreadable = False
         self._cards: dict[tuple[str, str], _CardFolder] = {}
 
     @classmethod
@@ -380,8 +430,15 @@ class _Decided:
             log.warning("privacy: %s cannot be used: %s", record, why)
             return None
         names = "\n".join(str(meta.get(field) or "") for field in ("name", "preferred_name"))
-        clears = Clears([*clears, *rows])
-        return cls(store, config, rules, ref, names, key, clears, allowed.patterns)
+        with_rows = Clears([*clears, *rows])
+        return cls(store, config, rules, ref, names, key, with_rows, allowed, clears)
+
+    def state_for(self, shown: str) -> str | None:
+        """What was read about the page, hashed (:func:`decisions_state`); ``None`` when a
+        record could not be read."""
+        if self.unreadable:
+            return None
+        return decisions_state(self._config, self._said, self._allowed, shown)
 
     def lets_stay(self, value: _Value) -> bool:
         rule = self._rules[value.rule]
@@ -430,7 +487,13 @@ class _Decided:
             return self._cards[slot].holds(keys, self._ref)
         except ConfigFileError:
             raise
-        except READ_ERRORS:
+        except READ_ERRORS as exc:
+            self.unreadable = True
+            log.warning(
+                "privacy: the withheld values of rule %s cannot be used: %s",
+                rule.name,
+                type(exc).__name__,
+            )
             return True
 
 
@@ -498,14 +561,20 @@ class _CardFolder:
         return pages
 
     def holds(self, keys: set[str], page: str) -> bool:
-        """Whether a value with one of *keys* was matched for *page*."""
+        """Whether a value with one of *keys* was matched for *page*.
+
+        Raises:
+            ValueError: a card the index names for it is missing or damaged, so nobody knows.
+        """
         if any(page in self._unnamed_pages.get(key, ()) for key in keys):
             return True
         for record_id in {i for key in keys for i in self._ids.get(key, ())}:
             raw = self._files.read(f"{self._folder}{record_id}.md")
             card = None if raw is None else card_from(raw.decode("utf-8"), self._rule)
-            if card is None or (card.state == STATE_MATCHED and page in card.pages):
-                return True  # the index names it, so a card that is damaged counts
+            if card is None:
+                raise ValueError("a card the index names cannot be read")
+            if card.state == STATE_MATCHED and page in card.pages:
+                return True
         return False
 
 
@@ -520,7 +589,7 @@ def _indexed(raw: bytes | None) -> tuple[set[str], dict[str, set[str]]]:
         for row in rows:
             ids.setdefault(str(row["key"]), set()).add(str(row["id"]))
         return {i for named in ids.values() for i in named}, ids
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return set(), {}
 
 
@@ -529,16 +598,24 @@ def _indexed(raw: bytes | None) -> tuple[set[str], dict[str, set[str]]]:
 # ---------------------------------------------------------------------------
 
 _HELD_THIS_RUN: Counter[str] = Counter()
-_RECENT: deque[tuple[str, tuple[Held, ...]]] = deque(maxlen=100)
+_RECENT: deque[Checked] = deque(maxlen=100)
 
 
 def record_hold(
-    page: str, held: Sequence[Held], *, writer: str, cache_dir: Path | str | None
+    page: str,
+    held: Sequence[Held],
+    *,
+    writer: str,
+    cache_dir: Path | str | None,
+    state: str | None = None,
 ) -> None:
-    """Count, log and write down one hold. A row that cannot be written stops nothing."""
+    """Count, log and write down one hold. A row that cannot be written stops nothing.
+
+    *state* is that of :class:`Checked`, for :func:`recent_holds`.
+    """
     log.warning("privacy: %s", describe(page, held))
     _HELD_THIS_RUN["pages"] += 1
-    _RECENT.append((page, tuple(held)))
+    _RECENT.append(Checked(page, tuple(held), state))
     try:
         ledger = local.ledger(HOLDS_KIND, cache_dir=cache_dir)
         for item in held:
@@ -556,7 +633,7 @@ def record_hold(
         log.warning("privacy: a hold could not be recorded (%s)", type(exc).__name__)
 
 
-def recent_holds(*, reset: bool = False) -> tuple[tuple[str, tuple[Held, ...]], ...]:
+def recent_holds(*, reset: bool = False) -> tuple[Checked, ...]:
     """The pages this process held since the last reset, and what on them. For a run that
     has to know which note a hold belongs to: some writers only report that they skipped."""
     found = tuple(dict.fromkeys(_RECENT))

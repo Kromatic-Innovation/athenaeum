@@ -176,6 +176,13 @@ it had, and what it was to be written from stays where it is.
 - When the model could not be asked, or its reply could not be read, that is no answer: the
   note is tried again without a change. After three replies in a row that could not be read
   it waits for one.
+- When a detector failed, or a recorded decision or the key could not be read or written, the
+  note is tried again without a change too, for as long as that lasts. The time between two
+  tries can grow to a day. When a detector failed, `athenaeum privacy holds` names the note
+  instead of the page.
+- An edit you make while a run is reading the note counts as a change.
+- When another page of the same note was refused for a different reason, the note is tried
+  again as it would be without the held page.
 - An answer stays open, an approved merge is not done, and a correction keeps its batch.
 - A rename, a split or a merge stops before it changes a page.
 - An undo that would bring such a value back restores nothing.

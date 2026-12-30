@@ -243,7 +243,7 @@ def _live_verdicts(store: StorageFacade, *, location: str | None) -> list[dict[s
         for line in _text(files.read(listed.key.name) or b"").splitlines():
             try:
                 row = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(row, dict):
                 rows.append(row)

@@ -931,15 +931,10 @@ def _is_other_identifier(
     return surroundings.embeds_bare_run(start, end)
 
 
-#: The lengths of the hex groups of a UUID. (A page's uid is no UUID and has no such groups.)
-_UUID_GROUPS = (8, 4, 4, 4, 12)
 #: A UUID, such as the session ids in the footnotes athenaeum writes. A letter or digit
 #: beside it makes it something else; a hyphen, a slash or a dot does not.
 _UUID_RE = re.compile(
-    r"(?<![0-9A-Za-z])"
-    + "-".join(rf"[0-9a-f]{{{length}}}" for length in _UUID_GROUPS)
-    + r"(?![0-9A-Za-z])",
-    re.IGNORECASE,
+    r"(?<![0-9A-Za-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9A-Za-z])", re.IGNORECASE
 )
 
 

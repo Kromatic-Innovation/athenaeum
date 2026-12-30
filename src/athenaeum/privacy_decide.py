@@ -76,6 +76,7 @@ from athenaeum.storage import (
     UNREADABLE,
     AccessDenied,
     Cards,
+    Checked,
     Clear,
     Clears,
     ClearsUnreadable,
@@ -207,6 +208,9 @@ class _Decider:
     #: be decided about at all.
     missed: str = ""
     failed: bool = False
+    #: Since :func:`starting`: whether a recorded decision could not be read or written, so
+    #: that a value is undecided for no reason of its own.
+    unread: bool = False
     #: The damaged cards this run has warned about.
     warned: set[str] = field(default_factory=set)
 
@@ -251,29 +255,32 @@ def starting() -> None:
     recent_holds(reset=True)
     decider = _DECIDER.get()
     if decider is not None:
-        decider.missed, decider.failed = "", False
+        decider.missed, decider.failed, decider.unread = "", False, False
 
 
-def was_held() -> tuple[tuple[str, tuple[Held, ...]], ...]:
+def was_held() -> tuple[Checked, ...]:
     """What was held for privacy since :func:`starting`; empty for nothing."""
     decider = _DECIDER.get()
     failed = decider is not None and decider.failed
-    unread = ((UNNAMED_PAGE, (Held(UNREADABLE, UNREADABLE),)),) if failed else ()
+    unread = (Checked(UNNAMED_PAGE, (Held(UNREADABLE, UNREADABLE),)),) if failed else ()
     return (*recent_holds(), *unread)
 
 
-def remember_held(memory: HeldMemory, *, subject: str, content: bytes | None) -> bool:
-    """Let *memory* know what :func:`was_held` for *subject*.
+def remember_held(memory: HeldMemory, *, subject: str, digest: str | None) -> bool:
+    """Let *memory* know what :func:`was_held` for *subject*, made from bytes with the
+    SHA-256 *digest*.
 
-    ``False``, and nothing is remembered, when nobody answered the question about its
-    values: it is to be asked again.
+    ``False``, and nothing is remembered, when it is to be tried again without a change:
+    nobody answered the question about its values, or a detector or a record of a decision
+    failed. Such a failure may be over next time.
     """
     decider = _DECIDER.get()
     missed = decider.missed if decider is not None else ""
-    if content is None or missed == NO_REPLY:
+    if decider is not None and decider.failed:
+        memory.report_unread(subject)
+    if digest is None or missed == NO_REPLY or (decider is not None and decider.unread):
         return False
-    memory.remember(subject, content, was_held(), answered=not missed)
-    return True
+    return memory.remember(subject, digest, was_held(), answered=not missed)
 
 
 # ---------------------------------------------------------------------------
@@ -789,8 +796,15 @@ class _Page:
             raise
         except (OSError, ConflictError) as exc:
             log.warning("privacy: clears could not be recorded (%s)", type(exc).__name__)
+            _could_not_read()
             return False
         return True
+
+
+def _could_not_read() -> None:
+    decider = _DECIDER.get()
+    if decider is not None:
+        decider.unread = True
 
 
 def _open_page(
@@ -825,6 +839,8 @@ def _open_page(
         except (ClearsUnreadable, OSError, ConflictError) as exc:
             log.warning("privacy: recorded decisions cannot be used: %s", type(exc).__name__)
             clears, patterns = None, []
+    if clears is None and uid:
+        _could_not_read()
     # Without the store's key a card is still made, under a key nothing is looked up by.
     page = _Page(
         context=context,
