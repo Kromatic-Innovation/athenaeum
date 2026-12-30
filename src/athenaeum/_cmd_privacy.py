@@ -111,24 +111,44 @@ def _cmd_holds(args: argparse.Namespace) -> int:
 def _count(args: argparse.Namespace) -> int:
     """``settle --dry-run``. Exit codes: 0 counted; 1 the page named is not there."""
     from athenaeum.privacy_settle import pages_to_settle
-    from athenaeum.storage import facade_for, load_config
+    from athenaeum.storage import DECISIONS, facade_for, load_config
 
     root = _resolve_knowledge_root(args)
     found = list(pages_to_settle(facade_for(root, load_config(root)), args.page))
+    unusable = any(h.detector == DECISIONS for p in found for h in p.held)
     by_rule: dict[str, int] = {}
     for page in found:
         for held in page.held:
+            if held.detector == DECISIONS:
+                continue
             name = f"{held.rule}/{held.detector}"
             by_rule[name] = by_rule.get(name, 0) + held.count
     if args.json:
         pages = [{"page": p.shown, "values": p.count} for p in found]
-        print(json.dumps({"pages": pages, "values_by_rule": by_rule, "applied": False}, indent=2))
+        report = {
+            "pages": pages,
+            "values_by_rule": by_rule,
+            "decisions_unreadable": unusable,
+            "applied": False,
+        }
+        print(json.dumps(report, indent=2))
         return 0
     for page in found:
         print(f"{page.shown}: {page.count} undecided value(s)")
     for name, count in sorted(by_rule.items()):
         print(f"  {name}: {count}")
     print(f"{len(found)} page(s) with undecided values. Dry run: nothing was written.")
+    if unusable:
+        print(
+            "The decisions recorded so far cannot be read, so the count has decided values "
+            "too. The log says which record it is; repair it first."
+        )
+    elif found:
+        print(
+            "These pages stay as they are and can be edited. One is held only when its text "
+            "would go to a new page, as in a rename, a split or a merge. Without --dry-run "
+            f"the model is asked about each page: at least {len(found)} question(s)."
+        )
     return 0
 
 

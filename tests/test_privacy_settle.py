@@ -69,6 +69,20 @@ def test_a_dry_run_counts_and_writes_nothing(
         assert value not in out
 
 
+def test_a_dry_run_says_what_the_count_means(
+    root: Path, client: Client, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["privacy", "settle", "--all", "--dry-run", "--path", str(root)]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "2 page(s) with undecided values" in out and "at least 2 question(s)" in out
+    (root / "wiki" / "_privacy_clears.jsonl").write_text("{\n", encoding="utf-8")
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "cannot be read" in out and "question(s)" not in out
+    assert "contact-details/email: 3" in out and "unreadable" not in out
+
+
 def test_settle_decides_about_every_page(
     root: Path, client: Client, capsys: pytest.CaptureFixture[str]
 ) -> None:
