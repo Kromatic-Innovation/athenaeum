@@ -206,6 +206,15 @@ def test_pipeline_read_never_reveals_for_the_owner(tmp_path: Path, name: str) ->
 
 # -- 5. the index and the embeddings never hold a revealed value ----------------------
 
+#: What an index holds in place of a pointer, which names its record.
+WITHHELD = "[sensitive:pii — value withheld]"
+
+
+def _record_id(text: str) -> str:
+    pointer = re.search(r"\[sensitive:pii:([0-9a-f]{32})", text)
+    assert pointer
+    return pointer.group(1)
+
 
 def test_index_holds_no_revealed_value(tmp_path: Path) -> None:
     """The FTS5 half, with no vector extra installed (the macOS storage job has none)."""
@@ -219,7 +228,7 @@ def test_index_holds_no_revealed_value(tmp_path: Path) -> None:
         search.build_fts5_index(_real_store(wiki.parent), cache, incremental=False)
     index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())
     assert ROUTED.encode() not in index_bytes
-    assert b"sensitive:pii:" in index_bytes
+    assert WITHHELD.encode() in index_bytes and _record_id(text).encode() not in index_bytes
 
 
 def test_index_and_embeddings_hold_no_revealed_value(
@@ -247,9 +256,10 @@ def test_index_and_embeddings_hold_no_revealed_value(
 
     index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())
     assert ROUTED.encode() not in index_bytes
-    assert b"sensitive:pii:" in index_bytes
+    assert WITHHELD.encode() in index_bytes and _record_id(text).encode() not in index_bytes
     assert embedded and not any(ROUTED in part for part in embedded)
-    assert any("[sensitive:pii:" in part for part in embedded)
+    assert any(WITHHELD in part for part in embedded)
+    assert not any(_record_id(text) in part for part in embedded)
 
 
 # -- 6. revealed text cannot be written back ------------------------------------------
