@@ -1611,7 +1611,7 @@ def template_presentation(
     (free-text items get none). ``recommendation`` is set only from a signal
     the item already carries -- ``payload["recommended_verdict"]`` naming one
     of the options -- and is otherwise ``None``. It is deliberately NOT
-    ``proposed_default``.
+    ``proposed_default``. *framed_at* ``None`` stands for now.
     """
     from datetime import datetime, timezone
 
@@ -1653,8 +1653,11 @@ def template_presentation(
         "framed_by": {
             "method": FRAMED_BY_TEMPLATE,
             "model": None,
-            "framed_at": framed_at
-            or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "framed_at": (
+                datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if framed_at is None
+                else framed_at
+            ),
         },
     }
 
@@ -1694,7 +1697,8 @@ def shown_presentation(
         if isinstance(part, dict) and isinstance(stored, dict) and "hash" in stored:
             part.update({k: stored[k] for k in ("hash", "page", "uid") if k in stored})
     framed_by = known.get("framed_by") or {}
-    framed = template_presentation(item, framed_at=str(framed_by.get("framed_at") or "") or None)
+    framed_at = framed_by.get("framed_at") or item.get("created_at") or ""
+    framed = template_presentation(item, framed_at=str(framed_at))
     return {**framed, "recommendation": shown}
 
 

@@ -127,11 +127,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   caller that two values are equal. This covers a server with `serve.sensitive_reads: off`
   (the `remote` profile) and a caller without read access to the place that keeps the
   values. The full-text index, the vector index and the keyword search hold the fixed text
-  for every pointer, so no search finds a page by a pointer's id, the owner's included, and the text a hook adds to a turn
-  shows the fixed text. Run `athenaeum reindex` once after the upgrade: until then an older
-  index still holds the ids. That build writes again only the pages with a pointer. Files,
-  and the pages the owner reads on the command line and the local server, are as before
-  (athenaeum#4510).
+  for every pointer, so no search finds a page by a pointer's id, the owner's included,
+  and the text a hook adds to a turn shows the fixed text. Run `athenaeum reindex` once
+  after the upgrade: until then an older index still holds the ids. That build writes
+  again only the pages with a pointer. Files, and the pages the owner reads on the command
+  line and the local server, are as before (athenaeum#4510).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
   indexed, the ones marked `never` included. Compiled pages are indexed as

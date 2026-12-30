@@ -116,16 +116,17 @@ that stay here in its `attribution_files` row.
 
 One value has one pointer, on every page that names it. Equal pointers would tell a reader
 that two values are equal, so the MCP server shows them only to callers who may read the
-value. Everybody else gets the fixed text, before a page is sorted, filtered or cut. A rule
-can keep its values in more than one place; a caller then needs read access to each of them
-to see its pointers.
+value. Everybody else gets the fixed text, before a page is sorted, filtered or cut. A
+rule can keep its values in more than one place; a caller then needs read access to each
+of them to see its pointers.
 
 The search engines hold the fixed text in place of each pointer: the full-text index, the
-optional vector index and the keyword search. No search finds a page by a pointer's id, the
-owner's included. The text that a hook adds to a turn comes from the index, so it shows the
-fixed text as well. An index made by an older version still holds the ids until it is next
-built: run `athenaeum reindex` once after the upgrade. That build reads every page once and
-writes again only the pages with a pointer; a store without pointers rewrites nothing.
+optional vector index and the keyword search. No search finds a page by a pointer's id,
+the owner's included. The text that a hook adds to a turn comes from the index, so it
+shows the fixed text as well. An index made by an older version still holds the ids until
+it is next built: run `athenaeum reindex` once after the upgrade. That build reads every
+page once and writes again only the pages with a pointer; a store without pointers
+rewrites nothing.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older

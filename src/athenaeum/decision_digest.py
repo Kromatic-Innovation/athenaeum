@@ -177,8 +177,8 @@ def queue_digest(
     *view* is the caller of the server the digest is for
     (:func:`athenaeum.decisions.collect_unframed_decisions`). One who may not read every
     page is told of the items they are shown and nothing else: no answer counts and no
-    page backlog, which are about all pages. *shown_as* is what an item is to a remote
-    caller, so ``digest_id`` is made from what they see.
+    page backlog, which are about all pages. *shown_as* is for a remote
+    caller, applied before a text is cut or counted.
 
     ``config`` is the loaded ``athenaeum.yaml`` mapping (caps, batch size,
     recompile thresholds); ``None`` uses the built-in defaults. ``now`` is

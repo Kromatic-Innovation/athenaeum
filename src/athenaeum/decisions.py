@@ -138,6 +138,7 @@ from athenaeum.decision_framing import (
     frame_decision,
     shown_presentation,
     state_digest_for,
+    template_presentation,
 )
 from athenaeum.decision_presentations import (
     load_presentations,
@@ -1656,8 +1657,13 @@ def _list_pending_decisions_unresolved(
             known = stored_presentation(stored, d.get("id"), digest)
         else:
             known = shown_presentation(known_as_shown.get(str(d.get("id"))), d, shown_as)
+        presented = known
+        if presented is None and (narrowed or shown_as is not None):
+            # athenaeum#4510: nothing is stored for this caller, so the time it was
+            # framed is not now: the same item reads the same on every call.
+            presented = template_presentation(d, framed_at=str(d.get("created_at") or ""))
         framed = frame_decision(
-            d, max_context_tokens=max_item_context_tokens, stored_presentation=known
+            d, max_context_tokens=max_item_context_tokens, stored_presentation=presented
         )
         if known is None and isinstance(d.get("id"), str):
             fresh[d["id"]] = {"state_digest": digest, "presentation": framed["presentation"]}
@@ -1759,9 +1765,9 @@ def collect_unframed_decisions(
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
-    *shown_as* is applied to every item for a remote caller, before a text is cut and before
-    anything is counted or hashed (:func:`athenaeum.storage.pointer_view`). Nothing is
-    written then, nor with *read_only*: the stored queue is everybody's.
+    *shown_as* is for a remote caller, applied before a text is cut or counted
+    (:func:`athenaeum.storage.pointer_view`). Nothing is written then, nor with *read_only*:
+    the stored queue is everybody's.
 
     The assembly half of :func:`list_pending_decisions`, split out (issue
     athenaeum#2529) so the digest can count and rank the queue without
@@ -1987,7 +1993,7 @@ def presentations_shown(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
 ) -> dict[str, dict[str, Any]]:
-    """By the id a remote caller is shown, the stored presentation of each item.
+    """Stored presentations by shown id; *shown_as* is applied before a text is cut or counted.
 
     *stored* is :func:`load_presentations`. An entry holds for the item as it is stored, so
     the queue is built once more to compare it, and nothing is written.
