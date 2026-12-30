@@ -188,7 +188,15 @@ def test_what_stands_above_a_value_is_passed_on(name: str, text: str, said: list
         (f"## Private\n\n```\n- Public desk:\n```\n- {NUMBER}\n", "## Private", "Public desk:"),
         (f"Private:\n\n```\n| Public | Desk |\n|---|---|\n| x | {NUMBER} |\n```\n", "Private:",
          "| Public | Desk |"),
-        # A fence that is never closed hides nothing.
+        (f"## Private\n\n<!--\n# Public desk\n-->\n\n{NUMBER}\n", "## Private", "# Public desk"),
+        (f"## Private\n\nSee <!-- x\n# Public desk\n--> it.\n\n{NUMBER}\n", "## Private",
+         "# Public desk"),
+        (f"Private:\n\n```\nrun\n```\n\n- {NUMBER}\n", "Private:", "zzz"),
+        (f"Private:\n\n<!--\nrun\n-->\n\n- {NUMBER}\n", "Private:", "zzz"),
+        (f"Private:\n\n```\nrun\n```\n\n{NUMBER}\n", "Private:", "zzz"),
+        # A fence or a comment that is never closed hides nothing.
+        (f"<!-- x\n\n## Private\n\n{NUMBER}\n", "## Private", "zzz"),
+        (f"Write <!-- so.\n\n## Private\n\n--> {NUMBER}\n", "## Private", "zzz"),
         (f"```\nx\n\n## Private\n\n{NUMBER}\n", "## Private", "zzz"),
         # Four spaces in a list are a list.
         (f"- Private\n\n    - Ada\n\n        - {NUMBER}\n", "- Private", "zzz"),

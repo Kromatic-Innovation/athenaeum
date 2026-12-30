@@ -273,12 +273,12 @@ class _Lines:
             self._places.append((at, at + len(line)))
             at += len(line) + 1
         self._lines = [text[a:b] for a, b in self._places]
-        #: The first line of the code block each line is in, or ``None``.
+        #: The first line of the code block or comment each line is in, or ``None``.
         self._code = self._code_blocks()
 
     def _code_blocks(self) -> list[int | None]:
-        """Nothing in a code block is a heading, a list or a table. A fence that is never
-        closed is none: it would hide every heading under it."""
+        """Nothing in a code block or an HTML comment is a heading, a list or a table. A fence
+        or a comment that is never closed is none: it would hide every heading under it."""
         code: list[int | None] = [None] * len(self._lines)
         number, in_list = 0, False
         while number < len(self._lines):
@@ -294,6 +294,11 @@ class _Lines:
                     code[number : end + 1] = [number] * (end + 1 - number)
                     number = end + 1
                     continue
+            closed = self._end_of_comment(number)
+            if closed is not None:
+                code[number + 1 : closed + 1] = [number] * (closed - number)
+                number = closed + 1
+                continue
             if not self._blank(number):
                 if self._indent(number) < 4:
                     in_list = _ITEM_LINE.match(line) is not None or (
@@ -306,6 +311,20 @@ class _Lines:
                     code[number] = number if above is None else above
             number += 1
         return code
+
+    def _end_of_comment(self, number: int) -> int | None:
+        """The last line of the HTML comment that begins on line *number* and goes on after
+        it. One that begins inside a line ends with its paragraph, or is none."""
+        line = self._lines[number]
+        at = line.rfind("<!--")
+        if at == -1 or "-->" in line[at:]:
+            return None
+        for n in range(number + 1, len(self._lines)):
+            if "-->" in self._lines[n]:
+                return n
+            if self._blank(n) and line[:at].strip():
+                return None
+        return None
 
     def _level(self, number: int) -> int:
         """How deep a heading line *number* is; 0 for a line that is none."""
@@ -366,14 +385,18 @@ class _Lines:
         else:
             top, parents = self._top_of_list(number)
             whole.extend(self._places[n] for n in parents)
+        listed = top != number or self._item(number)
         before = self._above(top)
-        if before is not None and not self._level(before) and not _UNDERLINE.match(
-            self._lines[before]
-        ):
+        while before is not None:
+            block = self._code[before]
             line = self._lines[before]
-            listed = top != number or self._item(number)
+            if block is None and (self._level(before) or _UNDERLINE.match(line)):
+                break
             if listed or self._introduces(line) or self._bare(number, taken):
                 introducing.append(self._sentence(before))
+            if block is None:
+                break
+            before = self._above(block)  # what introduces it can stand above a code block
         return sorted(whole), introducing
 
     @staticmethod
