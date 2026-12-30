@@ -92,6 +92,7 @@ __all__ = [
     "private_names_away",
     "private_page_matches",
     "private_page_with",
+    "whole_page_stores",
     "put_record",
     "record_destination",
     "records_root_for_read",
@@ -449,6 +450,11 @@ def private_page_with(
         if name_key(uid) in there["uids"]:
             return available_adapters(config)[location].resolve_root(home) / WHOLE_PAGES_DIR
     return None
+
+
+def whole_page_stores(store: StorageFacade, config: dict[str, Any] | None) -> frozenset[str]:
+    """The names of the private stores that hold whole pages, or that a rule sends them to."""
+    return frozenset(name for name, _folder in whole_page_folders(config, _knowledge_path(store)))
 
 
 def may_mean_page_moved_since(

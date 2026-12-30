@@ -56,8 +56,8 @@ def raw_files_shown(
     """Whether the ambient caller is shown the indexed file with a given name; ``None`` when
     no private store keeps any from them. A name outside the raw folders is always shown."""
     rules = storage.label_rules(config)
-    private = storage.whole_page_folders(config, store.directory())
-    closed = {name for name, _folder in private if store.read_refusal(name) is not None}
+    private = storage.whole_page_stores(store, config)
+    closed = {name for name in private if store.read_refusal(name) is not None}
     if not closed:
         return None
     waiting = notes_about_private_pages(load_stuck_ledger(store))
@@ -65,9 +65,10 @@ def raw_files_shown(
     once: dict[Any, Any] = {}
 
     @functools.cache
-    def listed(folder: Path) -> tuple[Any, Any]:
-        """The files of *folder*, and the stamps that one listing gives of them."""
-        view = storage.dir_view(folder)
+    def listed(prefix: str, inner: str) -> tuple[Any, Any]:
+        """The files of the folder *inner* of a raw folder, and the stamps that one listing
+        gives of them."""
+        view = storage.dir_view(folders[prefix] / inner)
         return view.files, view.pages.stamps() or {}
 
     @functools.cache
@@ -80,7 +81,7 @@ def raw_files_shown(
             return False
         try:
             with storage.scan_checks(once):
-                files, stamps = listed(path.parent)
+                files, stamps = listed(prefix, rest.rpartition("/")[0])
                 stamp = stamps.get(path.name) or files.stamp(path.name)
                 stores = _stores_of(str(path), stamp, rules)
         except (OSError, storage.local.LocalRefusal, storage.BackendKeyError):
