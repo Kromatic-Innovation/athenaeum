@@ -181,6 +181,9 @@ PICKED = {
     "auto-memory/scope/feedback_picked.md": "name: Kettle one\ntype: feedback\naccess: personal",
     # YAML cannot read the second line; the label is there all the same.
     "auto-memory/scope/feedback_broken.md": "name: Kettle two\nnote: a: b\naccess: personal",
+    "auto-memory/scope/feedback_list.md": "type: feedback\nnote: a: b\naccess:\n  - personal",
+    # The label comes after more text than is read at first.
+    "auto-memory/scope/feedback_long.md": f"type: feedback\nnote: {'x ' * 40000}\naccess: personal",
     "claude-session/20260101T000000Z-aaaaaaaa.md": "access: personal",
     "claude-session/20260101T000001Z-bbbbbbbb.md": (
         "uid: wait0001\ntype: person\nname: Wanda Waiting\naccess: personal"
@@ -190,6 +193,9 @@ OPEN = {
     "auto-memory/scope/feedback_open.md": "name: Kettle three\ntype: feedback",
     "auto-memory/scope/feedback_label.md": "name: Kettle four\ntype: feedback\naccess: internal",
     "claude-session/20260101T000002Z-cccccccc.md": "source: x",
+    "claude-session/20260101T000003Z-dddddddd.md": (
+        "uid: open0001\ntype: person\nname: Olga Open\naccess: internal"
+    ),
 }
 
 
@@ -240,6 +246,11 @@ def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
                             for tool, given in _raw_questions():
                                 reply = await client.call_tool(tool, given, raise_on_error=False)
                                 got.setdefault(subject, []).append(_same(_text(reply), THERE))
+                                more = "limit" in given and json.loads(_text(reply))["next_cursor"]
+                                if more:
+                                    given = {**given, "cursor": more}
+                                    reply = await client.call_tool(tool, given)
+                                    got[subject].append(_same(_text(reply), THERE))
 
             asyncio.run(go())
             return ""
@@ -265,6 +276,9 @@ def _raw_questions() -> Iterator[tuple[str, dict[str, Any]]]:
             yield "recall", {"query": query, "top_k": limit}
     yield "recall", {"query": "zzkettle", "type": "person", "top_k": 10}
     yield "enumerate_entities", {"entity_type": "person"}
+    yield "enumerate_entities", {"entity_type": "person", "limit": 1}
+    yield "enumerate_entities", {"entity_type": "feedback"}
+    yield "entity_schema", {}
     yield "read_entity", {"uid": "wait0001", "entity_class": "person"}
 
 

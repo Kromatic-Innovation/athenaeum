@@ -7,7 +7,9 @@ the private store the rule names, as its page would be. Its readers ask here bef
 rank, count or cut anything.
 
 A raw file that says no label is shown, also while a rule for a label keeps it out of commits
-because its page may turn out to be private.
+because its page may turn out to be private. Once a run has found that a note is about a
+private page, or needs a private store that is away, it is shown to those who may read every
+private store.
 
 Layering: tier 4, records.
 """
@@ -21,6 +23,7 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.storage import IndexedRoot, as_indexed_surface
+from athenaeum.stuck_ledger import load_stuck_ledger, notes_about_private_pages
 
 __all__ = ["raw_files_shown"]
 
@@ -28,12 +31,14 @@ __all__ = ["raw_files_shown"]
 _HEAD_BYTES = 1 << 16
 
 
-@functools.lru_cache(maxsize=8192)
+@functools.lru_cache(maxsize=1 << 16)
 def _stores_of(path: str, stamp: Any, rules: Any) -> frozenset[str] | None:
     """The private stores the rules name for the file at *path*, whose stamp is *stamp*;
     ``None`` when it cannot be read."""
     try:
         data = storage.read_file(path, _HEAD_BYTES)
+        if data is not None and len(data) >= _HEAD_BYTES:
+            data = storage.read_file(path)  # the frontmatter may go on, and have the label
     except (OSError, storage.local.LocalRefusal, storage.BackendKeyError):
         return None
     if data is None:
@@ -49,17 +54,21 @@ def raw_files_shown(
     indexed_roots: Iterable[IndexedRoot],
 ) -> Callable[[str], bool] | None:
     """Whether the ambient caller is shown the indexed file with a given name; ``None`` when
-    no rule keeps any from them. A name outside the raw folders is always shown."""
+    no private store keeps any from them. A name outside the raw folders is always shown."""
     rules = storage.label_rules(config)
-    closed = {
-        name
-        for name in {rule.store for rule in rules.rules}
-        if store.read_refusal(name) is not None
-    }
+    private = storage.whole_page_folders(config, store.directory())
+    closed = {name for name, _folder in private if store.read_refusal(name) is not None}
     if not closed:
         return None
+    waiting = notes_about_private_pages(load_stuck_ledger(store))
     folders = {s.prefix: s.root for s in map(as_indexed_surface, indexed_roots) if s.intake}
     once: dict[Any, Any] = {}
+
+    @functools.cache
+    def listed(folder: Path) -> tuple[Any, Any]:
+        """The files of *folder*, and the stamps that one listing gives of them."""
+        view = storage.dir_view(folder)
+        return view.files, view.pages.stamps() or {}
 
     @functools.cache
     def shown(name: str) -> bool:
@@ -67,9 +76,12 @@ def raw_files_shown(
         if not rest or prefix not in folders:
             return True
         path = folders[prefix] / rest
+        if f"{prefix}/{path.name}" in waiting:
+            return False
         try:
             with storage.scan_checks(once):
-                stamp = storage.dir_view(path.parent).files.stamp(path.name)
+                files, stamps = listed(path.parent)
+                stamp = stamps.get(path.name) or files.stamp(path.name)
                 stores = _stores_of(str(path), stamp, rules)
         except (OSError, storage.local.LocalRefusal, storage.BackendKeyError):
             return False

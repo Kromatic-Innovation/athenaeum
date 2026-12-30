@@ -60,7 +60,7 @@ from athenaeum.intake_settings import (
     resolve_raw_file_max_bytes,
 )
 from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter, render_frontmatter
-from athenaeum.privacy_rules import PageRule, PageRules, page_rules
+from athenaeum.privacy_rules import PageRule, PageRules, label_key, page_rules
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.markers import (  # the facade reads these names from here
@@ -303,35 +303,47 @@ def needs_processing(
     return not declared or declared in whole
 
 
-def _said(text: str, key: str) -> list[dict[str, Any]]:
-    """The frontmatter of *text*; for one YAML cannot read, what its lines say of *key* and of
-    ``type``, so a mistake in another line does not hide a label."""
+def _said(text: str, key: str) -> tuple[list[dict[str, Any]], bool]:
+    """The frontmatter of *text*, and whether its label cannot be told.
+
+    For frontmatter YAML cannot read, what its lines say of *key* and of ``type``, so that a
+    mistake in another line hides no label. A line with *key* whose value is not on it, such
+    as a list below it, is a label that cannot be told."""
     if not has_unreadable_frontmatter(text):
-        return [parse_frontmatter(text)[0] or {}]
+        return [parse_frontmatter(text)[0] or {}], False
     head = re.split(r"^---[ \t]*$", text.lstrip("\ufeff \t\r\n")[3:], maxsplit=1, flags=re.M)[0]
     found: list[dict[str, Any]] = []
+    unknown = False
     for indent, name, value in re.findall(r"^([ \t]*)([^\s:#]+)[ \t]*:[ \t]*(.*)$", head, re.M):
-        if (name.strip("\"'") == key and not indent) or name.strip("\"'") == "type":
-            try:
-                found.append({name.strip("\"'"): yaml.safe_load(value)})
-            except yaml.YAMLError:
-                found.append({name.strip("\"'"): value.strip()})
-    return found
+        name = name.strip("\"'")
+        is_label = name == key and not indent
+        if not is_label and name != "type":
+            continue
+        try:
+            said = yaml.safe_load(value)
+        except yaml.YAMLError:
+            said = None
+        unknown = unknown or (is_label and not label_key(said))
+        found.append({name: value.strip() if said is None else said})
+    return found, unknown
 
 
 def raw_file_rules(rules: PageRules, name: str, text: str) -> tuple[PageRule, ...]:
     """The page rules that pick the raw file *name* with *text*, by its label at the top level
     or by a type it says: its own, the one in ``metadata``, or for a memory file the kind its
-    name starts with (athenaeum#4486)."""
+    name starts with (athenaeum#4486). A label that cannot be told is every rule's."""
     if not rules:
         return ()
-    metas = _said(text, rules.key)
+    metas, unknown = _said(text, rules.key)
     kinds: list[Any] = [name.partition("_")[0]] if "_" in name else []
     for meta in metas:
         nested = meta.get("metadata")
         kinds.append(nested.get("type") if isinstance(nested, Mapping) else nested)
     said = (*metas, *({"type": kind} for kind in kinds if isinstance(kind, str)))
-    return tuple(dict.fromkeys(rule for meta in said for rule in rules.rules_for(meta)))
+    found = [rule for meta in said for rule in rules.rules_for(meta)]
+    if unknown:
+        found.extend(rule for rule in rules.rules if rule.label is not None)
+    return tuple(dict.fromkeys(found))
 
 
 #: File names auto-memory discovery never reads.

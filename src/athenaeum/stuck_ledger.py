@@ -543,6 +543,17 @@ def machine_failures(
     return sorted(found, key=lambda entry: str(entry.get("last_failed", "")), reverse=True)
 
 
+def notes_about_private_pages(ledger: dict[str, dict[str, Any]]) -> frozenset[str]:
+    """The refs of the notes a run kept because they are about a page in a private store, or
+    need a private store that was not there (athenaeum#4486)."""
+    return frozenset(
+        ref
+        for ref, entry in ledger.items()
+        if (error := str(entry.get("last_error"))) in PRIVATE_PAGE_LABELS
+        or error.endswith(PRIVATE_STORE_AWAY)
+    )
+
+
 def waiting_for_private_store(ledger: dict[str, dict[str, Any]], raw_files: list[Any]) -> int:
     """How many notes in *raw_files* wait for a private store that was not there."""
     pending = {raw.ref for raw in raw_files}

@@ -401,7 +401,9 @@ have no `uid` and that no rule moves:
 - A memory file that a rule picks, by its label or its type, is compiled into no page. It stays
   in `raw/`, is not committed, and `athenaeum doctor` counts it. `recall` still finds the file
   itself for someone who may read the private location, and for nobody else. The same goes for a
-  note that waits in `raw/`; one without a label is found by everybody who may use `recall`.
+  note that waits in `raw/`. One without a label is found by everybody who may use `recall`, until
+  a run finds that it is about a page in a private location, or needs one that is away: from then
+  on, only by those who may read every private location.
 - The label must be at the top level of the file: `access:` inside `metadata:` is not seen.
 - A rule for `page_type: reference`, `project`, `user` or `feedback` also keeps every memory file
   of that kind out of `wiki/`.

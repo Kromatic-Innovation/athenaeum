@@ -105,6 +105,10 @@ PICKED = {
     "label": (LABEL_RULE, "type: feedback\naccess: personal"),
     "label-metadata": (LABEL_RULE, "metadata:\n  type: feedback\naccess: personal"),
     # A line YAML cannot read does not hide the label.
+    "label-list-broken-yaml": (
+        LABEL_RULE,
+        "type: feedback\nnote: a: b\naccess:\n  - personal",
+    ),
     "label-broken-yaml": (LABEL_RULE, "type: feedback\nnote: a: b\naccess: personal"),
     "type": ({**TYPE_RULE, "select": {"page_type": "feedback"}}, KINDS["type"]),
     "metadata-type": ({**TYPE_RULE, "select": {"page_type": "feedback"}}, KINDS["metadata"]),

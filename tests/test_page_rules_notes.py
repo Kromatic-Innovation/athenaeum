@@ -294,6 +294,50 @@ def test_a_merge_answer_tells_nobody_without_the_right_that_a_private_page_exist
         assert known["ok"] is False and known["error_code"] == "private_page"
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("away", [False, True], ids=["store-there", "store-away"])
+def test_a_waiting_note_is_hidden_once_a_run_found_what_it_is_about(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, away: bool, batch: bool
+) -> None:
+    """It has no label. Just saved, it is shown to everybody who may use ``recall``."""
+    from athenaeum.raw_access import raw_files_shown
+    from athenaeum.request_context import RequestContext
+    from athenaeum.storage import facade, resolve_indexed_surfaces
+
+    cfg = {**config(LABEL_RULE), "recall": {"extra_intake_roots": ["raw/sessions"]}}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    move(root)
+    if away:
+        (root / MOVED).rename(root.parent / "gone")
+    note(root, 0, f"Ada Quill said {LATER}.\n")
+    (name,) = (f"sessions/{path.name}" for path in (root / "raw" / "sessions").iterdir())
+    allowed = [False]
+    store = facade.open_store(
+        load_config(root), root, vault_read_allowed=lambda caller, vault: allowed[-1]
+    )
+    remote = RequestContext(principal=("https://idp.example", "bob"), transport="mcp")
+
+    def shown() -> bool:
+        surfaces = resolve_indexed_surfaces(root, load_config(root))
+        with storage.acting_as(remote):
+            ask = raw_files_shown(store, load_config(root), surfaces)
+            return ask is None or ask(name)
+
+    assert shown()
+    model = Creating({}, name="Ada Quill")
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    assert (root / "raw" / name).is_file()
+    assert not shown()
+    allowed.append(True)
+    assert shown()
+    allowed.append(False)
+    ledger = root / "wiki" / "_stuck_files.json"
+    ledger.write_text("{", encoding="utf-8")
+    assert shown()
+    ledger.unlink()
+    assert shown()
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["moved-page", "private-type"])
 def test_a_correction_starts_no_public_page(root: Path, content_reader: Any, known: bool) -> None:
     """One that names its page by a handle makes the page when no page has the handle."""
