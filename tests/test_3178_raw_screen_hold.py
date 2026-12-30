@@ -1681,3 +1681,54 @@ def test_doctor_warns_over_a_raw_link_when_head_cannot_be_read(
     (kb / ".git" / "objects" / head[:2] / head[2:]).unlink()
     result = doctor.check_raw_values_in_history(cfg, store)
     assert result.status == "warn" and "could not list" in result.detail
+
+
+def test_doctor_reads_a_raw_root_linked_within_the_repository(
+    open_test_store, tmp_path: Path
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, f"Mail {ROUTED}.\n")
+    (kb / "raw").rename(kb / "intake")
+    (kb / "raw").symlink_to("intake", target_is_directory=True)
+    _git(kb, "rm", "-rq", "--cached", "--ignore-unmatch", "raw")
+    _git(kb, "add", "-f", "intake", "raw")
+    _git(kb, "commit", "-qm", "link")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn" and RAW_REL in result.detail
+
+
+def test_doctor_runs_no_signature_program(open_test_store, tmp_path: Path) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, "clean\n")
+    _git(kb, "add", "-f", "-A")
+    _git(kb, "commit", "-qm", "raw")
+    ran = tmp_path / "ran"
+    program = tmp_path / "gpg"
+    program.write_text(f"#!/bin/sh\ntouch {ran}\nexit 1\n", encoding="utf-8")
+    program.chmod(0o755)
+    body = _git(kb, "cat-file", "commit", "HEAD")
+    head, _, message = body.partition("\n\n")
+    signed = tmp_path / "commit"
+    signed.write_text(
+        f"{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n"
+        f" -----END PGP SIGNATURE-----\n\n{message}",
+        encoding="utf-8",
+    )
+    new = _git(kb, "hash-object", "-t", "commit", "-w", str(signed)).strip()
+    _git(kb, "update-ref", "HEAD", new)
+    _git(kb, "config", "log.showSignature", "true")
+    _git(kb, "config", "gpg.program", str(program))
+    store = open_test_store(kb)
+    tree = _git(kb, "rev-parse", "HEAD:raw").strip()
+    (kb / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+    ran.unlink(missing_ok=True)
+    doctor.check_raw_values_in_history(cfg, store)
+    doctor.check_storage_history(cfg, store)
+    doctor.check_attribution_files(cfg, store)
+    assert not ran.exists()

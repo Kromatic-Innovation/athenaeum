@@ -211,9 +211,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   settings chose holds attribution files or withheld values that git ignores, so they
   are never committed: an edited `.gitignore` block, or a line of your own. It covers
   contact records there too, gives a count and the ignore file, and changes nothing. A
-  folder inside some other repository than the store's is not checked. The start of a run now takes out
-  athenaeum's ignore lines for the attribution files once you have chosen a place,
-  instead of waiting for the next use of the key (athenaeum#4507).
+  folder inside some other repository than the store's is not checked. The start of a
+  run now takes out athenaeum's ignore lines for the attribution files once you have
+  chosen a place, instead of waiting for the next use of the key (athenaeum#4507).
 - `athenaeum doctor` no longer says `ok` when git could not look. The
   `raw_values_in_history` row warns, and says how many committed raw files could not
   be read and which raw folders git could not list (a damaged or partial repository,
@@ -225,7 +225,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `raw_values_in_history` now reads the history of a knowledge folder that sits inside
   a parent repository, and of a folder committed in another letter case; it warns when
   a repository has commits but the current branch has none, as after a lost ref.
-  `storage_history` warns when the `.git` at the knowledge root is one git cannot use.
+  `storage_history` warns when the `.git` at the knowledge root is one git cannot read.
   `undeclared_vault_data` warns about records and folders outside the corpus that could
   not be read, and `multi_target_divergence` counts the records it could not read. A
   committed link that leads out of the repository stays a warning until you take it out

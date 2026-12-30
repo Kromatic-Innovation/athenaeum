@@ -2138,7 +2138,9 @@ class Repository:
             raw = _git_out(self.root, *args)
         except GitCommandError:
             # git says this only of a branch with no commit, not of one it cannot read
-            log = run_git(self.root, "log", "-1", "--format=%H", check=False)
+            log = run_git(
+                self.root, "log", "-1", "--no-show-signature", "--format=%H", check=False
+            )
             if b"does not have any commits yet" in log.stderr:
                 # A branch whose ref was lost leaves its commits behind.
                 kinds = ("cat-file", "--batch-all-objects", "--batch-check=%(objecttype)")

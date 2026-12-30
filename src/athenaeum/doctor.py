@@ -2611,11 +2611,26 @@ def check_undeclared_vault_data(
     )
 
 
+#: advice the rows that read history share: a branch can be there with no commit
+_UNBORN_ADVICE = (
+    "; where the current branch has no commit but others do, restore it or commit on it"
+)
+
+
+def _parent_git_advice(parent: str, folder: str) -> str:
+    """What to do about a parent's ``.git`` that git did not read, harmless step first."""
+    return (
+        f"check that git is installed and that `git -C {shlex.quote(parent)} status` works "
+        "for this user; if that .git is not a repository you use, remove or rename it, or "
+        f"give {folder} a repository of its own (`git init` there)"
+    )
+
+
 def _unusable_repository(root: Path) -> str:
     """Why the ``.git`` at *root* gives no history (athenaeum#4508); ``""`` when it does."""
     from athenaeum.storage import HistoryError, is_within_path, repository
 
-    broken = "git cannot use the repository at the knowledge root"
+    broken = "git could not read the current branch of the repository at the knowledge root"
     try:
         repo = repository(root)
         if repo is None or not is_within_path(repo.root, root):
@@ -2680,7 +2695,7 @@ def check_storage_history(
                 "warn",
                 f"history: git, but {why}{suffix}",
                 fix="check that git runs and reads the repository at the knowledge root "
-                "(`git fsck`), then run `athenaeum doctor` again",
+                f"(`git fsck`){_UNBORN_ADVICE}, then run `athenaeum doctor` again",
             )
         return CheckResult("storage_history", "ok", f"history: git (repository present){suffix}")
     return CheckResult(
@@ -2944,7 +2959,7 @@ def check_multi_target_divergence(
                 if left:
                     problems.extend(f"{count} {what}" for what, count in sorted(left.items()))
                     one, other = (shlex.quote(str(roots[each])) for each in (kept, name))
-                    listing.append(f"`diff -rq {one} {other}`")
+                    listing.append(f"`diff -rqs {one} {other}`")
         except StorageConfigError as exc:
             problems.append(f"{route.rule_name}: {exc}")
     if unread:
@@ -3004,10 +3019,9 @@ def check_raw_values_in_history(
         return CheckResult(
             "raw_values_in_history",
             "warn",
-            f"{found[0][0]} is a parent folder with a .git that git cannot use, so any history "
-            "there was not looked at",
-            fix="if that .git is not a repository you use, remove or rename it; else repair it, "
-            "or give the knowledge folder a repository of its own (`git init` there)",
+            f"{found[0][0]} is a parent folder with a .git that git did not read, so any "
+            "history there was not looked at",
+            fix=_parent_git_advice(found[0][0], "the knowledge folder"),
         )
     refused = broken = linked = False
     filtered: list[str] = []
@@ -3051,8 +3065,8 @@ def check_raw_values_in_history(
     if broken:
         fixes.append(
             "check that git runs and reads this repository (`git fsck`; doctor does not "
-            "fetch what a partial clone lacks), and where the current branch has no commit "
-            "but others do, restore it or commit on it; then run `athenaeum doctor` again"
+            f"fetch what a partial clone lacks){_UNBORN_ADVICE}; then run `athenaeum doctor` "
+            "again"
         )
     if filtered:
         problems.append(
@@ -3118,12 +3132,13 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
         holder = next((p for p in (folder, *folder.parents) if has_repository(p)), folder)
         if holder != folder:
             fixes.append(
-                f"{holder} is a parent folder with a .git that git cannot use: if it is not a "
-                "repository you use, remove or rename that .git; otherwise repair it, or give "
-                f"{folder} a repository of its own"
+                f"{holder} is a parent folder with a .git that git did not read: "
+                + _parent_git_advice(str(holder), str(folder))
             )
         else:
-            fixes.append("check that git runs and reads that repository (`git fsck`)")
+            fixes.append(
+                f"check that git runs and reads that repository (`git fsck`){_UNBORN_ADVICE}"
+            )
     for folder in found.shallow:
         problems.append(
             f"the repository at {folder} is a shallow clone, so older commits were not looked at"

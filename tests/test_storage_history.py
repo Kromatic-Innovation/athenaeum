@@ -198,4 +198,4 @@ def test_doctor_is_not_ok_over_a_repository_git_cannot_use(tmp_path: Path, damag
         (root / ".git" / "index").write_text("nonsense", encoding="utf-8")
     result = check_storage_history(config, store)
     assert result.status == "warn"
-    assert "git cannot use" in result.detail
+    assert "could not read the current branch" in result.detail

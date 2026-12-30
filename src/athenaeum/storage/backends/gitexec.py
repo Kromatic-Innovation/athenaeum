@@ -263,7 +263,12 @@ def offline_git() -> Iterator[None]:
 def _hardening_options(enabled: bool) -> list[str]:
     settings = ["core.askPass="]
     if _OFFLINE.get():
-        settings.append("core.fsmonitor=false")
+        # a reader runs no monitor, no hook and no signature program
+        settings += [
+            "core.fsmonitor=false",
+            "log.showSignature=false",
+            f"core.hooksPath={_no_hooks_dir()}",
+        ]
     if not enabled:
         settings += [
             f"core.hooksPath={_no_hooks_dir()}",

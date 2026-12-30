@@ -216,7 +216,7 @@ def test_doctor_reports_leftovers_for_a_multi_target_config(tmp_path: Path) -> N
     # The config problem is named, with the fix; so is the leftover copy.
     assert "storage.routes[0]" in result.detail and "keep 'vault_a'" in result.detail
     assert "1 leftover copy(ies) on 'vault_b'" in result.detail
-    assert "diff -rq" in (result.fix or "")
+    assert "diff -rqs" in (result.fix or "")
     assert f"{UID}.md" not in result.detail and "alex@example.org" not in result.detail
     assert "to: [vault_a]" in (result.fix or "")
 

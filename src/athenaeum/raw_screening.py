@@ -116,7 +116,7 @@ UNREAD_CLASS = "could not be read"
 UNLISTED_CLASS = "could not be listed"
 UNPLACED_CLASS = "cannot be placed in the repository"
 FILTERED_CLASS = "is filtered by the parent repository"
-PARENT_GIT_CLASS = "is a .git in a parent folder that git cannot use"
+PARENT_GIT_CLASS = "is a .git in a parent folder that git did not read"
 REACH_TEXT = (
     "Anything else that commits or copies the knowledge directory can capture a raw "
     "file before it is screened, and a value already committed stays in history."
@@ -692,8 +692,17 @@ def _spellings(repo: Any, rel: str) -> list[str]:
     return built
 
 
+def _leads_to(repo: Any, rel: str) -> str:
+    """The repository-relative folder the link at *rel* leads to; else *rel*."""
+    root = local.probe(repo.root).resolved
+    there = local.probe(repo.root / rel).resolved
+    if there == root or not is_within_path(there, root):
+        return rel
+    return there.relative_to(root).as_posix()
+
+
 def _unusable_parent(knowledge_dir: Path, here: Path) -> list[tuple[str, list[str]]]:
-    """The row for a parent's ``.git`` that git cannot use, when that is what failed."""
+    """The row for a parent's ``.git`` that git did not read, when that is what failed."""
     if has_repository(knowledge_dir):
         return []
     holder = next((p for p in here.parents if has_repository(p)), None)
@@ -759,7 +768,11 @@ def committed_raw_with_values(
     for prefix in prefixes:
         try:
             for there in _spellings(repo, under + prefix):
-                for path in repo.committed_files(there):
+                held = repo.committed_files(there)
+                if there in held:  # the raw root is a committed link: read where it leads
+                    there = _leads_to(repo, there)
+                    held = repo.committed_files(there)
+                for path in held:
                     committed[path] = prefix + path[len(there) :]
         except ValueError:  # the raw root leads out of the repository
             found.extend(_linked_root(repo, under, prefix))
