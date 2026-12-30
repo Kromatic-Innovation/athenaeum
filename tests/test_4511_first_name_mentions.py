@@ -554,6 +554,35 @@ def test_a_pair_keeps_its_passage_in_a_long_note(pair: str) -> None:
     assert "FACTX" in passages
 
 
+class _RightAnswers(_QueuedClient):
+    """Answers by the kind of request, as a model that keeps the two people apart."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+
+    def create(self, **kwargs: object) -> object:
+        asked = str(kwargs["messages"][0]["content"])
+        if "## Existing page content" in asked:
+            text = "Quillon is moving to Lisbon in June."
+            reply = json.dumps(
+                {"ops": [{"op": "append_section", "text": text}], "adds_new_claim": True}
+            )
+        elif "## Raw observation" in asked:
+            other = {
+                "name": "Quillon Abernay",
+                "entity_type": "person",
+                "tags": [],
+                "access": "internal",
+                "observations": "Is taking over the account.",
+            }
+            kiln = {"candidate_uid": "fn-person-quillon", "observations": "Moving to Lisbon."}
+            reply = json.dumps([kiln, other])
+        else:
+            reply = "# Quillon Abernay\n\nQuillon Abernay is taking over the account."
+        self._responses = [reply]
+        return super().create(**kwargs)
+
+
 def test_the_live_eval_body_runs_offline(
     tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -562,11 +591,26 @@ def test_the_live_eval_body_runs_offline(
 
     monkeypatch.setattr(module, "build_live_client", lambda: _QueuedClient(["[]"] * 3))
     session = MagicMock()
-    case = module.load_cases()[0]
+    first, _right, both = module.load_cases()
 
-    module.test_first_name_case(case, False, session, None, MagicMock(), tmp_path, content_reader)
+    module.test_first_name_case(first, False, session, None, MagicMock(), tmp_path, content_reader)
 
     assert session.record_case.call_args.kwargs["passed"] is True
+
+    # A model that does it right passes every trial: the other person's page is
+    # written where the check looks for it.
+    monkeypatch.setattr(module, "build_live_client", _RightAnswers)
+    module.test_first_name_case(
+        both, False, session, None, MagicMock(), tmp_path / "right", content_reader
+    )
+    assert session.record_case.call_args.kwargs["detail"].startswith("5 of 5 passed")
+
+    # A model that writes nothing passes no trial of the note naming both.
+    monkeypatch.setattr(module, "build_live_client", lambda: _QueuedClient(["[]"] * 3))
+    with pytest.raises(AssertionError, match="0 of 5 passed.*no other page says 'abernay'"):
+        module.test_first_name_case(
+            both, False, session, None, MagicMock(), tmp_path / "both", content_reader
+        )
 
 
 @pytest.mark.parametrize(

@@ -3091,7 +3091,8 @@ def tier2_request_params(
         + render_relevance_category_section(relevance_policy),
         person_candidates_section=_render_person_candidates_section(
             person_candidates, relevance_policy
-        ),
+        )
+        + _namesake_candidate_lines(person_candidates, raw.content),
     )
     return {
         "model": _get_classify_model(config),
@@ -6164,6 +6165,71 @@ def _person_hint_verify_note(
     return PERSON_HINT_VERIFY_NOTE
 
 
+#: Said to a merge into a person page named by one word, when the note also names
+#: others with that word (athenaeum#4511). Only the names vary. Inline, not a prompt
+#: file: one line put together by code around the names it found.
+NAMESAKE_NOTE = (
+    "Other people in this note who are not the page's subject: {names}. "
+    "Leave out what the note says about them."
+)
+
+
+def mark_namesakes(actions: Sequence[EntityAction], content: str, index: Any) -> None:
+    """Set :attr:`EntityAction.others` on each update of a person page named by one word.
+
+    *content* is the whole note: the names come from it and from nowhere else.
+    """
+    updates = [a for a in actions if a.kind == "update" and a.existing_uid]
+    if not updates:
+        return
+    people = [
+        (key, entry[0], entry[1])
+        for key, entry in index.items()
+        if getattr(entry, "type", None) == "person"
+    ]
+    names: PersonNames | None = None
+    for action in updates:
+        mine = [(key, path) for key, uid, path in people if uid == action.existing_uid]
+        if not mine or any(len(key.split()) > 1 for key, _path in mine):
+            continue
+        if names is None:
+            names = PersonNames((key, path) for key, _uid, path in people)
+        found = {o: None for key, path in mine for o in names.others(content, key, path)}
+        action.others = tuple(found)
+
+
+#: Said to the classifier under the hint list, for a candidate named by one word when the
+#: note also names others with that word (athenaeum#4511): what it claims for the page is
+#: all a hinted merge is given. Inline for the same reason as :data:`NAMESAKE_NOTE`.
+NAMESAKE_CLASSIFY_NOTE = (
+    "In this file, {others} is not candidate {uid}. Leave what the file says about them "
+    "out of that candidate's claim, and give it under their own name."
+)
+
+
+def _namesake_candidate_lines(
+    candidates: "list[dict[str, str]] | None", content: str
+) -> str:
+    """:data:`NAMESAKE_CLASSIFY_NOTE` for each candidate it applies to, else ``""``."""
+    lines = ""
+    for candidate in candidates or ():
+        name = candidate["name"].casefold()
+        if len(name.split()) != 1:
+            continue
+        others = PersonNames([(name, candidate["uid"])]).others(content, name, candidate["uid"])
+        if others:
+            note = NAMESAKE_CLASSIFY_NOTE.format(others=", ".join(others), uid=candidate["uid"])
+            lines += f"{note}\n"
+    return lines
+
+
+def _namesake_section(action: EntityAction) -> str:
+    """:data:`NAMESAKE_NOTE` as a block of a merge request, ``""`` without other people."""
+    if not action.others:
+        return ""
+    return "\n" + NAMESAKE_NOTE.format(names=", ".join(action.others)) + "\n"
+
+
 def _merge_type_guidance_section(
     store: storage.StorageFacade | None,
     target_type: str | None,
@@ -6297,7 +6363,8 @@ def tier3_merge_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location)
+        + _namesake_section(action),
     )
     model = _get_write_model(config)
     return {
@@ -6354,7 +6421,8 @@ def tier3_merge_full_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location)
+        + _namesake_section(action),
     )
     model = _get_write_model(config)
     return {
@@ -6408,7 +6476,8 @@ def tier3_merge_append_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location)
+        + _namesake_section(action),
     )
     model = _get_write_model(config)
     return {

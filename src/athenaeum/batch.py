@@ -194,6 +194,7 @@ from athenaeum.tiers import (
     late_person_claims,
     late_person_passages,
     left_out_escalations,
+    mark_namesakes,
     note_excerpt,
     note_start,
     parked,
@@ -1026,6 +1027,7 @@ def _action_to_json(action: EntityAction) -> dict[str, Any]:
         "access": action.access,
         "existing_uid": action.existing_uid,
         "observations": action.observations,
+        **({"others": list(action.others)} if action.others else {}),
         # Issue athenaeum#2653: a hint-derived action keeps its verify guards
         # (tier-3 presence_only / verify note) across a spilled work document.
         "from_person_hint": action.from_person_hint,
@@ -1049,6 +1051,7 @@ def _action_from_json(raw: Any) -> EntityAction | None:
         access=str(raw.get("access") or ""),
         existing_uid=uid if isinstance(uid, str) else None,
         observations=str(raw.get("observations") or ""),
+        others=tuple(str(n) for n in raw.get("others") or ()),
         # Absent on a work document written before athenaeum#2653: not a hint.
         from_person_hint=raw.get("from_person_hint") is True,
     )
@@ -2288,6 +2291,7 @@ def process_batch_run(
             )
         if not is_owner_only_raw(parse_frontmatter(st.raw.content)[0]):
             st.actions.extend(past_cap_updates(st.actions, st.hint_set.past_cap))
+        mark_namesakes(st.actions, st.raw.content, index)
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
         # page), shared with ``compile_file.process_one``.
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:

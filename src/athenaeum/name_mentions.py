@@ -337,6 +337,54 @@ def own_mentions(
     return kept, sorted(reasons)
 
 
+#: The most words added to a mention on either side, and the most longer names given.
+_EXTRA_WORDS = 4
+_LONGER_NAMES = 8
+_LONGEST_NAME = 80
+
+
+def _name_words(written: str, parts: list[str]) -> str:
+    """The words of the known name *parts* as *written* has them, in the order it does.
+
+    Nothing else of *written* is taken: what stands between the parts of a name is
+    free text of the note, and the name is said outside the note.
+    """
+    found = [re.search(re.escape(part), written, re.IGNORECASE) for part in parts]
+    return " ".join(m[0] for m in sorted(filter(None, found), key=lambda m: m.start()))
+
+
+def _longer_name(content: str, start: int, end: int, own: frozenset[str]) -> str:
+    """``content[start:end]`` with the name words around it, ``""`` when there are none."""
+    mention = content[start:end]
+    first, last = start, end
+    for _ in range(_EXTRA_WORDS):
+        initial = _NEXT_INITIAL.match(content, last)
+        if initial and initial[1].isupper():
+            last = initial.end()
+            continue
+        following = _NEXT_WORD.match(content, last)
+        if following and following[1] in _PARTICLES:
+            following = _NEXT_PARTICLES.match(content, last)
+        if not (following and _other(following[1], mention, own)):
+            break
+        last = following.end()
+    for _ in range(_EXTRA_WORDS):
+        before = content[max(0, first - _BACK) : first]
+        preceding = _PREV_INITIAL.search(before) or _PREV_WORD.search(before)
+        if preceding is None:
+            break
+        word = preceding[1]
+        # "Acme's Alex" is Alex, and so is "QA Alex".
+        if _CONTRACTION.search(word) or (word.isupper() and 1 < len(word) <= 4):
+            break
+        if not _other(word, mention, own, before=True):
+            break
+        first -= len(before) - preceding.start()
+    if (first, last) == (start, end):
+        return ""
+    return _CONTRACTION.sub("", " ".join(content[first:last].split()))
+
+
 def _known_pattern(parts: list[str]) -> str:
     """A known name as a note may write it, "Longname, Alex" included."""
     escaped = [re.escape(p) for p in parts]
@@ -388,8 +436,41 @@ class PersonNames:
         ]
         if not spans:
             return 0, 0, []
+        own, known = self._own_and_known(content, word, page)
+        stands = [(a, b) for a, b, _parts in known]
+        kept, reasons = own_mentions(content, spans, own, stands, self._firsts)
+        return len(spans), len(kept), reasons
+
+    def others(self, content: str, word: str, page: Hashable) -> list[str]:
+        """The longer names of other people that *word* stands in, as *content* writes them.
+
+        Known names, and runs of name words around a mention. An address, path or
+        handle gives none.
+        """
+        own, known = self._own_and_known(content, word, page)
+        addresses = _Addresses(content, own)
+        found: dict[str, str] = {}
+        for match in re.finditer(r"\b" + re.escape(word) + r"\b", content, re.IGNORECASE):
+            start, end = match.span()
+            around = next((k for k in known if k[0] <= start and end <= k[1]), None)
+            if addresses.plain(start, end) or addresses.longer(start, end):
+                continue
+            if around is not None:
+                name = _name_words(content[around[0] : around[1]], around[2])
+            elif beside_name_word(content, start, end, own, self._firsts, addresses):
+                name = _longer_name(content, start, end, own)
+            else:
+                continue
+            if name and len(name) <= _LONGEST_NAME and len(found) < _LONGER_NAMES:
+                found.setdefault(name.casefold(), name)
+        return list(found.values())
+
+    def _own_and_known(
+        self, content: str, word: str, page: Hashable
+    ) -> tuple[frozenset[str], list[tuple[int, int, list[str]]]]:
+        """The words of *page*'s names, and where other people's known names stand."""
         own = frozenset(w for n in (word, *self._names.get(page, ())) for w in _words(n))
-        known: list[tuple[int, int]] = []
+        known: list[tuple[int, int, list[str]]] = []
         lowered = content.lower()
         for name, other in self._longer.get(word.casefold(), ()):
             parts = name.split()
@@ -398,6 +479,5 @@ class PersonNames:
             if any(part.lower() not in lowered for part in parts):
                 continue
             found = re.finditer(_known_pattern(parts), content, re.IGNORECASE)
-            known += [m.span() for m in found]
-        kept, reasons = own_mentions(content, spans, own, known, self._firsts)
-        return len(spans), len(kept), reasons
+            known += [(*m.span(), parts) for m in found]
+        return own, known

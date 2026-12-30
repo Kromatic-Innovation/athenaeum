@@ -21,6 +21,11 @@
     looking after the furnace schedule from there.
 
 - id: first_name_both
+  # Run this many times; this many must pass. Set before the first such run.
+  trials: 5
+  passes: 4
+  # What the note says about the other Quillon must land on a page of his own.
+  elsewhere: abernay
   people:
     - uid: fn-person-quillon
       expects_any: [["lisbon"]]
