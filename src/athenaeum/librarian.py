@@ -3417,6 +3417,8 @@ class RunContext:
             phase,
         )
         if not self.dry_run:
+            if not self.skip_entity_tiers:
+                _run_page_move_phase(self)  # the end of a run that stops here
             open_history_store(self.config, self.knowledge_root).snapshot(
                 f"librarian: partial run (deadline {self.max_runtime}s exceeded "
                 f"during {phase})",
@@ -6433,7 +6435,9 @@ def _time_needed_after_entity(ctx: RunContext) -> float | None:
 def _run_page_move_phase(ctx: RunContext) -> None:
     """Move the pages a privacy rule selects to their private store (athenaeum#4486).
 
-    With no such rule nothing is read. The log and the summary have counts only: a name
+    With no such rule nothing is read. It has no time limit of its own: a page takes a few
+    hundredths of a second and no model, and one that waits for a night with time left
+    stays public. The log and the summary have counts only: a name
     of a page that is private now belongs in neither. A failure never stops the run; the
     next one finishes what is open.
     """
@@ -6459,26 +6463,23 @@ def _run_page_move_phase(ctx: RunContext) -> None:
         from athenaeum.store_decisions import open_store_scope
 
         with open_store_scope(ctx.knowledge_root, ctx.config):
-            report = move_ruled_pages(
-                ctx.config, wiki.store, cache_dir=ctx.cache_dir, stop=ctx.deadline_exceeded
-            )
+            report = move_ruled_pages(ctx.config, wiki.store, cache_dir=ctx.cache_dir)
     except Exception as exc:  # noqa: BLE001 - reported; the next run tries again
         log.error("page move: stopped (%s); the next run goes on", type(exc).__name__)
         ctx.run_profile.append(("page-move", 0.0, {"reason": "failed"}))
         return
-    if report.silent and not report.stopped:
+    if report.silent:
         return
-    ctx.run_profile.append(
-        ("page-move", 0.0, {"reason": "stopped" if report.stopped else "completed"}
-         | report.counts())
-    )
+    ctx.run_profile.append(("page-move", 0.0, {"reason": "completed", **report.counts()}))
     if report.moved or report.finished:
         log.info(
             "page move: %d page(s) moved whole to a private store; %d link(s) to them stay "
-            "on other pages%s",
+            "on other pages and %d record file(s) still quote them%s. Names: %s",
             len(report.moved) + report.finished,
             len(report.links),
+            len(report.quoted_in),
             "; earlier commits still hold them" if report.earlier_commits else "",
+            report.kept_as,
         )
     if report.left:
         log.warning(

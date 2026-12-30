@@ -244,10 +244,12 @@ What happens to a page:
 
 - It goes to the folder `whole-pages/` of the location, with its text, name and uid
   unchanged. A new page that a rule picks is written there from the start.
-- It leaves `wiki/`, `wiki/_index.md` and the search index, and its undo copies and the
-  copies in `wiki/_type_rejected/`, `wiki/_field_constraint_rejected/` and
-  `wiki/_store_link_rejected/` are deleted. **There is no undo command.** To take a page
-  back, change the rule or the label, then move the file to `wiki/` yourself.
+- It leaves `wiki/`, `wiki/_index.md` and the search index, and its undo copies are deleted.
+  **There is no undo command.** To take a page back, change the rule or the label, then move
+  the file to `wiki/` yourself.
+- A version of it that a write check had refused (`wiki/_type_rejected/`,
+  `wiki/_field_constraint_rejected/`, `wiki/_store_link_rejected/`) moves with it, as
+  `whole-pages/_type_rejected-<page>` and so on.
 - `read_entity` with `include_sensitive=true` shows it to a caller who may read the
   location. Anyone else learns that the page exists and is withheld, and whether it has a
   do-not-email mark. Contact details of the same person are shown with the page when they are
@@ -255,7 +257,11 @@ What happens to a page:
 - Links to it stay on the other pages, which can still be written. The report lists them. A
   *new* link from a public page to a private one is refused, as before.
 - A question in the queue that quotes the page moves to `whole-pages/_questions.md`, word for
-  word. It is not asked any more.
+  word. It is not asked any more, and an answer you had written into it is not applied. A
+  question that asks about several pairs of pages moves as one.
+
+The run's log has counts only and names the file with the full report: the pages, the links and
+the records that still quote a page. The file is on this machine, outside the store.
 
 What stays behind:
 
@@ -274,7 +280,8 @@ A location inside the knowledge folder is committed and pushed with the rest. A 
 outside it is not: another machine then sees the page leave `wiki/`, and does not have it.
 
 A later note about a page that has moved does not change the page, and does not start a second
-one: the note stays in `raw/`, and each run reads it again. When you remove a rule, its pages stay
+one: the note stays in `raw/`, and each run compiles it again, with the model calls that takes.
+When you remove a rule, its pages stay
 where they are and can still be read.
 
 If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.

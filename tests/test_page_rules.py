@@ -43,6 +43,8 @@ from tests.store_support import wiki_index
 
 MARKER = "zzquince"
 SECRET = f"She keeps the {MARKER} orchard key under the third blue stone."
+#: Frontmatter is text of the page too.
+EXTRA = f"aliases:\n- Q. {MARKER}\ndescription: She minds the {MARKER} trees.\n"
 LABEL_RULE = {"name": "own", "select": {"label": "personal"}, "to": {"store": "vault"}}
 TYPE_RULE = {"name": "staff", "select": {"page_type": "staff-file"}, "to": {"store": "vault"}}
 MOVED = "vault/whole-pages"
@@ -61,6 +63,8 @@ def config(*rules: dict[str, Any], labels: Any = None, **over: Any) -> dict[str,
 
 def labelled(label: str = "personal", body: str = SECRET, key: str = "access") -> str:
     text = page(PERSON_UID, "person", "Ada Quill", body)
+    if MARKER in body:
+        text = text.replace("name: Ada Quill\n", f"name: Ada Quill\n{EXTRA}")
     return text.replace("type: person\n", f"type: person\n{key}: {label}\n")
 
 
@@ -132,10 +136,13 @@ def test_a_selected_page_is_moved_whole_and_leaves_nothing(
     for folder in ("_type_rejected", "_store_link_rejected", "_field_constraint_rejected"):
         (root / "wiki" / folder).mkdir()
         (root / "wiki" / folder / PERSON_PAGE).write_text(text, encoding="utf-8")
+    refused = root / "wiki" / "_type_rejected" / PERSON_PAGE
+    refused.write_text(text.replace("third", "fifth"), encoding="utf-8")
     with opened(root) as store:
         store.pages.put(PERSON_PAGE, text.replace("third", "fourth").encode())
         store.pages.put(PERSON_PAGE, text.encode())  # each files an undo copy
         reindex(store, config=load_config(root))
+        read(root, PERSON_UID, cache_dir=cache)  # fills the list of pages by uid
         assert query_fts5_index(MARKER, cache)
         assert holding(cache)
     settings.write_text(yaml.safe_dump(config(rule)), encoding="utf-8")
@@ -147,7 +154,9 @@ def test_a_selected_page_is_moved_whole_and_leaves_nothing(
         assert not query_fts5_index(MARKER, cache)
         reindex(store, config=load_config(root))
         assert not query_fts5_index(MARKER, cache)
-    assert holding(root) == {f"{MOVED}/{PERSON_PAGE}"}
+    kept = f"{MOVED}/_type_rejected-{PERSON_PAGE}"
+    assert holding(root) == {f"{MOVED}/{PERSON_PAGE}", kept}
+    assert "fifth" in (root / kept).read_text(encoding="utf-8")
     assert holding(cache) == set()
     assert (root / MOVED / PERSON_PAGE).read_text(encoding="utf-8") == text
     assert report.unfinished == [] and report.left == []
@@ -274,6 +283,9 @@ class Killed(BaseException):
 def test_a_stopped_move_ends_with_one_copy(
     root: Path, cache: Path, at: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    linking = page(COMPANY_UID, "company", "Larkspur Press", "Founded by [[Ada Quill]].")
+    (root / "wiki" / COMPANY_PAGE).write_text(linking, encoding="utf-8")
+
     def die(*_: Any, **__: Any) -> Any:
         raise Killed
 
@@ -292,7 +304,9 @@ def test_a_stopped_move_ends_with_one_copy(
     assert report.unfinished == [] and report.left == []
     assert holding(root) == {f"{MOVED}/{PERSON_PAGE}"}
     assert holding(cache) == set()
-    assert list((cache / "storage_moves").iterdir()) == []
+    kept = [p.name for p in (cache / "storage_moves").iterdir()]
+    assert len(kept) == 1 and kept[0].startswith(storage_move.REPORT_PREFIX)
+    assert [link.source for link in report.links] == [COMPANY_PAGE]
 
 
 def test_a_page_written_during_the_move_goes_as_it_is_now(root: Path, cache: Path) -> None:
@@ -309,18 +323,55 @@ def test_a_page_written_during_the_move_goes_as_it_is_now(root: Path, cache: Pat
     assert holding(cache) == set()
 
 
-def test_a_name_taken_during_the_move_loses_no_page(root: Path) -> None:
+@pytest.mark.parametrize("other", ["someone else's page\n", labelled(body="Another text.")])
+def test_a_name_taken_during_the_move_loses_no_page(root: Path, other: str) -> None:
     taken = root / MOVED / PERSON_PAGE
 
     def on_step(label: str) -> None:
         if label == "journaled":
             taken.parent.mkdir(parents=True, exist_ok=True)
-            taken.write_text("someone else's page\n", encoding="utf-8")
+            taken.write_text(other, encoding="utf-8")
 
     report = move(root, on_step=on_step)
     assert report.moved == [] and len(report.left) == 1
-    assert taken.read_text(encoding="utf-8") == "someone else's page\n"
+    assert taken.read_text(encoding="utf-8") == other
     assert (root / "wiki" / PERSON_PAGE).read_text(encoding="utf-8") == labelled()
+
+
+def test_a_page_edited_after_it_arrived_is_not_taken_for_another(root: Path, cache: Path) -> None:
+    def die(*_: Any, **__: Any) -> Any:
+        raise Killed
+
+    with pytest.MonkeyPatch.context() as patched, pytest.raises(Killed):
+        patched.setattr(storage_move._RuledMover, "clean_up", die)
+        move(root)
+    there = root / MOVED / PERSON_PAGE
+    there.write_text(labelled(body="Edited there."), encoding="utf-8")
+    assert move(root).finished == 1
+    assert "Edited there." in there.read_text(encoding="utf-8")
+    assert not (root / "wiki" / PERSON_PAGE).exists() and holding(cache) == set()
+
+
+def test_an_open_move_waits_for_a_store_that_is_not_there(root: Path) -> None:
+    def on_step(label: str) -> None:
+        if label == "step:1":
+            raise Killed
+
+    away = root.parent / "disk"
+    away.mkdir()
+    cfg = config(LABEL_RULE, adapters={
+        "vault": {**VAULT_ADAPTER["vault"], "surface_root": str(away)}
+    })  # fmt: skip
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(Killed):
+        move(root, on_step=on_step)
+    away.rename(root.parent / "unplugged")
+    with storage.acting_as(storage.Caller.system("cli")):
+        report = move_ruled_pages(load_config(root), storage.facade_for(root, load_config(root)))
+    assert report.finished == 0 and "is not there" in report.unfinished[0]
+    assert not away.exists()
+    (root.parent / "unplugged").rename(away)
+    assert move(root).finished == 1
 
 
 def test_an_undo_folder_that_cannot_be_read_keeps_the_move_open(
@@ -433,6 +484,7 @@ def test_a_question_that_quotes_the_page_goes_with_it(root: Path, cache: Path) -
     )
     report = move(root)
     assert report.questions == 1 and report.quoted_in == ["_drops.jsonl"]
+    assert report.counts()["quoted_in"] == 1
     left = queue.read_text(encoding="utf-8")
     assert "Larkspur Press" in left and MARKER not in left
     assert MARKER in (root / MOVED / "_questions.md").read_text(encoding="utf-8")
@@ -508,9 +560,11 @@ def git_root(root: Path) -> Iterator[Path]:
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
 def test_two_runs_move_once_and_leave_one_copy(
-    git_root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, caplog: Any
+    git_root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, caplog: Any
 ) -> None:
     caplog.set_level("INFO")
+    linking = page(COMPANY_UID, "company", "Larkspur Press", "Founded by [[Ada Quill]].")
+    (git_root / "wiki" / COMPANY_PAGE).write_text(linking, encoding="utf-8")
     note(git_root, 0, "Larkspur Press opened a second shop.\n")
     model = Model({}, merge={"# Larkspur Press": "It has a second shop."})
     assert compile_store(git_root, model, monkeypatch, batch=batch) == 0
@@ -519,6 +573,12 @@ def test_two_runs_move_once_and_leave_one_copy(
     assert "access: personal" in text and SECRET in text
     assert holding(git_root) == {f"{MOVED}/{PERSON_PAGE}"}
     assert "earlier commits still hold them" in caplog.text
+    (kept,) = (cache / "storage_moves").iterdir()
+    assert str(kept) in caplog.text
+    full = json.loads(kept.read_text(encoding="utf-8"))
+    assert [p["name"] for p in full["moved"]] == [PERSON_PAGE] and full["earlier_commits"] is True
+    assert [k["source"] for k in full["links"]] == [COMPANY_PAGE]
+    assert MARKER not in kept.read_text(encoding="utf-8") and kept.stat().st_mode & 0o77 == 0
     logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("page move")]
     assert logged and not any("Ada" in line or "ada" in line for line in logged)
     assert PERSON_PAGE in git(git_root, "show", "--stat", "--format=", "HEAD")
@@ -527,6 +587,21 @@ def test_two_runs_move_once_and_leave_one_copy(
     assert compile_store(git_root, model, monkeypatch, batch=batch) == 0
     assert moved.read_text(encoding="utf-8") == text
     assert holding(git_root) == {f"{MOVED}/{PERSON_PAGE}"}
+
+
+def test_a_run_that_stops_at_its_deadline_moves_too(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import librarian
+
+    def out_of_time(ctx: Any) -> int:
+        ctx.max_runtime = 1
+        return ctx.stop_on_deadline("auto-memory")
+
+    monkeypatch.setattr(librarian, "_run_auto_memory_phase", out_of_time)
+    assert compile_store(git_root, Model({}), monkeypatch) == librarian.EXIT_GRACEFUL_PARTIAL
+    assert holding(git_root) == {f"{MOVED}/{PERSON_PAGE}"}
+    assert git(git_root, "status", "--porcelain") == ""
 
 
 def test_no_page_label_changes(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

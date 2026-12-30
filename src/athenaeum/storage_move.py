@@ -47,7 +47,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -483,6 +483,8 @@ def undo_move(
 #: The open record of one page under :data:`MOVE_RECORD_DIR_NAME`. It is there from before
 #: the page is moved until nothing of it is left outside the private store.
 _OPEN_PREFIX = "page-"
+#: The report of one move, under the same folder. It names pages and holds no text of them.
+REPORT_PREFIX = "private-"
 #: Where questions that quote a moved page are kept, beside the page.
 SET_ASIDE_NAME = "_questions.md"
 #: The queue files, whose items may quote a page.
@@ -561,8 +563,8 @@ class RuledReport:
     unfinished: list[str] = field(default_factory=list)
     #: The wiki's repository has commits that hold a moved page.
     earlier_commits: bool = False
-    #: The run's time was up: the pages not reached are for the next run.
-    stopped: bool = False
+    #: The file with this report, when a page was moved.
+    kept_as: str = ""
 
     @property
     def silent(self) -> bool:
@@ -576,6 +578,7 @@ class RuledReport:
             "left": len(self.left),
             "links": len(self.links),
             "questions": self.questions,
+            "quoted_in": len(self.quoted_in),
             "unfinished": len(self.unfinished),
         }
 
@@ -676,14 +679,20 @@ def plan_ruled_pages(config: dict[str, Any] | None, store: StorageFacade) -> Rul
     return RuledPlan(tuple(pages), tuple(left), _links_to(store, pages))
 
 
-def _links_to(store: StorageFacade, pages: Sequence[RuledPage]) -> tuple[LinkToMoved, ...]:
-    """The links to *pages* on the wiki pages that stay, by uid, file name, title or alias."""
+def _links_to(
+    store: StorageFacade, pages: Sequence[RuledPage], *, moved: bool = False
+) -> tuple[LinkToMoved, ...]:
+    """The links to *pages* on the wiki pages that stay, by uid, file name, title or alias.
+
+    *moved* says that the pages are in their private store by now."""
     if not pages:
         return ()
     going = {page.name for page in pages}
     by_ref: dict[str, str] = {}
     for page in pages:
-        meta, _body = _split(_read_page(store, page.name, DEFAULT_ADAPTER_NAME) or b"")
+        name = whole_page_name(page.name) if moved else page.name
+        data = _read_page(store, name, page.target if moved else DEFAULT_ADAPTER_NAME)
+        meta, _body = _split(data or b"")
         aliases = meta.get("aliases")
         for ref in (
             page.uid,
@@ -723,10 +732,15 @@ def _hash(data: bytes | None) -> str | None:
 
 @dataclass(frozen=True)
 class _Open:
-    """One open record: a page whose move was started. Holds no text of it."""
+    """One open record: a page whose move was started. Holds no text of it.
+
+    ``arrived`` is set once the page was read back from the private store. Before that, a
+    file there with the page's uid may be another version that was there first.
+    """
 
     page: RuledPage
     sha256: str
+    arrived: bool = False
 
     @property
     def key(self) -> str:
@@ -750,6 +764,8 @@ class _RuledMover:
         self.report = RuledReport()
         #: What is in the private store alone by now and still has to be cleaned up after.
         self.arrived: list[_Open] = []
+        #: A step of the clean-up failed, so the records stay open.
+        self.failed = False
 
     # -- records ------------------------------------------------------------------
 
@@ -763,13 +779,19 @@ class _RuledMover:
                 raw = json.loads(self.records.read(name))
                 if raw.pop("store") != home:
                     continue  # another knowledge folder that shares this cache
-                found.append(_Open(sha256=raw.pop("sha256"), page=RuledPage(**raw)))
+                sha256, arrived = raw.pop("sha256"), raw.pop("arrived") is True
+                found.append(_Open(RuledPage(**raw), sha256, arrived))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 self.report.unfinished.append(f"the move record {name} cannot be read")
         return found
 
     def _record(self, move: _Open) -> None:
-        raw = {**asdict(move.page), "sha256": move.sha256, "store": storage.store_key(self.store)}
+        raw = {
+            **asdict(move.page),
+            "sha256": move.sha256,
+            "arrived": move.arrived,
+            "store": storage.store_key(self.store),
+        }
         self.records.put(move.key, (json.dumps(raw, sort_keys=True) + "\n").encode("utf-8"))
 
     def _close(self, move: _Open) -> None:
@@ -815,14 +837,14 @@ class _RuledMover:
         meta = self.store.pages.meta(target, location=page.target)
         there = _read_page(self.store, target, page.target)
         if here is None:
-            if _hash(there) == move.sha256 or (
-                there is not None and page_uid(there) == page.uid  # edited there since
-            ):
-                self.store.forget_undo(self.store.pages.ref(page.name), pages=[there])
-                self.store.forget_undo(
-                    self.store.pages.ref(page.name, location=DEFAULT_ADAPTER_NAME)
-                )
-                self.arrived.append(move)
+            if _hash(there) == move.sha256:
+                if not move.arrived:
+                    move = replace(move, arrived=True)
+                    self._record(move)
+                self._note_arrival(move, there)
+                return True
+            if move.arrived and there is not None:  # it arrived, and was edited there since
+                self._note_arrival(move, there)
                 return True
             return self._bring_back(move, free=there is None)
         if _hash(there) == move.sha256 and meta is not None:
@@ -834,6 +856,18 @@ class _RuledMover:
             self._close(move)  # no copy of this mover is there: a later run plans the page
         self.report.left.append(LeftPage(page.name, page.uid, "it changed while it was moved"))
         return False
+
+    def _note_arrival(self, move: _Open, there: bytes | None) -> None:
+        """*move*'s page is in the private store alone. Its undo copies go at once: they are
+        whole copies of it. The rest is for :meth:`clean_up`."""
+        self.arrived.append(move)
+        pages = self.store.pages
+        try:
+            self.store.forget_undo(pages.ref(move.page.name), pages=[there])
+            self.store.forget_undo(pages.ref(move.page.name, location=DEFAULT_ADAPTER_NAME))
+        except UndoError as exc:
+            self.failed = True
+            self.report.unfinished.append(f"undo copies ({exc})")
 
     def _bring_back(self, move: _Open, *, free: bool) -> bool:
         """The page is in neither place: put back the copy the delete filed."""
@@ -870,19 +904,18 @@ class _RuledMover:
         their records. A step that fails is reported, and its records stay open."""
         if not self.arrived:
             return
-        failed = False
         for what, step in (
-            ("copies of refused pages", self._drop_parked),
+            ("versions a write check refused", self._set_parked_aside),
             ("the queue of questions", self._set_questions_aside),
-            ("wiki/_index.md", self._rebuild_index_page),
+            ("wiki/_index.md and the page lists", self._refresh_lists),
             ("the search index", self._drop_from_search),
         ):
             try:
                 step()
             except Exception as exc:  # noqa: BLE001 - one step must not keep back the others
-                failed = True
+                self.failed = True
                 self.report.unfinished.append(f"{what} ({type(exc).__name__}: {exc})")
-        if not failed:
+        if not self.failed:
             for move in self.arrived:
                 self._close(move)
 
@@ -891,20 +924,31 @@ class _RuledMover:
         for move in self.arrived:
             data = _read_page(self.store, whole_page_name(move.page.name), move.page.target)
             if data is not None:
-                out[move.page.name] = _Quotes(move.page, _split(data)[1])
+                meta, body = _split(data)
+                said = [value for value in meta.values() if isinstance(value, str)]
+                out[move.page.name] = _Quotes(move.page, "\n".join([body, *said]))
         return out
 
-    def _drop_parked(self) -> None:
+    def _set_parked_aside(self) -> None:
+        """Keep each refused version of an arrived page beside it: it may say what the page
+        does not. One with the page's own bytes is dropped."""
         parked = self.store.quarantine
-        uids = {move.page.uid for move in self.arrived}
+        pages = {move.page.uid: move.page for move in self.arrived}
         for listed in parked.list("", location=DEFAULT_ADAPTER_NAME):
             name = listed.meta.key.name
             if name.split("/", 1)[0] not in _PARKED_DIRS:
                 continue
             ref = parked.ref(name, location=DEFAULT_ADAPTER_NAME)
-            if page_uid(self.store.read(ref)) in uids:
-                self.store.delete(ref)
-                self.store.forget_undo(ref)
+            data = self.store.read(ref)
+            page = pages.get(page_uid(data))
+            if page is None:
+                continue
+            if data != _read_page(self.store, whole_page_name(page.name), page.target):
+                kept = whole_page_name(f"{name.replace('/', '-')}")  # "_type_rejected-<page>"
+                self.store.pages.put(kept, data, location=page.target)
+                self.store.forget_undo(self.store.pages.ref(kept, location=page.target))
+            self.store.delete(ref)
+            self.store.forget_undo(ref)
 
     def _set_questions_aside(self) -> None:
         """Move the queue items that quote an arrived page beside it, and note the ledgers
@@ -976,15 +1020,25 @@ class _RuledMover:
         # Private text: no copy of an older version belongs in the machine's undo folder.
         self.store.forget_undo(self.store.pages.ref(name, location=target))
 
-    def _rebuild_index_page(self) -> None:
+    def _refresh_lists(self) -> None:
+        from athenaeum.entity_index_cache import page_records
         from athenaeum.registry import prune_body_email_index
 
         index = self.store.state.ref("_index.md", location=DEFAULT_ADAPTER_NAME)
         if self.store.stat(index) is not None:
             rebuild_index(self.store, config=self.config)
             self.store.forget_undo(index)
-        _found, wiki, _home = compile_wiki(self.store, None)
+        _found, wiki, home = compile_wiki(self.store, None)
         prune_body_email_index(wiki, [move.page.name for move in self.arrived])
+        # The machine's list of pages by uid and name reads the wiki as it is now.
+        page_records(
+            self.store,
+            self.cache,
+            resolve_locator_surfaces(home, self.config),
+            reader=storage.content_reader_for(home, self.config),
+            stop=lambda: False,
+            skipped=lambda path, exc: None,
+        )
 
     def _drop_from_search(self) -> None:
         from athenaeum.search import index_is_of_another_wiki, remove_pages_derived_data
@@ -1034,15 +1088,15 @@ def move_ruled_pages(
     store: StorageFacade,
     *,
     cache_dir: Path | None = None,
-    stop: Callable[[], bool] | None = None,
     on_step: Callable[[str], None] | None = None,
 ) -> RuledReport:
     """Move every page a privacy rule keeps in a private store there, whole.
 
     First finishes what an earlier, stopped run left open. The caller holds the run lock.
     With no page rule and no open record nothing is read or written. A page's bytes are not
-    changed, so its label is not either. *stop* is asked before each page; *on_step* is the
-    transaction's hook, for a test that stands in for a crash.
+    changed, so its label is not either. What was done is kept as a file in the machine's
+    move records (:attr:`RuledReport.kept_as`): the page names must not go into a log.
+    *on_step* is the transaction's hook, for a test that stands in for a crash.
     """
     mover = _RuledMover(config, store, cache_dir, on_step)
     report = mover.report
@@ -1052,6 +1106,7 @@ def move_ruled_pages(
     store.lease("txn").release()
     for move in mover.open_records():
         try:
+            storage.require_whole_page_place(store, config, location=move.page.target)
             report.finished += int(mover.settle(move))
         except (*_MOVE_ERRORS, UndoError) as exc:
             report.unfinished.append(f"the move of the page with uid {move.page.uid}: {exc}")
@@ -1059,22 +1114,24 @@ def move_ruled_pages(
     settled = {(page.name, page.uid) for page in report.left}
     report.left.extend(p for p in plan.left if (p.name, p.uid) not in settled)
     for page in plan.pages:
-        if stop is not None and stop():
-            report.stopped = True
-            break
         try:
             if mover.move(page):
                 report.moved.append(page)
                 storage.note_vault_page(page.target)
         except (*_MOVE_ERRORS, UndoError) as exc:
             report.unfinished.append(f"the move of the page with uid {page.uid}: {exc}")
-    uids = {page.uid for page in report.moved}
-    report.links = [link for link in plan.links if link.target_uid in uids]
-    if report.moved or report.finished:
+    if mover.arrived:
+        report.links.extend(_links_to(store, [move.page for move in mover.arrived], moved=True))
         repo = store.repository(DEFAULT_ADAPTER_NAME)
         _found, wiki, _home = compile_wiki(store, None)
         report.earlier_commits = repo is not None and any(
             repo.first_commit(wiki / move.page.name) for move in mover.arrived
         )
     mover.clean_up()
+    if mover.arrived:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        name = f"{REPORT_PREFIX}{stamp}-{uuid.uuid4().hex[:6]}.json"
+        report.kept_as = str(resolve_cache_dir(cache_dir) / MOVE_RECORD_DIR_NAME / name)
+        text = json.dumps(asdict(report), indent=2, sort_keys=True) + "\n"
+        mover.records.put(name, text.encode("utf-8"))
     return report

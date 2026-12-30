@@ -4244,13 +4244,19 @@ class StorageFacade:
         return home.backend if home.root is None else _lease.backend_for_root(home.root)
 
     def _reachable(self, caller: RequestContext, location: str, op: str) -> Backend | None:
-        """The backend of *location* when the caller may do *op* there, else ``None``."""
+        """The backend of *location* when the caller may do *op* there now, else ``None``."""
         if location not in self._locations:
             return None
         try:
             self._gate(caller, op, [location])
         except AccessDenied:
             return None
+        root = self._locations[location].root
+        if root is not None and not os.path.isdir(root):
+            # A folder elsewhere that is not there may be on a disk that is not connected.
+            # Making it would put a replayed page under the disk (athenaeum#4486): later.
+            if not _paths.is_within_path(root, self._knowledge_root):
+                return None
         return self._locations[location].backend
 
     def lease(

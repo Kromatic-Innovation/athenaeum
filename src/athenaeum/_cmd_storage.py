@@ -811,6 +811,8 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
             "Earlier commits of the wiki's repository still hold the moved pages, and so does "
             "every copy they were pushed to. This command does not change commits."
         )
+    if report.kept_as:
+        print(f"this report: {report.kept_as}")
     for line in report.unfinished:
         print(f"not finished: {line}", file=sys.stderr)
     return 1 if report.unfinished else 0
