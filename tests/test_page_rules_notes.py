@@ -109,6 +109,9 @@ def test_a_new_selected_note_goes_straight_to_the_private_store(
     )
     note(git_root, 0, text)
     caplog.set_level("INFO")
+    assert cli.main(["run", "--dry-run", "--path", str(git_root)]) == 0
+    assert "T0 passthrough: a page in a private store" in caplog.text
+    assert not (git_root / MOVED).exists() and len(_raws(git_root)) == 1
     assert compile_store(git_root, Model({}), monkeypatch, batch=batch) == 0
     made = git_root / MOVED / "cccc0001-neo-newcomer.md"
     assert LATER in made.read_text(encoding="utf-8") and "shoe_size: 42" in made.read_text()

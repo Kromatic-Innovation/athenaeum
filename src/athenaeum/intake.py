@@ -1949,15 +1949,14 @@ def tier0_passthrough(
         recorded_at=entity.recorded_at or stamp_recorded_time(),
     )
 
+    nameless = WikiEntity(uid=uid, type=etype, name="a page in a private store")
     if dry_run:
-        return entity
+        return entity if private is None else nameless
 
     target_view.pages.put(filename, (render_frontmatter(meta) + "\n" + body).encode("utf-8"))
     if private is not None:
         storage.note_vault_page(private.location)
-        return WikiEntity(
-            uid=uid, type=etype, name="a page in a private store", access=entity.access
-        )
+        return nameless
     if target_registry is not None:
         target_registry.register(
             PersonRegistryEntry(
