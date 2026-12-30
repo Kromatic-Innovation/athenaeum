@@ -54,7 +54,7 @@ pytestmark = pytest.mark.eval
 
 LAYER = "triage_page_reader"
 #: This file's own token ceiling; it does not count against the shared one.
-TRIAGE_TOKEN_CEILING = 65_000
+TRIAGE_TOKEN_CEILING = 125_000
 CONTRADICTION_READS = 9
 CONTRADICTION_MIN_PASSES = 5
 

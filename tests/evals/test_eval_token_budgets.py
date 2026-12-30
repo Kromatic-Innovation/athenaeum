@@ -38,9 +38,10 @@ _QUOTE_TOKENS = 3_500
 #: the two long-note cases added since (estimated from their request sizes, taken high).
 _SHARED_TOKENS = 197_596 + 12_000
 
-#: One read per case, input and output together. An estimate, taken high: no paid
-#: run of the triage page reader exists yet.
-_TRIAGE_TOKENS = 4_000
+#: One read by the triage page reader, input and output together. No run prints it, so
+#: this is a bound: five reads stayed under the earlier ceiling of 40,000 in the four
+#: paid runs looked at for athenaeum#4525.
+_TRIAGE_TOKENS = 8_000
 #: One question per page, input and output together. An estimate, taken at about twice
 #: what the text suggests: the prompt and a page are about 3,500 characters, and one long
 #: page has more.
