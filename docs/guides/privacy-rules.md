@@ -79,11 +79,13 @@ clear. Only what a detector flags is decided about. When a value leaves the page
 same text leaves the other places on the page where it stands, whether a detector
 flagged it there or not. It stays where it is only a part of a longer word or number:
 taking out `flu` does not harm `fluent`, nor `12 Harbour Road` the text `212 Harbour
-Roadway`. Another flagged value written against it does not count as such a part. An
-email address or phone number leaves every place, inside a word too. Chinese, Japanese,
-Thai, Korean and similar text does not show where a word ends, so next to such a
-character the value leaves as well. Text that no detector flags anywhere on the page
-stays, unless it lies inside something that leaves.
+Roadway`. It also stays inside a longer value of the same kind that was cleared: when
+`12 Harbour Road` is private and `12 Harbour Road, Springfield, IL 62704` is not, the
+longer address keeps its text. Another flagged value written against it does not count
+as such a part. An email address or phone number leaves every place, inside a word too.
+Chinese, Japanese, Thai, Korean and similar text does not show where a word ends, so
+next to such a character the value leaves as well. Text that no detector flags anywhere
+on the page stays, unless it lies inside something that leaves.
 
 A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
