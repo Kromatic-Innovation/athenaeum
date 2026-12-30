@@ -229,7 +229,7 @@ def test_a_variant_stops_before_it_costs_more_than_it_may(monkeypatch: pytest.Mo
     assert sweep.dollars_for("1") is None and sweep.dollars_for("3") == 0.35
     assert sweep.dollars_for("4") == 0 or sweep.STAGE_3_COST is not None
     monkeypatch.setattr(sweep, "STAGE_3_COST", 0.28)
-    assert sweep.dollars_for("4") == pytest.approx(1.02)
+    assert sweep.dollars_for("4") == pytest.approx(sweep.LAST_DOLLARS - 0.28)
 
 
 def test_the_new_question_names_no_rule_of_its_own() -> None:

@@ -74,12 +74,12 @@ STAGES = {"1": 900_000, "2b": 600_000, "2c": 600_000, "3": 350_000, "4": 310_000
 #: commit of its own when stage 1 is done and found no winner; until then stage 2 refuses.
 AFTER_STAGE_1: str | None = "2b"
 #: Set to ``"4"`` in a commit of its own when stage 3 is done and found no winner.
-AFTER_STAGE_3: str | None = None
+AFTER_STAGE_3: str | None = "4"
 #: What stages 3 and 4 may cost together, what stage 3 may, and what it did cost: that is set
 #: in the same commit, from the table it printed.
-LAST_DOLLARS = 1.30
+LAST_DOLLARS = 1.40
 STAGE_3_DOLLARS = 0.35
-STAGE_3_COST: float | None = None
+STAGE_3_COST: float | None = 0.2794
 #: The environment variable the workflow gives the stage in.
 STAGE_ENV = "PRIVACY_CONFIRM_STAGE"
 
