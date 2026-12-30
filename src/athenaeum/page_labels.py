@@ -25,6 +25,8 @@ __all__ = [
     "LabelConfigError",
     "Labels",
     "STRICTER_NOTE",
+    "is_withheld",
+    "withhold",
     "labels_of",
     "may_join",
     "parse_labels",
@@ -32,6 +34,19 @@ __all__ = [
 
 #: The name the cards and pointers of kept-off notes go under. No privacy rule may have it.
 STRICTER_NOTE = "stricter-note"
+
+#: Refs of notes this process saw that are stricter than text with no label.
+_WITHHELD_REFS: set[str] = set()
+
+
+def withhold(ref: str) -> None:
+    """Note that no log line may repeat the text of the note *ref*."""
+    _WITHHELD_REFS.add(ref)
+
+
+def is_withheld(ref: str) -> bool:
+    return ref in _WITHHELD_REFS
+
 
 _KEY = "access"
 _BLOCK_KEYS = ("key", "order", "unlabelled", "private_part")

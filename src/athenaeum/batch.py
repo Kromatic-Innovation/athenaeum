@@ -174,6 +174,7 @@ from athenaeum.stricter_note import (
     guard_for,
     keep_off_pages,
     keep_pointers,
+    label_rule,
     ledger_text,
 )
 from athenaeum.structured_upsert import (
@@ -1943,6 +1944,7 @@ def process_batch_run(
             # response's stop_reason so a max_tokens truncation is counted as
             # ``truncated`` (distinct from a genuine parse ``degraded``).
             t2_stats = Tier2ParseStats()
+            _guard(st.raw)  # athenaeum#4490: marks a stricter note for the logs
             classified = parse_tier2_entities(
                 text,
                 st.raw.ref,
@@ -3565,7 +3567,10 @@ def _states_for_classify_handle(
 
 
 def _states_for_write_handle(
-    handle: batch_state.PendingBatch, *, out: "BatchCollectResult", reader: ContentReader
+    handle: batch_state.PendingBatch, *, out: "BatchCollectResult", reader: ContentReader,
+    config: Any,
+    knowledge_root: Path,
+    relevance_policy: Any,
 ) -> tuple[list[_FileState], list[str]]:
     """Rebuild the per-file states a collected ``write`` batch applies to.
 
@@ -3597,6 +3602,18 @@ def _states_for_write_handle(
             out._count(reason or "raw-missing")
             dropped.append(ref)
             continue
+        if label_rule(config, knowledge_root) is not None:
+            # athenaeum#4490: a card keeps the note as a compile screens it, so a
+            # re-read raw is screened and gated again before anything can copy it.
+            screen_raw_for_read(raw, config=config, knowledge_root=knowledge_root)
+            discarded = discarded_page_types(config)
+            if (relevance_policy is not None and relevance_policy.rules) or discarded:
+                raw._content = gate_raw_content(
+                    relevance_policy,
+                    raw.content,
+                    jsonl=raw.path.suffix.lower() == ".jsonl",
+                    discarded=discarded,
+                ).kept_content
         st = _FileState(raw=raw)
         skipped = entry.get("skipped")
         st.skipped = [str(x) for x in skipped] if isinstance(skipped, list) else []
@@ -4067,7 +4084,14 @@ def collect_pending_batches(
                 store=parent_store,
             )
         elif knob == "write":
-            states, dropped = _states_for_write_handle(handle, out=out, reader=reader)
+            states, dropped = _states_for_write_handle(
+                handle,
+                out=out,
+                reader=reader,
+                config=config,
+                knowledge_root=wiki_dir.parent,
+                relevance_policy=relevance_policy,
+            )
         else:
             log.warning(
                 "collect: handle %s has an unknown knob %r", batch_id, knob

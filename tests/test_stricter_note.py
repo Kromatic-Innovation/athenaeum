@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,15 +14,17 @@ import anthropic as anthropic_mod
 import pytest
 import yaml
 
-from athenaeum import embedding, storage
+from athenaeum import batch_state, embedding, storage
 from athenaeum.answer_ingest import _writeback_source
 from athenaeum.answers import PendingQuestion
+from athenaeum.batch import collect_pending_batches, process_batch_run
 from athenaeum.config_core import StorageConfigError
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
+from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
 from athenaeum.merge import merge_cluster_row
 from athenaeum.merge_resolution import _with_pointers
-from athenaeum.models import EscalationItem, parse_frontmatter
+from athenaeum.models import EscalationItem, TokenUsage, parse_frontmatter
 from athenaeum.page_labels import may_join
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
@@ -38,7 +41,11 @@ from athenaeum.stricter_note import (
     label_rule,
     takes_unlabelled,
 )
+from tests.store_support import wiki_index
 from tests.test_batch_mode import (
+    FALLBACK_ACCESS,
+    FALLBACK_TAGS,
+    FALLBACK_TYPES,
     _clean_env,
     _FakeClient,
     _open_stores,  # noqa: F401  (autouse)
@@ -388,8 +395,12 @@ def test_a_new_page_is_no_looser_than_its_note(
 
 @BOTH
 def test_an_opt_out_is_kept_and_its_wording_is_not(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    batch: bool,
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     note = (
         "---\nuid: zq000001\naccess: confidential\n---\n\n"
         f"Do not email two@example.com. {SENTINEL} reported it.\n"
@@ -402,6 +413,7 @@ def test_an_opt_out_is_kept_and_its_wording_is_not(
     assert meta["do_not_email"] is True
     assert "do_not_email_reason" not in meta
     assert SENTINEL not in _outside(root)
+    assert SENTINEL not in caplog.text
 
 
 def test_a_question_about_a_stricter_note_does_not_repeat_it(tmp_path: Path) -> None:
@@ -591,16 +603,22 @@ def test_a_value_a_rule_stores_nowhere_is_not_on_the_card(
 def test_the_drop_ledger_holds_no_text_of_a_stricter_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
-    config = {
-        **CONFIG,
-        "relevance": {"rules": [{"name": "no-gossip", "match": {"tags": ["gossip"]}}]},
-    }
     note = f"---\naccess: confidential\ntags: [gossip]\n---\n\n{SENTINEL}\n"
-    root = _root(tmp_path, [note], config)
+    root = _root(tmp_path, [note])
+    schema = root / "wiki" / "_schema"
+    schema.mkdir(exist_ok=True)
+    (schema / "tags.md").write_text("| Tag | D |\n|---|---|\n| gossip | x |\n")
+    (schema / "relevance-policy.md").write_text(
+        "# Relevance policy\n\n| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
+        "| never | | gossip | |\n"
+    )
 
     _compile(root, monkeypatch, batch)
 
     assert SENTINEL not in _outside(root)
+    # A row was written, and it has the pointer instead of the text.
+    [card] = _cards(root)
+    assert card.record_id in _outside(root)
 
 
 def test_an_answer_for_a_looser_page_keeps_the_question_open(tmp_path: Path) -> None:
@@ -622,3 +640,137 @@ def test_an_answer_for_a_looser_page_keeps_the_question_open(tmp_path: Path) -> 
     with pytest.raises(LabelRefusedError):
         _writeback_source(pq, [root / "raw", root / "wiki"], config=load_config(root))
     assert page.read_text() == before
+
+
+_MARK = SENTINEL.lower()
+_TIER0 = {
+    "handle": (
+        "---\nuid: zq000001\ntype: company\nname: Thornhollow\naccess: confidential\n"
+        f"linkedin_url: https://www.linkedin.com/company/{_MARK}-example\n---\n"
+    ),
+    "bounce": (
+        "---\nuid: zq000001\naccess: confidential\nobserved_at: 2026-08-25\n"
+        "source: script:example-relay\n---\n\nEmail bounce observed: one@example.com — hard "
+        f"bounce on 2026-08-25.\n\nDelivery diagnostic, verbatim: 550 {SENTINEL}\n"
+    ),
+}
+
+
+@BOTH
+@pytest.mark.parametrize("kind", sorted(_TIER0))
+def test_a_stricter_note_that_needs_no_model_is_kept_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    batch: bool,
+    kind: str,
+) -> None:
+    root = _root(tmp_path, [_TIER0[kind]])
+    caplog.set_level(logging.DEBUG)
+
+    _compile(root, monkeypatch, batch)
+
+    assert _MARK not in _outside(root).lower()
+    assert _MARK not in caplog.text.lower()
+    [card] = _cards(root)
+    assert _MARK in card.value.lower()
+    assert _page(root, "zq000001").count(card.pointer) == 1
+
+
+@BOTH
+def test_a_log_line_does_not_repeat_a_name_from_a_stricter_seed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    batch: bool,
+) -> None:
+    seed = (
+        f"---\ntype: company\nname: {SENTINEL} Holdings\naccess: confidential\n"
+        "linkedin_url: https://www.linkedin.com/company/example\n---\n"
+    )
+    root = _root(tmp_path, [seed])
+    caplog.set_level(logging.DEBUG)
+
+    try:  # the handle cannot be placed, so the run counts the note as failed
+        _compile(root, monkeypatch, batch)
+    except AssertionError:
+        pass
+
+    assert "names no existing entity" in caplog.text
+    assert SENTINEL not in caplog.text
+
+
+def test_one_note_has_one_card_whatever_the_compile_does_to_its_text(tmp_path: Path) -> None:
+    root = _root(tmp_path, [_note("zq000001", "confidential")])
+    path = next((root / "raw").rglob("*.md"))
+
+    def pointer(content: str) -> str:
+        guard = guard_for(
+            "sessions/x.md", path, content, _store_over(root), load_config(root), root=root
+        )
+        assert guard is not None
+        return guard.place()
+
+    assert pointer(path.read_text()) == pointer("[unverified] the same note, flagged")
+    assert len(_cards(root)) == 1
+
+
+@pytest.mark.parametrize("knob", ["classify", "write"])
+def test_a_batch_collected_after_the_page_became_looser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader: Any, knob: str
+) -> None:
+    routes = [{"page_type": "company", "fields": ["gossip"], "to": []}]
+    config = {**CONFIG, "storage": {**CONFIG["storage"], "routes": routes}}
+    note = _note("zq000001", "internal", extra="gossip: NEVERSTORED\n")
+    root = _root(tmp_path, [note], config)
+    cache = tmp_path / "kb-cache"
+    cache.mkdir()
+
+    def respond(params: dict[str, Any]) -> str:
+        if "## Existing page content" in params["messages"][0]["content"]:
+            return json.dumps({"ops": [{"op": "append_section", "text": f"{SENTINEL}."}]})
+        return "[]"
+
+    classify = _FakeClient(respond, allow_sync=False, never_end=knob == "classify")
+    write = _FakeClient(respond, allow_sync=False, never_end=knob == "write")
+    process_batch_run(
+        discover_raw_files(_store_over(root), reader=content_reader),
+        wiki_index(root / "wiki", reader=content_reader),
+        _store_over(root),
+        classify,
+        FALLBACK_TYPES,
+        FALLBACK_TAGS,
+        FALLBACK_ACCESS,
+        usage=TokenUsage(),
+        config=load_config(root),
+        max_api_calls=100,
+        write_client=write,
+        sleep=lambda _s: None,
+        deadline=time.monotonic() - 1.0,
+        cache_dir=cache,
+    )
+    (handle,) = batch_state.load(cache).values()
+    assert handle.knob == knob
+    classify.batches._never_end = write.batches._never_end = False
+    page = next((root / "wiki").glob("zq000001-*.md"))
+    page.write_text(page.read_text().replace("access: internal", "access: open"))
+
+    collect_pending_batches(
+        wiki_index(root / "wiki", reader=content_reader),
+        _store_over(root),
+        classify,
+        FALLBACK_TYPES,
+        FALLBACK_TAGS,
+        FALLBACK_ACCESS,
+        usage=TokenUsage(),
+        config=load_config(root),
+        max_api_calls=100,
+        write_client=write,
+        sleep=lambda _s: None,
+        cache_dir=cache,
+    )
+
+    assert SENTINEL not in _outside(root)
+    [card] = _cards(root)
+    assert "NEVERSTORED" not in card.value
+    assert _page(root, "zq000001").count(card.pointer) == 1

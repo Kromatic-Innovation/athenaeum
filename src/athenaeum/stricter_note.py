@@ -6,7 +6,8 @@ note's text goes to the merge model or onto a page. When the page may not take t
 the whole note goes to a card in the location ``privacy.labels.private_part`` names, and
 one line with the pointer to the card is added to the page. Nothing else on the page
 changes. A card has one note, whatever the number of pages that point to it, and its id
-comes from the note, so that a second run writes the same card and adds no second line.
+comes from the note's file, so that a second run writes the same card and adds no second
+line, whatever the compile has done to the text in memory.
 
 Without ``privacy.labels`` there is no guard and nothing here runs.
 
@@ -28,7 +29,13 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
-from athenaeum.page_labels import STRICTER_NOTE, Labels, labels_of, may_join
+from athenaeum.page_labels import (
+    STRICTER_NOTE,
+    Labels,
+    labels_of,
+    may_join,
+    withhold,
+)
 from athenaeum.privacy_rules import active_rules, default_rule, detect
 from athenaeum.storage import (
     StorageFacade,
@@ -100,6 +107,7 @@ class NoteGuard:
         *,
         ref: str,
         text: str,
+        seed: str,
         label: str | None,
         store: StorageFacade,
         config: dict[str, Any],
@@ -109,6 +117,7 @@ class NoteGuard:
         self.labels = labels
         self.ref = ref
         self._text = text
+        self._seed = seed  # the file as it is on disk; *text* changes as a note compiles
         #: The note's label; a label that cannot be told is the strictest.
         self.label = label if label is not None else labels.order[-1]
         self._store = store
@@ -117,12 +126,14 @@ class NoteGuard:
         self._root = root
         #: Whether the note is stricter than text with no label, such as a question's.
         self.restricted = not may_join(self.label, labels.unlabelled, labels.order)
+        if self.restricted:
+            withhold(ref)
 
     def accepts(self, page_text: str) -> bool:
         return may_join(self.label, self.labels.of(page_text), self.labels.order)
 
     def _record_id(self, attempt: int) -> str:
-        seed = f"{self.ref}\0{attempt}\0{self._text}".encode("utf-8", "surrogatepass")
+        seed = f"{self.ref}\0{attempt}\0{self._seed}".encode("utf-8", "surrogatepass")
         return hashlib.sha256(seed).hexdigest()[:32]
 
     def _new_id(self) -> str:
@@ -272,6 +283,7 @@ def guard_for(
         labels,
         ref=ref,
         text=content,
+        seed=content if text is None else text,
         label=None if text is None else labels.of(text),
         store=store,
         config=cfg,

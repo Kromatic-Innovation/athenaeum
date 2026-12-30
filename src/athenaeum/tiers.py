@@ -173,6 +173,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.page_labels import is_withheld
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
@@ -3468,6 +3469,9 @@ def parse_tier2_entities(
     # drop as degraded, preserving pre-athenaeum#476 behavior.
     _truncated = stop_reason == "max_tokens"
 
+    # athenaeum#4490: a response about a stricter note is not repeated in a log.
+    shown = "(withheld)" if is_withheld(ref) else text[:200]
+
     def _record_drop(reason: str) -> None:
         if _truncated:
             log.warning(
@@ -3475,7 +3479,7 @@ def parse_tier2_entities(
                 TIER2_TRUNCATED_MARKER,
                 ref,
                 reason,
-                text[:200],
+                shown,
             )
             if stats is not None:
                 stats.truncated += 1
@@ -3485,7 +3489,7 @@ def parse_tier2_entities(
                 TIER2_DEGRADED_MARKER,
                 ref,
                 reason,
-                text[:200],
+                shown,
             )
             if stats is not None:
                 stats.degraded += 1

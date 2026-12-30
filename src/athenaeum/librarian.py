@@ -405,7 +405,14 @@ from athenaeum.storage import (
 from athenaeum.storage import local as _storage_local
 from athenaeum.storage_settings import resolve_hold_unscreened_raw
 from athenaeum.store_access_evidence import record_fetch, record_push
-from athenaeum.stricter_note import NotPlacedError, guard_for, ledger_text
+from athenaeum.stricter_note import (
+    WITHHELD,
+    NotPlacedError,
+    guard_for,
+    label_rule,
+    ledger_text,
+    note_fits_unlabelled,
+)
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.tier0_marks import tier0_marks
 from athenaeum.tiers import (
@@ -8852,11 +8859,27 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 # row -- see drops.py's module docstring for
                                 # why that duplication is the honest record,
                                 # not noise to suppress.
+                                _ni_text = None
                                 if ctx.drop_log_enabled:
+                                    try:  # athenaeum#4490: no stricter text in the ledger
+                                        _ni_text = ledger_text(
+                                            guard_for(
+                                                raw.ref,
+                                                raw.path,
+                                                raw.content,
+                                                _drops_store,
+                                                ctx.config,
+                                                root=ctx.knowledge_root,
+                                            ),
+                                            raw.content,
+                                        )
+                                    except NotPlacedError as exc:
+                                        log.warning("  %s; no ledger row", exc)
+                                if _ni_text is not None:
                                     drops_mod.record_drop(
                                         _drops_store,
                                         raw_ref=raw.ref,
-                                        content=raw.content,
+                                        content=_ni_text,
                                         stage=drops_mod.DROP_STAGE_NEVER_INGEST,
                                         reason=result.skipped[-1]
                                         if result.skipped
@@ -9756,7 +9779,12 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
                     drops_mod.record_drop(
                         _storage.facade_for(ctx.knowledge_root, ctx.config),
                         raw_ref=f"auto-memory/{_am.origin_scope}/{_am.path.name}",
-                        content="\n".join(d.excerpt for d in _gate.drops),
+                        content="\n".join(d.excerpt for d in _gate.drops)
+                        # athenaeum#4490: a stricter memory gets no card.
+                        if note_fits_unlabelled(
+                            _am.path, label_rule(ctx.config, ctx.knowledge_root)
+                        )
+                        else WITHHELD,
                         stage=drops_mod.DROP_STAGE_OTHER,
                         reason=_gate.reason,
                         run_id=run_id_var.get(),

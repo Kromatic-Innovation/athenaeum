@@ -74,7 +74,7 @@ from athenaeum.storage import (
     require_writable_path,
     root_arg,
 )
-from athenaeum.stricter_note import guard_for
+from athenaeum.stricter_note import WITHHELD, guard_for
 
 log = logging.getLogger(__name__)
 
@@ -168,6 +168,20 @@ def tier0_handle_upsert(
 
     target_registry = person_registry if etype == PERSON_TYPE else None
 
+    guard = None
+    if store is not MISSING:
+        guard = guard_for(
+            raw.ref,
+            raw.path,
+            raw.content,
+            store,
+            config,
+            root=root_arg(store, "knowledge_root"),
+            location=location,
+        )
+    # athenaeum#4490: no log line repeats a name from a stricter note.
+    shown = WITHHELD if guard is not None and guard.restricted else name
+
     if uid:
         if target_registry is not None:
             _entry = target_registry.get_by_uid(uid)
@@ -192,7 +206,7 @@ def tier0_handle_upsert(
                     "  T0 handle-upsert: seed for %r (%s) carries source handles "
                     "%s but names no existing person-registry entry and declares "
                     "no uid — not placed as frontmatter; fix the seed's name/uid",
-                    name,
+                    shown,
                     etype,
                     sorted(incoming),
                 )
@@ -203,7 +217,7 @@ def tier0_handle_upsert(
                     "  T0 handle-upsert: seed for %r (%s) matched person-registry "
                     "entry %s, but that page no longer exists on disk — source "
                     "handles %s not placed",
-                    name,
+                    shown,
                     etype,
                     existing_path.name,
                     sorted(incoming),
@@ -220,7 +234,7 @@ def tier0_handle_upsert(
                     "  T0 handle-upsert: seed for %r (%s) carries source handles "
                     "%s but names no existing entity and declares no uid — not "
                     "placed as frontmatter; fix the seed's name/uid",
-                    name,
+                    shown,
                     etype,
                     sorted(incoming),
                 )
@@ -236,7 +250,7 @@ def tier0_handle_upsert(
                 log.warning(
                     "  T0 handle-upsert: seed for %r (%s) matched a non-entity page "
                     "%s — source handles %s not placed; fix the seed's name/uid",
-                    name,
+                    shown,
                     etype,
                     existing_path.name,
                     sorted(incoming),
@@ -258,7 +272,7 @@ def tier0_handle_upsert(
         log.warning(
             "  T0 handle-upsert: seed for %r declares type %s but the matched "
             "page %s is type %s — source handles not placed",
-            name,
+            shown,
             etype,
             existing_path.name,
             existing_type,
@@ -320,15 +334,6 @@ def tier0_handle_upsert(
         existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
-    guard = guard_for(
-        raw.ref,
-        raw.path,
-        raw.content,
-        store,
-        config,
-        root=root_arg(store, "knowledge_root"),
-        location=location,
-    )
     if guard is not None and not guard.accepts(read_text(existing_path)):
         guard.keep_off(existing_path, index=index)  # athenaeum#4490
         return entity, True
