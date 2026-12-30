@@ -2902,9 +2902,11 @@ def check_multi_target_divergence(
             f"{route.rule_name} names {len(route.to)} destinations {list(route.to)}; keep {kept!r}"
         )
         klass = route.sensitivity_class
+        #: location -> where the store keeps it, for the command that lists records
+        roots: dict[str, Path] = {}
 
         def records_of(location: str, klass: str | None = klass) -> dict[str, dict[str, Any]]:
-            root = target_root(location, config, knowledge_dir)
+            root = roots[location] = target_root(location, config, knowledge_dir)
             missed: set[str] = set()
             try:
                 if klass:
@@ -2941,10 +2943,7 @@ def check_multi_target_divergence(
                         left[f"leftover copy(ies) on {name!r}"] += 1
                 if left:
                     problems.extend(f"{count} {what}" for what, count in sorted(left.items()))
-                    one, other = (
-                        shlex.quote(str(target_root(each, config, knowledge_dir)))
-                        for each in (kept, name)
-                    )
+                    one, other = (shlex.quote(str(roots[each])) for each in (kept, name))
                     listing.append(f"`diff -rq {one} {other}`")
         except StorageConfigError as exc:
             problems.append(f"{route.rule_name}: {exc}")
