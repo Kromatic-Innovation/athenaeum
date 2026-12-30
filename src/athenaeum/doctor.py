@@ -2932,6 +2932,30 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
             "to a location outside this repository that you keep private (`pii: excluded` "
             "names this same folder and makes athenaeum commit the files)"
         )
+    if found.cards_in_history:
+        problems.append(
+            f"earlier commits hold {found.cards_in_history} file(s) of values taken off a page, "
+            "under excluded/sensitivity/"
+        )
+        fixes.append(
+            "if anyone else can read this repository or a remote it was pushed to, treat those "
+            "values as disclosed"
+        )
+    if found.cards:
+        problems.append(
+            f"{found.cards} file(s) of values taken off a page are in excluded/sensitivity/, on "
+            "this machine only: no setting names a place for them, so athenaeum leaves them out "
+            "of every commit it makes"
+        )
+        fixes.append(
+            "back up excluded/ outside this repository, or name a private location for them in "
+            "athenaeum.yaml (storage.mapping.pii for contact details)"
+        )
+    if found.cards_tracked:
+        problems.append(
+            f"git already tracks {found.cards_tracked} of those; athenaeum commits no change "
+            "to them"
+        )
     if found.tracked:
         problems.append(
             f"git already tracks {found.tracked} of those in excluded/; it keeps the versions "

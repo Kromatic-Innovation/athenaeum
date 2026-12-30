@@ -722,6 +722,7 @@ wb03-pii-attribution,tests/test_privacy_attribution_outcome.py
 wb04-pending-merges,tests/test_privacy_clears_carry.py
 wb03-pii-attribution,tests/test_privacy_decide.py
 wb03-pii-attribution,tests/test_privacy_guarantee.py
+wb03-pii-attribution,tests/test_privacy_hold.py
 wa2-models,tests/test_privacy_match_or_clear.py
 wa1-config,tests/test_privacy_rules.py
 wx-shared,tests/test_privacy_seam_inventory.py

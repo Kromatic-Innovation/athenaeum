@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from athenaeum.config_core import StorageConfigError
@@ -25,8 +26,17 @@ from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.privacy_rules import PrivacyRule, active_rules, default_place, default_rule
 from athenaeum.sensitivity import SensitivityConfigError, available_classes
+from athenaeum.storage import keep_local
 from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, pointer_text
-from athenaeum.storage.routing import EXCLUDED, available_adapters, placement_for
+from athenaeum.storage.routing import (
+    EXCLUDED,
+    available_adapters,
+    placement_for,
+    route_for,
+    route_for_sensitivity_class,
+    same_folder,
+    settings_over,
+)
 from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
 from athenaeum.storage.vault_records import value_from_vault_body
@@ -38,6 +48,7 @@ __all__ = [
     "STATE_UNSURE",
     "card_from",
     "card_location",
+    "chosen_by",
     "discard_setting",
     "held_value",
     "is_class",
@@ -169,6 +180,42 @@ def _place_of_the_group(rule: PrivacyRule, config: dict[str, Any] | None) -> str
         return None
     placed = (placement_for(config, field=name).location for name in rule.fields)
     return next((name for name in placed if name is not None), None)
+
+
+def _chosen_for(name: str, config: dict[str, Any] | None) -> set[str]:
+    """The locations a setting names for what the rule or class *name* keeps.
+
+    Empty when it is in ``excluded`` only for want of a place.
+    """
+    found: set[str | None] = set()
+    if is_class(name, config):
+        decision = route_for_sensitivity_class(name, config) or route_for(name, config=config)
+        if decision.rule is not None:
+            found.update(decision.targets)
+    rule = rule_named(name, config)
+    if rule is not None:
+        found |= {rule.location, default_place(rule, config)}
+        found |= {placement_for(config, field=field).location for field in rule.fields}
+        if rule.page_type is not None:
+            found.add(placement_for(config, page_type=rule.page_type).location)
+    return {location for location in found if location is not None}
+
+
+def chosen_by(name: str, config: dict[str, Any] | None, folder: Path, root: Path) -> bool:
+    """Whether the settings of the store at *root* choose *folder* for the cards of *name*."""
+    adapters = available_adapters(config)
+    return any(
+        same_folder(adapters[location].resolve_root(root), folder)
+        for location in _chosen_for(name, config)
+        if location in adapters
+    )
+
+
+keep_local.set_cards_chosen(
+    lambda folder, name: any(
+        chosen_by(name, config, folder, root) for root, config in settings_over(folder)
+    )
+)
 
 
 def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] | None) -> str:

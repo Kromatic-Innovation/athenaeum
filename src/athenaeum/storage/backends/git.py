@@ -654,7 +654,7 @@ def commit_merge(repo: Path, tree: str, local_rev: str, remote_rev: str, message
 
 @contextmanager
 def _keeping_local_files(repo: Path) -> Iterator[None]:
-    """The attribution files that stay on this machine keep their bytes while git updates
+    """The private files that stay on this machine keep their bytes while git updates
     the working tree.
 
     Git overwrites a file it ignores without asking, so a remote that tracks a key would
@@ -840,8 +840,9 @@ def pull_branch(
     return PullResult(result.returncode == 0, result.returncode, detail)
 
 
-#: Every place in a repository an attribution file could be.
+#: Every place in a repository an attribution file or a withheld value could be.
 _PRIVATE_PATHSPECS = (
+    f":(glob)**/{keep_local.CARDS_FOLDER}/**",
     f":(glob)**/{keep_local.FOLDER}/**",
     *(f":(glob)**/{name}*" for name in keep_local.LEDGERS),
 )
@@ -870,7 +871,8 @@ def _warn_about_private_files(repo: Path, remote: str, rev: str) -> None:
     if found:
         log.warning(
             "this push of %s sends %d private attribution file(s) (`_attribution*`: values set "
-            "aside, or the key behind their hashes) in commits nobody has pushed yet; "
+            "aside, or the key behind their hashes; `sensitivity/`: values taken off a page) "
+            "in commits nobody has pushed yet; "
             "`athenaeum doctor` says what to do",
             repo,
             len(found),

@@ -34,7 +34,7 @@ import fcntl
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,16 +141,30 @@ def _require_settings(store: StorageFacade, config: dict[str, Any] | None) -> No
     require_usable_config_file(store.directory())
 
 
-def mark(folder: Path) -> None:
-    """Keep the attribution files of *folder* out of commits. Idempotent.
+def _is_ours(line: str) -> bool:
+    """Whether *line* is one :func:`mark` writes below the mark."""
+    return line in (*keep_local.PATTERNS, keep_local.OWN_FILE_PATTERN) or line.startswith(
+        f"/{keep_local.CARDS_FOLDER}/"
+    )
+
+
+def mark(folder: Path, *, cards: str | None = None) -> None:
+    """Keep the attribution files of *folder* out of commits, and with *cards* the withheld
+    values of that rule or class too. Idempotent.
 
     An ignore file somebody else wrote keeps its lines; one this makes ignores itself.
     """
+    wanted = [] if cards is None else [f"/{keep_local.CARDS_FOLDER}/{cards}/"]
 
     def marked(text: str | None) -> str | None:
-        if keep_local.MARK in (text or "").splitlines():
-            return text
-        lines = [keep_local.MARK, *keep_local.PATTERNS]
+        there = (text or "").splitlines()
+        if keep_local.MARK in there:
+            missing = [line for line in wanted if line not in there]
+            if not missing:
+                return text
+            at = there.index(keep_local.MARK) + 1
+            return "\n".join([*there[:at], *missing, *there[at:]]) + "\n"
+        lines = [keep_local.MARK, *keep_local.PATTERNS, *wanted]
         if text is None:
             lines.append(keep_local.OWN_FILE_PATTERN)
         before = text or ""
@@ -168,10 +182,9 @@ def unmark(folder: Path) -> None:
         lines = (text or "").splitlines()
         if keep_local.MARK not in lines:
             return text
-        ours = (*keep_local.PATTERNS, keep_local.OWN_FILE_PATTERN)
         at = end = lines.index(keep_local.MARK)
         end += 1
-        while end < len(lines) and lines[end] in ours:
+        while end < len(lines) and _is_ours(lines[end]):
             end += 1
         kept = lines[:at] + lines[end:]
         return "\n".join(kept) + "\n" if kept else None
@@ -461,6 +474,11 @@ class AttributionFiles:
     ignored: bool
     #: A chosen place that lies in the store's own repository: every commit includes it.
     committed: bool
+    #: Files of withheld values (:mod:`athenaeum.storage.withheld`) in ``excluded`` that
+    #: stay out of commits, those of them git already tracks, and those some commit holds.
+    cards: int = 0
+    cards_tracked: int = 0
+    cards_in_history: int = 0
 
 
 def describe_attribution_files(
@@ -472,19 +490,24 @@ def describe_attribution_files(
     wiki = store.directory("wiki")
     names = _names(place.root)
     in_history = tracked = fallback_in_history = 0
+    cards_tracked = cards_in_history = 0
+    under = f"{EXCLUDED.surface_root}/"
     for folder in dict.fromkeys((wiki, store.directory())):
         repo = repository(folder) if has_repository(folder) else None
         if repo is None:
             continue
         prefix = "" if folder == wiki else "wiki/"
         in_history += len(repo.added_paths(f":(icase){prefix}{_FOLDER}*"))
+        if folder != wiki:
+            cards_tracked = len(_cards(store.directory(), repo.tracked_paths()))
+            withheld = f":(icase){under}{keep_local.CARDS_FOLDER}/*"
+            cards_in_history = len(_cards(store.directory(), repo.added_paths(withheld)))
         if fallback and folder != wiki:
             kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
-            under = f"{EXCLUDED.surface_root}/"
             tracked = sum(
                 1
                 for path in keep_local.held_paths(store.directory(), repo.tracked_paths())
-                if path.casefold().startswith(under)
+                if path.casefold().startswith(under) and not keep_local.is_card_path(path)
             )
             fallback_in_history = len(
                 keep_local.held_paths(store.directory(), repo.added_paths(f":(icase){kept}*"))
@@ -503,4 +526,12 @@ def describe_attribution_files(
         and has_repository(store.directory())
         and not has_repository(place.root)
         and is_within_path(place.root, store.directory()),
+        cards=len(_cards(store.directory(), keep_local.files_in(store.directory()))),
+        cards_tracked=cards_tracked,
+        cards_in_history=cards_in_history,
     )
+
+
+def _cards(root: Path, listed: Iterable[str]) -> list[str]:
+    """The paths in *listed* of withheld values that stay out of the commits of *root*."""
+    return keep_local.held_paths(root, [rel for rel in listed if keep_local.is_card_path(rel)])

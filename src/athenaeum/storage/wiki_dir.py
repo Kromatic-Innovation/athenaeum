@@ -1455,13 +1455,19 @@ _CACHE_REFUSAL = (
 
 
 def _is_fallback_file(store: Any, location: Any, names: Sequence[str]) -> bool:
-    """Whether *names*, the path below *location*, is an attribution file kept in
-    ``excluded`` because *store* configures no place for it
-    (:func:`athenaeum.storage.routing.uses_fallback`)."""
+    """Whether *names*, the path below *location*, is an attribution file or a withheld
+    value kept in ``excluded`` because *store* configures no place for it
+    (:func:`athenaeum.storage.routing.uses_fallback`,
+    :func:`athenaeum.storage.withheld.chosen_by`)."""
+    if location.name != keep_local.FALLBACK_NAME or not names:
+        return False
+    if names[0] == keep_local.CARDS_FOLDER and len(names) > 1:
+        root = Path(store._knowledge_root)
+        folder = location.adapter.resolve_root(root)
+        withheld = sys.modules["athenaeum.storage.withheld"]
+        return not withheld.chosen_by(names[1], store._config, folder, root)
     return (
-        location.name == keep_local.FALLBACK_NAME
-        and bool(names)
-        and keep_local.is_attribution_name(names[0])
+        keep_local.is_attribution_name(names[0])
         and sys.modules["athenaeum.storage.routing"].uses_fallback(
             store._config, Path(store._knowledge_root)
         )

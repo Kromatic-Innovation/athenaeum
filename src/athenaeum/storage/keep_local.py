@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Which attribution files a commit leaves out.
+"""Which private files a commit leaves out: attribution files, and withheld values.
 
 The attribution files are the hash key and the parked contact values under
 ``_attribution/``, and the ledgers beside it (:data:`LEDGERS`). Two folders of a store can
@@ -16,6 +16,12 @@ is that the store's own, readable settings choose that very folder for private r
 No answer, no settings, settings nobody can read and an error all hold. Nothing in the
 folder releases it: an ignore file can be deleted, stashed or replaced by a sync.
 
+**Withheld values.** The cards of :mod:`athenaeum.storage.withheld`, under
+``sensitivity/<name>/``, hold plain values too. In ``excluded`` they are held unless the
+store's settings choose that folder for what *name*, a privacy rule or a sensitivity
+class, keeps (:func:`set_cards_chosen`). The answer is per name: one setting can place one
+kind there on purpose while another kind is there only for want of a place.
+
 The ignore file (:func:`athenaeum.storage.attribution_files.mark`) is there only for what
 athenaeum does not do itself: a commit made by hand, ``git clean``, a status check.
 
@@ -31,6 +37,7 @@ from enum import Enum
 from pathlib import Path
 
 __all__ = [
+    "CARDS_FOLDER",
     "DEFAULT_LOCATION",
     "FALLBACK_NAME",
     "FOLDER",
@@ -40,6 +47,7 @@ __all__ = [
     "OWN_FILE_PATTERN",
     "PATTERNS",
     "PlaceOf",
+    "cards_held",
     "files_in",
     "held_paths",
     "holds",
@@ -48,7 +56,9 @@ __all__ = [
     "ignore_text",
     "private_paths",
     "is_attribution_name",
+    "is_card_path",
     "is_marked",
+    "set_cards_chosen",
     "set_place_of",
 ]
 
@@ -61,6 +71,9 @@ LEDGERS: tuple[str, ...] = (
     "_attribution_observe_report_acks.jsonl",
     "_attribution_observe_reports.jsonl",
 )
+
+#: The folder of the cards (``screen.VAULT_RECORD_DIR``; a test holds the two equal).
+CARDS_FOLDER = "sensitivity"
 
 #: The folder names a hold can apply to.
 FALLBACK_NAME = "excluded"
@@ -106,6 +119,26 @@ def set_place_of(answer: Callable[[Path], PlaceOf] | None) -> None:
     store's settings does (:mod:`athenaeum.storage.routing`). ``None``: hold everything."""
     global _PLACE_OF
     _PLACE_OF = answer
+
+
+_CARDS_CHOSEN: Callable[[Path, str], bool] | None = None
+
+
+def set_cards_chosen(answer: Callable[[Path, str], bool] | None) -> None:
+    """Install what says whether the settings choose a folder for the cards of a name
+    (:mod:`athenaeum.storage.withheld` does). ``None``: hold every card."""
+    global _CARDS_CHOSEN
+    _CARDS_CHOSEN = answer
+
+
+def cards_held(folder: Path, name: str) -> bool:
+    """Whether the cards of *name* in the location *folder* stay out of commits."""
+    if _named(folder) != FALLBACK_NAME and _place_of(folder) is not PlaceOf.FALLBACK:
+        return False
+    try:
+        return _CARDS_CHOSEN is None or not _CARDS_CHOSEN(folder, name)
+    except Exception:  # noqa: BLE001 - as in _place_of
+        return True
 
 
 def _place_of(folder: Path) -> PlaceOf:
@@ -184,11 +217,44 @@ def _split(rel: str) -> tuple[str, str] | None:
     return None
 
 
+def _split_card(rel: str) -> tuple[str, str] | None:
+    """``(folder, name)`` of a repository-relative path of a card or its index."""
+    parts = rel.split("/")
+    for at, part in enumerate(parts[:-1]):
+        if part.casefold() == CARDS_FOLDER:
+            return "/".join(parts[:at]), parts[at + 1]
+    return None
+
+
+def is_card_path(rel: str) -> bool:
+    """Whether *rel* lies in a :data:`CARDS_FOLDER`."""
+    return _split_card(rel) is not None
+
+
+def _held_cards(repo: Path, listed: Iterable[str]) -> set[str]:
+    """The paths in *listed* of cards that stay out of commits, on disk or not."""
+    asked: dict[tuple[str, str], bool] = {}
+    held = set()
+    for rel in listed:
+        split = _split_card(rel)
+        if split is not None:
+            if split not in asked:
+                asked[split] = cards_held(repo / split[0], split[1])
+            if asked[split]:
+                held.add(rel)
+    return held
+
+
 def held_paths(repo: Path, changed: Iterable[str]) -> list[str]:
     """The repository-relative paths in *changed* that a commit in *repo* leaves out."""
+    changed = list(changed)
+    cards = _held_cards(repo, changed)
     held: list[str] = []
     asked: dict[str, str | None] = {}
     for rel in changed:
+        if rel in cards:
+            held.append(rel)
+            continue
         split = _split(rel)
         if split is None:
             continue
@@ -202,19 +268,20 @@ def held_paths(repo: Path, changed: Iterable[str]) -> list[str]:
 
 
 def private_paths(repo: Path, listed: Iterable[str]) -> list[str]:
-    """The attribution paths in *listed* that lie in a folder of *repo* whose files stay out
-    of commits, on disk or not: for paths read from history."""
+    """The paths in *listed* of attribution files and cards that stay out of commits in
+    *repo*, on disk or not: for paths read from history."""
+    listed = list(listed)
     asked: dict[str, bool] = {}
-    found = []
+    found = sorted(_held_cards(repo, listed))
     for rel in listed:
-        split = _split(rel)
+        split = None if rel in found else _split(rel)
         if split is not None and asked.setdefault(split[0], holds(repo / split[0])):
             found.append(rel)
     return found
 
 
 def files_in(repo: Path) -> list[str]:
-    """Every attribution file on disk that :func:`held_paths` holds, whatever git says of
+    """Every attribution file and card on disk that :func:`held_paths` holds, whatever git says of
     it: the ones directly in *repo*, and in its ``excluded`` and ``wiki`` folders."""
     found: list[str] = []
     try:
@@ -224,7 +291,11 @@ def files_in(repo: Path) -> list[str]:
     for where in ("", *inside):
         folder = repo / where
         try:
-            names = [name for name in os.listdir(folder) if is_attribution_name(name)]
+            names = [
+                name
+                for name in os.listdir(folder)
+                if is_attribution_name(name) or name.casefold() == CARDS_FOLDER
+            ]
         except OSError:
             continue
         for name in names:
@@ -241,5 +312,5 @@ def files_in(repo: Path) -> list[str]:
 
 def ignore_files(held: Iterable[str]) -> set[str]:
     """The ignore files, repository-relative, of the folders the *held* paths are in."""
-    splits = (_split(rel) for rel in held)
+    splits = (_split_card(rel) or _split(rel) for rel in held)
     return {f"{where}/{IGNORE_FILE}" if where else IGNORE_FILE for where, _ in filter(None, splits)}

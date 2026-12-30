@@ -667,7 +667,7 @@ def chosen_private_root(
     Raises :class:`StorageConfigError` for settings that do not resolve.
     """
     root = resolve_adapter_for_class(surface_class, config).resolve_root(knowledge_root)
-    return None if _one_folder(root, WIKI_MARKDOWN_EMBEDDED.resolve_root(knowledge_root)) else root
+    return None if same_folder(root, WIKI_MARKDOWN_EMBEDDED.resolve_root(knowledge_root)) else root
 
 
 def uses_fallback(config: dict[str, Any] | None, knowledge_root: Path) -> bool:
@@ -688,7 +688,7 @@ def uses_fallback(config: dict[str, Any] | None, knowledge_root: Path) -> bool:
         return False
 
 
-def _one_folder(one: Path, other: Path) -> bool:
+def same_folder(one: Path, other: Path) -> bool:
     try:
         return os.path.samefile(one, other)
     except OSError:  # one of them is not there yet
@@ -697,6 +697,8 @@ def _one_folder(one: Path, other: Path) -> bool:
 
 #: The chosen private folder of each store opened in this process, by knowledge root.
 _PRIVATE_ROOTS: dict[str, Path | None] = {}
+#: The settings each of them was opened with.
+_OPENED_WITH: dict[str, dict[str, Any]] = {}
 
 
 def note_private_root(config: dict[str, Any] | None, knowledge_root: Path) -> None:
@@ -706,12 +708,27 @@ def note_private_root(config: dict[str, Any] | None, knowledge_root: Path) -> No
         return
     key = os.path.abspath(knowledge_root)
     _PRIVATE_ROOTS.pop(key, None)
+    _OPENED_WITH.pop(key, None)
     if isinstance(config, UnusableConfig):
         return  # the defaults standing in for settings nobody could read
+    _OPENED_WITH[key] = config
     try:
         _PRIVATE_ROOTS[key] = chosen_private_root(config, Path(key))
     except StorageConfigError:
         pass  # no answer holds
+
+
+def settings_over(folder: Path) -> list[tuple[Path, dict[str, Any]]]:
+    """``(store root, settings)`` of each store whose location *folder* may be.
+
+    As for :func:`_place_of`: beside an ``athenaeum.yaml`` the file on disk decides alone,
+    else the settings of the stores opened in this process do. Raises for a file that
+    cannot be used.
+    """
+    root = folder.parent
+    if settings_in_file(root) is not None:
+        return [(root, load_config(root, enforce_spend_ledger=False))]
+    return [(Path(home), config) for home, config in _OPENED_WITH.items()]
 
 
 def _place_of(folder: Path) -> keep_local.PlaceOf:
@@ -727,14 +744,14 @@ def _place_of(folder: Path) -> keep_local.PlaceOf:
         chosen = chosen_private_root(settings, root)
     else:
         opened = [found for found in _PRIVATE_ROOTS.values() if found is not None]
-        chosen = next((found for found in opened if _one_folder(found, folder)), None)
+        chosen = next((found for found in opened if same_folder(found, folder)), None)
         chosen = chosen or _PRIVATE_ROOTS.get(os.path.abspath(root))
     if chosen is None:
         unset = [Path(home) for home, found in _PRIVATE_ROOTS.items() if found is None]
-        if any(_one_folder(EXCLUDED.resolve_root(home), folder) for home in unset):
+        if any(same_folder(EXCLUDED.resolve_root(home), folder) for home in unset):
             return keep_local.PlaceOf.FALLBACK
         return keep_local.PlaceOf.UNKNOWN
-    if _one_folder(chosen, folder):
+    if same_folder(chosen, folder):
         return keep_local.PlaceOf.CHOSEN
     return keep_local.PlaceOf.ELSEWHERE
 
