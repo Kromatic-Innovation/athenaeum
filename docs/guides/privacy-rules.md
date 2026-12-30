@@ -173,11 +173,25 @@ the page, the rule and the kind of value, never the value; `read_entity` with
   brings the value in again keeps it. The pointer that is on the page now stays; this version
   does not put the value back. The answer is for this page only.
 
+When one run finds more than three such values of one rule on one page, you get one question
+for all of them. It says how many there are. `private` and `not private` are then about all of
+them, and `one by one` gives you a question for each. Values that leave the same page while the
+question is open belong to it too. `athenaeum decisions list --include-sensitive` shows the
+values of every question.
+
 Without an answer the value stays private, for good. No model is asked about it any more.
 Only a person can answer: an agent, triage and a client over HTTP cannot. Use `athenaeum
-decisions answer`. An answer you write into `wiki/_pending_questions.md` yourself is taken
-only when it is `private` or `reject`, because that file is synced and does not show who
-wrote in it. When the page is merged into another, the question goes along, and two questions
+decisions answer`. An answer that makes something public or adds a rule (`not private`,
+`approve`) needs that command on this machine, or the name of the person who gave it: that a
+tool calls itself a person is not enough. An answer you write into `wiki/_pending_questions.md`
+yourself is taken only when it keeps the value private and changes no setting, because that
+file is synced and does not show who wrote in it. For the others the question opens again and
+names the command to use.
+
+`athenaeum attribution` does not list these values. It answers another question: whose an
+address is, not whether it is private.
+
+When the page is merged into another, the question goes along, and two questions
 about one value on one page become one.
 
 When no model answered, you are not asked yet. Later runs ask a model again. Only replies that
@@ -187,14 +201,23 @@ to you. `athenaeum privacy holds` says how many values wait for a model and how 
 ### Frontmatter fields
 
 A note that is taken in as it is, or that updates a page by sections, can bring frontmatter
-fields of its own. athenaeum looks at each such field that holds a text, a number or a list of
-these, unless a setting already keeps it elsewhere or it belongs on every page (`name`,
-`tags`, ...). When a rule flags something in it, the librarian decides about the whole field
-in the same model call. If it is private, or not clear, a pointer replaces the field's whole
-value. **A field in which no detector flags anything is not noticed**, whatever its name says.
-Fields with an id, a time, a source or a mark that athenaeum reads itself, such as `sources`,
-`related` or `valid_until`, are not looked at. Pages that are there already are not looked at
-either, and `emails`, `phones` and the other contact
+fields of its own. athenaeum looks at each text and number in such a field, also inside lists
+and nested values, one by one. When a rule flags something in one, the librarian decides about
+it in the same model call. If it is private, or not clear, a pointer replaces that one text or
+number; the other items of a list, such as the rest of `tags` or `aliases`, stay as they are.
+**What no detector flags is not noticed**, whatever the name of the field says.
+
+Not looked at are the names of fields, fields a setting already keeps elsewhere, and those that
+belong on every page (`name`, `type`, `uid`, ...) or that athenaeum reads itself: ids, times,
+sources and marks. These are
+`asserter`, `audience`, `audit_findings`, `audit_version`, `basis`, `bucket`, `claim_kind`,
+`cluster_id`, `data_class`, `deprecated`, `disposition`, `do_not_email`, `ephemeral`,
+`folded_into`, `last_audited`, `memory_type`, `merge_rejected_with`, `merged_from`,
+`needs_split`, `on_behalf_of`, `originSessionId`, `originTurn`, `origin_session_id`,
+`origin_turn`, `parent`, `refines`, `related`, `retired`, `retired_prior`, `source_ref`,
+`source_type`, `sources`, `status`, `superseded_at`, `superseded_by`, `superseded_claim`,
+`supersedes`, `valid_from`, `valid_until`.
+Pages that are there already are not looked at either, and `emails`, `phones` and the other contact
 fields keep the settings they have.
 
 When a setting names a private location for the values of the rule that flagged the field

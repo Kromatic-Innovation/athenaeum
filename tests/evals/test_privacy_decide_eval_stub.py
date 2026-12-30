@@ -21,6 +21,7 @@ from tests.evals.harness import (
 )
 from tests.evals.test_privacy_decide_eval import (
     NEVER_CLEAR,
+    as_asked,
     load_cases,
     report,
     rules_of,
@@ -44,8 +45,7 @@ def _wanted(case: dict[str, Any]) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize("case", load_cases(), ids=lambda c: c["id"])
 def test_the_labels_are_exactly_what_the_rules_flag(case: dict[str, Any]) -> None:
-    reading = privacy_decide._Reading(rules_of(case), case["body"], case["type"], None)
-    assert sorted((i.value, i.rule) for i in reading.items) == _wanted(case)
+    assert sorted((i.value, i.rule) for i in as_asked(case)[1]) == _wanted(case)
 
 
 def test_every_kind_of_page_has_private_and_public_values() -> None:
@@ -72,6 +72,28 @@ def test_the_hard_cases_are_there() -> None:
     assert len(rules_of(cases["project-two-rules"])) == 2
     labels = cases["project-two-rules"]["values"].values()
     assert any(len(set(by_rule.values())) == 2 for by_rule in labels)
+
+
+def test_fields_and_second_tries_are_there() -> None:
+    """The inputs athenaeum#4000 adds, each with a value to keep and one that may stay."""
+    fields = [c for c in load_cases() if c.get("fields")]
+    assert any(len(ones) > 1 for c in fields for ones in c["fields"].values())
+    again = [c for c in load_cases() if c.get("again")]
+    for cases in (fields, again):
+        assert {label for c in cases for by in c["values"].values() for label in by.values()} >= {
+            MATCH, CLEAR,
+        }  # fmt: skip
+    client = Client(_reply(lambda v, r: MATCH))
+    run_cases(client, TokenUsage(), trials=1)
+    sent = [r["messages"][0]["content"] for r in client.requests]
+    assert any("\ndoor_line: +1 (555) 010-0181" in user for user in sent)
+
+
+def test_unsure_answers_are_counted() -> None:
+    score, _ = _run(lambda v, r: UNSURE)
+    labels = [x for c in load_cases() for by in c["values"].values() for x in by.values()]
+    assert score.unsure == sum(label != NEVER_CLEAR for label in labels)
+    assert f"unsure: {score.unsure} of {score.unsure}" in str(score)
 
 
 def test_the_shipped_rule_settles_the_hard_cases() -> None:
@@ -134,8 +156,8 @@ def _right(value: str, rule: str) -> str:
 
 
 def test_a_value_nobody_can_place_counts_for_false_clears_only() -> None:
-    (slot,) = (s for s, label in LABELS.items() if label == NEVER_CLEAR)
-    assert slot[0] == "k.ellery@fenwick.example.com"
+    slot = next(s for s in LABELS if s[0] == "k.ellery@fenwick.example.com")
+    assert LABELS[slot] == NEVER_CLEAR
     for answer in (MATCH, UNSURE):
         score, _ = _run(lambda v, r, a=answer: a if (v, r) == slot else _right(v, r))
         assert score.passed and score.match_rate == 1.0

@@ -15,8 +15,10 @@ record module may not import.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import shlex
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
@@ -267,21 +269,40 @@ def _privacy_outcome(
 
     The file is synced and does not show who wrote in it. So an answer written into it is
     applied only when it keeps the value private and changes no setting. The others are never
-    applied from here, whatever the question says about itself.
+    applied from here, whatever the question says about itself: ``reopen`` opens the question
+    again and says how to answer it.
     """
-    from athenaeum.privacy_questions import JOINED, settle_question, settled_before
+    from athenaeum.privacy_questions import (
+        JOINED,
+        settle_question,
+        settled_before,
+        withdrawn_rightly,
+    )
 
     answer = answer_body(pq)
-    if answer.startswith("withdrawn: "):
+    if answer.startswith("withdrawn: ") and withdrawn_rightly(store, config, pq):
         return "closed", "its page was retired; the value stays private"
-    if (pq.answered_by_agent or pq.answerer_unknown) and answer != JOINED:
-        return "held", "only a person may answer this question"
-    if read_privacy_verdict(pq.conflict_type, answer) in (RULE_VERDICT, NOT_PRIVATE_VERDICT):
+    verdict = read_privacy_verdict(pq.conflict_type, answer)
+    if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT):
         if settled_before(store, config, pq):
             return "applied", "it was settled before; nothing is changed"
-        return "held", f"give this answer with: athenaeum decisions answer {pq.id}"
+        return "reopen", "this answer is not taken from this file. Give it with: " + (
+            privacy_answer_command(store, pq.id, verdict)
+        )
+    if (pq.answered_by_agent or pq.answerer_unknown) and answer != JOINED:
+        return "reopen", "only a person may answer this question"
     outcome, detail = settle_question(store, config, pq, answer)
-    return "applied" if outcome == "applied" else "held", detail
+    return ("reopen" if outcome == "refused" else outcome), detail
+
+
+def privacy_answer_command(store: storage.StorageFacade, question_id: str, verdict: str) -> str:
+    """The command with which the owner gives *verdict* to a question."""
+    said = json.dumps({"verdict": verdict})
+    root = shlex.quote(str(store.directory()))
+    return (
+        f"athenaeum decisions answer --type question --id {question_id} "
+        f"--answer {shlex.quote(said)} --shown-fingerprint current --path {root}"
+    )
 
 
 def _coordinate_outcome(pq: PendingQuestion) -> tuple[str, str]:
@@ -2632,6 +2653,19 @@ def ingest_answers(
                     if report is not None:
                         report.could_not_apply.append(f"{pq.id}: asked again in accepted words")
                     continue
+            if ruling_outcome[0] == "reopen":
+                asked = _asked_again(
+                    pq,
+                    pq.pages_as_asked,
+                    answer_files(pq.id) if answer_files else [],
+                    why=ruling_outcome[1],
+                )
+                held_rewrites[pq.raw_block] = asked
+                primary_dirty = True
+                unanswered.append(replace(pq, raw_block=asked, answered=False, answer_lines=[]))
+                if report is not None:
+                    report.could_not_apply.append(f"{pq.id}: open again; {ruling_outcome[1]}")
+                continue
             if ruling_outcome[0] == "reask":
                 asked = _asked_again(
                     pq, ruling_outcome[1], answer_files(pq.id) if answer_files else []

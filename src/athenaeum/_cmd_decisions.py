@@ -78,6 +78,9 @@ from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
 
+#: ``--shown-fingerprint`` for the item as it is now.
+_AS_IT_IS_NOW = "current"
+
 
 def _format_block(decision: dict) -> str:
     """Human-readable rendering for stdout (non-JSON path)."""
@@ -88,6 +91,7 @@ def _format_block(decision: dict) -> str:
         f"  id: {decision['id']}",
         f"  question: {decision['summary']}",
     ]
+    lines += [f"  value: {' '.join(v.split())}" for v in decision.get("withheld_values", ())]
     if decision.get("hold_reason"):
         lines.append(f"  held: {decision.get('hold_reason') or ''}")
     if decision.get("not_offered"):
@@ -1099,8 +1103,15 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             headline="has answer-record fields that do not fit",
             errors=["--evidence-ref needs --evidence-strength"],
         )
+    shown_fingerprint = getattr(args, "shown_fingerprint", "") or ""
+    if shown_fingerprint == _AS_IT_IS_NOW:
+        now = facade_for(_resolve_knowledge_root(args))
+        item = next((d for d in list_pending_decisions(now) if d["id"] == args.id), None)
+        shown_fingerprint = "" if item is None else str(item.get("fingerprint") or "")
+        if item is not None and not as_json:
+            print(f"question: {item['summary']}")
     record_kwargs: dict[str, Any] = {
-        "shown_fingerprint": getattr(args, "shown_fingerprint", "") or "",
+        "shown_fingerprint": shown_fingerprint,
         "answerer": (
             {"id": answerer_id, "kind": answerer_kind or "unknown"} if answerer_id else None
         ),
@@ -1446,7 +1457,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
                 action="store_true",
                 help=(
                     "Show the proposed value of a field-correction question whose "
-                    "field is kept in a vault (default: a redaction marker)."
+                    "field is kept in a vault (default: a redaction marker), and the values "
+                    "a privacy question is about (default: left out)."
                 ),
             )
 
@@ -1565,7 +1577,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
             "a fingerprint the item no longer has is refused as `stale`. "
             "Without it the answer applies as unverified on a "
             "competence-routed item and is held for re-confirmation on an "
-            "authority-routed one."
+            "authority-routed one. `current` stands for the item as it is now, and "
+            "prints it."
         ),
     )
     answer_p.add_argument(

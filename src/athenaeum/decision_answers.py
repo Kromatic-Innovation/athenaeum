@@ -95,10 +95,13 @@ from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
     MERGE_VERDICTS,
+    NOT_PRIVATE_VERDICT,
     PRIVACY_CONFLICT_TYPES,
+    RULE_VERDICT,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     is_coordinate_dismissal,
     read_merge_verdict,
+    read_privacy_verdict,
     shape_errors_only,
     validate_answer,
 )
@@ -620,6 +623,26 @@ def _through_a_tool(answer: DecisionAnswer) -> bool:
 def _known_person(answer: DecisionAnswer) -> bool:
     """Whether a person gave *answer*, as far as its record can show (athenaeum#4361)."""
     return _from_a_person(answer) and not _through_a_tool(answer)
+
+
+#: What a caller may put where a name belongs, without naming anybody.
+_NOT_A_NAME = _NO_NAME | {
+    "anonymous", "human", "me", "operator", "owner", "person", "unknown", "user",
+}  # fmt: skip
+_CLI_ADAPTER = "athenaeum-cli"
+
+
+def _owner_or_named(answer: DecisionAnswer) -> bool:
+    """Whether *answer* came from the owner's own command, or names the person who gave it.
+
+    For an answer that can make something public (athenaeum#4000). That a caller says it is
+    a person is not enough.
+    """
+    who = answer.answerer.get("id", "") if answer.answerer_kind == ANSWERER_HUMAN else ""
+    recorded = answer.acted_by.get("id", "") if answer.acted_by else ""
+    if any(name.strip().lower() not in _NOT_A_NAME for name in (who, answer.actor, recorded)):
+        return True
+    return not answer.answerer and answer.channel.get("adapter") == _CLI_ADAPTER
 
 
 def is_settled_answer(answer: DecisionAnswer) -> bool:
@@ -2062,6 +2085,7 @@ def _apply_privacy_answer(
     need not be asked about. Refused, or not possible now, the question stays open and the
     value private.
     """
+    from athenaeum.answer_ingest import privacy_answer_command
     from athenaeum.answers import resolve_by_id
     from athenaeum.privacy_questions import settle_question
 
@@ -2077,9 +2101,17 @@ def _apply_privacy_answer(
 
     if not _known_person(answer) or is_settled_answer(answer):
         return outcome(False, "only a person may answer this question", ERROR_NOT_A_PERSON)
+    verdict = read_privacy_verdict(pq.conflict_type, answer.verdict)
+    if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT) and not _owner_or_named(answer):
+        return outcome(
+            False,
+            f"{verdict!r} needs the name of the person who said it. Give it with: "
+            + privacy_answer_command(store, pq.id, verdict),
+            ERROR_NOT_A_PERSON,
+        )
     config = storage.load_config(store.directory())
     state, detail = settle_question(
-        store, config, pq, answer.verdict, actor=answer.acted_by or None
+        store, config, pq, answer.verdict, actor=answer.acted_by or None, ask_now=True
     )
     if state != "applied":
         code = "invalid_decision" if state == "refused" else "held"

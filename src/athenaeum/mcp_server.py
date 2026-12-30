@@ -3472,7 +3472,8 @@ def create_server(
         On this tool ``include_sensitive`` only affects field-correction
         questions about a sensitive field: it shows the proposed value instead
         of a redaction marker. That differs from ``recall`` and ``read_entity``,
-        where the same flag attaches an entity's sensitive record.
+        where the same flag attaches an entity's sensitive record. It also adds
+        ``withheld_values`` to a question about values kept off a page.
 
         A field-correction question whose field is kept in a vault shows a
         redaction marker naming the field in place of the proposed value. With

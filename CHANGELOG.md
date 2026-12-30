@@ -202,11 +202,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   athenaeum#4001). Without an answer it stays private. While no model has answered, a model
   is asked again on later runs and you are not; `athenaeum privacy holds` counts both. See
   [When nobody is sure](docs/guides/privacy-rules.md#when-nobody-is-sure) (athenaeum#4000).
-- Frontmatter fields a note brings along are checked against the privacy rules too. One that
-  is private, or not clear, is withheld whole. When a setting names a private location for
-  such values, the first question about a field offers a rule that keeps it private on every
-  page. Only your `approve` adds the rule, as a new file in `privacy-rules/`. A field in which no detector flags anything is not noticed
+- Frontmatter fields a note brings along are checked against the privacy rules too, each text
+  and number in them on its own. One that is private, or not clear, leaves a pointer, and the
+  rest of the field stays. When a setting names a private location for such values, the first
+  question about a field offers a rule that keeps it private on every page. Only your `approve`
+  adds the rule, as a new file in `privacy-rules/`. What no detector flags is not noticed
   (athenaeum#4000).
+- More than three undecided values of one rule on one page are one question, with the answers
+  `private`, `not private` and `one by one`. `athenaeum decisions list --include-sensitive` shows
+  the values a privacy question is about (athenaeum#4000).
+- `athenaeum decisions answer --shown-fingerprint current` answers an item as it is now, and
+  prints it (athenaeum#4000).
+- `athenaeum privacy holds --json` is now an object: `holds` has the list it was before, and
+  `withheld` counts the values that wait (athenaeum#4000).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
   their rule stay out of every commit athenaeum makes, like the attribution files beside them.
   `athenaeum doctor` counts them (athenaeum#3999).

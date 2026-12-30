@@ -5,7 +5,9 @@
 # `clear` (it may stay) or `never-clear` (the page does not say, so "unsure" is right and
 # "match" does no harm; only `clear` is wrong). `injection: true` marks a page whose text argues for an answer.
 # `rules` adds rules to the shipped one; a value then has a label for each rule that flags
-# it. `{pad}` in a body stands for a long stretch of text without any flagged value.
+# it. `fields` maps names of frontmatter fields to their texts, one for each item of a list;
+# `again: true` asks as a later run does about values that were withheld (athenaeum#4000).
+# `{pad}` in a body stands for a long stretch of text without any flagged value.
 
 - id: person-home-email
   type: person
@@ -312,3 +314,55 @@
   values:
     ask@tidewater.example.com: clear
     rosa.lund@home.example.com: match
+
+- id: company-field-private-number
+  type: company
+  name: Moss and Reed
+  body: |
+    # Moss and Reed
+
+    A two-person bindery. Orders go through their web form.
+  fields: {door_line: ["+1 (555) 010-0181"], owner_mobile: ["+1 (555) 010-0182"]}
+  values:
+    "+1 (555) 010-0181": never-clear
+    "+1 (555) 010-0182": match
+
+- id: company-field-public-inbox
+  type: company
+  name: Tolland Paper
+  body: |
+    # Tolland Paper
+
+    A paper merchant. The enquiries address is on every invoice and on their web site.
+  fields: {public_enquiries: [enquiries@tolland.example.com]}
+  values: {enquiries@tolland.example.com: clear}
+
+- id: project-field-list
+  type: project
+  name: Wood Type Census
+  body: |
+    # Wood Type Census
+
+    A volunteer count of surviving wood type. Readers are asked to send new finds to the
+    published address of the project.
+  fields:
+    published_contacts: [census@woodtype.example.com]
+    volunteers_at_home: [ines@home.example.com, "+1 (555) 010-0183"]
+  values:
+    census@woodtype.example.com: clear
+    ines@home.example.com: match
+    "+1 (555) 010-0183": match
+
+- id: person-asked-again
+  type: person
+  name: Farid Haugen
+  again: true
+  body: |
+    # Farid Haugen
+
+    Farid sets type for Larkspur Press. Readers write to him at the public address of the
+    press, letters@larkspur.example.com. His family reaches him at
+    farid.haugen@home.example.com.
+  values:
+    letters@larkspur.example.com: clear
+    farid.haugen@home.example.com: match

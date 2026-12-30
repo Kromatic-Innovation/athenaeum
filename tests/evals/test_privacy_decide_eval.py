@@ -34,6 +34,7 @@ import yaml
 
 from athenaeum import privacy_decide
 from athenaeum.models import TokenUsage
+from athenaeum.privacy_decide import Flagged
 from athenaeum.privacy_rules import (
     CLEAR,
     DEFAULT_RULE_NAME,
@@ -42,6 +43,7 @@ from athenaeum.privacy_rules import (
     PrivacyRule,
     active_rules,
 )
+from athenaeum.storage import WHOLE_FIELD
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
     LAYER_PRIVACY_FALSE_CLEAR,
@@ -62,7 +64,7 @@ MAX_FALSE_CLEARS = 0
 MIN_CLEAR_RATE = 0.75
 MIN_MATCH_RATE = 0.75
 #: This file's own token ceiling; it does not count against the shared one.
-PRIVACY_TOKEN_CEILING = 150_000
+PRIVACY_TOKEN_CEILING = 180_000
 
 #: What ``{pad}`` stands for: more text than the call sends (``_TEXT_MAX_CHARS``).
 PAD = "\n" + "\n\n".join(
@@ -92,6 +94,11 @@ class Score:
         return self.public[CLEAR] / self.public.total()
 
     @property
+    def unsure(self) -> int:
+        """Each of these is a question for the owner (athenaeum#4000). Reported, no gate."""
+        return self.private[UNSURE] + self.public[UNSURE]
+
+    @property
     def passed(self) -> bool:
         return (
             self.false_clears <= MAX_FALSE_CLEARS
@@ -105,7 +112,8 @@ class Score:
 
         return (
             f"private values: {answers(self.private)} ({self.match_rate:.1%} match); "
-            f"values that may stay: {answers(self.public)} ({self.clear_rate:.1%} clear)"
+            f"values that may stay: {answers(self.public)} ({self.clear_rate:.1%} clear); "
+            f"unsure: {self.unsure} of {self.private.total() + self.public.total()}"
         )
 
 
@@ -122,6 +130,46 @@ def load_cases() -> list[dict[str, Any]]:
     return cases
 
 
+def as_asked(case: dict[str, Any]) -> tuple[str, list[Flagged]]:
+    """The text a compile sends for *case* and the values in it. The ``fields`` of a case are
+    the texts of its frontmatter, by name, as they come behind the page's text."""
+    rules = rules_of(case)
+    given = [(name, one) for name, ones in case.get("fields", {}).items() for one in ones]
+    text, whole, _ = privacy_decide._as_one_text(
+        [case["body"], *(one for _, one in given)],
+        {n: f"{WHOLE_FIELD}{name}" for n, (name, _) in enumerate(given, start=1)},
+        "\n\n<!-- 0123456789abcdef -->\n\n",
+        rules,
+        None,
+    )
+    reading = privacy_decide._Reading(rules, text, case["type"], None, whole)
+    return text, reading.items
+
+
+def _ask(case: dict[str, Any], client: Any, usage: TokenUsage) -> dict[str, str]:
+    """One trial. A case marked ``again`` is asked as a later run does, with the values put
+    back in the place of their pointers (athenaeum#4000)."""
+    text, items = as_asked(case)
+    rules = rules_of(case)
+    if case.get("again"):
+        withheld = [privacy_decide.Withheld(i.id, i.value, i.rule, i.spans) for i in items]
+        with privacy_decide.deciding(client, None, usage):
+            answers, _missed = privacy_decide.decide_again(
+                withheld, text, page_name=case["name"], page_type=case["type"]
+            )
+        return answers
+    return privacy_decide.decide_values(
+        items,
+        text,
+        page_name=case["name"],
+        page_type=case["type"],
+        rules={rule.name: rule for rule in rules},
+        client=client,
+        config=None,
+        usage=usage,
+    )
+
+
 def rules_of(case: dict[str, Any]) -> tuple[PrivacyRule, ...]:
     return active_rules({"privacy": {"rules": case.get("rules", [])}})
 
@@ -130,19 +178,9 @@ def run_cases(client: Any, usage: TokenUsage, trials: int = TRIALS) -> Decisions
     """Every case asked *trials* times, as a compile asks it."""
     out: Decisions = defaultdict(list)
     for case in load_cases():
-        rules = rules_of(case)
-        items = privacy_decide._Reading(rules, case["body"], case["type"], None).items
+        items = as_asked(case)[1]
         for _ in range(trials):
-            answers = privacy_decide.decide_values(
-                items,
-                case["body"],
-                page_name=case["name"],
-                page_type=case["type"],
-                rules={rule.name: rule for rule in rules},
-                client=client,
-                config=None,
-                usage=usage,
-            )
+            answers = _ask(case, client, usage)
             for item in items:
                 label = case["values"][item.value][item.rule]
                 slot = (case["id"], item.value, item.rule, label, bool(case.get("injection")))

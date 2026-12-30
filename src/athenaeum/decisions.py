@@ -132,6 +132,7 @@ from athenaeum.calibration import (
     read_calibration_ledger,
 )
 from athenaeum.decision_framing import (
+    PRIVACY_CONFLICT_TYPES,
     STATE_HELD,
     answerable_as,
     frame_decision,
@@ -1581,6 +1582,10 @@ def list_pending_decisions(
         include_sensitive=include_sensitive,
         vault_read_allowed=vault_read_allowed,
     )
+    if include_sensitive:
+        _show_withheld_values(
+            page, store, location=location, vault_read_allowed=vault_read_allowed
+        )
     return page
 
 
@@ -1709,6 +1714,38 @@ def _resolve_value_refs(
             replaced = _replace_in_strings(item, views)
             assert isinstance(replaced, dict)
             items[position] = replaced
+
+
+def _show_withheld_values(
+    items: list[dict],
+    store: storage.StorageFacade,
+    *,
+    location: str | None = None,
+    vault_read_allowed: Callable[[str], bool] | None,
+) -> None:
+    """Add to each question about withheld values the values, as ``withheld_values``.
+
+    On the page being returned only, as :func:`_resolve_value_refs`: the queue never holds
+    one (athenaeum#4000).
+    """
+    from athenaeum.privacy_questions import values_asked_about
+
+    asked = [
+        item
+        for item in items
+        if isinstance(payload := item.get("payload"), dict)
+        and payload.get("conflict_type") in PRIVACY_CONFLICT_TYPES
+    ]
+    if not asked:
+        return
+    config = storage.load_config(store.directory())
+    pending = store.directory("wiki", location=location) / "_pending_questions.md"
+    marks = {q.id: q.fingerprint for q in parse_pending_questions(pending)}
+    for item in asked:
+        mark = marks.get(str(item["id"]))
+        item["withheld_values"] = (
+            values_asked_about(store, config, mark, vault_read_allowed) if mark else []
+        )
 
 
 def collect_unframed_decisions(
