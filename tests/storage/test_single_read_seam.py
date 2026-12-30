@@ -242,9 +242,16 @@ def test_index_and_embeddings_hold_no_revealed_value(
     cache = tmp_path / "cache"
 
     embedded: list[str] = []
+    real_add = search.VectorBackend._add_records
+
+    class Recording:
+        """Keeps what a collection is handed, in place of embedding it."""
+
+        def add(self, *, ids: Any, documents: Any, metadatas: Any) -> None:
+            embedded.extend([*ids, *documents, *(str(m) for m in metadatas)])
 
     def spy(self: Any, collection: Any, records: Any) -> None:
-        embedded.extend(str(part) for record in records for part in record)
+        real_add(self, Recording(), records)  # the ids of pointers are taken out in it
 
     monkeypatch.setattr(search.VectorBackend, "_add_records", spy)
 
