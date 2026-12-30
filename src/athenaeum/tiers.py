@@ -813,9 +813,10 @@ def tier1_programmatic_match(
                         "; ".join(reasons),
                     )
                 if not occurrences:
-                    # The classifier cannot name what it does not read.
-                    said = pattern.search(raw.content)
-                    if said and said.start() >= classify_read_end(raw.content, config):
+                    # The classifier cannot name what it does not read. A rough
+                    # signal: it counts notes where a skip stands past that point.
+                    read_end = classify_read_end(raw.content, config)
+                    if any(m.start() >= read_end for m in pattern.finditer(raw.content)):
                         note_discard("longer_name_past_read_limit")
                     continue
             # Issue athenaeum#1168: mention-density union gate.

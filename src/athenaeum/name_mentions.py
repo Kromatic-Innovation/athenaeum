@@ -21,7 +21,7 @@ The text often cannot tell. The choices made:
 - A capitalised neighbour that is not listed is a name. This prefers a missed
   match over another person's fact on the page. The page then drops off the
   classifier's "already matched" list, so the classifier can name it where it reads
-  that far; a skip it cannot see is counted by tier 1.
+  that far; a skip past that point is counted by tier 1, a rough signal.
 - Where case says nothing (all lower case, all capitals, scripts without case),
   only a known longer name counts. This prefers keeping the match.
 - A line break ends a name, unless the longer name is a known one.
@@ -135,7 +135,14 @@ _URL = re.compile(r"://|\Awww\.|\A(?:[\w-]+\.)+[^\W\d_]{2,}/")
 #: What may stand between the parts of a known name: markdown emphasis, a dash,
 #: a nickname in parentheses or quotes.
 _NAME_GAP = (
-    r"""(?:[\s*_\u2013]|\([^()\n]{1,30}\)|"[^"\n]{1,30}"|\u201c[^\u201d\n]{1,30}\u201d)+"""
+    # Not across a new "* " bullet: that is the next item of a list.
+    r"""(?:(?!\n[^\S\n]*\*[^\S\n])"""
+    r"""(?:[\s*_\u2013]|\([^()\n]{1,30}\)|"[^"\n]{1,30}"|\u201c[^\u201d\n]{1,30}\u201d))+"""
+)
+#: An ending that makes a token a file name.
+_EXTENSION = re.compile(
+    r"\.(?:md|markdown|txt|rst|pdf|docx?|xlsx?|pptx?|csv|json|ya?ml|html?|png|jpe?g|gif|zip|eml|py)\Z",
+    re.IGNORECASE,
 )
 
 
@@ -155,25 +162,32 @@ def _reads_as_name(word: str, mention: str, *, before: bool = False) -> bool:
     return bare not in NOT_NAME_WORDS and not (before and bare in _NOT_NAME_BEFORE)
 
 
-def _is_plain_address(content: str, start: int, end: int) -> bool:
-    """Whether the mention is part of an address, handle or URL itself."""
+def _token(content: str, start: int, end: int) -> str:
+    """The run of address characters ``content[start:end]`` stands in."""
     first, last = start, end
     while first and _ADDRESS_CHAR.match(content[first - 1]):
         first -= 1
     while last < len(content) and _ADDRESS_CHAR.match(content[last]):
         last += 1
-    token = content[first:last].strip("'.:!?")
+    return content[first:last].strip("'.:!?")
+
+
+def _is_plain_address(content: str, start: int, end: int) -> bool:
+    """Whether the mention is part of an address, handle or URL itself."""
+    token = _token(content, start, end)
     return "@" in token or _URL.search(token) is not None
 
 
 def _in_longer_address(content: str, start: int, end: int, own: frozenset[str]) -> bool:
-    """Whether the mention is inside an address, URL or handle naming more than it.
+    """Whether the mention is inside an address, URL or path naming more than it.
 
-    ``alex.other@example.com`` and ``example.com/in/alex-other`` name someone else.
-    A plain ``alex@example.com`` does not say whose it is, and counts as the word
-    on its own does.
+    ``alex.other@example.com``, ``example.com/in/alex-other`` and
+    ``wiki/alex-other.md`` name someone else. A plain ``alex@example.com`` does not
+    say whose it is, and counts as the word on its own does.
     """
-    if not _is_plain_address(content, start, end):
+    token = _token(content, start, end)
+    path = "/" in token or _EXTENSION.search(token) is not None
+    if not (path or _is_plain_address(content, start, end)):
         return False
     left = start
     while left and _SEGMENT.match(content[left - 1]):
@@ -181,7 +195,8 @@ def _in_longer_address(content: str, start: int, end: int, own: frozenset[str]) 
     right = end
     while right < len(content) and _SEGMENT.match(content[right]):
         right += 1
-    rest = content[left:start] + " " + content[end:right]
+    after = content[end:right].rstrip(".")
+    rest = content[left:start] + " " + _EXTENSION.sub("", after)
     return any(w not in own for w in _words(re.sub(r"[._+-]", " ", rest)))
 
 
@@ -191,6 +206,11 @@ def _other(
     """Whether the neighbour *word* is another name word."""
     bare = _CONTRACTION.sub("", word).casefold()
     return bare not in own and _reads_as_name(word, mention, before=before)
+
+
+def _one_name(joined: str, firsts: frozenset[str]) -> bool:
+    """Whether a hyphenated form is itself an indexed first name."""
+    return "-" in joined and joined in firsts
 
 
 def _after(
@@ -210,7 +230,9 @@ def _after(
             return False
         return not any(w.startswith(initial[1].casefold()) for w in initials)
     pair = _NEXT_PAIR.match(content, end)
-    if pair and pair[1].casefold() in firsts:
+    # "Alex-Marie" is one first name where the index has it, not a pair.
+    joined = content[start : pair.end()].casefold() if pair else ""
+    if pair and pair[1].casefold() in firsts and not _one_name(joined, firsts):
         third = _NEXT_WORD.match(content, pair.end())
         if not (third and _other(third[1], mention, own)):
             return None
@@ -250,7 +272,8 @@ def beside_name_word(
     if initial and initial[1].isupper():
         return not any(w.startswith(initial[1].casefold()) for w in initials)
     pair = _PREV_PAIR.search(before)
-    if pair and pair[1].casefold() in firsts:
+    joined = content[start - len(before) + pair.start() : end].casefold() if pair else ""
+    if pair and pair[1].casefold() in firsts and not _one_name(joined, firsts):
         third = _PREV_WORD.search(before[: pair.start()])
         if not (third and _other(third[1], mention, own, before=True)):
             return False
@@ -296,7 +319,8 @@ def _known_pattern(parts: list[str]) -> str:
     escaped = [re.escape(p) for p in parts]
     pattern = r"\b" + _NAME_GAP.join(escaped) + r"\b"
     if len(escaped) == 2:
-        pattern += rf"|\b{escaped[1]},[^\S\n]*[*_]*{escaped[0]}\b"
+        # Reversed, but not where a comma on either side makes it a list.
+        pattern += rf"|(?<!, )\b{escaped[1]},[^\S\n]*[*_]*{escaped[0]}\b(?![^\S\n]*,)"
     return pattern
 
 
@@ -304,7 +328,8 @@ class _AnyName(frozenset):
     """Every word, for a caller that has no index of first names."""
 
     def __contains__(self, word: object) -> bool:
-        return True
+        # Partner words have no hyphen; a joined pair is never taken as one name.
+        return "-" not in str(word)
 
 
 #: ``firsts`` for passage choice: a pair ("Alex-Sam") keeps its passage.

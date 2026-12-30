@@ -567,3 +567,50 @@ def test_the_live_eval_body_runs_offline(
     module.test_first_name_case(case, False, session, None, MagicMock(), tmp_path, content_reader)
 
     assert session.record_case.call_args.kwargs["passed"] is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See wiki/alex-other.md and wiki/alex-other.md",
+        "See wiki/alex-longname.md and wiki/alex-longname.md",
+        "In ~/people/alex-longname/notes and ~/people/alex-longname/notes",
+        "See alex-longname.md and alex_longname.pdf",
+    ],
+)
+def test_a_file_path_naming_someone_else_does_not_count(text: str) -> None:
+    assert _beside(text) == 0
+
+
+def test_a_path_with_only_the_page_name_counts() -> None:
+    assert _beside("See wiki/alex.md and wiki/alex.md") == 2
+
+
+def test_a_hyphenated_indexed_first_name_is_no_pair() -> None:
+    others = ("Alex-Marie Other", "Marie Else")
+    assert _counted("Alex-Marie spoke.", others=others) == 0
+    assert _counted("Then Alex-Marie spoke.", others=others) == 0
+    assert _counted("Alex-Marie spoke.", others=("Marie Else",)) == 1
+
+
+@pytest.mark.parametrize(
+    "text, others",
+    [
+        ("Robin, Alex, Sam", ("Alex Robin",)),
+        ("Sam, Robin, Alex, Kit", ("Alex Robin",)),
+        ("* Alex\n* Grant\n", ("Alex Grant",)),
+    ],
+)
+def test_a_list_of_first_names_is_not_a_known_name(text: str, others: tuple) -> None:
+    assert _counted(text, others=others) == 1
+
+
+@pytest.mark.parametrize("late, counted", [("Alex Other left.", 1), ("Nobody left.", 0)])
+def test_a_skip_past_the_read_limit_after_an_early_one(
+    tmp_path: Path, content_reader, late: str, counted: int
+) -> None:
+    _page(tmp_path / "wiki", "aaaa0001", "Alex")
+    reset_discard_counts()
+    text = "Alex Other called. " + "x " * 2500 + late
+    assert _matched(tmp_path / "wiki", text, content_reader) == []
+    assert discard_counts().get("longer_name_past_read_limit", 0) == counted

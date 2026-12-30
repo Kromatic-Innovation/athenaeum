@@ -2,7 +2,9 @@
 """Live eval: a person page titled with a first name only (athenaeum#4511).
 
 Each case runs :func:`athenaeum.compile_file.process_one` with the person
-registry, as the librarian does, and grades what the page gained.
+registry, as the librarian does, and grades what the page gained. It is an
+end-to-end safety check: that the page is left out of the prompt for another
+person is asserted offline, in ``tests/test_4511_first_name_mentions.py``.
 
 Marker: ``pytest.mark.eval`` — deselected by default (see pyproject).
 """
@@ -37,7 +39,7 @@ pytestmark = pytest.mark.eval
 _DATA_ROOT = EVAL_DATA_ROOT / "first_name"
 PAGE = "fn-person-quillon.md"
 #: This module's own token ceiling, checked when it finishes, so that it does not
-#: eat into the shared ``EVAL_TOKEN_CEILING``. Three cases, two or three calls each.
+#: eat into the shared ``EVAL_TOKEN_CEILING``. Three cases, two to four calls each.
 FIRST_NAME_TOKEN_CEILING = 40_000
 
 

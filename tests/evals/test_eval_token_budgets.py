@@ -35,7 +35,7 @@ _SUPPLIED_TOKENS = 5_234 / 10
 _SCREEN_TOKENS = 46_553 / 55
 #: The module used 139,903 in run 51894083846, about 3,400 a call, taken high.
 _QUOTE_TOKENS = 3_500
-#: One first-name case, two or three calls, taken high: not yet run.
+#: One first-name case, two to four calls, taken high: not yet run.
 _FIRST_NAME_TOKENS = 8_000
 #: Every file on the shared session together, in run 51881029525, plus 12,000 for
 #: the two long-note cases added since (estimated from their request sizes, taken high).
