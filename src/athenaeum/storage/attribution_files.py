@@ -42,6 +42,7 @@ from typing import Any
 
 from athenaeum.config_core import ConfigFileError, UnusableConfig
 from athenaeum.storage import keep_local, local
+from athenaeum.storage.attribution_key import KEY_NAME, AttributionKeyError
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.git import has_repository, repository
 from athenaeum.storage.config_file import require_usable_config_file
@@ -71,17 +72,13 @@ __all__ = [
     "mark_cards",
     "move_old_attribution_files",
     "own_config",
-    "read_attribution_key",
     "settle_cards",
-    "stored_attribution_key",
     "unmark",
 ]
 
 log = logging.getLogger(__name__)
 
 _FOLDER = keep_local.FOLDER
-_KEY = f"{_FOLDER}/_key"
-_KEY_BYTES = 32
 
 #: The attribution ledgers, one JSON row a line, beside the ``_attribution/`` folder.
 ATTRIBUTION_LEDGERS = keep_local.LEDGERS
@@ -90,23 +87,6 @@ _MOVE_ERRORS = (OSError, BackendKeyError, ConflictError, local.LocalRefusal, Uni
 _MAX_ATTEMPTS = 100
 #: How long a move waits for another process that is moving the same file.
 _LOCK_SECONDS = 30.0
-
-
-class AttributionKeyError(Exception):
-    """The key that protects the hashes of the set-aside values is there and cannot be used.
-
-    Never answered by making another: the set-aside values and the logged hashes match
-    the old key only.
-    """
-
-    def __init__(self, key: Path, why: str) -> None:
-        super().__init__(
-            f"{key} is the key behind the hashes of the values set aside, and {why}. No new key "
-            "was made, because the values set aside so far would not match it. Restore the "
-            "file from a backup, or give this user the right to read and move it, and run "
-            "the command again. If the key is lost, move the file out of the store: the next "
-            "run makes a new key, and values set aside before then no longer match"
-        )
 
 
 def _same(one: Path, other: Path) -> bool:
@@ -292,7 +272,7 @@ def attribution_place(
     stuck = [folder for folder in _old_places(store, place.root) if _has_key(folder)]
     if stuck and not _has_key(place.root):
         raise AttributionKeyError(
-            stuck[0] / _KEY, f"it could not be moved to {place.root}, where it belongs"
+            stuck[0] / KEY_NAME, f"it could not be moved to {place.root}, where it belongs"
         )
     return place
 
@@ -346,8 +326,8 @@ def _there(folder: Path, name: str) -> bool:
 
 def _has_key(folder: Path) -> bool:
     if in_memory(folder):
-        return dir_view(folder).files.meta(_KEY) is not None
-    return local.probe(folder / _KEY).exists
+        return dir_view(folder).files.meta(KEY_NAME) is not None
+    return local.probe(folder / KEY_NAME).exists
 
 
 def _old_roots(store: StorageFacade, root: Path) -> list[Path]:
@@ -385,48 +365,6 @@ def attribution_roots_for_read(
             return [_root(given)]
     old = _old_roots(store, place.root)
     return [place.root, *old] if local.probe(place.root).is_dir or not old else old
-
-
-def read_attribution_key(root: Path) -> bytes | None:
-    """The key in the folder *root*, ``None`` when there is none.
-
-    Raises:
-        AttributionKeyError: a file is there and cannot be read, or does not hold a key.
-        AccessDenied: this caller may not read it, as for any other file.
-    """
-    files = dir_view(root).files
-    path = Path(root) / _KEY
-    try:
-        raw = files.read(_KEY) if files.meta(_KEY) is not None else None
-    except AccessDenied:
-        raise
-    except (OSError, BackendKeyError, local.LocalRefusal) as exc:
-        raise AttributionKeyError(path, f"it cannot be read ({type(exc).__name__})") from exc
-    if raw is None:
-        return None
-    try:
-        key = bytes.fromhex(raw.decode("utf-8").strip())
-    except ValueError:
-        key = b""
-    if len(key) != _KEY_BYTES:
-        raise AttributionKeyError(path, "what it holds is not a key")
-    return key
-
-
-def stored_attribution_key(
-    store: StorageFacade, config: dict[str, Any] | None, *, surface_class: str
-) -> bytes | None:
-    """The key of *store*, also one an earlier version left where nothing has moved it yet;
-    ``None`` when there is none. Makes, moves and writes nothing.
-
-    Raises: as :func:`read_attribution_key`.
-    """
-    place, _fallback = _configured(store, config, surface_class)
-    for folder in (place.root, *_old_places(store, place.root)):
-        key = read_attribution_key(folder)
-        if key is not None:
-            return key
-    return None
 
 
 def _move(source: Path, root: Path) -> None:

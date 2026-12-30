@@ -3178,24 +3178,24 @@ RECORDABLE_CONTACT_FIELDS: tuple[str, ...] = tuple(
 )
 
 
-def _minted_contact_record_body(identifier: str, *, usage_class: str, field: str) -> str:
+def _minted_contact_record_body(*, usage_class: str, field: str) -> str:
     """Default body for a contact record :func:`record_contact_value` mints.
 
-    The ``observed``/``emails`` wording is the issue athenaeum#1948 text
-    :func:`record_observed_contact_value` has always written, kept VERBATIM so
-    that function's delegation to the generalised primitive is byte-identical
-    on a fresh mint. Any other (usage class, field) pair is a newer writer and
-    says so, rather than claiming a provenance it does not have.
+    The value is in the frontmatter only: where no private location is set, the record
+    is a page, whose text may not have one nobody cleared (athenaeum#4002).
+    The ``observed``/``emails`` pair has its own wording (issue athenaeum#1948). Any other
+    (usage class, field) pair is a newer writer and says so, rather than claiming a
+    provenance it does not have.
     """
     if usage_class == USAGE_CLASS_OBSERVED and field == "emails":
         return (
-            f"Contact record for {identifier!r}, recorded when the entity page was "
+            f"Contact record for a value in {field!r}, recorded when the entity page was "
             "created from raw intake naming it (issue athenaeum#1948). This record "
             "is outside the corpus: not embedded, recalled, or merge-eligible.\n"
         )
     return (
-        f"Contact record for {identifier!r}, minted by a {usage_class} write to "
-        f"{field!r} (issue athenaeum#2212). This record is outside the corpus: "
+        f"Contact record for a value in {field!r}, minted by a {usage_class} write "
+        "(issue athenaeum#2212). This record is outside the corpus: "
         "not embedded, recalled, or merge-eligible.\n"
     )
 
@@ -3430,9 +3430,7 @@ def record_contact_value(
         observed_at=observed_at,
     )
 
-    body = existing_body or _minted_contact_record_body(
-        identifier, usage_class=usage_class, field=field
-    )
+    body = existing_body or _minted_contact_record_body(usage_class=usage_class, field=field)
     new_text = render_frontmatter(merged) + "\n" + body
     if _present(target) and _read_page_text(target) == new_text:
         return ObservedContactWrite(outcome=OBSERVED_CONTACT_MINTED, path=target)

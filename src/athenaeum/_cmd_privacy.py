@@ -111,15 +111,15 @@ def _cmd_holds(args: argparse.Namespace) -> int:
 def _count(args: argparse.Namespace) -> int:
     """``settle --dry-run``. Exit codes: 0 counted; 1 the page named is not there."""
     from athenaeum.privacy_settle import pages_to_settle
-    from athenaeum.storage import DECISIONS, facade_for, load_config
+    from athenaeum.storage import facade_for, load_config
 
     root = _resolve_knowledge_root(args)
     found = list(pages_to_settle(facade_for(root, load_config(root)), args.page))
-    unusable = any(h.detector == DECISIONS for p in found for h in p.held)
+    unusable = any(h.decisions_unreadable for p in found for h in p.held)
     by_rule: dict[str, int] = {}
     for page in found:
         for held in page.held:
-            if held.detector == DECISIONS:
+            if held.decisions_unreadable:
                 continue
             name = f"{held.rule}/{held.detector}"
             by_rule[name] = by_rule.get(name, 0) + held.count

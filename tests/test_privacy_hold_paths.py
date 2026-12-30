@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import storage, tiers
+from athenaeum import pii, storage, tiers
 from athenaeum.answer_ingest import IngestAnswersReport, ingest_answers
 from athenaeum.corrections import HELD_FOR_PRIVACY, process_correction_record
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
@@ -781,6 +781,25 @@ def test_a_rollback_that_is_held_keeps_the_new_pages(
     page_recompile_apply._rollback_apply([(made, versions[made])], [(target, versions[other])])
     assert made.exists() and other.read_text("utf-8") == new
     assert "rollback: not complete" in caplog.text and EMAIL not in caplog.text
+
+
+@pytest.mark.parametrize("usage", ["observed", "unclassified"])
+def test_a_contact_record_that_is_a_page_has_the_value_in_its_fields_only(
+    root: Path, usage: str
+) -> None:
+    """Where no private location is set the record is a page, and its text is checked."""
+    with opened(root):
+        made = pii.record_contact_value(
+            root / "wiki",
+            EMAIL,
+            uid=PERSON_UID,
+            usage_class=usage,
+            source="s",
+            observed_at="2026-01-01",
+        )
+    assert made.outcome == pii.OBSERVED_CONTACT_MINTED and made.path is not None
+    _, fields, body = made.path.read_text(encoding="utf-8").split("---\n", 2)
+    assert EMAIL in fields and EMAIL not in body
 
 
 # -- the check changes nothing -------------------------------------------------------

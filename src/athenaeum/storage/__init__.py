@@ -396,6 +396,7 @@ __all__ = [
     "describe_attribution_files",
     "move_old_attribution_files",
     "own_config",
+    "read_attribution_key",
     "require_usable_config_file",
 ]
 
@@ -605,7 +606,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ("athenaeum.storage.allowed", ""),
     ),
     **dict.fromkeys(
-        ("DECISIONS", "Held", "HeldPublicWrite", "hold_counts", "hold_rows"),
+        ("Held", "HeldPublicWrite", "hold_counts", "hold_rows"),
         ("athenaeum.storage.hold_net", ""),
     ),
     **dict.fromkeys(
@@ -615,16 +616,16 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     # Where the attribution files are kept, and moving old ones there.
     **dict.fromkeys(
         (
-            "AttributionKeyError",
             "attribution_place",
             "attribution_roots_for_read",
             "describe_attribution_files",
             "move_old_attribution_files",
             "own_config",
-            "read_attribution_key",
         ),
         ("athenaeum.storage.attribution_files", ""),
     ),
+    "AttributionKeyError": ("athenaeum.storage.attribution_key", ""),
+    "read_attribution_key": ("athenaeum.storage.attribution_key", ""),
     "require_usable_config_file": ("athenaeum.storage.config_file", ""),
     # athenaeum#3526: the generic placement entry points and the places they issue.
     **dict.fromkeys(

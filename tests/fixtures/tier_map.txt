@@ -412,6 +412,7 @@ status 7 orchestration
 storage 3 storage
 storage.allowed 3 storage
 storage.attribution_files 3 storage
+storage.attribution_key 3 storage
 storage.authz 3 storage
 storage.backend 0 foundation
 storage.backends 3 storage

@@ -45,6 +45,7 @@ from athenaeum.privacy_rules import (
 from athenaeum.sensitivity import SensitivityConfigError
 from athenaeum.storage import local
 from athenaeum.storage.allowed import allowed_values, allowlist_matches
+from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.files import wiki_class
 from athenaeum.storage.clears import (
@@ -66,13 +67,11 @@ from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
 from athenaeum.storage.withheld import STATE_MATCHED, Card, card_from, card_location
-from athenaeum.storage_settings import PRIVATE_RECORD_CLASS
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
 
 __all__ = [
-    "DECISIONS",
     "Held",
     "HeldPublicWrite",
     "hold_counts",
@@ -120,6 +119,11 @@ class Held:
     detector: str
     count: int = 1
 
+    @property
+    def decisions_unreadable(self) -> bool:
+        """Whether this says that the recorded decisions could not be read."""
+        return self.detector == DECISIONS
+
 
 class HeldPublicWrite(ScreeningError, OSError):
     """A page was not written, because it has a value nobody decided about.
@@ -144,7 +148,7 @@ def describe(page: str, held: Sequence[Held]) -> str:
     rules = ", ".join(sorted({h.rule for h in flagged}))
     count = sum(h.count for h in flagged)
     start = f"page {page} was not written: {count} value(s) in it look private ({rules}) and "
-    if any(h.detector == DECISIONS for h in held):
+    if any(h.decisions_unreadable for h in held):
         return (
             start + "the decisions recorded about such values cannot be read, so none counts. "
             "The log says which record it is"
@@ -299,11 +303,8 @@ def _stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey
         ValueError: a key is there and cannot be used.
         AccessDenied: this caller may not read it.
     """
-    # The module is built on the facade, which imports this one.
-    from athenaeum.storage.attribution_files import AttributionKeyError, stored_attribution_key
-
     try:
-        secret = stored_attribution_key(store, config, surface_class=PRIVATE_RECORD_CLASS)
+        secret = stored_attribution_key(store.directory(), config)
     except AttributionKeyError as exc:
         log.warning("privacy: %s", exc)
         raise ValueError("the key cannot be used") from exc
