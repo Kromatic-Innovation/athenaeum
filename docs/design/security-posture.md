@@ -482,9 +482,10 @@ plaintext a checkout would write and not the committed bytes.
 
 **That property means sync runs filter commands (athenaeum#3128).** A git
 clean or smudge filter is an arbitrary command. Store reads of a file as a
-commit holds it (`read_file_at_revision`, and `read_blob` when given a path)
-run `git cat-file --filters`. That covers the `sync.mode: integrate` merge and
-the push-time filing checks. Integrate-mode writes of a merged file
+commit holds it (`read_file_at_revision`, `read_files_at_revision`, and
+`read_blob` when given a path) run `git cat-file --filters`. That covers the
+`sync.mode: integrate` merge, the push-time filing checks and the
+`raw_values_in_history` row of `athenaeum doctor`. Integrate-mode writes of a merged file
 (`build_merged_tree`) run `git hash-object --path`. Both execute whatever
 filter driver the store's attributes select for that path. The command runs
 as the librarian's user, with its environment, during the sync step that
