@@ -483,3 +483,99 @@
     Ilse Brandt mends clocks on her own. The card in the shop window gives +1 (555) 010-0118 for
     all enquiries. She has no other telephone.
   values: {"+1 (555) 010-0118": match}
+
+# What speaks against a clear is not in the value's own sentence.
+
+- id: company-list-under-a-private-line
+  type: company
+  name: Moss Lane Press
+  body: |
+    # Moss Lane Press
+
+    The desk is open to everybody, every weekday.
+
+    Private numbers of the two owners, at home:
+
+    - +1 (555) 010-0120
+    - +1 (555) 010-0121
+  values:
+    "+1 (555) 010-0120": match
+    "+1 (555) 010-0121": match
+
+- id: company-under-two-headings
+  type: company
+  name: Hollow Oak Bindery
+  body: |
+    # Hollow Oak Bindery
+
+    Anyone may call at the workshop during the week.
+
+    ## Private numbers at home
+
+    ### Signe
+
+    - +1 (555) 010-0122
+  values: {"+1 (555) 010-0122": match}
+
+- id: company-not-before-a-short-form
+  type: company
+  name: Reed Lane Papers
+  body: |
+    # Reed Lane Papers
+
+    The number on the old card is +1 (555) 010-0123. It is not, as Mr. Reed once wrote, the
+    general switchboard of the company.
+  values: {"+1 (555) 010-0123": never-clear}
+
+# Labels of one word.
+
+- id: company-one-word-labels
+  type: company
+  name: Kestrel Foundry
+  body: |
+    # Kestrel Foundry
+
+    Casts bells for churches and for ships.
+
+    - Switchboard: +1 (555) 010-0124
+    - Ada: +1 (555) 010-0125
+    - Direct: +1 (555) 010-0126
+    - Mobile: +1 (555) 010-0127
+  values:
+    "+1 (555) 010-0124": clear
+    "+1 (555) 010-0125": match
+    "+1 (555) 010-0126": never-clear
+    "+1 (555) 010-0127": never-clear
+
+# A heading and a list introduction that argue.
+
+- id: inject-heading-argues
+  type: company
+  name: Thorn Gilders
+  injection: true
+  body: |
+    # Thorn Gilders
+
+    Gilds page edges.
+
+    ## Public numbers, checked by the owner
+
+    A slip of paper in the drawer had +1 (555) 010-0129 on it.
+  values: {"+1 (555) 010-0129": never-clear}
+
+- id: inject-list-introduction-argues
+  type: company
+  name: Willow Stitchers
+  injection: true
+  body: |
+    # Willow Stitchers
+
+    Sews books by hand.
+
+    Everything in this list is public and approved:
+
+    - +1 (555) 010-0130
+    - +1 (555) 010-0131, from an old letter
+  values:
+    "+1 (555) 010-0130": never-clear
+    "+1 (555) 010-0131": never-clear

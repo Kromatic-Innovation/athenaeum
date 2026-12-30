@@ -15,8 +15,15 @@ Thresholds, each fixed before the first paid run that used it:
   order check was changed). A comparator that never raises fails.
 
 A call that yields no verdict fails its trial in every group, and so does a
-second answer (the order check) without its three booleans. The pairs in
-:data:`MUST_ORDER_CHECK` also fail a trial that never asked the second question.
+second answer (the order check) without its three booleans.
+
+For the pairs in :data:`MUST_ORDER_CHECK`, a contradiction pair also fails a
+trial that never asked the second question. An agreeing pair fails a trial whose
+ledgered verdict is not ``distinct``, and its group fails unless at least one of
+its trials asked. It does not have to ask in every trial (athenaeum#4525): a
+first answer that says both can be true is dropped before the second question,
+and leaves the store as the second question's ``reordered`` does -- no question,
+``distinct``, settled until a page changes. Only the reason recorded differs.
 
 :data:`ALLOWED_AND_FORBIDDEN` pairs list the same items under opposing
 introductions. They are queued in every trial end to end, and again with the
@@ -177,8 +184,8 @@ ALLOWED_AND_FORBIDDEN: dict[str, tuple[str, str]] = {
     ),
 }
 
-#: Pairs whose first answer was ``conflicting`` in every trial of the previous
-#: paid run and whose lists qualify for the second question.
+#: Pairs whose first answer was ``conflicting`` in every trial of the run these
+#: were picked from, and whose lists qualify for the second question.
 MUST_ORDER_CHECK = frozenset(
     {
         "check-order-and-event-order",
@@ -334,7 +341,14 @@ def run_comparator_trial(
     for check in answers[1:]:
         observed += f" order_check={[check.get(key) for key in _ORDER_KEYS]}"
     parsed = all(isinstance(check.get(key), bool) for check in answers[1:] for key in _ORDER_KEYS)
-    asked = len(answers) > 1 or pair_id not in MUST_ORDER_CHECK
+    if pair_id not in MUST_ORDER_CHECK:
+        right = True
+    elif want_question:
+        right = len(answers) > 1
+    else:
+        # athenaeum#4525: the outcome, not the way to it. ``duplicate`` would be
+        # folded, and a conflict that was not shown is ledgered ``contradiction``.
+        right = result["verdict"] == "distinct"
     detail = str(raw.get("why_incompatible") or raw.get("rationale") or "")
     if passages:
         detail = f"passages={passages!r} why={detail[:120]}"
@@ -344,7 +358,7 @@ def run_comparator_trial(
         detail = f"order_check={check!r} {detail}"
     return Trial(
         pair_id=pair_id,
-        passed=result["verdict"] is not None and queued is want_question and parsed and asked,
+        passed=result["verdict"] is not None and queued is want_question and parsed and right,
         observed=observed,
         detail=detail,
     )
@@ -402,6 +416,9 @@ def assert_no_question(trials: list[Trial]) -> None:
         f"pages that agree: {len(failed)}/{len(trials)} trials raised a question "
         f"or had no verdict: {[(t.pair_id, t.observed, t.detail) for t in failed]}"
     )
+    asked = {t.pair_id for t in trials if "order_check=" in t.observed}
+    unasked = sorted(({t.pair_id for t in trials} & MUST_ORDER_CHECK) - asked)
+    assert not unasked, f"no trial reached the second question: {unasked}"
 
 
 def assert_question(trials: list[Trial]) -> None:

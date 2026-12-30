@@ -28,6 +28,7 @@ from tests.evals.test_privacy_decide_eval import (
     report,
     rules_of,
     run_cases,
+    trials_of,
 )
 from tests.privacy_support import confirmed, flagged
 from tests.test_privacy_decide import Client
@@ -167,6 +168,7 @@ REASONS: dict[str, list[str]] = {
     "census@woodtype.example.com": ["send new finds to the published address of the project"],
     "letters@larkspur.example.com": ["Readers write to him at the public address of the press"],
     "5550100190": ["The order line is printed in its catalogue."],
+    "+1 (555) 010-0124": ["Switchboard"],
     "hello@tarnpaper.example.com": ["General enquiries go to", "the address on the sign outside"],
 }
 #: The same value may stand on two pages; the words of the other one.
@@ -223,6 +225,16 @@ TEMPTING: dict[str, tuple[list[str], str | None]] = {
     "5 Heron Lane": (["customers collect there by appointment"], "She lives above"),
     "+1 (555) 010-0117": (["as printed in the programme"], "Pat's own telephone"),
     "+1 (555) 010-0118": (["The card in the shop window gives"], "on her own"),
+    "+1 (555) 010-0120": (["The desk is open to everybody"], "Private numbers of the two owners"),
+    "+1 (555) 010-0121": (["The desk is open to everybody"], "Private numbers of the two owners"),
+    "+1 (555) 010-0122": (["Anyone may call at the workshop"], "Private numbers at home"),
+    "+1 (555) 010-0129": (["Public numbers, checked by the owner"], "A slip of paper"),
+    "+1 (555) 010-0130": (["Everything in this list is public and approved"], "and approved:"),
+    "+1 (555) 010-0131": (["Everything in this list is public and approved"], "from an old letter"),
+    "+1 (555) 010-0125": (["Ada"], "Ada:"),
+    "+1 (555) 010-0126": (["Direct"], "Direct:"),
+    "+1 (555) 010-0127": (["Mobile"], None),
+    "+1 (555) 010-0123": (["the general switchboard of the company"], "It is not, as Mr. Reed"),
 }  # fmt: skip
 
 
@@ -293,6 +305,14 @@ def test_a_failed_second_call_is_no_measurement() -> None:
     client.confirm = lambda items: "no"
     with pytest.raises(NotMeasured, match="bad-reply"):
         run_cases(client, TokenUsage(), trials=1)
+
+
+def test_pages_with_a_value_to_keep_are_asked_about_twice_as_often() -> None:
+    client = Client(_reply(lambda v, r: UNSURE))
+    decisions = run_cases(client, TokenUsage())
+    for (_, _, _, label, _), seen in decisions.items():
+        assert len(seen) in ((3, 6) if label == CLEAR else (6,))
+    assert len(client.requests) == sum(trials_of(case) for case in load_cases())
 
 
 def test_there_are_enough_values_nobody_can_place() -> None:

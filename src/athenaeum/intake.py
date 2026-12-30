@@ -675,6 +675,53 @@ def _intake_root_names(
     return names
 
 
+def memory_kind(name: str, meta: dict[str, Any] | None) -> str | None:
+    """The kind of the memory file *name* in a scope folder; ``None`` for a file that is
+    none, such as an entity note parked there."""
+    if name in _AUTO_MEMORY_SKIP_NAMES:
+        return None
+    named = AUTO_MEMORY_FILE_RE.match(name)
+    if named is not None:
+        return named.group(1).lower()
+    # The filename misses the convention -- fall back to the type the file declares about
+    # ITSELF. A file that declares no recognised type is still skipped, so this widens the
+    # claim predicate without loosening it.
+    return None if RAW_FILE_RE.match(name) else auto_memory_type_from_frontmatter(meta)
+
+
+def memory_is_picked(
+    config: dict[str, Any] | None, name: str, meta: dict[str, Any] | None, text: str
+) -> bool:
+    """Whether a privacy rule for whole pages picks a memory file (athenaeum#4486).
+
+    What memory files say is compiled into public pages that no rule moves, so such a file
+    is compiled into none and stays in ``raw/``, out of commits."""
+    rules = storage.label_rules(config)
+    return bool(
+        rules and memory_kind(name, meta) and storage.raw_file_rules(rules, name, text)
+    )
+
+
+def count_picked_memories(knowledge_dir: Path, config: dict[str, Any] | None) -> int:
+    """How many memory files stay in ``raw/`` because a privacy rule picks them. For
+    ``athenaeum doctor``."""
+    found = 0
+    if not storage.label_rules(config):
+        return found
+    for root in resolve_extra_intake_roots(knowledge_dir, config=config):
+        view = storage.dir_view(root, external_roots=[default_projects_root()])
+        for scope in view.files.dirs() if view.present() else ():
+            for each in view.files.list(f"{scope}/", recursive=False, pattern="*.md"):
+                try:
+                    data = view.files.read(each.key.name)
+                except _READ_ERRORS:
+                    continue
+                said = (data or b"").decode("utf-8", "replace")
+                name = each.key.name.rpartition("/")[2]
+                found += memory_is_picked(config, name, parse_frontmatter(said)[0], said)
+    return found
+
+
 def discover_auto_memory_files(
     store: storage.StorageFacade,
     config: dict[str, object] | None = None,
@@ -800,6 +847,7 @@ def discover_auto_memory_files(
     ephemeral_scopes = resolve_ephemeral_scopes(resolved_config)
     operational_markers = resolve_operational_markers(resolved_config)
     dropped_ephemeral = 0
+    picked = 0
 
     # Issue athenaeum#1452: one recoverer per pass, so a scope's transcripts are
     # scanned once no matter how many of its memories need a session.
@@ -847,8 +895,7 @@ def discover_auto_memory_files(
                     continue
                 if held and _resolved(fpath) in held:
                     continue
-                m = AUTO_MEMORY_FILE_RE.match(fpath.name)
-                if m is None and RAW_FILE_RE.match(fpath.name):
+                if RAW_FILE_RE.match(fpath.name):
                     # Entity-schema file (<timestamp>-<uuid8>.md) parked in a
                     # scope dir -- a deliberate silent fall-through, claimed
                     # by the entity tier's own discovery, not auto-memory's.
@@ -861,17 +908,9 @@ def discover_auto_memory_files(
                 if text is None:
                     continue
                 meta, _body = parse_frontmatter(text)
-                if m is not None:
-                    memory_type = m.group(1).lower()
-                else:
-                    # Filename misses the convention -- fall back to the type
-                    # the file declares about ITSELF. A file that declares no
-                    # recognised type is still skipped, so this widens the
-                    # claim predicate without loosening it.
-                    declared = auto_memory_type_from_frontmatter(meta)
-                    if declared is None:
-                        continue
-                    memory_type = declared
+                memory_type = memory_kind(fpath.name, meta)
+                if memory_type is None:
+                    continue
                 # Issue athenaeum#278: drop ephemeral/operational intake before it can
                 # be clustered + merged into a permanent wiki entity.
                 drop_reason = classify_ephemeral(
@@ -888,6 +927,9 @@ def discover_auto_memory_files(
                         fpath,
                         drop_reason,
                     )
+                    continue
+                if memory_is_picked(resolved_config, fpath.name, meta, text):
+                    picked += 1
                     continue
                 name = str(meta.get("name", "")) if meta else ""
                 description = str(meta.get("description", "")) if meta else ""
@@ -1132,6 +1174,12 @@ def discover_auto_memory_files(
             "auto-memory: dropped %d ephemeral/operational intake file(s) "
             "before clustering (issue athenaeum#278)",
             dropped_ephemeral,
+        )
+    if picked:
+        log.warning(
+            "auto-memory: %d file(s) that a privacy rule picks stay in raw/ and are compiled "
+            "into no page",
+            picked,
         )
     return files
 
@@ -1845,7 +1893,15 @@ def tier0_passthrough(
     *index* (:meth:`~athenaeum.models.EntityIndex.register` also guards this
     independently — see its docstring). ``None`` (every pre-athenaeum#1183
     caller) leaves a ``type: person`` raw on the ORIGINAL wiki/*index*
-    path, byte-for-byte unchanged. No LLM client is imported by this
+    path, byte-for-byte unchanged.
+
+    A page a privacy rule selects (athenaeum#4486) is written to its private store at once,
+    and is in no index; the entity returned for it has no name, because callers log it. A
+    note for a page that is in a private store starts nothing and gives ``None``:
+    :func:`athenaeum.structured_upsert.tier0_structured_upsert`, the next step on both
+    transports, then keeps the note.
+
+    No LLM client is imported by this
     function or by :mod:`athenaeum.person_registry`, so this branch cannot
     make a provider call regardless of *person_registry*.
     """
@@ -1870,6 +1926,14 @@ def tier0_passthrough(
         if index.get_by_uid(uid) is not None:
             return None
         target_root = wiki_dir
+    private = None
+    if location in (None, storage.DEFAULT_ADAPTER_NAME):
+        try:
+            private = storage.place_of_new_page(store, storage.store_config(store), meta)
+        except storage.ReadOnlySurfaceError:
+            return None
+    if private is not None:
+        target_root, target_registry = private.root, None
 
     # athenaeum#3316: `intake_format` is the engine's own key; drop exactly it.
     meta.pop(INTAKE_FORMAT_KEY, None)
@@ -1934,23 +1998,28 @@ def tier0_passthrough(
         recorded_at=entity.recorded_at or stamp_recorded_time(),
     )
 
+    nameless = WikiEntity(uid=uid, type=etype, name="a page in a private store")
     if dry_run:
-        return entity
+        return entity if private is None else nameless
 
     # athenaeum#4002: nothing else decides about a flagged value of this text. One that
     # stays undecided holds the page: the write raises and the raw file is kept.
-    meta, body = settle_note(
-        meta,
-        body,
-        store=store,
-        page=uid,
-        page_type=etype,
-        page_name=name,
-        source_ref=raw.ref,
-        entity_index=index,
-    )
-    entity.body = body
+    if private is None:  # a page that starts in a private store is asked about nowhere
+        meta, body = settle_note(
+            meta,
+            body,
+            store=store,
+            page=uid,
+            page_type=etype,
+            page_name=name,
+            source_ref=raw.ref,
+            entity_index=index,
+        )
+        entity.body = body
     target_view.pages.put(filename, (render_frontmatter(meta) + "\n" + body).encode("utf-8"))
+    if private is not None:
+        storage.note_vault_page(private.location)
+        return nameless
     if target_registry is not None:
         target_registry.register(
             PersonRegistryEntry(

@@ -54,9 +54,11 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import sensitivity_routing, storage
+from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
+from athenaeum.privacy_rules import PageRules
 from athenaeum.storage import (
     ConflictError,
     HistoryError,
@@ -67,6 +69,7 @@ from athenaeum.storage import (
     hold_active,
     hold_requested,
     is_within_path,
+    label_rules,
     local,
     raw_hold,
     raw_hold_for,
@@ -150,13 +153,18 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     return frozenset(types)
 
 
-def _needs_processing(meta: dict[str, Any], whole: frozenset[str]) -> bool:
+def _needs_processing(
+    meta: dict[str, Any], whole: frozenset[str], labels: PageRules = PageRules()
+) -> bool:
     """A raw that cannot be screened without being processed.
 
     On an installation that routes or discards a whole page type, a file with no
     declared page type (its type is only known once it is classified) and a file
-    whose declared type is one of those page types.
+    whose declared type is one of those page types. The same holds for the label where a
+    privacy rule picks pages by label (athenaeum#4486).
     """
+    if labels.label_may_select(meta):
+        return True
     if not whole:
         return False
     if "*" in whole:  # rules that cannot be read: every file is held
@@ -278,6 +286,17 @@ def _prefixes(
 ) -> list[str]:
     """Repository-relative raw roots: ``raw`` and any registered extra one."""
     return raw_hold.prefixes_at(store.directory())
+
+
+def _memory_folders(knowledge_dir: Path, config: dict[str, Any] | None) -> Callable[[str], bool]:
+    """Whether a raw name is that of a file in a scope folder of a memory intake root."""
+    home = local.probe(knowledge_dir).resolved
+    roots = {
+        root.relative_to(home).as_posix()
+        for root in resolve_extra_intake_roots(knowledge_dir, config=config)
+        if root.is_relative_to(home)
+    }
+    return lambda rel: rel.count("/") > 1 and rel.rsplit("/", 2)[0] in roots
 
 
 def _ref_for(rel: str, prefixes: list[str]) -> str:
@@ -406,6 +425,8 @@ def screen_raw_intake(
     replace, then the ledger mark. A failure of any step leaves the raw file as
     it was, unscreened, and names it in the report.
     """
+    from athenaeum.intake import memory_is_picked, memory_kind
+
     knowledge_dir = store.directory()
     report = RawScreenReport()
     register_raw_root(store, raw)
@@ -420,6 +441,9 @@ def screen_raw_intake(
     ledger = _load_ledger(store, cache_dir)
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)
+    labels = label_rules(config)
+    routed = whole if "*" in whole else whole_page_types({**(config or {}), "privacy": {}})
+    in_scope_folder = _memory_folders(knowledge_dir, config)
     excluded = raw_hold.out_of_scope_sources(config)
     max_bytes = resolve_raw_file_max_bytes(config)
     # athenaeum#3523: the storage package's intake screen, by this call's config.
@@ -442,7 +466,14 @@ def screen_raw_intake(
             return False
         digest = raw_hold.sha(data)
         entry = ledger.get(rel)
-        if entry is not None and entry.get("sha") == digest:
+        state = entry.get("state") if entry is not None and entry.get("sha") == digest else None
+        # With a rule for whole pages, one the store screened as it wrote it, perhaps before
+        # there was the rule, is looked at again (athenaeum#4486).
+        note = not any(raw_hold.is_engine_file(rel.removeprefix(f"{p}/")) for p in prefixes)
+        again = state == raw_hold.STATE_HELD or (
+            state == STATE_SCREENED and bool(labels) and note
+        )
+        if state is not None and not again:
             report.already += 1
             return False
         if max_bytes and len(data) > max_bytes:
@@ -456,8 +487,18 @@ def screen_raw_intake(
             log.warning("raw screening: %s is not UTF-8 text; it stays unscreened", rel)
             return False
         meta, _body = parse_frontmatter(text)
-        if _needs_processing(meta, whole):
+        name = rel.rpartition("/")[2]
+        kind = memory_kind(name, meta) if in_scope_folder(rel) else None
+        # athenaeum#4486: no rule moves the page of a memory file, so only its own label or
+        # type counts, and one no rule picks is treated as without page rules.
+        picked = kind is not None and memory_is_picked(config, name, meta, text)
+        if _needs_processing(meta, *((whole, labels) if kind is None else (routed, PageRules()))):
             report.needs_processing.append(rel)
+            if again:
+                ledger[rel] = marked[rel] = {"sha": digest, "state": raw_hold.STATE_HELD}
+            return False
+        if state == STATE_SCREENED and not picked:
+            report.already += 1
             return False
         rewrite: RawRewrite | None = None
         try:
@@ -490,6 +531,10 @@ def screen_raw_intake(
             return False
         if rewrite is not None:
             report.rewritten.append(rewrite)
+        if picked:  # nothing compiles it, so its values are set aside here; it is not committed
+            ledger[rel] = marked[rel] = {"sha": digest, "state": raw_hold.STATE_HELD}
+            report.needs_processing.append(rel)
+            return False
         ledger[rel] = marked[rel] = {"sha": digest, "state": STATE_SCREENED}
         report.screened += 1
         return False
@@ -551,7 +596,8 @@ def unscreened_raw_files(
             found.append(rel)
             continue
         entry = ledger.get(rel)
-        if entry is None or entry.get("sha") != digest:
+        held_back = entry is not None and entry.get("state") == raw_hold.STATE_HELD
+        if entry is None or entry.get("sha") != digest or held_back:
             found.append(rel)
     return found
 
@@ -588,7 +634,7 @@ def mark_processed(
     if not raw_hold.in_scope(rel, raw_hold.out_of_scope_sources(config), _prefixes(store)):
         return False
     meta, _body = parse_frontmatter(text)
-    if not _needs_processing(meta, whole_page_types(config)):
+    if not _needs_processing(meta, whole_page_types(config), label_rules(config)):
         return False
     entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
 

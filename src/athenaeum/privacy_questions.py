@@ -75,10 +75,12 @@ from athenaeum.privacy_decide import (
 from athenaeum.privacy_rules import (
     CLEAR,
     MATCH,
+    PageRules,
     PrivacyRuleError,
     active_rules,
     detect,
     holds_adapter_ids,
+    page_rules,
 )
 from athenaeum.storage import (
     ASKED,
@@ -190,7 +192,11 @@ class _Page:
 
 
 class _Pointers:
-    """Which pages carry the pointer to a card. Reads every page only when it has to."""
+    """Which pages carry the pointer to a card. Reads every page only when it has to.
+
+    A page a rule keeps private as a whole counts as none, also before it has moved
+    (athenaeum#4486): nobody is asked about its values.
+    """
 
     def __init__(self, store: StorageFacade, config: dict[str, Any] | None) -> None:
         self._store, self._config = store, config
@@ -199,6 +205,10 @@ class _Pointers:
     def revisions(self) -> dict[str, str]:
         """The revision of each rule in effect, which a clear has to be for."""
         return {rule.name: rule_revision(rule) for rule in active_rules(self._config)}
+
+    @functools.cached_property
+    def _whole_pages(self) -> PageRules:
+        return page_rules(self._config)
 
     @functools.cached_property
     def _names(self) -> list[tuple[str, str]]:
@@ -216,6 +226,8 @@ class _Pointers:
             return None
         meta, body = parse_frontmatter(text)
         meta = meta if isinstance(meta, dict) else {}
+        if self._whole_pages.rule_for(meta) is not None:
+            return None
         stem = name.rpartition("/")[2].removesuffix(".md")
         ref = clear_page_ref(meta.get("uid"), stem)
         title = str(meta.get("name") or "")
@@ -478,21 +490,18 @@ def _field_to_offer(one: _Open, offered: set[str], config: dict[str, Any] | None
     return name
 
 
-def _raise_question(
-    store: StorageFacade,
-    one: _Open,
-    fingerprint: str,
-    offered: set[str],
-    config: dict[str, Any] | None,
-) -> bool:
-    pending = _wiki(store) / _PENDING
-    page = _page_words(one.page, one.value, config)
-    source = f"{_SOURCE}{one.cards.rule}:{one.card.record_id}"
-    field, named = _field_to_offer(one, offered, config), _named_too([one], config)
+def _single_words(
+    ones: Sequence[_Open], field: str | None, config: dict[str, Any] | None
+) -> tuple[str, str, str]:
+    """The question about the one value of *ones*, its text, and what it is about. With
+    *field* it offers a rule. It names every page the value is on now."""
+    one = ones[0]
+    page = " and ".join(
+        dict.fromkeys(sorted(_page_words(each.page, each.value, config) for each in ones))
+    )
+    named = _named_too(ones, config)
     if field is not None:
-        offered.add(field)
-        raised = raise_pending_question(
-            pending,
+        return (
             f"Is the frontmatter field `{field}` private on every page? It was on the page "
             f"{page}. (rule {one.cards.rule})",
             f"The librarian took the field `{field}` off the page {page} because it holds "
@@ -505,15 +514,10 @@ def _raise_question(
             "Answer `not private`: no rule is added, and the value goes back where its "
             "pointer stands on this page.\n"
             "Without an answer no rule is added and the value stays private.",
-            entity=f"withheld field, {page}",
-            source=f"{source}:{field}",
-            fingerprint=fingerprint,
-            conflict_type=PRIVACY_RULE_CONFLICT_TYPE,
+            f"withheld field, {page}",
         )
-        return _was_raised(raised)
     kind = f"rule {one.cards.rule}, {_field_words(one, config)}"
-    raised = raise_pending_question(
-        pending,
+    return (
         f"Is the value kept off the page {page} private? ({kind})",
         f"The librarian took a value off the page {page} because it may be private ({kind}), "
         "and no model could tell for sure. A pointer stands in its place. Read the page with "
@@ -521,12 +525,63 @@ def _raise_question(
         "Answer `private`: the value stays off this page, and nobody asks again.\n"
         "Answer `not private`: the value goes back where its pointer stands on this page.\n"
         "Without an answer the value stays private.",
-        entity=f"withheld value, {page}",
+        f"withheld value, {page}",
+    )
+
+
+def _raise_question(
+    store: StorageFacade,
+    one: _Open,
+    fingerprint: str,
+    offered: set[str],
+    config: dict[str, Any] | None,
+) -> bool:
+    source = f"{_SOURCE}{one.cards.rule}:{one.card.record_id}"
+    field = _field_to_offer(one, offered, config)
+    if field is not None:
+        offered.add(field)
+        source = f"{source}:{field}"
+    asked, text, entity = _single_words([one], field, config)
+    raised = raise_pending_question(
+        _wiki(store) / _PENDING,
+        asked,
+        text,
+        entity=entity,
         source=source,
         fingerprint=fingerprint,
-        conflict_type=PRIVACY_VALUE_CONFLICT_TYPE,
+        conflict_type=(
+            PRIVACY_VALUE_CONFLICT_TYPE if field is None else PRIVACY_RULE_CONFLICT_TYPE
+        ),
     )
     return _was_raised(raised)
+
+
+def _reword_single(
+    store: StorageFacade,
+    question: PendingQuestion,
+    ones: Sequence[_Open],
+    config: dict[str, Any] | None,
+) -> None:
+    """Make the open *question* about one value name the page the value is on now."""
+    offers = question.conflict_type == PRIVACY_RULE_CONFLICT_TYPE
+    field = question.source.split(":", 3)[3] if offers else None
+    asked, text, entity = _single_words(ones, field, config)
+    if " ".join(asked.split()) == " ".join(question.question.split()):
+        return
+    _reword(store, question, asked, text, entity)
+
+
+def _reword(
+    store: StorageFacade, question: PendingQuestion, asked: str, text: str, entity: str
+) -> bool:
+    """A new question line gives a new id; the text keeps the old ones for who still has one."""
+    before = FORMER_ID_RE.findall(question.description)
+    if asked != question.question:
+        before.append(question.id)
+    text += "".join(f" (its id was {former} before)" for former in before)
+    return reword_open_question(
+        _wiki(store) / _PENDING, question.id, question=asked, context=text, entity=entity
+    )
 
 
 def _field_words(one: _Open, config: dict[str, Any] | None) -> str:
@@ -625,18 +680,11 @@ def _reword_group(
 ) -> bool:
     """Make the open *question* say what it is about now: *ones*. ``False`` when it is not
     open any more. An answer to what it said before is stale then."""
-    asked, text, _ = _group_words(ones, key, config)
+    asked, text, page = _group_words(ones, key, config)
     shown = _LIST.search(question.description)
     if question.question == asked and shown and shown.group(1) == _list_mark(key, ones):
         return True
-    # A new question line gives a new id; the text keeps the old ones for who still has one.
-    before = FORMER_ID_RE.findall(question.description)
-    if asked != question.question:
-        before.append(question.id)
-    text += "".join(f" (its id was {former} before)" for former in before)
-    return reword_open_question(
-        _wiki(store) / _PENDING, question.id, question=asked, context=text
-    )
+    return _reword(store, question, asked, text, f"withheld values, {page}")
 
 
 def asked_count(
@@ -743,15 +791,25 @@ def _raise_due(
 ) -> int:
     """Raise the questions the owner is due for the values *found*; how many."""
     due: dict[tuple[str, str], list[_Open]] = {}
+    before, offered = _raised_before(store)
     for one in found:
+        if one.status.startswith(ASKED) and one.status.removeprefix(ASKED) not in before:
+            # Its question left the queue with a page that was private as a whole, and the
+            # pointer is on a page of the wiki again.
+            one.cards.set_statuses(one.card.record_id, {one.page.ref: STATE_UNSURE})
+            one.status = STATE_UNSURE
         if one.status in (STATE_UNSURE, STATE_SINGLE):
             due.setdefault((one.cards.rule, one.page.ref), []).append(one)
     groups: dict[tuple[str, str], tuple[PendingQuestion, list[_Open]]] = {}
     for question in _privacy_questions(store):
         parts = question.source.split(":")
-        if question.conflict_type != PRIVACY_GROUP_CONFLICT_TYPE or question.answered:
+        if question.answered:
             continue
         ones = [one for one in found if one.status == f"{ASKED}{question.fingerprint}"]
+        if question.conflict_type != PRIVACY_GROUP_CONFLICT_TYPE:
+            if ones:  # its page may have another name now, or be another page
+                _reword_single(store, question, ones, config)
+            continue
         asked = f"{ASKED}{question.fingerprint}"
         if not _add_those_of_no_page(every_cards(store, config, key), asked, ones):
             continue
@@ -761,7 +819,6 @@ def _raise_due(
             groups[parts[1], parts[3]] = question, ones
     if not due:
         return 0
-    before, offered = _raised_before(store)
     raised = 0
     for (rule, ref), ones in due.items():
         together = [one for one in ones if one.status == STATE_UNSURE]

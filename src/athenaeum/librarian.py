@@ -214,6 +214,7 @@ from athenaeum.intake_waiting import (
 from athenaeum.logconf import run_id_var
 from athenaeum.memory_passes import (
     compile_auto_memory,
+    forget_picked_memories,
     run_owner_memory_bridge,
     run_reresolve_pass,
     run_retire,
@@ -302,11 +303,14 @@ from athenaeum.run_bookkeeping import (
     note_privacy_hold,
     quarantine_content_hash,
     record_batch_holds,
+    record_kept_notes,
     record_machine_failure,
     record_model_wait,
     record_request_errors,
     record_stuck_failure,
     rekey_content_records,
+    set_aside_at_once,
+    store_was_away,
     stuck_backoff_window_open,
     stuck_content_hash,
     surface_newly_stuck,
@@ -407,6 +411,7 @@ from athenaeum.storage import (
 from athenaeum.storage import local as _storage_local
 from athenaeum.storage_settings import resolve_hold_unscreened_raw
 from athenaeum.store_access_evidence import record_fetch, record_push
+from athenaeum.structured_upsert import kept_for_private_store
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.tier0_marks import tier0_marks
 from athenaeum.tiers import (
@@ -1648,9 +1653,22 @@ def _apply_pending_batch_leases(ctx: "RunContext") -> None:
     ctx.raw_files = kept
 
 
+def _in_private_store(ctx: "RunContext", entity: Any) -> bool:
+    """Whether a privacy rule sent the new page *entity* to a private store: its name
+    belongs in no public record (athenaeum#4486)."""
+    try:
+        store = run_wiki(ctx).store
+        return _storage.private_page_with(store, ctx.config, entity.uid) is not None
+    except Exception:  # noqa: BLE001 - the page is written already; its name stays out
+        log.warning("could not tell whether a new page is private; its name is not recorded")
+        return True
+
+
 def _record_uncompared(ctx: "RunContext", created: list[Any]) -> None:
     """Note pages created without a name comparison, for a later one (athenaeum#4190)."""
     for entity in created:
+        if _in_private_store(ctx, entity):
+            continue
         ctx.uncompared_unsaved[entity.uid] = {"name": entity.name, "since": now_iso(ctx.now)}
     ctx.names_not_compared += len(created)
     _save_uncompared(ctx)
@@ -3434,6 +3452,8 @@ class RunContext:
             phase,
         )
         if not self.dry_run:
+            if not self.skip_entity_tiers:
+                _run_page_move_phase(self)  # the end of a run that stops here
             open_history_store(self.config, self.knowledge_root).snapshot(
                 f"librarian: partial run (deadline {self.max_runtime}s exceeded "
                 f"during {phase})",
@@ -6447,6 +6467,82 @@ def _time_needed_after_entity(ctx: RunContext) -> float | None:
     return needed
 
 
+def _warn_unused_page_rules(names: Sequence[str]) -> None:
+    for name in names:  # a rule's name is configuration, not a page
+        log.warning(
+            "page move: privacy rule %r selects no page; check how its label or type is written",
+            name,
+        )
+
+
+def _run_page_move_phase(ctx: RunContext) -> None:
+    """Move the pages a privacy rule selects to their private store (athenaeum#4486).
+
+    With no such rule nothing is read. It has no time limit of its own: a page takes a few
+    hundredths of a second and no model, and one that waits for a night with time left
+    stays public. The log and the summary have counts only: a name
+    of a page that is private now belongs in neither. A failure never stops the run; the
+    next one finishes what is open.
+    """
+    from athenaeum.privacy_rules import page_rules
+    from athenaeum.storage_move import move_ruled_pages, plan_ruled_pages
+
+    wiki = run_wiki(ctx)
+    if wiki.location not in (None, _storage.DEFAULT_ADAPTER_NAME):
+        return  # a run over another wiki: the rules move pages of the default one
+    see = "`athenaeum storage move-private` names them"
+    try:
+        if ctx.dry_run:
+            if page_rules(ctx.config):
+                plan = plan_ruled_pages(ctx.config, wiki.store)
+                _warn_unused_page_rules(plan.unused)
+                log.info(
+                    "dry run: privacy rules would move %d page(s) to a private store and "
+                    "leave %d in place; %s",
+                    len(plan.pages),
+                    len(plan.left),
+                    see,
+                )
+            return
+        from athenaeum.store_decisions import open_store_scope
+
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            report = move_ruled_pages(ctx.config, wiki.store, cache_dir=ctx.cache_dir)
+    except Exception as exc:  # noqa: BLE001 - reported; the next run tries again
+        log.error("page move: stopped (%s); the next run goes on", type(exc).__name__)
+        ctx.run_profile.append(("page-move", 0.0, {"reason": "failed"}))
+        return
+    if report.silent:
+        return
+    _warn_unused_page_rules(report.unused)
+    ctx.run_profile.append(("page-move", 0.0, {"reason": "completed", **report.counts()}))
+    if report.moved or report.finished:
+        earlier = "; earlier commits still hold them" if report.earlier_commits else ""
+        if report.earlier_commits is None:
+            earlier = "; git could not say whether earlier commits hold them"
+        log.info(
+            "page move: %d page(s) moved whole to a private store; %d link(s) to them stay "
+            "on other pages and %d record file(s) still quote them%s. Names: %s",
+            len(report.moved) + report.finished,
+            len(report.links),
+            len(report.quoted_in),
+            earlier,
+            report.kept_as,
+        )
+    if report.left:
+        log.warning(
+            "page move: %d page(s) a privacy rule selects stay in place; %s",
+            len(report.left),
+            see,
+        )
+    if report.unfinished:
+        log.warning(
+            "page move: %d step(s) are not finished, so text of a moved page may still be "
+            "outside its private store; the next run tries again",
+            len(report.unfinished),
+        )
+
+
 def _run_name_collision_phase(ctx: RunContext) -> None:
     """Issue athenaeum#1170 AC2: the nightly deterministic name-collision scan.
 
@@ -7394,6 +7490,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.backed_off_batches = set(outcome.backed_off)
     record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
     record_batch_holds(ctx, outcome.privacy_held)
+    record_kept_notes(ctx, outcome.kept_notes)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -7943,14 +8040,32 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         | set(outcome.in_flight_refs)
                         | set(outcome.privacy_held)
                     )
+                    # athenaeum#4486: a note still there is asked about once more, so that
+                    # one kept for a private store is counted as in a live run.
+                    _kept_notes = {
+                        r.ref: (r, kept.skipped_label, False)
+                        for r in ctx.raw_files
+                        if r.ref not in _unfinished
+                        and _path_is_file(r.path)
+                        and (
+                            kept := kept_for_private_store(
+                                r, index, _batch_wiki.store, ctx.config, _batch_wiki.location
+                            )
+                        )
+                    } | outcome.kept_notes
                     record_request_errors(
                         ctx,
                         outcome.request_errors,
-                        [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
+                        [
+                            r.ref
+                            for r in ctx.raw_files
+                            if r.ref not in _unfinished and r.ref not in _kept_notes
+                        ],
                     )
                     record_batch_holds(ctx, outcome.privacy_held)
+                    record_kept_notes(ctx, _kept_notes)
                     for _raw in ctx.raw_files:
-                        if _raw.ref not in _unfinished:
+                        if _raw.ref not in _unfinished and _raw.ref not in _kept_notes:
                             raw_screening.mark_processed(
                                 run_knowledge_store(ctx), ctx.config, _raw.path
                             )
@@ -8844,12 +8959,20 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
-                                    error=result.skipped[-1]
-                                    if result.skipped
-                                    else "structured-upsert-refused",
+                                    error=store_was_away(result)
+                                    or (
+                                        result.skipped[-1]
+                                        if result.skipped
+                                        else "structured-upsert-refused"
+                                    ),
                                     action="tier0_structured_upsert",
                                     threshold=stuck_threshold,
+                                    at_once=set_aside_at_once(
+                                        result.skipped[-1] if result.skipped else None,
+                                        bool(result.created or result.updated),
+                                    ),
                                     now=ctx.now,
+                                    wait=store_was_away(result) is not None,
                                 )
                                 if _crossed is not None:
                                     surface_newly_stuck(ctx, raw, _crossed)
@@ -9707,6 +9830,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         reader=ctx.content_reader(),
     )
     if not auto_memory_files:
+        if not ctx.dry_run:
+            forget_picked_memories(run_knowledge_store(ctx), ctx.config)
         if ctx.out_run_stats is not None and not ctx.dry_run:
             ctx.out_run_stats["auto_memory_compiled"] = {}
         return None
@@ -11992,6 +12117,11 @@ def _run_pipeline(
     # writer's output unchanged, and it reads the suspects THIS run's writers
     # just parked. See `_run_attribution_shadow_phase`'s own docstring.
     _timed_phase(ctx, "attribution_shadow", _run_attribution_shadow_phase)
+
+    # Phase: pages a privacy rule keeps in a private store (athenaeum#4486). After
+    # every writer, so a page this run gave the label goes too, and before finalize,
+    # whose commit and push then carry the pages as they are now.
+    _timed_phase(ctx, "page_move", _run_page_move_phase)
 
     # Phase: finalize (spend summary + ledger, post-run push, page-size
     # guardrail, pending-merge revalidation advisor, summary emit, drain

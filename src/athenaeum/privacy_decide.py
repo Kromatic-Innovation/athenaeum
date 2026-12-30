@@ -519,6 +519,10 @@ def parse_decision(text: str, asked: Iterable[Flagged]) -> dict[str, Answer]:
     }
 
 
+#: How a model says that no words speak against a clear.
+_NOTHING_AGAINST = frozenset({"", "no", "none", "nothing", "na", "null", "empty"})
+
+
 def parse_confirmation(text: str, asked: Iterable[str]) -> frozenset[str]:
     """The ids of *asked* whose clear the second reply upholds.
 
@@ -529,10 +533,11 @@ def parse_confirmation(text: str, asked: Iterable[str]) -> frozenset[str]:
     seen: dict[str, set[bool]] = {item_id: set() for item_id in asked}
     for entry in checks if isinstance(checks, list) else []:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] in seen:
-            against = entry.get("against")
-            nothing = isinstance(against, str) and re.sub(r"\W", "", against).casefold() in (
-                "", "none",
-            )  # fmt: skip
+            against = entry.get("against", False)  # a reply without it did not look
+            nothing = against is None or (
+                isinstance(against, str)
+                and re.sub(r"\W", "", against).casefold() in _NOTHING_AGAINST
+            )
             seen[entry["id"]].add(nothing and entry.get("shown") == "yes")
     return frozenset(item_id for item_id, answers in seen.items() if answers == {True})
 

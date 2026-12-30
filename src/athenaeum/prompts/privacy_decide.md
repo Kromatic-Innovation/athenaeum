@@ -30,8 +30,9 @@ How to decide:
 - "clear" publishes the value, and that cannot be undone. Answer it only when the text
   plainly shows that the rule's description leaves the value out. A guess is "unsure".
 - For each "clear", give the words that show it as "because": one or two pieces of
-  <page_text>, each copied exactly, without a gap, and no longer than one sentence. The
-  value itself is no reason. When you cannot copy such words, the answer is "unsure".
+  <page_text>, each copied exactly, without a gap, and no longer than one sentence, or
+  one list item or table row. The value itself is no reason. When you cannot copy such
+  words, the answer is "unsure".
 - That a field is called something, as in "office: ...", is by itself no evidence that the
   value in it is public.
 - When the text says a value is both, for example one person's own number that is also

@@ -50,12 +50,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+import yaml
+
 from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import (
     resolve_non_intake_sources,
     resolve_raw_file_max_bytes,
 )
-from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter, render_frontmatter
+from athenaeum.privacy_rules import PageRule, PageRules, label_key, page_rules
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.markers import (  # the facade reads these names from here
@@ -77,13 +80,14 @@ from athenaeum.storage.markers import record_id_for as _record_id_for
 from athenaeum.storage.markers import (
     render_vault_record as render_vault_record,
 )
-from athenaeum.storage.raw_hold import STORE_RAW_DIRNAME
+from athenaeum.storage.raw_hold import STATE_HELD, STORE_RAW_DIRNAME, is_engine_file
 from athenaeum.storage.routing import (
     EXCLUDED,
     RemovedRoutingKeysError,
     StorageAdapter,
     available_adapters,
     configured_routes,
+    label_rules,
     note_discard,
     route_for,
     route_for_sensitivity_class,
@@ -213,8 +217,8 @@ def _takes_frontmatter(classifier: Classifier) -> bool:
 def rules_configured(config: dict[str, Any] | None) -> bool:
     """True when at least one routing or discard rule is configured.
 
-    A rule is ``sensitivity.routing.enabled`` (value routing) or any
-    ``storage.routes`` entry. A configuration that cannot be read counts as
+    A rule is ``sensitivity.routing.enabled`` (value routing), any ``storage.routes`` entry,
+    or a privacy rule that picks whole pages. A configuration that cannot be read counts as
     configured, so the hold errs toward keeping values out of commits.
     """
     try:
@@ -223,7 +227,7 @@ def rules_configured(config: dict[str, Any] | None) -> bool:
     except ValueError:
         return True
     try:
-        return bool(configured_routes(config))
+        return bool(configured_routes(config) or page_rules(config))
     except StorageConfigError:
         return True
 
@@ -272,18 +276,66 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     return frozenset(types)
 
 
-def needs_processing(meta: Mapping[str, Any], whole: frozenset[str]) -> bool:
+def needs_processing(
+    meta: Mapping[str, Any], whole: frozenset[str], labels: PageRules = PageRules()
+) -> bool:
     """A raw that cannot be screened without being processed.
 
     On an installation that routes or discards a whole page type: a file with no
-    declared page type and a file whose declared type is one of those page types.
+    declared page type and a file whose declared type is one of those page types. The same
+    holds for the label where a privacy rule picks pages by label (athenaeum#4486).
     """
+    if labels.label_may_select(meta):
+        return True
     if not whole:
         return False
     if HOLD_ALL in whole:
         return True
     declared = str(meta.get("type") or "").strip()
     return not declared or declared in whole
+
+
+def _said(text: str, key: str) -> tuple[list[dict[str, Any]], bool]:
+    """The frontmatter of *text*, and whether its label cannot be told.
+
+    For frontmatter YAML cannot read, what its lines say of *key* and of ``type``, so that a
+    mistake in another line hides no label. A line with *key* whose value is not on it, such
+    as a list below it, is a label that cannot be told."""
+    if not has_unreadable_frontmatter(text):
+        return [parse_frontmatter(text)[0] or {}], False
+    head = re.split(r"^---[ \t]*$", text.lstrip("\ufeff \t\r\n")[3:], maxsplit=1, flags=re.M)[0]
+    found: list[dict[str, Any]] = []
+    unknown = False
+    for indent, name, value in re.findall(r"^([ \t]*)([^\s:#]+)[ \t]*:[ \t]*(.*)$", head, re.M):
+        name = name.strip("\"'")
+        is_label = name == key and not indent
+        if not is_label and name != "type":
+            continue
+        try:
+            said = yaml.safe_load(value)
+        except yaml.YAMLError:
+            said = None
+        unknown = unknown or (is_label and not label_key(said))
+        found.append({name: value.strip() if said is None else said})
+    return found, unknown
+
+
+def raw_file_rules(rules: PageRules, name: str, text: str) -> tuple[PageRule, ...]:
+    """The page rules that pick the raw file *name* with *text*, by its label at the top level
+    or by a type it says: its own, the one in ``metadata``, or for a memory file the kind its
+    name starts with (athenaeum#4486). A label that cannot be told is every rule's."""
+    if not rules:
+        return ()
+    metas, unknown = _said(text, rules.key)
+    kinds: list[Any] = [name.partition("_")[0]] if "_" in name else []
+    for meta in metas:
+        nested = meta.get("metadata")
+        kinds.append(nested.get("type") if isinstance(nested, Mapping) else nested)
+    said = (*metas, *({"type": kind} for kind in kinds if isinstance(kind, str)))
+    found = [rule for meta in said for rule in rules.rules_for(meta)]
+    if unknown:
+        found.extend(rule for rule in rules.rules if rule.label is not None)
+    return tuple(dict.fromkeys(found))
 
 
 #: File names auto-memory discovery never reads.
@@ -740,6 +792,7 @@ class RawScreening:
         self.active = hold_active(config)
         self.max_bytes = resolve_raw_file_max_bytes(config)
         self.whole = whole_page_types(config)
+        self.labels = label_rules(config)
         self._filename = ledger_filename(self.knowledge_root)
 
     @staticmethod
@@ -776,6 +829,21 @@ class RawScreening:
         ledger[f"{RAW_DIRNAME}/{name}"] = {"sha": sha, "state": state}
         self.save(ledger)
 
+    def written_state(self, name: str, data: bytes) -> str:
+        """The ledger state of *data*, which the store writes as *name*: held out of commits
+        when a privacy rule for whole pages picks it, or may (athenaeum#4486). A file already
+        released, which such a rule does not itself pick, stays released."""
+        if not self.labels or is_engine_file(name):
+            return STATE_SCREENED
+        try:
+            meta = parse_frontmatter(data.decode("utf-8"))[0]
+        except UnicodeDecodeError:
+            return STATE_HELD
+        if not needs_processing(meta, self.whole, self.labels):
+            return STATE_SCREENED
+        before = self.load().get(f"{RAW_DIRNAME}/{name}", {}).get("state", STATE_HELD)
+        return STATE_HELD if self.labels.rule_for(meta) is not None else before
+
     def is_unadopted(
         self, name: str, data: bytes | None, ledger: dict[str, dict[str, str]] | None = None
     ) -> bool:
@@ -808,7 +876,8 @@ class RawScreening:
                     data: bytes | None = path.read_bytes()
                 except OSError:
                     data = None
-                if self.is_unadopted(name, data, ledger):
+                state = ledger.get(rel, {}).get("state")
+                if state == STATE_HELD or self.is_unadopted(name, data, ledger):
                     out.append(rel)
             return out
 

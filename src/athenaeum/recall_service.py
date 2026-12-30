@@ -47,6 +47,7 @@ from athenaeum.models import (
 )
 from athenaeum.page_relations import read_relations
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.raw_access import raw_files_shown
 from athenaeum.recall_overflow import (
     matched_aliases,
     render_overflow_line,
@@ -666,7 +667,11 @@ def entity_read(
     from athenaeum.identity_resolution import contact_details_readable
 
     # athenaeum#4229: decided before any record is looked up.
-    contacts_withheld = _vault_page is None and not contact_details_readable(
+    # A page a privacy rule moved to a vault keeps its contact record's own rule
+    # (athenaeum#4486).
+    contacts_withheld = (
+        _vault_page is None or _vault_page.by_rule
+    ) and not contact_details_readable(
         knowledge_store,
         config,
         surface_class,
@@ -830,6 +835,14 @@ def _readable_hits(
         return place is not None and place not in refused
 
     return readable
+
+
+def _both_show(
+    readable: Callable[[tuple[str, str, float]], bool] | None,
+    shown: Callable[[str], bool],
+    hit: tuple[str, str, float],
+) -> bool:
+    return (readable is None or readable(hit)) and shown(hit[0])
 
 
 def _may_show_page(readable: Callable[[tuple[str, str, float]], bool], name: str) -> bool:
@@ -1797,6 +1810,9 @@ def _recall_via_backend(
     may_show = (
         _readable_hits(store, indexed_roots, _refused, location=location) if _refused else None
     )
+    raw_shown = raw_files_shown(store, config, indexed_roots)
+    if raw_shown is not None:
+        may_show = functools.partial(_both_show, may_show, raw_shown)
 
     def _query(engine: Any, **options: Any) -> list[tuple[str, str, float]]:
         if may_show is not None:

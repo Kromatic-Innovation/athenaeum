@@ -886,7 +886,10 @@ def warm_record_indexes(
 
     def contacts() -> None:
         # A vault that holds whole pages is looked up by uid through the same index.
-        whole_pages = storage.vault_page_roots(config, wiki.parent).values()
+        whole_pages = [
+            *storage.vault_page_roots(config, wiki.parent).values(),
+            *(folder for _name, folder in storage.whole_page_folders(config, wiki.parent)),
+        ]
         for root in dict.fromkeys([*excluded_record_roots(store, config), *whole_pages]):
             contact_index_cache.load_with_stats(
                 root,

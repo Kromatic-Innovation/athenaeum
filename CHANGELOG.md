@@ -187,6 +187,38 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- Whole pages can be kept in a private store. A privacy rule with
+  `select: {label: ...}` or `select: {page_type: ...}` and `to: {store: ...}` picks pages by
+  their label or type; `privacy.labels.key` names the frontmatter key of the label (default
+  `access`). `athenaeum run` moves the pages at its end: they leave `wiki/`, the search
+  index and the undo copies, and no page's label or text changes. Earlier git commits still
+  hold them, and there is no undo command, so look first with `athenaeum storage
+  move-private`, which lists the pages, what would stay and why, and the links to them, and
+  moves with `--apply`. **The first run after you add a rule moves every page it picks.** See
+  [Privacy rules](docs/guides/privacy-rules.md#keep-whole-pages-in-a-private-store)
+  (athenaeum#4486). With such a rule, and only then:
+  - No step starts a public page for one that is in a private store: a structured note, a merge
+    answer, a correction, `owner set` and a batch that was sent before the page moved all keep
+    what they have.
+  - A note that needs a private store that is read-only or on a disk that is not connected
+    waits, and is tried again until the store takes it; nothing of it is written before. A
+    note that names a private page adds its text to a public page once at most. `athenaeum
+    doctor` counts the notes that wait and those that were left, in live and batch mode.
+  - A note is not committed when a rule picks its label or type, or when it has none and there
+    is such a rule. It is deleted once it is compiled, as every note is, and can then be
+    brought back only within `librarian.undo_window_days`.
+  - A memory file under `raw/auto-memory/` that a rule picks is compiled into no page, stays in
+    `raw/` and is not committed; `athenaeum doctor` counts it, and the committed list of memory
+    groups does not name it. Every other memory file is treated as without the rule.
+  - `recall` and `enumerate_entities` show a raw file that a rule picks only to a caller who may
+    read the private location the rule names.
+  - A page that is private as a whole keeps the email addresses and phone numbers in its text.
+  - `read_entity` shows a moved page to a caller who may read its location, and joins the
+    contact record under the record's own right to read, as for a public page. Anyone else gets
+    the answer for a uid that no page has.
+  - A page that already links to a moved page can still be written. A link to a person whose
+    contact record is in the same location as whole pages is allowed when the person's page
+    is public.
 - Privacy rules: `privacy.rules` in `athenaeum.yaml`, or one rule per file in
   `privacy-rules/*.yaml` or `*.yml`. A rule has a name, a description, optional detectors and
   exactly one destination, and a bad rule is refused when it is loaded. One rule

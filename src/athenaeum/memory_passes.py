@@ -34,8 +34,14 @@ from athenaeum.compile_io import path_exists, run_knowledge_store, run_subdir, r
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.config_core import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.delta import _relpath_for, compute_affected_clusters, splice_cluster_report
-from athenaeum.merge import derive_topic_slug, merge_clusters_to_wiki, read_cluster_rows
-from athenaeum.models import AutoMemoryFile, TokenUsage
+from athenaeum.intake import memory_is_picked
+from athenaeum.merge import (
+    derive_topic_slug,
+    merge_clusters_to_wiki,
+    read_cluster_rows,
+    resolve_member_path,
+)
+from athenaeum.models import AutoMemoryFile, TokenUsage, parse_frontmatter
 from athenaeum.owner_memory_bridge import bridge_owner_memories
 from athenaeum.owner_settings import resolve_owner_bridge_memory_types
 from athenaeum.person_hints import owner_uid_from_config
@@ -84,6 +90,48 @@ def _write_cluster_report_and_prune(
                     )
             except Exception as exc:  # noqa: BLE001 — rotation prune is non-fatal
                 log.warning("cluster rotation prune failed (non-fatal): %s", exc)
+
+
+def _picked_members(
+    rows: list[dict[str, Any]], indexed_roots: list[Path], config: dict[str, object] | None
+) -> set[Path]:
+    """The members of the report's *rows* that a privacy rule picks: in a report from before
+    the rule, for discovery offers none (athenaeum#4486)."""
+    if not _storage.label_rules(config):
+        return set()
+    found: set[Path] = set()
+    for ref in {str(member) for row in rows for member in row.get("member_paths", ())}:
+        path = resolve_member_path(ref, indexed_roots)
+        try:
+            data = None if path is None else _storage.read_file(path)
+        except (OSError, _storage_local.LocalRefusal, _storage.BackendKeyError):
+            continue
+        if path is None or data is None:
+            continue
+        text = data.decode("utf-8", "replace")
+        if memory_is_picked(config, path.name, parse_frontmatter(text)[0], text):
+            found.add(path)
+    return found
+
+
+def forget_picked_memories(
+    store: _storage.StorageFacade, config: dict[str, object] | None
+) -> None:
+    """Take the clusters with a memory file a privacy rule picks out of the report, which is
+    committed and names its members. For a run that has no other memory file: any other run
+    makes those clusters again without the file (athenaeum#4486)."""
+    root = root_arg(store, "knowledge_root")
+    config = config if config is not None else load_config(root)
+    roots = resolve_extra_intake_roots(root, config=config)
+    output_path = resolve_cluster_output_path(store, config=config)
+    rows = read_cluster_rows(output_path) if _storage.label_rules(config) else []
+    gone = {
+        str(row.get("cluster_id", "")) for row in rows if _picked_members([row], roots, config)
+    }
+    if gone:
+        _write_cluster_report_and_prune(
+            splice_cluster_report(rows, gone, []), output_path, store, config
+        )
 
 
 def _run_cluster_pass(
@@ -220,6 +268,8 @@ def _delta_cluster_pass(
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     prior_rows = read_cluster_rows(output_path)
+    # As if they had been removed: their clusters, and the pages, are made again without them.
+    changed_paths = changed_paths | _picked_members(prior_rows, indexed_roots, resolved_config)
     scope = compute_affected_clusters(
         changed_paths,
         prior_rows,

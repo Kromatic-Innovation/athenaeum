@@ -1692,6 +1692,13 @@ def default_confirmation_context(
     )
 
 
+def _entity_words(entity: str) -> str:
+    """*entity* for a block's header. The same escaping tier4_escalate applies to one, so an
+    entity containing a literal `"` or `\\` round-trips through the header grammar
+    (:data:`_HEADER_RE`) instead of corrupting it."""
+    return one_line(entity).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def raise_pending_question(
     pending_path: Path,
     question: str,
@@ -1881,11 +1888,7 @@ def raise_pending_question(
         default_entity = "(agent-raised decision)"
     ent = entity.strip() or default_entity
     ref = source.strip() or "agent-raised"
-    # Same escaping tier4_escalate applies to a header entity name, so an
-    # entity containing a literal `"` or `\` round-trips through the header
-    # grammar (`_HEADER_RE`) instead of corrupting it.
-    escaped_entity = one_line(ent).replace("\\", "\\\\").replace('"', '\\"')
-    header = f'## [{created_at}] Entity: "{escaped_entity}" (from {one_line(ref)})'
+    header = f'## [{created_at}] Entity: "{_entity_words(ent)}" (from {one_line(ref)})'
 
     for _attempt in range(RMW_ATTEMPTS):
         existing_text_raw, existing_version = read_versioned(pending_path)
@@ -1969,9 +1972,10 @@ def id_not_found(question_id: str, questions: Iterable[PendingQuestion]) -> str:
 
 
 def reword_open_question(
-    pending_path: Path, question_id: str, *, question: str, context: str
+    pending_path: Path, question_id: str, *, question: str, context: str, entity: str
 ) -> bool:
-    """Give the open question *question_id* another text; ``False`` when it is not open.
+    """Give the open question *question_id* another text, and its heading another *entity*;
+    ``False`` when it is not open.
 
     For a question whose subject grew or moved (athenaeum#4000). An answer to the old text is
     ``stale`` then, because the fingerprint of an item covers its text. A new *question* also
@@ -1994,6 +1998,8 @@ def reword_open_question(
             if pq.answered or not mark or not end or box not in head:
                 return False
             head = head.replace(box, f"- [ ] {one_line(question)}", 1)
+            named = f'Entity: "{_entity_words(pq.entity)}"'
+            head = head.replace(named, f'Entity: "{_entity_words(entity)}"', 1)
             parts.append(f"{head}{mark}{escape_block_text(context)}{end}{tail}")
             found = True
         if not found:

@@ -113,6 +113,7 @@ def load_config(
     if resolve_privacy_rules(config) is not None:
         # Parses every rule, so a malformed one is refused here. The checks that
         # need storage locations are made by ``configured_routes``.
+        privacy_rules.page_rules(config)
         privacy_rules.warn_rules_without_detectors(config)
     if enforce_spend_ledger:
         check_spend_per_day_needs_ledger(config)

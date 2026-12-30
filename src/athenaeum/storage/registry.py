@@ -2302,6 +2302,24 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="whole-page-questions",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="a private location's root",
+        source_ref=(
+            "storage_move.py SET_ASIDE_NAME (whole-pages/_questions.md, athenaeum#4486): the "
+            "queue items that quoted a page a privacy rule moved there"
+        ),
+        face="store",
+        namespace="pages",
+        anchor="excluded-surface",
+        path="whole-pages/_questions.md",
+        private=True,
+        owners=(
+            "storage_move.py:SET_ASIDE_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="attribution-suspects",
         persistence_class="operational",
         operational_scope="store-durable",

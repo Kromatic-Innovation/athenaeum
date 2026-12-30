@@ -102,7 +102,11 @@ from athenaeum.intake import (
     is_structured_jsonl_raw_file,
     tier0_passthrough,
 )
-from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.intake_destination import (
+    destination_for_new_entity,
+    store_away_for,
+    vault_page_exists,
+)
 from athenaeum.intake_settings import resolve_drop_log
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
@@ -947,6 +951,9 @@ class BatchRunResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
+    #: ``ref -> (raw, label, whether a page was written)`` of notes kept for a private store
+    #: (athenaeum#4486), for the ledger a live run keeps of them.
+    kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
@@ -3055,6 +3062,15 @@ def process_batch_run(
             # write-boundary behaviour belongs on both or on neither.
             # The lookup shares the run's excluded-record index (athenaeum#4191).
             _release(st.raw.ref)
+            _away = store_away_for(new_entities, resolved_config, parent_store)
+            if _away is not None:  # as compile_file._apply_tier3_results (athenaeum#4486)
+                log.warning("  Refused (read-only surface): %s", _away)
+                log.warning("  Retained (not deleted): %s", st.raw.path)
+                result.read_only_refused += 1
+                result.kept_notes[st.raw.ref] = (
+                    st.raw, stuck_ledger_mod.PRIVATE_STORE_AWAY, False
+                )
+                continue
             # The same last guard as ``compile_file._apply_tier3_results``: a merge
             # that would drop most of a page is queued instead of written.
             _admitted: list[int] = []
@@ -3125,6 +3141,7 @@ def process_batch_run(
             # athenaeum#2619: set when the store-boundary link guard refuses a
             # write; the raw is then retained, never deleted.
             _link_refused = False
+            _private_exists = False
             # athenaeum#4002: set when one was refused for another reason than privacy.
             _refused_otherwise = st.retain_raw
             _prevented_uids: list[str] = []
@@ -3192,6 +3209,7 @@ def process_batch_run(
                     ):
                         log.warning("  Refused (page already in vault %s)", _dest.vault)
                         _link_refused = _refused_otherwise = True
+                        _private_exists = _private_exists or bool(_dest.whole_pages)
                         _create_roots[-1] = None
                         _create_vaults.append(None)
                     else:
@@ -3289,6 +3307,12 @@ def process_batch_run(
                 1 for _e in escalations if _e.conflict_type == "oversize_log_demote"
             )
             result.skipped += len(st.skipped)
+            if _private_exists:
+                result.kept_notes[st.raw.ref] = (
+                    st.raw,
+                    stuck_ledger_mod.PRIVATE_PAGE_EXISTS,
+                    bool(written_entities or _applied_updated_uids),
+                )
             # Issue athenaeum#2468 removed the durable per-file compile-route
             # ledger row the synchronous transport used to write here too
             # (issue athenaeum#1949's `compile_routing.record_compile_route`)
@@ -3393,6 +3417,12 @@ class BatchCollectResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
+    #: Refs that update, or may be about, a page which went to a private store meanwhile
+    #: (athenaeum#4486).
+    #: Nothing is written for them; the raw stays on disk. No failure.
+    kept_refs: list[str] = field(default_factory=list)
+    #: As :attr:`BatchRunResult.kept_notes`.
+    kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
@@ -3487,6 +3517,16 @@ def _log_discard(reason: str, ref: str, batch_id: str) -> None:
     )
 
 
+def _keep_for_moved_page(
+    out: "BatchCollectResult", ref: str, batch_id: str, dropped: list[str]
+) -> None:
+    """Apply nothing for the file *ref*, and keep it: its page is in a private store by now."""
+    _log_discard("page-moved", ref, batch_id)
+    out._count("page-moved")
+    out.kept_refs.append(ref)
+    dropped.append(ref)
+
+
 def _states_for_classify_handle(
     handle: batch_state.PendingBatch,
     index: EntityIndex,
@@ -3522,6 +3562,13 @@ def _states_for_classify_handle(
             out._count(reason or "raw-missing")
             dropped.append(record.ref)
             continue
+        # athenaeum#4486: the model was told that the page is known, so its answer leaves the
+        # page out. With the page in a private store the note would be used up for nothing.
+        if storage.may_mean_page_moved_since(
+            store, cast("dict[str, Any] | None", config), handle.submitted_at, raw.content
+        ):
+            _keep_for_moved_page(out, record.ref, handle.batch_id, dropped)
+            continue
         # athenaeum#3168: the raw is re-read from disk, so re-apply the
         # first-read screen the submitting run applied.
         screen_raw_for_read(raw, config=config, knowledge_root=knowledge_dir)
@@ -3551,10 +3598,38 @@ def _states_for_classify_handle(
     return states, dropped
 
 
+def _in_private_store(
+    store: storage.StorageFacade, config: dict[str, Any] | None, uid: str
+) -> bool:
+    try:
+        return storage.private_page_with(store, config, uid) is not None
+    except storage.PrivateStoreAway:  # and which pages it had is not known
+        return True
+
+
+def _updates_page_that_moved(entry: dict[str, Any], moved: Callable[[str], bool]) -> bool:
+    """Whether the work document *entry* of a file updates a page *moved* says yes to."""
+    merges = entry.get("merges")
+    specs = merges.values() if isinstance(merges, dict) else ()
+    sync = entry.get("sync_merges")
+    found = [spec.get("action") for spec in specs if isinstance(spec, dict)]
+    found.extend(sync if isinstance(sync, list) else ())
+    actions = (_action_from_json(each) for each in found)
+    return any(a is not None and moved(a.existing_uid or "") for a in actions)
+
+
 def _states_for_write_handle(
-    handle: batch_state.PendingBatch, *, out: "BatchCollectResult", reader: ContentReader
+    handle: batch_state.PendingBatch,
+    *,
+    out: "BatchCollectResult",
+    reader: ContentReader,
+    moved: Callable[[str], bool] = lambda uid: False,
 ) -> tuple[list[_FileState], list[str]]:
     """Rebuild the per-file states a collected ``write`` batch applies to.
+
+    *moved* says whether the page with a uid went to a private store since the batch was
+    sent (athenaeum#4486). A file that updates one is dropped whole and its note is kept:
+    :attr:`BatchCollectResult.kept_refs`.
 
     Everything comes from the handle's ``work`` document — see
     :func:`_tier3_work_document`. A handle with no usable document (recorded
@@ -3583,6 +3658,9 @@ def _states_for_write_handle(
             _log_discard(reason or "raw-missing", ref, handle.batch_id)
             out._count(reason or "raw-missing")
             dropped.append(ref)
+            continue
+        if _updates_page_that_moved(entry, moved):
+            _keep_for_moved_page(out, ref, handle.batch_id, dropped)
             continue
         st = _FileState(raw=raw)
         skipped = entry.get("skipped")
@@ -4054,7 +4132,17 @@ def collect_pending_batches(
                 store=parent_store,
             )
         elif knob == "write":
-            states, dropped = _states_for_write_handle(handle, out=out, reader=reader)
+            states, dropped = _states_for_write_handle(
+                handle,
+                out=out,
+                reader=reader,
+                moved=lambda uid: (
+                    index.page_for_update(uid) is None
+                    and _in_private_store(
+                        parent_store, cast("dict[str, Any] | None", config), uid
+                    )
+                ),
+            )
         else:
             log.warning(
                 "collect: handle %s has an unknown knob %r", batch_id, knob
@@ -4069,13 +4157,13 @@ def collect_pending_batches(
             )
             continue
 
-        out.failed_refs.extend(dropped)
+        out.failed_refs.extend(ref for ref in dropped if ref not in out.kept_refs)
         if not states:
             _retire_uncollected(
                 effective_cache_dir,
                 wiki_res.store,
                 handle,
-                reason="no-context",
+                reason="only-moved-pages" if set(dropped) & set(out.kept_refs) else "no-context",
                 out=out,
                 reservation=reservation,
             )
@@ -4191,8 +4279,10 @@ def collect_pending_batches(
         out.request_errors.update(applied.request_errors)
         out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)
+        out.kept_notes.update(applied.kept_notes)
         unresolved = (
             set(applied.failed_refs)
+            | set(applied.kept_notes)
             | set(applied.deferred_refs)
             | set(applied.in_flight_refs)
             | set(applied.privacy_held)
