@@ -1462,6 +1462,8 @@ def _is_fallback_file(store: Any, location: Any, names: Sequence[str]) -> bool:
     if location.name != keep_local.FALLBACK_NAME or not names:
         return False
     if names[0] == keep_local.CARDS_FOLDER and len(names) > 1:
+        if len(names) > 2 and not (len(names) == 3 and keep_local.is_card_file(names[2])):
+            return False  # the user's own
         root = Path(store._knowledge_root)
         folder = location.adapter.resolve_root(root)
         withheld = sys.modules["athenaeum.storage.withheld"]

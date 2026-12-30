@@ -1258,7 +1258,7 @@ def _restore_keeping(repo: Path, rev: str, exclude: Collection[str], stash_root:
     # them does, and a tracked ignore file goes back to what *rev* holds: keep both.
     ignored = _git_z(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
     private = keep_local.held_paths(repo, ignored)
-    rules = keep_local.ignore_files(private)
+    rules = keep_local.ignore_files(repo, private)
     held = sorted(
         {*exclude, *_held_raw_paths(repo), *_held_local_paths(repo), *private, *rules}
     )

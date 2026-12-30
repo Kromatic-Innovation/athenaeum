@@ -20,7 +20,8 @@ folder releases it: an ignore file can be deleted, stashed or replaced by a sync
 ``sensitivity/<name>/``, hold plain values too. In ``excluded`` they are held unless the
 store's settings choose that folder for what *name*, a privacy rule or a sensitivity
 class, keeps (:func:`set_cards_chosen`). The answer is per name: one setting can place one
-kind there on purpose while another kind is there only for want of a place.
+kind there on purpose while another kind is there only for want of a place. Only the files
+athenaeum writes are held (:func:`is_card_file`).
 
 The ignore file (:func:`athenaeum.storage.attribution_files.mark`) is there only for what
 athenaeum does not do itself: a commit made by hand, ``git clean``, a status check.
@@ -32,12 +33,14 @@ Layering: tier 3, storage group. Imports nothing of the package at module scope,
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Iterable
 from enum import Enum
 from pathlib import Path
 
 __all__ = [
     "CARDS_FOLDER",
+    "CARDS_MARK",
     "DEFAULT_LOCATION",
     "FALLBACK_NAME",
     "FOLDER",
@@ -47,6 +50,8 @@ __all__ = [
     "OWN_FILE_PATTERN",
     "PATTERNS",
     "PlaceOf",
+    "card_names",
+    "card_patterns",
     "cards_held",
     "files_in",
     "held_paths",
@@ -56,6 +61,7 @@ __all__ = [
     "ignore_text",
     "private_paths",
     "is_attribution_name",
+    "is_card_file",
     "is_card_path",
     "is_marked",
     "set_cards_chosen",
@@ -74,6 +80,12 @@ LEDGERS: tuple[str, ...] = (
 
 #: The folder of the cards (``screen.VAULT_RECORD_DIR``; a test holds the two equal).
 CARDS_FOLDER = "sensitivity"
+
+#: What is in it for one name: ``<record id>.md`` and the index, and what a killed write of
+#: either left (``<file>.<8 characters>.tmp``, with or without a leading dot).
+_CARD_FILE = re.compile(
+    r"\.?(?:[0-9a-f]{32}\.md|_index\.jsonl)(?:\.[a-z0-9_]+\.tmp)?", re.IGNORECASE
+)
 
 #: The folder names a hold can apply to.
 FALLBACK_NAME = "excluded"
@@ -95,6 +107,20 @@ PATTERNS: tuple[str, ...] = (
     *(f"/{dot}{name}*" for name in LEDGERS for dot in ("", ".")),
 )
 OWN_FILE_PATTERN = f"/{IGNORE_FILE}"
+
+#: The line above the patterns for the cards of one name. A block of its own, so that no
+#: line somebody else wrote can be taken for one of these.
+CARDS_MARK = "# athenaeum: values taken off a page; no setting names a place for this rule."
+
+
+def card_patterns(name: str) -> list[str]:
+    """The patterns below :data:`CARDS_MARK` for the cards of *name*, and for no other file."""
+    files = ("_index.jsonl", f"{'?' * 32}.md")
+    return [
+        f"/{CARDS_FOLDER}/{name}/{shape}"
+        for file in files
+        for shape in (file, f"{file}.*.tmp", f".{file}.*.tmp")
+    ]
 
 
 class PlaceOf(Enum):
@@ -208,76 +234,84 @@ def is_marked(folder: Path) -> bool:
     return text is not None and MARK in text.splitlines()
 
 
-def _split(rel: str) -> tuple[str, str] | None:
-    """``(folder, rest)`` of a repository-relative attribution path, else ``None``."""
+def _splits(rel: str) -> list[tuple[str, str]]:
+    """``(folder, rest)`` for each part of a repository-relative path that has an attribution
+    name, the last first: a store can lie below a folder that is only called the same."""
     parts = rel.split("/")
-    for at, part in enumerate(parts):
-        if is_attribution_name(part):
-            return "/".join(parts[:at]), "/".join(parts[at:])
-    return None
+    return [
+        ("/".join(parts[:at]), "/".join(parts[at:]))
+        for at in range(len(parts) - 1, -1, -1)
+        if is_attribution_name(parts[at])
+    ]
+
+
+def is_card_file(filename: str) -> bool:
+    """Whether *filename* is one athenaeum writes for the cards of a name: a card, the
+    index, or what a killed write of either left."""
+    return _CARD_FILE.fullmatch(filename) is not None
 
 
 def _split_card(rel: str) -> tuple[str, str] | None:
-    """``(folder, name)`` of a repository-relative path of a card or its index."""
+    """``(folder, name)`` of a repository-relative path of a card or its index. Read from the
+    end, as in :func:`_splits`; any other file in a :data:`CARDS_FOLDER` is the user's own."""
     parts = rel.split("/")
-    for at, part in enumerate(parts[:-1]):
-        if part.casefold() == CARDS_FOLDER:
-            return "/".join(parts[:at]), parts[at + 1]
-    return None
+    if len(parts) < 3 or parts[-3].casefold() != CARDS_FOLDER or not is_card_file(parts[-1]):
+        return None
+    return "/".join(parts[:-3]), parts[-2]
 
 
 def is_card_path(rel: str) -> bool:
-    """Whether *rel* lies in a :data:`CARDS_FOLDER`."""
+    """Whether *rel* is a file :func:`is_card_file` knows, where the cards are."""
     return _split_card(rel) is not None
 
 
-def _held_cards(repo: Path, listed: Iterable[str]) -> set[str]:
-    """The paths in *listed* of cards that stay out of commits, on disk or not."""
+def _held_cards(repo: Path, listed: Iterable[str]) -> dict[str, str]:
+    """The paths in *listed* of cards that stay out of commits, on disk or not, and the
+    location each is in."""
     asked: dict[tuple[str, str], bool] = {}
-    held = set()
+    held = {}
     for rel in listed:
         split = _split_card(rel)
         if split is not None:
             if split not in asked:
                 asked[split] = cards_held(repo / split[0], split[1])
             if asked[split]:
-                held.add(rel)
+                held[rel] = split[0]
+    return held
+
+
+def _held_in(repo: Path, listed: Iterable[str], *, gone: bool) -> dict[str, str]:
+    """The paths in *listed* that stay out of commits, and the location each is in. *gone*:
+    also those of a folder in which only a file that is there is held."""
+    listed = list(listed)
+    cards = _held_cards(repo, listed)
+    held: dict[str, str] = {}
+    asked: dict[str, str | None] = {}
+    for rel in listed:
+        if rel in cards:
+            held[rel] = cards[rel]
+            continue
+        for where, _rest in _splits(rel):
+            if where not in asked:
+                asked[where] = _hold_on(repo / where)
+            hold = asked[where]
+            if hold == "all" or (
+                hold == "present" and (gone or os.path.lexists(repo / rel))
+            ):
+                held[rel] = where
+                break
     return held
 
 
 def held_paths(repo: Path, changed: Iterable[str]) -> list[str]:
     """The repository-relative paths in *changed* that a commit in *repo* leaves out."""
-    changed = list(changed)
-    cards = _held_cards(repo, changed)
-    held: list[str] = []
-    asked: dict[str, str | None] = {}
-    for rel in changed:
-        if rel in cards:
-            held.append(rel)
-            continue
-        split = _split(rel)
-        if split is None:
-            continue
-        where = split[0]
-        if where not in asked:
-            asked[where] = _hold_on(repo / where)
-        hold = asked[where]
-        if hold == "all" or (hold == "present" and os.path.lexists(repo / rel)):
-            held.append(rel)
-    return held
+    return list(_held_in(repo, changed, gone=False))
 
 
 def private_paths(repo: Path, listed: Iterable[str]) -> list[str]:
     """The paths in *listed* of attribution files and cards that stay out of commits in
     *repo*, on disk or not: for paths read from history."""
-    listed = list(listed)
-    asked: dict[str, bool] = {}
-    found = sorted(_held_cards(repo, listed))
-    for rel in listed:
-        split = None if rel in found else _split(rel)
-        if split is not None and asked.setdefault(split[0], holds(repo / split[0])):
-            found.append(rel)
-    return found
+    return list(_held_in(repo, listed, gone=True))
 
 
 def files_in(repo: Path) -> list[str]:
@@ -310,7 +344,17 @@ def files_in(repo: Path) -> list[str]:
     return held_paths(repo, sorted(found))
 
 
-def ignore_files(held: Iterable[str]) -> set[str]:
-    """The ignore files, repository-relative, of the folders the *held* paths are in."""
-    splits = (_split_card(rel) or _split(rel) for rel in held)
-    return {f"{where}/{IGNORE_FILE}" if where else IGNORE_FILE for where, _ in filter(None, splits)}
+def ignore_files(repo: Path, held: Iterable[str]) -> set[str]:
+    """The ignore files, repository-relative, of the locations the *held* paths are in."""
+    where = set(_held_in(repo, held, gone=True).values())
+    return {f"{folder}/{IGNORE_FILE}" if folder else IGNORE_FILE for folder in where}
+
+
+def card_names(folder: Path) -> set[str]:
+    """The names that have cards in the location *folder*, of those a rule or class can have."""
+    found = set()
+    for directory, _dirs, files in os.walk(folder / CARDS_FOLDER):
+        path = Path(directory)
+        if path.parent == folder / CARDS_FOLDER and any(map(is_card_file, files)):
+            found.add(path.name)
+    return {name for name in found if re.fullmatch(r"[A-Za-z0-9_-]+", name)}

@@ -2944,12 +2944,13 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
     if found.cards:
         problems.append(
             f"{found.cards} file(s) of values taken off a page are in {found.cards_root}, on "
-            "this machine only: no setting names a place for them, so athenaeum leaves them out "
-            "of every commit it makes"
+            "this machine only: no setting names a place for the rule that withheld them, so "
+            "athenaeum leaves them out of every commit it makes"
         )
         fixes.append(
             "back up excluded/ outside this repository, or name a private location for them in "
-            "athenaeum.yaml (storage.mapping.pii for contact details)"
+            "athenaeum.yaml (storage.mapping.pii for contact details; a route for one page type "
+            "names none for a rule)"
         )
     if found.cards_tracked:
         problems.append(

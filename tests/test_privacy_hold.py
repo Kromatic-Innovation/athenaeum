@@ -17,8 +17,9 @@ import yaml
 from athenaeum import access, doctor, storage
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding, settle_text
-from athenaeum.storage import keep_local, load_config
+from athenaeum.storage import filestore, keep_local, load_config
 from athenaeum.storage.backends import git as git_backend
+from athenaeum.storage.backends.files import FilesBackend
 from athenaeum.storage.screen import VAULT_RECORD_DIR
 from tests.privacy_support import (
     GENERAL_EMAIL,
@@ -28,6 +29,7 @@ from tests.privacy_support import (
     compile_store,
     files_holding,
     ledger_rows,
+    note,
     opened,
     seed,
     text_of,
@@ -38,6 +40,7 @@ from tests.privacy_support import (
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
 STREET = "123 Maple Street, Springfield, IL 62704"
 CARDS = "excluded/sensitivity/contact-details"
+RECORD = f"{'ab' * 16}.md"
 
 
 def _git(root: Path, *args: str) -> str:
@@ -130,21 +133,207 @@ def test_only_the_settings_release_them(
     assert any(p.startswith(f"{CARDS}/") for p in _committed(root)) is wanted
 
 
+def _card(root: Path, name: str, filename: str = RECORD) -> str:
+    """Put a file among the cards of *name*; its path in the store."""
+    path = root / "excluded" / "sensitivity" / name / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x\n")
+    return path.relative_to(root).as_posix()
+
+
+def _excluded(root: Path) -> set[str]:
+    return {p for p in _committed(root) if p.startswith("excluded/")}
+
+
+PLACES = {
+    "name": "places",
+    "description": "Where somebody lives.",
+    "detectors": ["street-address"],
+    "to": {"field": "places", "in": "excluded"},
+}
+
+
 def test_the_answer_is_for_each_rule(tmp_path: Path) -> None:
-    rule = {
-        "name": "places",
-        "description": "Where somebody lives.",
-        "detectors": ["street-address"],
-        "to": {"field": "places", "in": "excluded"},
-    }
-    root = _with_history(seed(tmp_path / "k", {"privacy": {"rules": [rule]}}))
-    for name in ("places", "contact-details", "a-rule-since-removed"):
-        (root / "excluded" / "sensitivity" / name).mkdir(parents=True)
-        (root / "excluded" / "sensitivity" / name / "a.md").write_text("x\n")
+    root = _with_history(seed(tmp_path / "k", {"privacy": {"rules": [PLACES]}}))
+    chosen = _card(root, "places")
+    _card(root, "contact-details")
+    _card(root, "a-rule-since-removed")
     git_backend.commit_repo(root, "x")
-    assert {p for p in _committed(root) if p.startswith("excluded/")} == {
-        "excluded/sensitivity/places/a.md"
+    assert _excluded(root) == {chosen}
+
+
+@pytest.mark.parametrize("page_type", ["person", "*"])
+def test_a_field_a_route_sends_there_is_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page_type: str
+) -> None:
+    route = {"page_type": page_type, "fields": ["home_notes"], "to": ["excluded"]}
+    root = _with_history(seed(tmp_path / "k", {"storage": {"routes": [route]}}))
+    note(root, 1, "---\ntype: person\nhome_notes: feeds the cat\n---\nAda Quill called.\n")
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    (held,) = files_holding(root, "feeds the cat")
+    assert held.startswith("excluded/sensitivity/field_person/")
+    assert held in _committed(root)
+
+
+def test_a_class_named_like_a_field_is_not_one(tmp_path: Path) -> None:
+    classes = {"field_person": {"patterns": ["zz[0-9]+"]}}
+    root = _with_history(seed(tmp_path / "k", {"sensitivity": {"classes": classes}}))
+    _card(root, "field_person")
+    git_backend.commit_repo(root, "x")
+    assert not _excluded(root)
+
+
+#: Every name a card, its index and what a killed write of either leaves can have.
+OURS = [
+    RECORD,
+    RECORD.upper().replace(".MD", ".md"),
+    "_index.jsonl",
+    f".{RECORD}.a1b2c3_4.tmp",
+    f"{RECORD}.a1b2c3_4.tmp",
+    "._index.jsonl.a1b2c3_4.tmp",
+    "_index.jsonl.a1b2c3_4.tmp",
+]
+
+
+@pytest.mark.parametrize("folder", ["contact-details", "Contact-Details", "field-person"])
+@pytest.mark.parametrize("filename", OURS)
+def test_every_file_athenaeum_writes_is_held(tmp_path: Path, folder: str, filename: str) -> None:
+    root = _with_history(seed(tmp_path / "k", {}))
+    _card(root, folder, filename)
+    git_backend.commit_repo(root, "x")
+    git_backend.commit_paths(root, [root / "excluded"], "y")
+    assert not _excluded(root)
+
+
+def test_the_names_are_the_ones_the_code_makes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that is killed before its rename, for a card and for the index."""
+    root = seed(tmp_path / "k", {})
+    _settle(root, f"She lives at {STREET}.")
+    folder = root / CARDS
+    for path in list(folder.iterdir()):
+        for temp in (FilesBackend._temp_name(path.name), _killed_write(path, monkeypatch)):
+            (folder / temp).write_text("x\n")
+    names = {p.name for p in folder.iterdir()}
+    assert len(names) == 6
+    assert all(keep_local.is_card_path(f"{CARDS}/{name}") for name in names)
+    _with_history(root)
+    _git(root, "rm", "-rq", "--cached", "--ignore-unmatch", "excluded")
+    assert not _git(root, "status", "--porcelain", "excluded")
+
+
+def _killed_write(path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    left: list[str] = []
+    with monkeypatch.context() as patched:
+        patched.setattr(filestore.os, "replace", lambda src, _dst: left.append(Path(src).name))
+        filestore.atomic_write_bytes(path, b"x")
+    return left[0]
+
+
+def test_the_users_own_files_beside_them_are_committed(tmp_path: Path) -> None:
+    root = _with_history(seed(tmp_path / "k", {}))
+    _settle(root, f"She lives at {STREET}.")
+    mine = {
+        _card(root, "mine", "a.md"),
+        _card(root, "contact-details", "notes.md"),
+        _card(root, f"contact-details/{'c' * 32}", "deeper.md"),
+        _card(root, ".", "readme.md"),
+        _card(root, "contact-details", f"{'d' * 32}.md.bak"),
     }
+    assert not {p for p in keep_local.files_in(root) if p in mine}
+    with opened(root) as store:
+        row = doctor.check_attribution_files(load_config(root), store)
+    assert "2 file(s) of values taken off a page" in row.detail
+    git_backend.commit_repo(root, "x")
+    assert _excluded(root) == mine
+
+
+def test_a_store_below_a_folder_of_that_name(tmp_path: Path) -> None:
+    """The commit functions of the repository around the store hold them too."""
+    outer = tmp_path / "repo"
+    root = seed(outer / "sensitivity" / "store", {})
+    _with_history(outer)
+    _settle(root, f"She lives at {STREET}.")
+    (root / "excluded" / ".gitignore").unlink()
+    git_backend.commit_repo(outer, "x")
+    git_backend.commit_paths(outer, [root / "excluded"], "y")
+    assert not {p for p in _committed(outer) if "/excluded/" in p}
+
+
+# -- choosing the place later --------------------------------------------------------------
+
+EVERY_TYPE = {
+    "page_type": "*",
+    "fields": ["emails", "phones", "former_emails", "alt_emails"],
+    "to": ["excluded"],
+}
+PII_THERE = {
+    "storage": {"mapping": {"pii": "excluded"}, "routes": [{**EVERY_TYPE, "page_type": "person"}]}
+}
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [{"storage": {"routes": [EVERY_TYPE]}}, PII_THERE],
+    ids=["routed", "mapped"],
+)
+def test_a_place_chosen_later_releases_them_at_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chosen: dict[str, Any]
+) -> None:
+    root = _with_history(seed(tmp_path / "k", {}))
+    _settle(root, f"She lives at {STREET}.")
+    ignore = root / "excluded" / ".gitignore"
+    # The owner's own lines, one of them the same as a line of athenaeum's.
+    own = "/sensitivity/mine/\n/sensitivity/contact-details/_index.jsonl*\n"
+    ignore.write_text(ignore.read_text() + own)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(chosen))
+    assert compile_store(root, two_page_model(), monkeypatch) == 0  # nothing to compile
+    (held,) = files_holding(root, STREET)
+    assert held in _committed(root)
+    assert ignore.read_text().endswith(own)
+    assert ignore.read_text().count("contact-details") == 1
+
+
+def test_a_rule_that_gets_a_place_releases_only_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _with_history(seed(tmp_path / "k", {}))
+    placed = _card(root, "places")
+    _card(root, "contact-details")
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    assert not _git(root, "status", "--porcelain", "excluded")
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump({"privacy": {"rules": [PLACES]}}))
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    assert {p for p in _excluded(root) if not p.endswith(".gitignore")} == {placed}
+    assert not _git(root, "status", "--porcelain", "excluded")
+
+
+def test_choosing_a_place_for_the_attribution_files_keeps_the_lines_of_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _with_history(seed(tmp_path / "k", {}))
+    _card(root, "a-rule-since-removed")
+    _settle(root, f"She lives at {STREET}.")
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(PII_THERE))
+    _settle(root, "Nothing to take off.")  # a use of the key takes its own lines out
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    status = _git(root, "status", "--porcelain", "-uall", "--ignored", "excluded")
+    assert status == f"!! excluded/sensitivity/a-rule-since-removed/{RECORD}\n"
+    assert "excluded/_attribution/_key" in _committed(root)
+
+
+def test_the_lines_come_back_with_the_ignore_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _with_history(seed(tmp_path / "k", {}))
+    _settle(root, f"She lives at {STREET}.")
+    (root / "excluded" / ".gitignore").unlink()
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    assert not _git(root, "status", "--porcelain", "excluded")
+    before = (root / "excluded" / ".gitignore").stat().st_mtime_ns
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    assert (root / "excluded" / ".gitignore").stat().st_mtime_ns == before
 
 
 def test_folders_of_that_name_elsewhere_are_the_users_own(tmp_path: Path) -> None:
@@ -197,6 +386,17 @@ def test_doctor_says_that_they_are_on_this_machine_only(tmp_path: Path) -> None:
         row.detail
     )
     assert "git already tracks 2 of those" in row.detail
+
+
+def test_a_place_for_one_page_type_is_not_one_for_the_rule(tmp_path: Path) -> None:
+    route = {"page_type": "person", "fields": ["emails"], "to": ["excluded"]}
+    root = _with_history(seed(tmp_path / "k", {"storage": {"routes": [route]}}))
+    _settle(root, f"She lives at {STREET}.")
+    with opened(root) as store:
+        row = doctor.check_attribution_files(load_config(root), store)
+    assert "no setting names a place for the rule that withheld them" in row.detail
+    git_backend.commit_repo(root, "x")
+    assert not {p for p in _excluded(root) if p.startswith(CARDS)}
 
 
 # -- the key and the settings file -----------------------------------------------------------
@@ -287,10 +487,14 @@ def test_a_writer_of_the_store_needs_no_new_grant(tmp_path: Path) -> None:
     assert STREET not in page and len(files_holding(root, STREET)) == 1
 
 
-def test_a_location_in_use_keeps_its_own_rights(tmp_path: Path) -> None:
-    root = seed(tmp_path / "k", {"storage": {"mapping": {"pii": "excluded"}}})
+@pytest.mark.parametrize("own", [False, True], ids=["chosen", "the-users-own"])
+def test_a_location_in_use_keeps_its_own_rights(tmp_path: Path, own: bool) -> None:
+    config = {} if own else {"storage": {"mapping": {"pii": "excluded"}}}
+    root = seed(tmp_path / "k", config)
     _settle(root, f"She lives at {STREET}.")
     (held,) = files_holding(root, STREET)
+    if own:
+        held = _card(root, "contact-details", "notes.md")
     policy = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
     policy["access"] = {
         "version": 2,

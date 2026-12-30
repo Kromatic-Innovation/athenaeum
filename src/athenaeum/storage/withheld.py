@@ -27,7 +27,7 @@ from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.privacy_rules import PrivacyRule, active_rules, default_place, default_rule
 from athenaeum.sensitivity import SensitivityConfigError, available_classes
 from athenaeum.storage import keep_local
-from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, pointer_text
+from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, field_class_name, pointer_text
 from athenaeum.storage.routing import (
     EXCLUDED,
     available_adapters,
@@ -202,7 +202,14 @@ def _chosen_for(name: str, config: dict[str, Any] | None) -> set[str]:
 
 
 def chosen_by(name: str, config: dict[str, Any] | None, folder: Path, root: Path) -> bool:
-    """Whether the settings of the store at *root* choose *folder* for the cards of *name*."""
+    """Whether the settings of the store at *root* choose *folder* for the cards of *name*.
+
+    A frontmatter field of a page (:func:`~athenaeum.storage.markers.field_class_name`) is in
+    a private location only because a route or a mapping sent it there. No rule can have
+    such a name; a class can, and then the class answers.
+    """
+    if name.startswith(field_class_name("")) and not is_class(name, config):
+        return True
     adapters = available_adapters(config)
     return any(
         same_folder(adapters[location].resolve_root(root), folder)

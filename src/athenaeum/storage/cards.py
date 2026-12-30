@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.privacy_rules import PrivacyRule, default_rule, detect
-from athenaeum.storage.attribution_files import mark
+from athenaeum.storage.attribution_files import mark_cards
 from athenaeum.storage.backend import ConflictError
 from athenaeum.storage.config_file import require_usable_config_file
 from athenaeum.storage.markers import pointer_text
@@ -261,7 +261,7 @@ class Cards:
             return
         require_usable_config_file(home)  # as the write that follows does
         try:
-            mark(self._dest.root, cards=self._rule.name)
+            mark_cards(self._dest.root, self._rule.name)
         except OSError as exc:
             log.warning(
                 "privacy: the ignore file of %s could not be changed (%s)",

@@ -68,8 +68,10 @@ __all__ = [
     "attribution_roots_for_read",
     "describe_attribution_files",
     "mark",
+    "mark_cards",
     "move_old_attribution_files",
     "own_config",
+    "settle_cards",
     "unmark",
 ]
 
@@ -141,30 +143,16 @@ def _require_settings(store: StorageFacade, config: dict[str, Any] | None) -> No
     require_usable_config_file(store.directory())
 
 
-def _is_ours(line: str) -> bool:
-    """Whether *line* is one :func:`mark` writes below the mark."""
-    return line in (*keep_local.PATTERNS, keep_local.OWN_FILE_PATTERN) or line.startswith(
-        f"/{keep_local.CARDS_FOLDER}/"
-    )
-
-
-def mark(folder: Path, *, cards: str | None = None) -> None:
-    """Keep the attribution files of *folder* out of commits, and with *cards* the withheld
-    values of that rule or class too. Idempotent.
+def mark(folder: Path) -> None:
+    """Keep the attribution files of *folder* out of commits. Idempotent.
 
     An ignore file somebody else wrote keeps its lines; one this makes ignores itself.
     """
-    wanted = [] if cards is None else [f"/{keep_local.CARDS_FOLDER}/{cards}/"]
 
     def marked(text: str | None) -> str | None:
-        there = (text or "").splitlines()
-        if keep_local.MARK in there:
-            missing = [line for line in wanted if line not in there]
-            if not missing:
-                return text
-            at = there.index(keep_local.MARK) + 1
-            return "\n".join([*there[:at], *missing, *there[at:]]) + "\n"
-        lines = [keep_local.MARK, *keep_local.PATTERNS, *wanted]
+        if keep_local.MARK in (text or "").splitlines():
+            return text
+        lines = [keep_local.MARK, *keep_local.PATTERNS]
         if text is None:
             lines.append(keep_local.OWN_FILE_PATTERN)
         before = text or ""
@@ -182,14 +170,71 @@ def unmark(folder: Path) -> None:
         lines = (text or "").splitlines()
         if keep_local.MARK not in lines:
             return text
+        ours = (*keep_local.PATTERNS, keep_local.OWN_FILE_PATTERN)
         at = end = lines.index(keep_local.MARK)
         end += 1
-        while end < len(lines) and _is_ours(lines[end]):
+        while end < len(lines) and lines[end] in ours:
             end += 1
         kept = lines[:at] + lines[end:]
         return "\n".join(kept) + "\n" if kept else None
 
     _rewrite(folder, unmarked)
+
+
+def mark_cards(folder: Path, name: str) -> None:
+    """Keep the withheld values of the rule *name* in *folder* out of a commit made by hand.
+    Idempotent. The user's own files beside them are not listed."""
+    _rewrite(folder, lambda text: _with_cards(text, {name}, lambda _name: True))
+
+
+def settle_cards(folder: Path) -> None:
+    """List in the ignore file of *folder* the withheld values that stay out of commits, and
+    no others: a setting may have chosen the folder for some since, or stopped to."""
+    if in_memory(folder):
+        return
+
+    def held(name: str) -> bool:
+        return keep_local.cards_held(folder, name)
+
+    there = {name for name in keep_local.card_names(folder) if held(name)}
+    _rewrite(folder, lambda text: _with_cards(text, there, held))
+
+
+def _with_cards(
+    text: str | None, wanted: set[str], keep: Callable[[str], bool]
+) -> str | None:
+    """*text* with one block for each name in *wanted*, and without the blocks of names that
+    *keep* refuses. Every line that is not in a block stays as it is."""
+    lines = (text or "").split("\n")
+    if not lines[-1]:
+        lines.pop()
+    kept: list[str] = []
+    listed: set[str] = set()
+    missing = set(wanted)
+    at = 0
+    while at < len(lines):
+        below = lines[at + 1] if at + 1 < len(lines) else ""
+        name = below.split("/")[2] if below.count("/") == 3 else ""
+        patterns = keep_local.card_patterns(name)
+        if lines[at] != keep_local.CARDS_MARK or below not in patterns:
+            kept.append(lines[at])
+            at += 1
+            continue
+        end = at + 1
+        for pattern in patterns:  # somebody may have taken one out
+            end += end < len(lines) and lines[end] == pattern
+        if keep(name) and name not in listed:
+            if end - at > len(patterns):
+                kept += lines[at:end]
+                listed.add(name)
+            else:
+                missing.add(name)
+        at = end
+    for name in sorted(missing - listed):
+        kept += [keep_local.CARDS_MARK, *keep_local.card_patterns(name)]
+    if kept == lines:
+        return text
+    return "\n".join(kept) + "\n" if kept else None
 
 
 def _rewrite(folder: Path, change: Callable[[str | None], str | None]) -> None:
@@ -238,13 +283,7 @@ def attribution_place(
         elif keep_local.is_marked(place.root):
             unmark(place.root)  # the operator has chosen it since
     except OSError as exc:
-        # No commit athenaeum makes depends on it.
-        log.warning(
-            "attribution files: %s could not be changed (%s), so a commit made by hand may "
-            "not treat the files in that folder as it should",
-            place.root / keep_local.IGNORE_FILE,
-            type(exc).__name__,
-        )
+        _warn_ignore_file(place.root, exc)
     for source in _old_roots(store, place.root):
         _move(source, place.root)
     stuck = [folder for folder in _old_places(store, place.root) if _has_key(folder)]
@@ -255,11 +294,26 @@ def attribution_place(
     return place
 
 
+def _warn_ignore_file(folder: Path, exc: OSError) -> None:
+    log.warning(
+        "attribution files: %s could not be changed (%s), so a commit made by hand may "
+        "not treat the files in that folder as it should",
+        folder / keep_local.IGNORE_FILE,
+        type(exc).__name__,
+    )
+
+
 def move_old_attribution_files(
     store: StorageFacade, config: dict[str, Any] | None, surface_class: str
 ) -> None:
     """:func:`attribution_place` for a run about to commit, and after a sync: does nothing,
-    and writes nothing, when no old file is there and the ignore file is as it should be."""
+    and writes nothing, when no old file is there and the ignore file is as it should be.
+    The lines for withheld values (:func:`settle_cards`) are put right by the same call."""
+    fallback_root = EXCLUDED.resolve_root(store.directory())
+    try:
+        settle_cards(fallback_root)
+    except OSError as exc:
+        _warn_ignore_file(fallback_root, exc)
     place, fallback = _configured(store, config, surface_class)
     unmarked = fallback and not keep_local.is_marked(place.root) and bool(_names(place.root))
     if unmarked or _old_places(store, place.root):
