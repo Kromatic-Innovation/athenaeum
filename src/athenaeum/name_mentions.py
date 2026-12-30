@@ -19,14 +19,19 @@ A word of the page's own names never makes a name longer.
 The text often cannot tell. The choices made:
 
 - A capitalised neighbour that is not listed is a name. This prefers a missed
-  match over another person's fact on the page: the page then drops off the
-  classifier's "already matched" list, and the classifier can still name it.
+  match over another person's fact on the page. The page then drops off the
+  classifier's "already matched" list, so the classifier can name it where it reads
+  that far; a skip it cannot see is counted by tier 1.
 - Where case says nothing (all lower case, all capitals, scripts without case),
   only a known longer name counts. This prefers keeping the match.
 - A line break ends a name, unless the longer name is a known one.
 - Inside an address, URL or handle, another name part makes the word somebody
   else's. A plain ``alex@example.com`` counts, unless the note also uses the word in
-  a longer name.
+  a longer name. Link text is not an address.
+- Two indexed first names joined by a hyphen or ``X`` are two people.
+
+None of this changes how long-note passages are chosen for a page whose name is a
+full name.
 
 The neighbouring words listed are mostly English.
 """
@@ -52,21 +57,21 @@ NOT_NAME_WORDS: frozenset[str] = frozenset(
     coo could couldn cto currently dec december decision decisions definitely details
     did didn do does doesn don draft during each earlier eg else eod eta etc even
     evening ever every evp feb february feedback finally first follow-up followup for
-    fri friday from further furthermore fyi goal goals had hadn has hasn have haven he
-    hence her here him his how however hr i ie if in indeed instead into is isn it item
-    items its jan january jul july jun june just last later let log mar may maybe me
-    meanwhile meeting might minutes mon monday month moreover morning must my never next
-    night no noon nor not notes nov november now oct october of off often ok okay on
-    only onto ooo or otherwise our out over owner owners per perhaps plan please plus pm
-    po present probably project qa quarter re recap recently reminder result results
-    review sat saturday second section sep sept september shall she should shouldn since
-    so some sometimes soon sorry status still subject summary sun sunday sure svp task
-    tasks tba tbd team than that the their them then there therefore these they this
-    those though through thu thur thurs thursday thus time title to today todo together
-    tomorrow tonight topic topics toward towards tue tues tuesday under unless until up
-    update updates upon us usually via vp vs was wasn we wed wednesday week weekend were
-    weren wfh what when where whether which while who whose why will with without won
-    would wouldn yeah year yes yesterday yet you your
+    fri friday from further furthermore fyi goal goals great had hadn has hasn have
+    haven he hence her here hey him his how however hr i ie if in indeed instead into is
+    isn it item items its jan january jul july jun june just last later let log mar may
+    maybe me meanwhile meeting might minutes mon monday month moreover morning must my
+    never next night no noon nor not notes nov november now oct october of off often ok
+    okay on only onto ooo or otherwise our out over owner owners per perhaps plan please
+    plus pm po present probably project qa quarter re recap recently reminder result
+    results review sat saturday second section sep sept september shall she should
+    shouldn since so some sometimes soon sorry status still subject summary sun sunday
+    sure svp task tasks tba tbd team than thanks that the their them then there
+    therefore these they this those though through thu thur thurs thursday thus time
+    title to today todo together tomorrow tonight topic topics toward towards tue tues
+    tuesday under unless until up update updates upon us usually via vp vs was wasn we
+    wed wednesday week weekend were weren wfh what when where whether which while who
+    whose why will with without won would wouldn yeah year yes yesterday yet you your
     """.split()
 )
 
@@ -76,24 +81,24 @@ NOT_NAME_WORDS: frozenset[str] = frozenset(
 _NOT_NAME_BEFORE: frozenset[str] = frozenset(
     """
     add added advisor agreed agrees ask asked asking asks assigned aunt best bonjour
-    book booked boss brief briefed bring brother brought bye call called calling calls
-    captain caught chair chat chatted check checked cheers chef chief ciao client close
-    closed coach cofounder colleague come coming confirm confirmed congrats
+    book booked boss both brief briefed bring brother brought bye call called calling
+    calls captain caught chair chat chatted check checked cheers chef chief ciao client
+    close closed coach cofounder colleague come coming confirm confirmed congrats
     congratulations contact contacted copied cousin customer dad dame date dean dear
     decide decided designer director discuss discussed doctor dr email emailed emails
     engineer father feels find follow followed following forward forwarded found founder
     friend gave get gets getting give goodbye got grandma grandpa hallo hello help
-    helped hey hi hola include included including intern intro introduce introduced
-    invite invited join joined joins judge keep kept know kudos lady lead left loop
-    looped lord made make manager march meet meets mention mentioned mentor message
-    messaged met miss mom mother mr mrs ms mum mx need needs note noted nudge nudged
-    nurse officer owes paged pair paired partner ping pinged pinging plans president
-    prof professor read regards remind reminded replied reply report reported request
-    requested rev reverend reviewed said salut saw say says schedule scheduled see
-    seeing seen senator send sends sent share shared shipped sign signed sincerely sir
-    sister sits spoke sync synced take talk talked tell tells text texted thank thanks
-    thinks thought told took uncle updated visit visited wait waiting want wanted wants
-    warned welcome welcomed wrote
+    helped hi hola include included including intern interviewed intro introduce
+    introduced invite invited join joined joins judge keep kept know kudos lady lead
+    left like loop looped lord made make manager march meet meets mention mentioned
+    mentor message messaged met miss mom mother mr mrs ms mum mx need needs note noted
+    nudge nudged nurse officer owes paged pair paired partner ping pinged pinging plans
+    president prof professor read regards remember remind reminded replied reply report
+    reported request requested rev reverend reviewed said salut saw say says schedule
+    scheduled see seeing seen senator send sends sent share shared shipped sign signed
+    sincerely sir sister sits someone spoke sync synced tagged take talk talked tell
+    tells text texted thank thinks thought told took uncle updated visit visited wait
+    waiting want wanted wants warned welcome welcomed wrote
     """.split()
 )
 
@@ -113,6 +118,9 @@ _NEXT_PARTICLES = re.compile(
     rf"(?:{_SPACE}(?:{'|'.join(sorted(_PARTICLES))})(?![\w'\u2019]))+" rf"(?:{_SPACE}|-)({_WORD})"
 )
 _PREV_WORD = re.compile(rf"(?<![\w'\u2019])({_WORD})(?:{_SPACE}|-)\Z")
+#: Two first names written as one pair: "Alex-Sam", "Alex X Sam".
+_NEXT_PAIR = re.compile(rf"(?:-|{_SPACE}X{_SPACE})({_LETTER}+)(?![\w'\u2019-])")
+_PREV_PAIR = re.compile(rf"(?<![\w'\u2019-])({_LETTER}+)(?:-|{_SPACE}X{_SPACE})\Z")
 _PREV_PREFIX = re.compile(rf"(?<![\w'\u2019])({_LETTER}{{1,2}})['\u2019]\Z")
 _PREV_INITIAL = re.compile(rf"(?<![\w.])([^\W\d_a-z])\.{_SPACE}?\Z")
 _CONTRACTION = re.compile(r"(?:['\u2019](?:s|ll|m|d|ve|re|t))\Z", re.IGNORECASE)
@@ -121,6 +129,14 @@ _PREFIXED = re.compile(r"(?:d|l|al|el)['\u2019-](.)")
 _BACK = 48
 #: The characters, besides letters and digits, that join the parts of one address name.
 _SEGMENT = re.compile(r"[\w.+-]")
+#: The characters an address or URL is written in; brackets and quotes end it.
+_ADDRESS_CHAR = re.compile(r"""[^\s\[\](){}<>,;"\u201c\u201d|`*]""")
+_URL = re.compile(r"://|\Awww\.|\A(?:[\w-]+\.)+[^\W\d_]{2,}/")
+#: What may stand between the parts of a known name: markdown emphasis, a dash,
+#: a nickname in parentheses or quotes.
+_NAME_GAP = (
+    r"""(?:[\s*_\u2013]|\([^()\n]{1,30}\)|"[^"\n]{1,30}"|\u201c[^\u201d\n]{1,30}\u201d)+"""
+)
 
 
 def _words(name: str) -> list[str]:
@@ -139,6 +155,17 @@ def _reads_as_name(word: str, mention: str, *, before: bool = False) -> bool:
     return bare not in NOT_NAME_WORDS and not (before and bare in _NOT_NAME_BEFORE)
 
 
+def _is_plain_address(content: str, start: int, end: int) -> bool:
+    """Whether the mention is part of an address, handle or URL itself."""
+    first, last = start, end
+    while first and _ADDRESS_CHAR.match(content[first - 1]):
+        first -= 1
+    while last < len(content) and _ADDRESS_CHAR.match(content[last]):
+        last += 1
+    token = content[first:last].strip("'.:!?")
+    return "@" in token or _URL.search(token) is not None
+
+
 def _in_longer_address(content: str, start: int, end: int, own: frozenset[str]) -> bool:
     """Whether the mention is inside an address, URL or handle naming more than it.
 
@@ -146,38 +173,31 @@ def _in_longer_address(content: str, start: int, end: int, own: frozenset[str]) 
     A plain ``alex@example.com`` does not say whose it is, and counts as the word
     on its own does.
     """
+    if not _is_plain_address(content, start, end):
+        return False
     left = start
     while left and _SEGMENT.match(content[left - 1]):
         left -= 1
     right = end
     while right < len(content) and _SEGMENT.match(content[right]):
         right += 1
-    first, last = left, right
-    while first and not content[first - 1].isspace():
-        first -= 1
-    while last < len(content) and not content[last].isspace():
-        last += 1
-    token = content[first:last]
-    # An "@" that opens the token is a handle, in which case only its own run counts.
-    if "@" not in token and "/" not in token:
-        return False
     rest = content[left:start] + " " + content[end:right]
     return any(w not in own for w in _words(re.sub(r"[._+-]", " ", rest)))
 
 
-def beside_name_word(content: str, start: int, end: int, own: frozenset[str] = frozenset()) -> bool:
-    """Whether ``content[start:end]`` has a neighbour that makes it a longer name.
+def _other(
+    word: str, mention: str, own: frozenset[str], *, before: bool = False
+) -> bool:
+    """Whether the neighbour *word* is another name word."""
+    bare = _CONTRACTION.sub("", word).casefold()
+    return bare not in own and _reads_as_name(word, mention, before=before)
 
-    *own* holds the case-folded words of the page's own names.
-    """
+
+def _after(
+    content: str, start: int, end: int, own: frozenset[str], firsts: frozenset[str]
+) -> bool | None:
+    """What follows says: a longer name, the page's own, or nothing (``None``)."""
     mention = content[start:end]
-    if _in_longer_address(content, start, end, own):
-        return True
-
-    def other(word: str, *, before: bool = False) -> bool:
-        bare = _CONTRACTION.sub("", word).casefold()
-        return bare not in own and _reads_as_name(word, mention, before=before)
-
     initials = own - {mention.casefold()}
     initial = _NEXT_INITIAL.match(content, end)
     if initial and initial[1].isupper():
@@ -189,19 +209,51 @@ def beside_name_word(content: str, start: int, end: int, own: frozenset[str] = f
         if surname and _CONTRACTION.sub("", surname[1]).casefold() in initials:
             return False
         return not any(w.startswith(initial[1].casefold()) for w in initials)
+    pair = _NEXT_PAIR.match(content, end)
+    if pair and pair[1].casefold() in firsts:
+        third = _NEXT_WORD.match(content, pair.end())
+        if not (third and _other(third[1], mention, own)):
+            return None
     following = _NEXT_WORD.match(content, end)
     if following and following[1] in _PARTICLES:
         following = _NEXT_PARTICLES.match(content, end)
-    if following and other(following[1]):
+    if following and _other(following[1], mention, own):
         return True
+    return None
+
+
+def beside_name_word(
+    content: str,
+    start: int,
+    end: int,
+    own: frozenset[str] = frozenset(),
+    firsts: frozenset[str] = frozenset(),
+) -> bool:
+    """Whether ``content[start:end]`` has a neighbour that makes it a longer name.
+
+    *own* holds the case-folded words of the page's own names, *firsts* the first
+    names of indexed people.
+    """
+    mention = content[start:end]
+    if _in_longer_address(content, start, end, own):
+        return True
+    decided = _after(content, start, end, own, firsts)
+    if decided is not None:
+        return decided
 
     before = content[max(0, start - _BACK) : start]
     prefix = _PREV_PREFIX.search(before)
     if prefix:
         return prefix[1][0].isupper()
+    initials = own - {mention.casefold()}
     initial = _PREV_INITIAL.search(before)
     if initial and initial[1].isupper():
         return not any(w.startswith(initial[1].casefold()) for w in initials)
+    pair = _PREV_PAIR.search(before)
+    if pair and pair[1].casefold() in firsts:
+        third = _PREV_WORD.search(before[: pair.start()])
+        if not (third and _other(third[1], mention, own, before=True)):
+            return False
     preceding = _PREV_WORD.search(before)
     if preceding is None:
         return False
@@ -209,18 +261,7 @@ def beside_name_word(content: str, start: int, end: int, own: frozenset[str] = f
     # "Acme's Alex" is Alex, and so is "QA Alex".
     if _CONTRACTION.search(word) or (word.isupper() and 1 < len(word) <= 4):
         return False
-    return other(word, before=True)
-
-
-def _is_plain_address(content: str, start: int, end: int) -> bool:
-    """Whether the mention is inside an address, handle or URL."""
-    first, last = start, end
-    while first and not content[first - 1].isspace():
-        first -= 1
-    while last < len(content) and not content[last].isspace():
-        last += 1
-    token = content[first:last]
-    return "@" in token or ("/" in token and "." in token)
+    return _other(word, mention, own, before=True)
 
 
 def own_mentions(
@@ -228,6 +269,7 @@ def own_mentions(
     spans: list[tuple[int, int]],
     own: frozenset[str],
     known: Sequence[tuple[int, int]] = (),
+    firsts: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[int, int]], list[str]]:
     """``(spans of *spans* that are the word on its own, reasons the rest are not)``.
 
@@ -240,13 +282,22 @@ def own_mentions(
     for start, end in spans:
         if any(a <= start and end <= b for a, b in known):
             reasons.add(KNOWN_NAME)
-        elif beside_name_word(content, start, end, own):
+        elif beside_name_word(content, start, end, own, firsts):
             reasons.add(NAME_WORD)
         else:
             kept.append((start, end))
     if reasons:
         kept = [span for span in kept if not _is_plain_address(content, *span)]
     return kept, sorted(reasons)
+
+
+def _known_pattern(parts: list[str]) -> str:
+    """A known name as a note may write it, "Longname, Alex" included."""
+    escaped = [re.escape(p) for p in parts]
+    pattern = r"\b" + _NAME_GAP.join(escaped) + r"\b"
+    if len(escaped) == 2:
+        pattern += rf"|\b{escaped[1]},[^\S\n]*[*_]*{escaped[0]}\b"
+    return pattern
 
 
 class PersonNames:
@@ -260,13 +311,16 @@ class PersonNames:
         # Built once per note from every person name, so only split, not parsed.
         self._names: dict[Hashable, list[str]] = {}
         self._longer: dict[str, list[tuple[str, Hashable]]] = {}
+        firsts: set[str] = set()
         for name, page in entries:
+            firsts.update(name.casefold().split()[:1])
             self._names.setdefault(page, []).append(name)
             words = name.casefold().replace("-", " ").split()
             if len(words) > 1:
                 # A hyphenated first name is looked up whole and in its parts.
                 for word in {*words, *name.casefold().split()}:
                     self._longer.setdefault(word, []).append((name, page))
+        self._firsts = frozenset(firsts)
 
     def standalone(self, content: str, word: str, page: Hashable) -> tuple[int, int, list[str]]:
         """``(mentions, mentions of the word on its own, reasons the rest were not)``."""
@@ -284,7 +338,7 @@ class PersonNames:
                 continue
             if any(part.lower() not in lowered for part in parts):
                 continue
-            pattern = r"\b" + r"\s+".join(re.escape(p) for p in parts) + r"\b"
-            known += [m.span() for m in re.finditer(pattern, content, re.IGNORECASE)]
-        kept, reasons = own_mentions(content, spans, own, known)
+            found = re.finditer(_known_pattern(parts), content, re.IGNORECASE)
+            known += [m.span() for m in found]
+        kept, reasons = own_mentions(content, spans, own, known, self._firsts)
         return len(spans), len(kept), reasons

@@ -813,6 +813,10 @@ def tier1_programmatic_match(
                         "; ".join(reasons),
                     )
                 if not occurrences:
+                    # The classifier cannot name what it does not read.
+                    said = pattern.search(raw.content)
+                    if said and said.start() >= classify_read_end(raw.content, config):
+                        note_discard("longer_name_past_read_limit")
                     continue
             # Issue athenaeum#1168: mention-density union gate.
             if not _passes_mention_density_gate(name_key, occurrences, config):
@@ -4558,9 +4562,13 @@ def _naming_pieces(
     if spans and first_name and not alone:
         first = r"\b" + re.escape(unicodedata.normalize("NFC", first_name)) + r"\b"
         after = spans[0][1]
-        found = [m.span() for m in re.compile(first, re.IGNORECASE).finditer(content)]
-        # The first name inside another personal name is another person.
-        spans += [s for s in own_mentions(content, found, own)[0] if s[0] >= after]
+        following = re.compile(r"[ \t\n]+([^\W\d_][\w'\u2019-]+)")
+        for m in re.compile(first, re.IGNORECASE).finditer(content, after):
+            surname = following.match(content, m.end())
+            # The same first name with another surname is another person.
+            if surname and surname[1][0].isupper() and surname[1].lower() != words[-1].lower():
+                continue
+            spans.append(m.span())
     sections: list[tuple[int, int]] = []
     for heading in re.finditer(r"(?m)^(#{1,6})[ \t]+.*$", content):
         if not of_page(heading.group(0), full):
@@ -4594,14 +4602,23 @@ def _nearest_first(count: int, anchors: list[int]) -> list[int]:
 def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[str, str]:
     """``matched name -> first name``, for person pages whose first name no other shares.
 
-    A one-word name of a person page maps to all the names that page answers to
-    (athenaeum#4511), which is what :func:`_naming_pieces` needs for it.
+    The matched one-word name of a person page with no full name maps to all the
+    names that page answers to (athenaeum#4511), which is what
+    :func:`_naming_pieces` needs for it.
     """
     firsts: dict[str, set[Path]] = {}
     for name, _uid, path in matched:
         words = name.split()
         if words:
             firsts.setdefault(words[0].lower(), set()).add(path)
+    # The names of every page matched by one word, from one pass over the index.
+    called: dict[Path, list[str]] = {
+        path: [] for name, _uid, path in matched if len(name.split()) == 1
+    }
+    if called:
+        for key, other in index.items():
+            if other[1] in called:
+                called[other[1]].append(key)
     found: dict[str, str] = {}
     for name, _uid, _path in matched:
         words = name.split()
@@ -4609,7 +4626,9 @@ def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[st
         if entry is None or entry.type != "person":
             continue
         if len(words) == 1:
-            found[name] = " ".join(key for key, other in index.items() if other[1] == entry.path)
+            names = called.get(entry.path, [])
+            if names and all(len(key.split()) == 1 for key in names):
+                found[name] = " ".join(names)
         elif len(words) > 1 and len(firsts[words[0].lower()]) == 1:
             found[name] = words[0]
     return found
@@ -4663,6 +4682,12 @@ class UnreadableClassificationError(RuntimeError):
         self.truncated = truncated
 
 
+def _one_word_names(name: str, aliases: Sequence[str]) -> str:
+    """A person page's names when none is a full name, else ``""`` (athenaeum#4511)."""
+    names = (name, *aliases)
+    return " ".join(names) if all(len(n.split()) == 1 for n in names) else ""
+
+
 def late_person_passages(
     content: str,
     people: Sequence[tuple[str, str, Sequence[str]]],
@@ -4691,7 +4716,7 @@ def late_person_passages(
         for called in (name, *(a for a in aliases if len(a) >= 3)):
             given = first if called == name else ""
             if len(called.split()) == 1:
-                given = " ".join((name, *aliases))
+                given = _one_word_names(name, aliases)
             mentions, sections = _naming_pieces(content, pieces, called, given)
             found |= mentions | sections
         late = sorted(i for i in found if pieces[i][1] > read_end)
@@ -4909,7 +4934,7 @@ def hold_past_cap(
         for called in (name, *others):
             given = first if called == name else ""
             if len(called.split()) == 1:
-                given = " ".join((name, *aliases.get(str(action.existing_uid), ())))
+                given = _one_word_names(name, aliases.get(str(action.existing_uid), ()))
             mentions, sections = _naming_pieces(content, pieces, called, given)
             found |= mentions | sections
         # Matched some other way: the whole note, so that nothing is lost.

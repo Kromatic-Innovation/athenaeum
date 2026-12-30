@@ -4729,3 +4729,45 @@ class TestFirstNameOfAnotherPersonInBatch:
         assert page.read_bytes() == before
         assert ("person hint skipped (issue athenaeum#4511)" in caplog.text) == registry
         assert "not counted (issue athenaeum#4511)" in caplog.text
+
+    def test_a_resumed_collect_applies_it_too(
+        self, tmp_path: Path, content_reader, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        root = _seed_root(tmp_path, "k", ["Alex Other joined. Alex Other leads support.\n"])
+        page = root / "wiki" / "aaaa0001.md"
+        page.write_text(
+            "---\nuid: aaaa0001\ntype: person\nname: Alex\n---\n\nBody.\n", encoding="utf-8"
+        )
+        before = page.read_bytes()
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        client = _FakeClient(lambda params: "[]", allow_sync=False, never_end=True)
+        common: dict[str, Any] = {
+            "usage": TokenUsage(),
+            "config": None,
+            "max_api_calls": 100,
+            "sleep": lambda seconds: None,
+            "cache_dir": cache,
+            "person_registry": PersonRegistry(root / "wiki"),
+        }
+        args = (_store_over(root), client, FALLBACK_TYPES, FALLBACK_TAGS, FALLBACK_ACCESS)
+
+        submitted = process_batch_run(
+            discover_raw_files(_store_over(root), reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
+            *args,
+            deadline=time.monotonic() - 1,
+            **common,
+        )
+        assert submitted.in_flight_refs
+        client.batches._never_end = False
+        caplog.set_level(logging.INFO)
+        collected = collect_pending_batches(
+            wiki_index(root / "wiki", reader=content_reader), *args, **common
+        )
+
+        assert len(collected.collected_refs) == 1
+        assert len(client.batches.submitted) == 1, "no write batch"
+        assert page.read_bytes() == before
+        assert "T1 match" not in caplog.text
+        assert "not counted (issue athenaeum#4511)" in caplog.text

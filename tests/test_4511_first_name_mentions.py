@@ -16,6 +16,7 @@ import pytest
 from athenaeum.compile_file import process_one
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.name_mentions import PersonNames
+from athenaeum.storage.routing import discard_counts, reset_discard_counts
 from athenaeum.tiers import (
     _naming_pieces,
     _note_pieces,
@@ -251,16 +252,16 @@ def test_each_skip_is_logged_without_note_text(
 
 
 class TestLongNoteExcerpt:
-    def test_the_same_rule_chooses_passages(self) -> None:
+    def test_a_full_name_page_drops_only_another_surname(self) -> None:
         filler = ("Nothing to report here. " * 40 + "\n\n") * 12
         note = (
             f"Alex Longname opened.\n\n{filler}"
-            f"Robin Alex raised ROBINFACT. {'It went on. ' * 70}\n\n{filler}"
+            f"Alex Other raised OTHERFACT. {'It went on. ' * 70}\n\n{filler}"
             f"Alex Monday said MONDAYFACT.\n\n{filler}"
         )
         excerpt, _left = note_excerpt(note, "Alex Longname", first_name="Alex")
         assert "MONDAYFACT" in excerpt
-        assert "ROBINFACT" not in excerpt
+        assert "OTHERFACT" not in excerpt
 
     def test_a_one_word_person_name_skips_longer_names(
         self, both: Path, content_reader
@@ -406,3 +407,117 @@ def test_an_address_header_does_not_match_the_first_name_page(
     _page(tmp_path / "wiki", "aaaa0001", "Alex")
     text = "From: Alex Other <alex@example.com>\nCc: Alex Other <alex@example.com>"
     assert _matched(tmp_path / "wiki", text, content_reader) == []
+
+
+def _beside(text: str) -> int:
+    """Mentions of "alex" counted, with pages "Alex" and "Alex Longname"."""
+    return _counted(text, others=("Alex Longname",))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Longname came. [Alex](https://example.com/t) spoke. "
+        "[Alex](https://example.com/t) left.",
+        "Alex Longname came. Paired with Sam/Alex. Then Sam/Alex.",
+    ],
+)
+def test_link_text_and_a_slash_are_no_address(
+    tmp_path: Path, content_reader, both: Path, text: str
+) -> None:
+    assert _beside(text) == 2
+    assert _matched(both, text, content_reader) == ["alex", "alex longname"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Interviewed Alex",
+        "Tagged Alex",
+        "Both Alex and Sam",
+        "Someone Alex knows",
+        "Remember Alex",
+        "Like Alex",
+        "Alex Thanks Sam",
+        "Alex Hey",
+        "Alex Great work",
+    ],
+)
+def test_common_words_beside_the_name(text: str) -> None:
+    assert _counted(text) == 1
+
+
+@pytest.mark.parametrize("text", ["Alex-Sam sync", "Sam-Alex sync", "Alex X Sam", "Sam X Alex"])
+def test_two_first_names_as_a_pair(text: str) -> None:
+    assert _counted(text, others=("Sam Other",)) == 1
+    # The other part has to be a known first name.
+    assert _counted(text) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Longname, Alex",
+        "**Alex** Longname",
+        'Alex "Ace" Longname',
+        "Alex (Ace) Longname",
+        "Alex \u2013 Longname",
+    ],
+)
+def test_a_known_longer_name_written_another_way(text: str) -> None:
+    assert _beside(text) == 0
+
+
+class TestFullNamePagesKeepTheirPassages:
+    filler = "".join(f"Para {i}. " + "Nothing to report here. " * 40 + "\n\n" for i in range(12))
+
+    def _note(self, said: str) -> str:
+        return (
+            f"Alex Longname opened. Alex Other came.\n\n{self.filler}{said} "
+            f"{'It went on. ' * 70}\n\n{self.filler}End."
+        )
+
+    @pytest.mark.parametrize(
+        "said",
+        [
+            "Interviewed Alex about FACTX.",
+            "[Alex](https://example.com/t) said FACTX.",
+            "Robin Alex said FACTX.",
+        ],
+    )
+    def test_excerpt_and_late_passages(self, said: str) -> None:
+        note = self._note(said)
+        excerpt, left = note_excerpt(note, "alex longname", first_name="alex")
+        assert "FACTX" in excerpt or any("FACTX" in text for _at, text in left)
+        passages, _uids, late_left = late_person_passages(
+            note, [("u", "Alex Longname", ())], read_end=2000
+        )
+        listed = [text for rest in late_left.values() for _at, text in rest]
+        assert "FACTX" in passages or any("FACTX" in text for text in listed)
+
+    def test_a_one_word_alias_of_a_full_name_page_keeps_them_too(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        _page(tmp_path / "wiki", "aaaa0002", "Alex Longname", aliases=("Alex",))
+        index = wiki_index(tmp_path / "wiki", reader=content_reader)
+        note = self._note("Robin Alex said FACTX.")
+        path = index.lookup("alex").path
+        assert "alex" not in first_names([("alex", "aaaa0002", path)], index)
+        passages, _uids, late_left = late_person_passages(
+            note, [("u", "Alex Longname", ("Alex",))], read_end=2000
+        )
+        assert "FACTX" in passages or "FACTX" in str(late_left)
+
+
+class TestSkippedOnlyPastTheReadLimit:
+    """The classifier cannot name what it does not read, so the skip is counted."""
+
+    rule = "longer_name_past_read_limit"
+
+    @pytest.mark.parametrize("before", [0, 5000])
+    def test_counted(self, tmp_path: Path, content_reader, before: int) -> None:
+        _page(tmp_path / "wiki", "aaaa0001", "Alex")
+        reset_discard_counts()
+        text = "x " * (before // 2) + "Alex Other called. Alex Other left."
+        assert _matched(tmp_path / "wiki", text, content_reader) == []
+        assert discard_counts().get(self.rule, 0) == (1 if before else 0)
