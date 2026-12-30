@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -430,20 +431,26 @@ class Expected:
         """The words that stay whatever anybody decides, in order.
 
         No detector flags any part of them, none is a word of a value flagged elsewhere, and
-        no address or number stands in them. Worked out from words, not from the places
-        above.
+        no address or number stands in them. A word that a flagged value ends in is two.
+        Worked out from words, not from the places above.
         """
         flagged = [(s.start, s.end) for s in self.spans] + self.other_pointers
-        private = {
-            self.text[a:b]
-            for a, b in self.words
-            if any(a < end and start < b for start, end in flagged)
-        }
         contacts = {self.text[s.start : s.end] for s in self.spans if s.contact}
         flagged += [place for value in contacts for place in _everywhere(self.text, value)]
+        edges = {edge for place in flagged for edge in place}
+        words = [
+            piece
+            for a, b in self.words
+            for piece in itertools.pairwise(sorted({a, b} | {e for e in edges if a < e < b}))
+        ]
+        private = {
+            self.text[a:b]
+            for a, b in words
+            if any(a < end and start < b for start, end in flagged)
+        }
         return [
             word
-            for a, b in self.words
+            for a, b in words
             if (word := self.text[a:b]) not in private
             and not any(a < end and start < b for start, end in flagged)
         ]
