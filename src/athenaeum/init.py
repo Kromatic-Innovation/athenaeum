@@ -543,7 +543,12 @@ spend:
 #         recallable: false
 #         merge_eligible: false
 #   mapping:                       # entity `type` -> adapter name
-#     pii: excluded                # route the pii class to the built-in surface
+#     pii: excluded                # route the pii class to the built-in surface.
+#                                  #   It is not indexed or recalled, but it is inside
+#                                  #   the store: athenaeum's files there, with the key to
+#                                  #   hashed contact values, are committed and pushed. To
+#                                  #   keep them out of this repository, name an adapter
+#                                  #   with an absolute surface_root somewhere else.
 #   # routes: nothing is routed unless a rule says so. One rule per page type
 #   # (or per page type + fields, or per sensitivity class); `to` is ONE location.
 #   # A field rule's target must be a location marked `sensitive: true`.
@@ -569,7 +574,7 @@ spend:
 #                                  #   finds, once; after that only listed ones are read
 #                                  #   (`athenaeum doctor` names any that are not listed).
 #   mapping:
-#     pii: excluded
+#     pii: excluded                # files there are committed and pushed with the store
 
 # Authority manifest (issue athenaeum#426). Maps authoritative LIVE sources (skill
 # files, code paths, config) to the topics/slugs they own, so a memory that

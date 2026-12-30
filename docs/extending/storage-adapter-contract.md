@@ -102,7 +102,8 @@ class on the default wiki surface.
 storage:
   # Route entity classes (the wiki `type:`) onto adapters.
   mapping:
-    pii: excluded            # send the pii class to the built-in excluded surface
+    pii: excluded            # send the pii class to the built-in excluded surface; its
+                             # files are inside the store, so they are committed and pushed
 
   # Optionally define custom adapters (built-ins are always available).
   adapters:

@@ -138,7 +138,12 @@ from athenaeum.storage.paths import PathRefused, append_turn, is_within_path, li
 
 
 def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:
-    """Atomically replace *path* with *text* via a same-dir temp + ``os.replace``.
+    """:func:`atomic_write_bytes` of *text*."""
+    atomic_write_bytes(path, text.encode(encoding))
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically replace *path* with *data* via a same-dir temp + ``os.replace``.
 
     Creates the parent directory if needed. On any failure before the rename,
     the temp file is cleaned up and the original *path* is left untouched.
@@ -161,8 +166,8 @@ def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=parent)
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding=encoding) as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         # Preserve the target's existing permission bits (mkstemp made us 0600).

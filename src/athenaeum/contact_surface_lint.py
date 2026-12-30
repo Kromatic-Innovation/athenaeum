@@ -478,7 +478,7 @@ def persist_observe_report(
         model_by_class[question_class] = model
         prompt_sha256_by_class[question_class] = prompt_sha256
     return pii_attribution.append_attribution_observe_report(
-        context.contacts_root,
+        context.private_root,
         per_class_shadow_counts=dict(attribution.by_question_class),
         model_by_class=model_by_class,
         prompt_sha256_by_class=prompt_sha256_by_class,

@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.models import RawFile, RawFileTooLargeError
-from tests.store_support import unopened_store, wiki_index, wiki_store
+from tests.store_support import wiki_index, wiki_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -1856,13 +1856,9 @@ class TestProcessOneProseCompileScrub:
         assert "dana.quill@example.org" not in written
 
         # Nothing is lost (design §10.2): the removed token was parked.
-        # contacts_surface_root needs the knowledge root (wiki_root.parent
-        # here) — resolved the same way build_attribution_context does,
-        # with no config override (default storage mapping).
-        from athenaeum import pii as pii_module
-
-        contacts_root = pii_module.contacts_surface_root(unopened_store(wiki_root.parent), None)
-        suspects_dir = contacts_root / pii_attribution.ATTRIBUTION_SUSPECTS_DIRNAME
+        # With no private location configured it goes to `excluded`, never the wiki.
+        suspects_dir = tmp_path / "excluded" / pii_attribution.ATTRIBUTION_SUSPECTS_DIRNAME
+        assert not (wiki_root / "_attribution").exists()
         assert list(suspects_dir.glob("*.md")), "expected the removed token to be parked"
 
 

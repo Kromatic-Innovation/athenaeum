@@ -3250,6 +3250,36 @@ def read_config(root: Path | str) -> str | None:
         return None
 
 
+#: Why :func:`read_config_checked` has no text for a file with other bytes in it.
+NOT_UTF8 = "it is not UTF-8 text"
+
+
+def read_config_checked(root: Path | str) -> tuple[str | None, str | None]:
+    """``(text, why it cannot be read)`` of ``athenaeum.yaml`` at the store *root*, in one
+    read. Both are ``None`` when there is no such file."""
+    path = Path(root) / _config_kind().relpath
+    try:
+        return path.read_bytes().decode("utf-8"), None
+    except FileNotFoundError:
+        return None, "it is a link to a file that is not there" if path.is_symlink() else None
+    except NotADirectoryError:
+        return None, None
+    except OSError as exc:
+        return None, f"it cannot be read ({exc.strerror})"
+    except UnicodeDecodeError:
+        return None, NOT_UTF8
+
+
+def config_stamp(root: Path | str) -> tuple[int, ...] | None:
+    """What changes when ``athenaeum.yaml`` at the store *root* does, ``None`` when it
+    cannot be looked at."""
+    try:
+        found = os.stat(Path(root) / _config_kind().relpath)
+    except OSError:
+        return None
+    return (found.st_dev, found.st_ino, found.st_mtime_ns, found.st_ctime_ns, found.st_size)
+
+
 def write_config(root: Path | str, text: str) -> None:
     """Write ``athenaeum.yaml`` at the store *root* atomically."""
     path = _locate(_config_kind(), root=root)
