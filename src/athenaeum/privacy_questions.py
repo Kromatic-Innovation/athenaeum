@@ -696,9 +696,6 @@ def _review(store: StorageFacade, config: dict[str, Any] | None, key: ValueKey) 
     fresh = waiting_since_now()
     put_back(store, config)
     found = list(_open_values(store, config, key, replaced))
-    if _finish_answers(store, config, key, found):
-        put_back(store, config)
-        found = list(_open_values(store, config, key, replaced))
     waiting = [
         one
         for one in found
@@ -728,40 +725,6 @@ def _open_now(store: StorageFacade, fingerprint: str) -> PendingQuestion | None:
         ),
         None,
     )
-
-
-def _finish_answers(
-    store: StorageFacade, config: dict[str, Any] | None, key: ValueKey, found: Iterable[_Open]
-) -> int:
-    """Finish ``not private`` where the owner's command was stopped after it was written down.
-
-    Such a row in the clears ledger comes from :func:`_settle` alone, also one a merge took
-    along to another page. How many values were finished.
-    """
-    clears = read_clears(store)
-    revisions = {rule.name: rule_revision(rule) for rule in active_rules(config)}
-    done: dict[str, int] = {}
-    for one in found:
-        if not one.status.startswith(ASKED):
-            continue
-        row = clears.last(one.page.ref, one.cards.rule, key.of(one.value))
-        if row is None or (row.by, row.outcome) != (BY_OPERATOR, OUTCOME_CLEAR):
-            continue
-        if row.rev != revisions.get(one.cards.rule):
-            continue  # said before the rule was changed, and asked about again since
-        one.advance(STATE_PUT_BACK)
-        fingerprint = one.status.removeprefix(ASKED)
-        done[fingerprint] = done.get(fingerprint, 0) + 1
-    if done:
-        left = _asked_now(store, config)
-        for question in _privacy_questions(store):
-            if question.fingerprint in done and not question.answered:
-                if question.fingerprint not in left:
-                    resolve_question_by_id(
-                        _wiki(store) / _PENDING, question.id, NOT_PRIVATE_VERDICT
-                    )
-        log.info("privacy: %d answer(s) the owner had given were finished", sum(done.values()))
-    return sum(done.values())
 
 
 def _raise_due(

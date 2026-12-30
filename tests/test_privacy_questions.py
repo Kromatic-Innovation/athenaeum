@@ -701,8 +701,29 @@ def test_an_answer_refused_for_want_of_a_right_is_not_tried_again(
     assert ledger_rows(root) == [] and [q.answered for q in questions(root)] == [False]
 
 
+def test_a_ledger_row_copied_to_another_page_answers_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger is synced, and a row can be copied without a key."""
+    moss(root, EMAIL)
+    moss(root, EMAIL, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    about = {("Moss" if "Moss" in q.question else "Fern"): q for q in questions(root)}
+    assert answer(root, about["Moss"], "not private").applied
+    (row,) = ledger_rows(root)
+    ledger = root / "wiki" / "_privacy_clears.jsonl"
+    copied = json.dumps({**row, "page": "bbbb0002"}) + "\n"
+    ledger.write_text(ledger.read_text(encoding="utf-8") + copied, encoding="utf-8")
+    compile_store(root, Model({}), monkeypatch)
+    (left,) = [q for q in questions(root) if not q.answered]
+    assert "Fern" in left.question and EMAIL not in text_of(root, "bbbb0002-fern.md")
+    with opened(root) as store:
+        waiting = [one.page for one in awaiting_put_back(store, load_config(root))]
+    assert "bbbb0002" not in waiting
+
+
 @pytest.mark.parametrize("count", [1, 5], ids=["one", "group"])
-def test_an_answer_that_was_stopped_halfway_is_finished(
+def test_an_answer_that_was_stopped_halfway_is_given_again(
     root: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
     from athenaeum.storage import Cards
@@ -720,9 +741,12 @@ def test_an_answer_that_was_stopped_halfway_is_finished(
         patch.setattr(Cards, "advance", killed)
         with pytest.raises(Killed):
             answer(root, asked, "not private")
-    assert len(ledger_rows(root)) == count and not questions(root)[0].answered
     compile_store(root, Model({}), monkeypatch)
-    assert [q for q in questions(root) if not q.answered] == []
+    assert [q.answered for q in questions(root)] == [False]
+    with opened(root) as store:
+        assert list(awaiting_put_back(store, load_config(root))) == []
+        assert open_counts(store, load_config(root))["asked"] == count
+    assert answer(root, asked, "not private").applied
     with opened(root) as store:
         assert list(awaiting_put_back(store, load_config(root))) == []
         assert open_counts(store, load_config(root))["asked"] == 0
@@ -1118,6 +1142,8 @@ def test_an_id_of_an_adapter_is_no_number_to_call(
         ("external_ids", {"home": "(415) 555-0134"}),
         ("raised_from", "jane@home.example.com"),
         ("slack_channels", [STREET]),
+        ("hubspot_id", "415-555-0134"),
+        ("external_ids", {"crm": "415.555.0134"}),
     ],
 )
 def test_the_name_of_an_id_field_does_not_let_a_value_stay(

@@ -156,7 +156,8 @@ _ADAPTER_IDS = frozenset(
         "source_object_id",
     }
 )
-_ID_RE = re.compile(r"[^\s@+()\[\]{}<>]+")
+#: Digits only, or one word with a letter in it: 415-555-0134 is neither.
+_ID_RE = re.compile(r"[0-9]+|(?=.*[^\W\d_])[^\s@+()\[\]{}<>]+")
 _RESERVED_NAMES = frozenset({"stricter-note"})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
@@ -182,7 +183,7 @@ def may_be_private(field: str) -> bool:
 
 def is_adapter_id(field: str, value: str) -> bool:
     """Whether *value* in the frontmatter *field* is an id of another system: digits only, or
-    one word without anything an address or a written phone number has."""
+    one word with a letter in it and without anything an email address has."""
     return holds_adapter_ids(field) and _ID_RE.fullmatch(value) is not None
 
 
