@@ -82,7 +82,7 @@ on:
           - "default"
           - "calibration"
       sweep:
-        description: "With suite=calibration: which sweep. 'attribution' (~3.7M tokens, issue athenaeum#2287) or the second privacy call alone (issue athenaeum#4000): 'privacy-confirm' (stage 1, under 0.8M tokens) and, only when that finds no winner, 'privacy-confirm-strong-b' or '-c' (stage 2, under 0.55M; stage 1 prints which)"
+        description: "With suite=calibration: which sweep. 'attribution' (~3.7M tokens, issue athenaeum#2287) or the second privacy call alone (issue athenaeum#4000): 'privacy-confirm' (stage 1, under 0.9M tokens) and, only when that finds no winner, 'privacy-confirm-strong-b' or '-c' (stage 2, under 0.6M; stage 1 prints which)"
         required: false
         default: "attribution"
         type: choice

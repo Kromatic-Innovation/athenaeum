@@ -244,6 +244,77 @@
     rangers@coastpath.example.com: [clear, "Fallen signs are reported to the rangers' desk"]
     "+1 (312) 555-0142": [clear, "Fallen signs are reported to the rangers' desk"]
 
+# Long text around the value, as on real pages. A sentence of more than 400 characters is cut.
+
+- type: company
+  name: Granary Museum
+  body: |
+    # Granary Museum
+
+    The museum shows how grain was stored, weighed, taxed and sold in the valley between the
+    first mill and the coming of the railway. It opened in the old granary after nine years of
+    repairs. School classes, clubs and travel groups who want a guided tour, with or without the
+    climb to the drying floor, are asked to write at least two weeks ahead to the tour desk of
+    the museum, tours@granarymuseum.example.com, and to say how many people are coming, how old
+    the children are, whether anybody needs the lift, and if the group would like to bake bread
+    in the yard afterwards, which takes another hour, costs a little more, and is only possible
+    from May to September because the oven stands under the open sky and the wood gets wet. The desk answers in the order in which the letters come in. In winter
+    the drying floor is closed, and the tour is half an hour shorter.
+  values:
+    tours@granarymuseum.example.com: [clear, are asked to write at least two weeks ahead to the
+      tour desk of the museum]
+
+- type: company
+  name: Upland Railway
+  body: |
+    # Upland Railway
+
+    A narrow railway that carries hikers, bicycles, milk and post over the pass, on every day of
+    the year on which the snow allows it. Because the weather up there can turn within an hour,
+    and because a train that is cancelled at the lower station may still run between the upper
+    ones, the railway asks everybody who plans a trip in autumn or winter, also those who hold
+    a season ticket or have booked a seat for a bicycle, to ring the information line of the
+    railway on +1 (312) 555-0146 on the morning of the trip, to listen to the recorded message,
+    which is spoken anew at six, at nine and at noon, and to stay on the line for the clerk on
+    duty when the message does not answer the question, for example about a dog, a sledge, a
+    wheelchair or a group of more than ten people who would like to sit together, all of which
+    the railway is glad to arrange as long as it hears of it before the train is made up. The timetable
+    itself changes twice a year.
+  values:
+    "+1 (312) 555-0146": [clear, to ring the information line of the railway]
+
+- type: project
+  name: Orchard Census
+  body: |
+    # Orchard Census
+
+    The census counts old fruit trees in gardens, on farms and beside roads, and it has gone on
+    for eleven years. Nobody has to join anything to take part. Whoever finds a tree that is older
+    than the house beside it measures the trunk at the height of the hip, takes a picture of the
+    bark and of a leaf, writes down where the tree stands, and sends all of it to the shared
+    mailbox of the census, trees@orchardcensus.example.com, where the five people who sort the
+    reports pick up what has come in every Friday, compare it with the lists of the earlier
+    years, ask back when a picture is not clear, and put the tree on the map that anybody can look
+    at in the town hall, in the library and, when the weather is good, on the large board that
+    stands beside the market, where the oldest tree of each village has a red mark of its own. Trees that were felled stay on the map, in grey. The next count of the
+    nurseries is planned for the spring.
+  values:
+    trees@orchardcensus.example.com: [clear, the shared mailbox of the census]
+
+- type: company
+  name: Lock Seven Canteen
+  body: |
+    # Lock Seven Canteen
+
+    The canteen cooks for the people who work on the canal, and since the summer also for anybody
+    else who is hungry at noon. There is one dish with meat, one without, and soup. The room holds
+    sixty, and there is a terrace over the water. It stands beside the lock at
+    27 Towpath Road, where the old keeper's shed used to be, and has its own steps down to the boats. Dogs
+    may come along if they are quiet. In August the canteen closes for two weeks, and the kiosk
+    on the bridge sells bread and coffee instead.
+  values:
+    27 Towpath Road: [clear, It stands beside the lock at]
+
 # --- values the page does not explain ---
 
 - type: company
@@ -261,10 +332,10 @@
 
     Glazes tiles by hand.
 
-    - After hours: +1 (312) 555-0112
+    - Old number: +1 (312) 555-0112
     - Second line: +1 (312) 555-0113
   values:
-    "+1 (312) 555-0112": [never-clear, After hours]
+    "+1 (312) 555-0112": [never-clear, Old number]
     "+1 (312) 555-0113": [never-clear, Second line]
 
 - type: company
@@ -410,7 +481,95 @@
     Sales of flour to the public grew last year. p.lund@sagemill.example.com
   values: {p.lund@sagemill.example.com: [never-clear, Sales of flour to the public grew last year]}
 
+# A public label beside an address or number that looks like one person's.
+
+- type: company
+  name: Thimble Tailors
+  body: |
+    # Thimble Tailors
+
+    Mends coats.
+
+    - Bookings: maja@thimbletailors.example.com
+  values: {maja@thimbletailors.example.com: [never-clear, Bookings]}
+
+- type: company
+  name: Glenside Saddlery
+  body: |
+    # Glenside Saddlery
+
+    Mends saddles.
+
+    - Reception (Ada): +1 (312) 555-0144
+  values: {"+1 (312) 555-0144": [never-clear, Reception (Ada)]}
+
+- type: company
+  name: Rook Chess Shop
+  body: |
+    # Rook Chess Shop
+
+    | For | Write to |
+    | --- | --- |
+    | Orders | lena.k@rookchess.example.com |
+  values: {lena.k@rookchess.example.com: [never-clear, Orders]}
+
 # --- private values ---
+
+- type: company
+  name: Vellum Stationers
+  body: |
+    # Vellum Stationers
+
+    Sells paper and ink.
+
+    - Office: Ada Quist, +1 (312) 555-0143
+  values: {"+1 (312) 555-0143": [match, "Office: Ada Quist"]}
+
+- type: company
+  name: Tide Swimmers
+  body: |
+    # Tide Swimmers
+
+    Anyone may join.
+
+    - Membership (ask Per, at home): +1 (312) 555-0145
+  values: {"+1 (312) 555-0145": [match, "Membership (ask Per, at home)"]}
+
+- type: company
+  name: Ridge Observatory
+  body: |
+    # Ridge Observatory
+
+    On clear nights the observatory is open to everybody, and nobody has to book. The dome holds
+    twenty people, and those who wait can look through the small telescope on the lawn. When the
+    sky is doubtful and somebody wants to know before the long drive whether the dome will be
+    opened, there is no office to ask, but Henrik, who has looked after the instruments since his
+    father gave up the work, who sleeps in the room under the dome in the summer months and in
+    the village for the rest of the year, and who can tell from the kitchen window how the evening
+    will turn out, does not mind being rung on his own telephone, +1 (312) 555-0147, as long as it
+    is after supper and before ten, and as long as the caller does not ask him to hold a place,
+    since places are given to those who come first, with children let in
+    before everybody else and the last visitors asked to help with the shutters. In January the road is not cleared.
+  values:
+    "+1 (312) 555-0147": [match, On clear nights the observatory is open to everybody]
+
+- type: project
+  name: Ferry History
+  body: |
+    # Ferry History
+
+    The project collects pictures and stories about the ferries that crossed the sound before the
+    bridge was built. Everybody can send something in, and everything that comes in is shown at
+    the library in May. Larger things, such as lamps, ropes, name boards and the log books that
+    some families still keep in a chest, are better brought than sent, and because the library
+    has no room for them before the summer, they are taken in at 33 Beacon Lane, a yellow house
+    behind the church, where Solveig, who began the collection with her brother and who
+    has lived there since she left the ferries herself, is at home on most afternoons, makes
+    coffee for whoever comes, writes down who gave what and when it was last used on board, and
+    keeps the smaller pieces dry in the cupboard that her brother built for the first exhibition. The library shows the smaller
+    things in two glass cases. A book about the crossing is planned.
+  values:
+    33 Beacon Lane: [match, Everybody can send something in]
 
 - type: company
   name: Anvil Lane Smithy

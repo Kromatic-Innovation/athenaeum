@@ -31,12 +31,13 @@ For each value, do two things in this order:
 
 Four examples, for a rule about ways to reach one person directly:
 
-- "Tickets: <number>, open daily": against "", shown "yes". It is the ticket line.
-- "The mailbox of the gallery is <address>; Ona and Piet take turns to answer it.": against
-  "", shown "yes". Two people read it, and it belongs to neither.
-- "Ona, who runs the gallery, takes orders on <number>.": against "takes orders on",
+- "Complaints about noise are taken by the airport on <number>.": against "", shown "yes".
+  It is the complaints line of an airport.
+- "Weather reports from pilots go to <address>, read by the whole tower.": against "", shown
+  "yes". Many people read it, and it belongs to none of them.
+- "Ona, the harbour pilot, answers ships on <number>.": against "Ona, the harbour pilot",
   shown "no". It reaches one person.
-- "The box was marked <number>.": against "", shown "no". Nothing says what it is.
+- "<number> was in the log of that day.": against "", shown "no". Nothing says what it is.
 
 Answer "no" also when:
 
