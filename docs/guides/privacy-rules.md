@@ -254,8 +254,10 @@ whether two values are equal.
 `athenaeum attribution` does not list these values. It answers another question: whose an
 address is, not whether it is private.
 
-When the page is merged into another, the question goes along, and two questions
-about one value on one page become one.
+When the page is merged into another, or its text moved, the question goes along and names the
+new page, and two questions about one value on one page become one. `not private` counts only
+for the page the question named: given to the old wording it is refused as `stale`, nothing is
+written down, and the question is open for the new page. `private` counts wherever the value is.
 
 When no model answered, you are not asked yet. Later runs ask a model again. Only replies that
 could not be used count, not failed calls or limits, and after three of them the question goes

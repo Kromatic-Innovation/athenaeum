@@ -91,6 +91,8 @@ on:
           - "privacy-confirm"
           - "privacy-confirm-strong-b"
           - "privacy-confirm-strong-c"
+          - "privacy-confirm-named"
+          - "privacy-confirm-named-strong"
       record:
         description: "Persist responses to tests/fixtures/recorded/ (uploads a recorded-fixtures artifact to download and commit). Governs the 'eval' job only -- the 'calibration' job always records (athenaeum#2343) and uploads its calibration-recorded-fixtures artifact unconditionally, regardless of this input."
         required: false
@@ -436,6 +438,12 @@ jobs:
               ;;
             privacy-confirm-strong-c)
               export PRIVACY_CONFIRM_STAGE=2c
+              ;;
+            privacy-confirm-named)
+              export PRIVACY_CONFIRM_STAGE=3
+              ;;
+            privacy-confirm-named-strong)
+              export PRIVACY_CONFIRM_STAGE=4
               ;;
           esac
           if [ -n "${PRIVACY_CONFIRM_STAGE:-}" ]; then

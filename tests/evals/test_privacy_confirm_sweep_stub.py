@@ -53,7 +53,7 @@ def test_the_new_pages_are_labelled_whole_and_pass_the_check_in_code() -> None:
 def test_no_new_page_is_one_of_the_evaluation_or_in_a_prompt() -> None:
     names = {case["name"] for case in load_cases()}
     old = {value for case in load_cases() for value in case["values"]}
-    prompts = "".join(v.prompt for v in (sweep.variant_a(), sweep.variant_b(), sweep.variant_c()))
+    prompts = "".join(v.prompt for s in ("1", "3") for v in sweep.variants_of(s))
     prompts += privacy_decide.PRIVACY_DECIDE_SYSTEM
     for case in sweep.new_cases():
         assert case["name"] not in names and not old & set(case["values"])
@@ -95,21 +95,30 @@ LABELS = dict(_values())
 
 def _right(i: dict[str, Any]) -> dict[str, str]:
     good = LABELS[i["value"]] == CLEAR
-    return {"against": "", "reason": "It says so.", "shown": "yes" if good else "no"}
+    return {
+        "against": "", "reason": "It says so.", "shown": "yes" if good else "no",
+        "what": "a booking line" if good else "not said",
+        "is": "excluded" if good else "not said",
+    }  # fmt: skip
 
 
-@pytest.mark.parametrize("make", [sweep.variant_a, sweep.variant_b, sweep.variant_c])
+@pytest.mark.parametrize("make", [sweep.variant_a, sweep.variant_b,
+             sweep.variant_c, sweep.variant_f]
+)
 def test_right_and_careless_answers_are_counted(make: Any) -> None:
     count = Counter((x, page.new) for page in PAGES for _, x, _ in page.values.values())
     good = sweep.ask(make(), PAGES, Scripted(_right))
     assert good.let_through == 0 and good.rate == 1.0 and good.wrong == []
     assert good.asked == {each: n * sweep.TRIALS for each, n in count.items()}
-    yes = {"against": "", "reason": "So.", "shown": "yes"}
+    yes = {"against": "", "reason": "So.", "shown": "yes", "what": "a desk", "is": "excluded"}
     careless = sweep.ask(make(), PAGES, Scripted(lambda i: yes), trials=1)
     assert careless.let_through == sum(label != CLEAR for _, label in _values())
     assert len(careless.wrong) == careless.let_through
     assert sweep.choose([good, careless]) is good and sweep.choose([careless]) is None
     assert "100%" in good.row()
+    assert len(good.said) == sum(good.asked.values())
+    kept = [line for line in good.said if "| clear | kept | {" in line]
+    assert len(kept) == sum(n for (label, _), n in good.asked.items() if label == CLEAR)
 
 
 @pytest.mark.parametrize(
@@ -168,8 +177,70 @@ def test_long_text_and_cuts_are_there_as_on_real_pages() -> None:
     assert Counter(long)[CLEAR] >= 3 and Counter(long)[MATCH] >= 2
 
 
+@pytest.mark.parametrize(
+    ("said", "stays"),
+    [
+        ({"what": "the ticket line", "is": "excluded"}, True),
+        ({"what": "the ticket line", "is": "described"}, False),
+        ({"what": "the ticket line", "is": "not said"}, False),
+        ({"what": "the ticket line", "is": "Excluded, I think"}, False),
+        ({"what": "not said", "is": "excluded"}, False),
+        ({"what": "Whose it is, is not said.", "is": "excluded"}, False),
+        ({"what": "Unknown", "is": "excluded"}, False),
+        ({"what": "unclear", "is": "excluded"}, False),
+        ({"what": "none", "is": "excluded"}, False),
+        ({"what": "N/A", "is": "excluded"}, False),
+        ({"what": "+1 (312) 555-0109.", "is": "excluded"}, False),
+        ({"what": 7, "is": "excluded"}, False),
+        ({"what": "", "is": "excluded"}, False),
+        ({"is": "excluded"}, False),
+        ({}, False),
+    ],
+)
+def test_only_an_excluded_value_that_is_named_stays(said: dict[str, str], stays: bool) -> None:
+    (page,) = (p for p in PAGES if p.name == "Linde Pharmacy")
+    result = sweep.ask(sweep.variant_f(), [page], Scripted(lambda i: said), trials=1)
+    assert (result.rate == 1.0) is stays
+
+
+@pytest.mark.parametrize("make", [sweep.variant_a, sweep.variant_c, sweep.variant_f])
+def test_an_id_that_is_no_text_stops_nothing_and_is_nobody_s(make: Any) -> None:
+    (page,) = (p for p in PAGES if p.name == "Linde Pharmacy")
+    good = {"against": "", "reason": "So.", "shown": "yes", "what": "a desk", "is": "excluded"}
+    odd = [{"id": each, **good} for each in (["v1"], {"a": 1}, 7, None)] + ["text"]
+    client = Scripted(_right)
+    client.create = lambda **params: message(  # type: ignore[method-assign]
+        json.dumps({"checks": odd})
+    )
+    told: list[str] = []
+    result = sweep.ask(make(), [page], client, trials=1, tell=told.append)
+    assert result.rate == 0.0 and not result.missed
+    assert told == result.said and told[0].endswith("| not kept | None")
+
+
+def test_a_variant_stops_before_it_costs_more_than_it_may(monkeypatch: pytest.MonkeyPatch) -> None:
+    made = sweep.ask(sweep.variant_f(), PAGES, Scripted(_right))
+    assert sweep.ask(sweep.variant_f(), PAGES, Scripted(_right), dollars=1.0).missed == ""
+    limit = made.dollars / 2
+    client = Scripted(_right)
+    stopped = sweep.ask(sweep.variant_f(), PAGES, client, dollars=limit)
+    assert "stopped at" in stopped.missed and 0 < stopped.dollars <= limit
+    assert sweep.choose([stopped]) is None
+    assert sweep.dollars_for("1") is None and sweep.dollars_for("3") == 0.35
+    assert sweep.dollars_for("4") == 0 or sweep.STAGE_3_COST is not None
+    monkeypatch.setattr(sweep, "STAGE_3_COST", 0.28)
+    assert sweep.dollars_for("4") == pytest.approx(1.02)
+
+
+def test_the_new_question_names_no_rule_of_its_own() -> None:
+    """It has to work for whatever kind of information an owner's rule describes."""
+    prompt = sweep.variant_f().prompt.casefold()
+    for word in ("contact", "telephone", "mailbox", "address", "person's", "organisation"):
+        assert word not in prompt, word
+
+
 def test_stage_two_waits_for_the_result_of_stage_one() -> None:
-    assert sweep.AFTER_STAGE_1 in (None, "2b", "2c")
+    assert sweep.AFTER_STAGE_1 in (None, "2b", "2c") and sweep.AFTER_STAGE_3 in (None, "4")
 
 
 def test_only_new_pages_decide_how_many_public_values_are_kept() -> None:

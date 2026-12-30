@@ -1012,6 +1012,50 @@ def test_a_question_follows_the_text_to_the_page_it_is_merged_into(
     assert ledger_rows(root)[-1]["page"] == COMPANY_UID
 
 
+@pytest.mark.parametrize("how", ["moved", "copied"])
+def test_an_answer_counts_only_for_the_page_the_question_named(
+    root: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The pointer is somewhere else by the time the owner answers."""
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    old, company = root / "wiki" / PAGE, root / "wiki" / COMPANY_PAGE
+    text = old.read_text(encoding="utf-8")
+    company.write_text(
+        company.read_text(encoding="utf-8") + "\nWrite to" + text.partition("Write to")[2]
+    )
+    if how == "moved":
+        old.unlink()
+        done = answer(root, asked, "not private")
+        assert done.error_code == "stale" and ledger_rows(root) == []
+        assert EMAIL not in text_of(root, COMPANY_PAGE)
+        (now,) = questions(root)
+        assert "Larkspur Press" in now.question and "Moss" not in now.question
+        assert not now.answered and now.fingerprint == asked.fingerprint
+        assert answer(root, now, "not private").applied
+    else:  # the page it named still has it, so that is what the answer is about
+        assert answer(root, asked, "not private").applied
+    page = COMPANY_UID if how == "moved" else UID
+    assert {(r["page"], r["outcome"]) for r in ledger_rows(root)} == {(page, "clear")}
+    with opened(root) as store:
+        assert {b.page for b in awaiting_put_back(store, load_config(root))} <= {page}
+
+
+def test_private_counts_wherever_the_value_is_now(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    old, company = root / "wiki" / PAGE, root / "wiki" / COMPANY_PAGE
+    text = old.read_text(encoding="utf-8").partition("Write to")[2]
+    old.unlink()
+    company.write_text(company.read_text(encoding="utf-8") + "\nWrite to" + text)
+    assert answer(root, asked, "private").applied
+    assert ledger_rows(root)[-1]["page"] == COMPANY_UID
+
+
 def test_two_questions_about_one_value_become_one_when_their_pages_do(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
