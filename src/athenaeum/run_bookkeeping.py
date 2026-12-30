@@ -282,10 +282,16 @@ def record_unplaced(
     """Count the notes whose private card could not be written, so that each waits longer
     before the model is asked about it again (athenaeum#4490). *ledger* is the list the
     live loop holds; without it the list is read and written here."""
-    ledger_wiki = wiki_res_or_none(ctx)
-    if ctx.dry_run or not raws or (ledger is None and ledger_wiki is None):
+    if ctx.dry_run or not raws:
         return
-    entries = load_stuck_ledger(*ledger_wiki) if ledger is None else ledger
+    wiki = None
+    if ledger is None:
+        wiki = wiki_res_or_none(ctx)
+        if wiki is None:
+            return
+        entries = load_stuck_ledger(wiki.store, location=wiki.location)
+    else:
+        entries = ledger
     threshold = librarian_stuck_file_threshold(ctx.config)
     for raw in raws:
         crossed = record_stuck_failure(
@@ -298,10 +304,8 @@ def record_unplaced(
         )
         if crossed is not None:
             surface_newly_stuck(ctx, raw, crossed)
-    if ledger is None:
-        write_stuck_ledger(
-            ledger_wiki.store, entries, config=ctx.config, location=ledger_wiki.location
-        )
+    if wiki is not None:
+        write_stuck_ledger(wiki.store, entries, config=ctx.config, location=wiki.location)
 
 
 def record_stuck_failure(
