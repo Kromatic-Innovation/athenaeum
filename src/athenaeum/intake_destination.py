@@ -223,7 +223,7 @@ def store_away_for(
             destination_for_new_entity(entity, config, store)
         except PrivateStoreAway as exc:
             return exc
-        except StorageConfigError:
+        except (ReadOnlySurfaceError, StorageConfigError):
             continue  # answered where the page is written
     return None
 
