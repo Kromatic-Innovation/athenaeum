@@ -205,8 +205,7 @@ The command:
 `current` stands for the question as it is now. The command prints it, with the number of values,
 and with `--include-sensitive` the values too.
 
-If the command is stopped after your `not private` was written down, the next run finishes it.
-If `approve` is stopped, the question stays open; answer it again.
+If the command is stopped halfway, the question stays open and the value private. Answer again.
 
 `athenaeum attribution` does not list these values. It answers another question: whose an
 address is, not whether it is private.
