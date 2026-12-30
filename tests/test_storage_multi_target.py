@@ -215,8 +215,9 @@ def test_doctor_reports_leftovers_for_a_multi_target_config(tmp_path: Path) -> N
     assert result.status == "fail"
     # The config problem is named, with the fix; so is the leftover copy.
     assert "storage.routes[0]" in result.detail and "keep 'vault_a'" in result.detail
-    assert f"{UID}.md" in result.detail and "vault_b" in result.detail
-    assert "alex@example.org" not in result.detail
+    assert "1 leftover copy(ies) on 'vault_b'" in result.detail
+    assert "diff -rqs" in (result.fix or "")
+    assert f"{UID}.md" not in result.detail and "alex@example.org" not in result.detail
     assert "to: [vault_a]" in (result.fix or "")
 
 
@@ -275,7 +276,7 @@ def test_the_whole_doctor_runs_on_a_multi_destination_config(
     )
     by_name = {r.name: r for r in results}
     assert by_name["multi_target_divergence"].status == "fail"
-    assert f"{UID}.md" in by_name["multi_target_divergence"].detail
+    assert "leftover copy(ies)" in by_name["multi_target_divergence"].detail
     assert len(by_name) == len(results)
 
 
@@ -378,3 +379,17 @@ def test_status_says_why_the_routes_are_missing_on_an_old_config(tmp_path: Path)
     assert info["storage_routes"] == []
     assert "one destination" in (info["storage_routes_error"] or "")
     assert "not read" in format_status(info)
+
+
+def test_doctor_counts_records_it_cannot_read(tmp_path: Path) -> None:
+    """athenaeum#4508: a record passed over must not go unsaid."""
+    root = _knowledge(tmp_path)
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    _write_record(root, "vault_a", f"{UID}.md", f"---\nuid: {UID}\n---\n")
+    (root / "vault_b").mkdir()
+    (root / "vault_b" / "binary.md").write_bytes(b"\xff\xfe")
+    _write_record(root, "vault_b", "broken.md", "---\nemails: [alex@example.org\n---\n")
+    result = doctor.check_multi_target_divergence(cfg, _detached(root))
+    assert "2 record(s) could not be read" in result.detail and "vault_b: 2" in result.detail
+    assert "binary.md" not in result.detail and "broken.md" not in result.detail
+    assert "alex@example.org" not in result.detail

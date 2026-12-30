@@ -93,6 +93,7 @@ from athenaeum.storage import (
     dir_view,
     has_repository,
     local,
+    offline_git,
     rules_configured,
 )
 
@@ -119,6 +120,21 @@ class CheckResult:
     #: The command or doc that fixes this check. Always set when
     #: ``status == "fail"`` (AC2); unset ("") otherwise.
     fix: str = ""
+
+    def __post_init__(self) -> None:
+        # Every row can name a file, and a file name can hold anything.
+        lines = self.name == "class_value_routing"  # prints YAML over several lines
+        for field_name in ("detail", "fix"):
+            object.__setattr__(self, field_name, _printable(getattr(self, field_name), lines))
+
+
+def _printable(text: str, lines: bool = False) -> str:
+    """*text* with every character that does not print written as an escape, so a file
+    name can neither start a line of its own nor stop the report from being written."""
+    return "".join(
+        c if c.isprintable() or (lines and c == "\n") else c.encode("unicode_escape").decode()
+        for c in text
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2552,11 +2568,19 @@ def check_undeclared_vault_data(
     from athenaeum.storage import SUGGEST_ROUTES_COMMAND, StorageConfigError
     from athenaeum.vault_declaration import undeclared_report
 
+    unread: list[str] = []
     try:
-        report = undeclared_report(config, store)
+        report = undeclared_report(config, store, unread=unread)
     except StorageConfigError as exc:
         return CheckResult("undeclared_vault_data", "skip", f"storage config invalid: {exc}")
+    missed = (
+        f"{len(unread)} record(s) or folder(s) outside the corpus could not be read, so their "
+        f"fields were not checked, in: {_counted(unread)}"
+    )
+    read_fix = "let this user read them, or repair their frontmatter, then run doctor again"
     if not report["undeclared"]:
+        if unread:
+            return CheckResult("undeclared_vault_data", "warn", missed, fix=read_fix)
         return CheckResult(
             "undeclared_vault_data", "ok", "every field held outside the corpus is declared"
         )
@@ -2576,14 +2600,54 @@ def check_undeclared_vault_data(
         f"no entry is printed for {n['location']}: field {n['field']}: {n['reason']}"
         for n in report["no_route"]
     ]
+    if unread:
+        fixes.append(read_fix)
     return CheckResult(
         "undeclared_vault_data",
         status,
-        "undeclared vault data: " + "; ".join(parts),
+        "undeclared vault data: " + "; ".join(parts + ([missed] if unread else [])),
         fix="; ".join(fixes),
     )
 
 
+#: advice the rows that read history share: a branch can be there with no commit
+_UNBORN_ADVICE = (
+    "; where the current branch has no commit but others do, restore it or commit on it"
+)
+
+
+def _parent_git_advice(parent: str, folder: str) -> str:
+    """What to do about a parent's ``.git`` that git did not read, harmless step first."""
+    return (
+        f"check that git is installed and that `git -C {shlex.quote(parent)} status` works "
+        "for this user; if that .git is not a repository you use, remove or rename it, or "
+        f"give {folder} a repository of its own (`git init` there)"
+    )
+
+
+def _unusable_repository(root: Path) -> str:
+    """Why the ``.git`` at *root* gives no history (athenaeum#4508); ``""`` when it does."""
+    from athenaeum.storage import HistoryError, is_within_path, repository
+
+    broken = "git could not read the current branch of the repository at the knowledge root"
+    try:
+        repo = repository(root)
+        if repo is None or not is_within_path(repo.root, root):
+            return broken
+        repo.committed_files()  # HEAD and what it holds
+        repo.tracked_paths()  # the index
+    except (local.LocalRefusal, BackendKeyError):
+        raise
+    except AccessDenied:
+        return "this caller may not read the repository, so it was not checked"
+    except (HistoryError, OSError) as exc:
+        if isinstance(exc, PermissionError) and not exc.errno:
+            raise
+        return broken
+    return ""
+
+
+@offline_git()
 def check_storage_history(
     config: dict,
     store: StorageFacade,
@@ -2623,6 +2687,15 @@ def check_storage_history(
             f"within librarian.undo_window_days){suffix}",
         )
     if has_repository(knowledge_dir):
+        why = _unusable_repository(knowledge_dir)
+        if why:
+            return CheckResult(
+                "storage_history",
+                "warn",
+                f"history: git, but {why}{suffix}",
+                fix="check that git runs and reads the repository at the knowledge root "
+                f"(`git fsck`){_UNBORN_ADVICE}, then run `athenaeum doctor` again",
+            )
         return CheckResult("storage_history", "ok", f"history: git (repository present){suffix}")
     return CheckResult(
         "storage_history",
@@ -2725,9 +2798,17 @@ def check_intake_roots(
     )
 
 
-def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
-    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory)."""
-    from athenaeum.models import parse_frontmatter
+def _vault_records(
+    root: Path,
+    scope: str | None,
+    *,
+    unread: set[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory).
+
+    A record that cannot be read or parsed is added to *unread*, by path.
+    """
+    from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
 
     base = root / scope if scope else root
     records: dict[str, dict[str, Any]] = {}
@@ -2742,9 +2823,14 @@ def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
             raw = view.schema.read(rest) if head.casefold() == "_schema" else view.pages.read(name)
             if raw is None:
                 continue
-            meta, _body = parse_frontmatter(raw.decode("utf-8"))
+            text = raw.decode("utf-8")
+            meta, _body = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+            if unread is not None:
+                unread.add(str(path.relative_to(root)))
             continue
+        if unread is not None and has_unreadable_frontmatter(text):
+            unread.add(str(path.relative_to(root)))
         records[str(path.relative_to(root))] = meta if isinstance(meta, dict) else {}
     return records
 
@@ -2756,6 +2842,21 @@ def _held(meta: dict[str, Any], field: str) -> set[str]:
     return {str(v).strip() for v in (raw if isinstance(raw, list) else [raw])}
 
 
+#: How many unread files a row names.
+_UNREAD_NAMED = 20
+
+
+def _some(names: list[str]) -> str:
+    """*names* for a row, the first :data:`_UNREAD_NAMED` of them."""
+    more = len(names) - _UNREAD_NAMED
+    return "; ".join(names[:_UNREAD_NAMED]) + (f"; and {more} more" if more > 0 else "")
+
+
+def _counted(places: list[str]) -> str:
+    """How many of *places* each distinct one is, without naming a record."""
+    return "; ".join(f"{place}: {count}" for place, count in sorted(Counter(places).items()))
+
+
 def check_multi_target_divergence(
     config: dict,
     store: StorageFacade,
@@ -2765,9 +2866,9 @@ def check_multi_target_divergence(
     A route has one destination (athenaeum#3526); a config listing several is refused
     at load. This check still reads such a config, for one release, so the copies it
     left can be found: reads used the first destination, and a record on any later one
-    is a leftover. Each is listed by path (never a value); one the first destination
-    lacks, or a value of a named field it lacks, is marked ``only on`` that location,
-    because removing that copy would lose it. Read-only.
+    is a leftover. They are counted, never named or quoted; one the first destination
+    lacks, or a value of a named field it lacks, is counted as ``only on`` that location,
+    because removing that copy would lose it. The fix lists them locally. Read-only.
     """
     knowledge_dir = store.directory()
     from athenaeum.storage import (
@@ -2785,56 +2886,95 @@ def check_multi_target_divergence(
             "multi_target_divergence", "ok", "no rule names more than one destination"
         )
     problems: list[str] = []
+    unread: set[tuple[str, str]] = set()
+    listing: list[str] = []
     for route in routes:
         kept = route.to[0]
         problems.append(
             f"{route.rule_name} names {len(route.to)} destinations {list(route.to)}; keep {kept!r}"
         )
         klass = route.sensitivity_class
+        #: location -> where the store keeps it, for the command that lists records
+        roots: dict[str, Path] = {}
 
         def records_of(location: str, klass: str | None = klass) -> dict[str, dict[str, Any]]:
-            root = target_root(location, config, knowledge_dir)
-            return _vault_records(root, f"sensitivity/{klass}" if klass else None)
+            root = roots[location] = target_root(location, config, knowledge_dir)
+            missed: set[str] = set()
+            try:
+                scope = f"sensitivity/{klass}" if klass else None
+                return _vault_records(root, scope, unread=missed)
+            except (AccessDenied, local.LocalRefusal, BackendKeyError):
+                raise
+            except PermissionError as exc:
+                if not exc.errno:
+                    raise
+                missed.add("(a folder that could not be listed)")
+                return {}
+            finally:
+                unread.update((location, rel) for rel in missed)
 
         try:
             primary = records_of(kept)
             for name in dict.fromkeys(n for n in route.to[1:] if n != kept):
+                # counts only; the fix gives the command that lists them
+                left: Counter[str] = Counter()
                 for rel, meta in records_of(name).items():
                     if rel not in primary:
-                        problems.append(f"{rel} is only on {name!r}, not on {kept!r}")
+                        left[f"record(s) only on {name!r}, not on {kept!r}"] += 1
                         continue
                     lacking = [
                         f for f in route.fields or () if _held(meta, f) - _held(primary[rel], f)
                     ]
                     for field in lacking:
-                        problems.append(
-                            f"{rel} has value(s) of {field!r} only on {name!r}, not on {kept!r}"
-                        )
+                        left[
+                            f"record(s) with value(s) of {field!r} only on {name!r}, "
+                            f"not on {kept!r}"
+                        ] += 1
                     if not lacking:
-                        problems.append(f"{rel} is a leftover copy on {name!r}")
+                        left[f"leftover copy(ies) on {name!r}"] += 1
+                if left:
+                    problems.extend(f"{count} {what}" for what, count in sorted(left.items()))
+                    one, other = (shlex.quote(str(roots[each])) for each in (kept, name))
+                    listing.append(f"`diff -rqs {one} {other}`")
         except StorageConfigError as exc:
             problems.append(f"{route.rule_name}: {exc}")
+    if unread:
+        problems.append(
+            f"{len(unread)} record(s) could not be read, so this list may be short: "
+            + _counted([location for location, _ in unread])
+        )
     kept_names = ", ".join(f"`to: [{r.to[0]}]`" for r in routes)
     return CheckResult(
         "multi_target_divergence",
         "fail",
         "; ".join(problems),
         fix=f"set one destination per rule ({kept_names}), copy anything marked 'only on' into "
-        "it first, then delete the leftover copies on the other destinations",
+        "it first, then delete the leftover copies on the other destinations"
+        + ("; to list them on this machine: " + ", ".join(listing) if listing else ""),
     )
 
 
+@offline_git()
 def check_raw_values_in_history(
     config: dict,
     store: StorageFacade,
 ) -> CheckResult:
-    """WARN listing committed raw files that hold a routed or discarded value (athenaeum#3178).
+    """WARN listing committed raw files that hold a routed or discarded value (athenaeum#3178),
+    or that git could not read (athenaeum#4508).
 
     By path and class only, never a value, so an operator can see what history
-    holds. Reads each tracked raw file as committed at ``HEAD``; a value that an
-    earlier commit held and a later one removed is not listed. Read-only.
+    holds. Reads each raw file as committed at ``HEAD``; a value that an earlier
+    commit held and a later one removed is not listed. Read-only.
     """
-    from athenaeum.raw_screening import committed_raw_with_values
+    from athenaeum.raw_screening import (
+        FILTERED_CLASS,
+        PARENT_GIT_CLASS,
+        REFUSED_CLASS,
+        UNLISTED_CLASS,
+        UNPLACED_CLASS,
+        UNREAD_CLASS,
+        committed_raw_with_values,
+    )
 
     if not rules_configured(config):
         return CheckResult(
@@ -2847,16 +2987,86 @@ def check_raw_values_in_history(
             "ok",
             "no committed raw file holds a routed or discarded value",
         )
-    listing = "; ".join(f"{path} ({', '.join(classes)})" for path, classes in found)
+    holding: list[str] = []
+    unread: list[str] = []
+    unlisted: list[str] = []
+    closed: list[str] = []
+    if found[0][1] == [PARENT_GIT_CLASS]:
+        return CheckResult(
+            "raw_values_in_history",
+            "warn",
+            f"{found[0][0]} is a parent folder with a .git that git did not read, so any "
+            "history there was not looked at",
+            fix=_parent_git_advice(found[0][0], "the knowledge folder"),
+        )
+    refused = broken = linked = False
+    filtered: list[str] = []
+    for shown, classes in found:
+        refused = refused or REFUSED_CLASS in classes
+        broken = broken or classes in ([UNREAD_CLASS], [UNLISTED_CLASS])
+        linked = linked or classes == [UNPLACED_CLASS]
+        if classes == [FILTERED_CLASS]:
+            filtered.append(shown)
+        elif classes == [REFUSED_CLASS, UNLISTED_CLASS]:
+            closed.append(shown)
+        elif classes == [UNLISTED_CLASS]:
+            unlisted.append(shown)
+        elif classes in ([UNREAD_CLASS], [REFUSED_CLASS], [UNPLACED_CLASS]):
+            unread.append(shown)
+        else:
+            holding.append(f"{shown} ({', '.join(classes)})")
+    problems: list[str] = []
+    fixes: list[str] = []
+    if holding:
+        problems.append(
+            f"{len(holding)} committed raw file(s) hold a routed or discarded value: "
+            + "; ".join(holding)
+        )
+        fixes.append(
+            "a value already committed stays in history; screening a file does not rewrite "
+            "commits that hold it"
+        )
+    if unread:
+        problems.append(f"{len(unread)} committed raw file(s) could not be read: {_some(unread)}")
+    if unlisted:
+        problems.append(
+            f"git could not list what is committed under: {', '.join(unlisted)} "
+            "(none of it was checked)"
+        )
+    if closed:
+        problems.append(
+            f"this caller may not read what is committed under: {', '.join(closed)} "
+            "(none of it was checked)"
+        )
+    if broken:
+        fixes.append(
+            "check that git runs and reads this repository (`git fsck`; doctor does not "
+            f"fetch what a partial clone lacks){_UNBORN_ADVICE}; then run `athenaeum doctor` "
+            "again"
+        )
+    if filtered:
+        problems.append(
+            f"{len(filtered)} committed raw file(s) were not read, because the parent "
+            f"repository filters them and doctor does not run its filters: {_some(filtered)}"
+        )
+        fixes.append(
+            "to have them read, give the knowledge folder a repository of its own "
+            "(`git init` there)"
+        )
+    if linked:
+        fixes.append(
+            "if a file named here is a link that leads out of the repository, it is never "
+            "read: to end this warning, take it out of git (`git rm --cached <path>`), "
+            "list it in .gitignore and commit"
+        )
+    if refused:
+        fixes.append(f"what this caller may not read: {REFUSED_CLASS}")
     return CheckResult(
-        "raw_values_in_history",
-        "warn",
-        f"{len(found)} committed raw file(s) hold a routed or discarded value: {listing}",
-        fix="a value already committed stays in history; screening a file does not rewrite "
-        "commits that hold it",
+        "raw_values_in_history", "warn", "; ".join(problems), fix="; ".join(fixes)
     )
 
 
+@offline_git()
 def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
     """WARN when private attribution files are uncommitted, misplaced or in git history,
     FAIL when their key cannot be used.
@@ -2890,6 +3100,26 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
         )
     problems: list[str] = []
     fixes: list[str] = []
+    for folder in found.git_unread:
+        problems.append(
+            f"git could not read the repository at {folder}, so what it tracks and what "
+            "its commits hold was not fully checked"
+        )
+        holder = next((p for p in (folder, *folder.parents) if has_repository(p)), folder)
+        if holder != folder:
+            fixes.append(
+                f"{holder} is a parent folder with a .git that git did not read: "
+                + _parent_git_advice(str(holder), str(folder))
+            )
+        else:
+            fixes.append(
+                f"check that git runs and reads that repository (`git fsck`){_UNBORN_ADVICE}"
+            )
+    for folder in found.shallow:
+        problems.append(
+            f"the repository at {folder} is a shallow clone, so older commits were not looked at"
+        )
+        fixes.append("run `git fetch --unshallow` there, then `athenaeum doctor` again")
     unusable = False
     try:
         require_usable_key(store, config)
@@ -2961,6 +3191,17 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
         problems.append(
             f"git already tracks {found.tracked} of those in excluded/; it keeps the versions "
             "that are committed, and athenaeum commits no change to them"
+        )
+    for source, count in found.skipped:
+        problems.append(
+            f"git ignores {count} private file(s) athenaeum writes where the settings chose "
+            f"to keep them (rule in {source}), so no commit includes them"
+        )
+        fixes.append(
+            f"if they should be committed, take the lines that match them out of {source}; "
+            "athenaeum takes out only lines it wrote. If you leave them out on purpose, keep "
+            "them in a folder outside any git repository instead (the location the settings "
+            "name for them), which ends this warning"
         )
     if found.kept_keys:
         problems.append(
@@ -3511,6 +3752,7 @@ def refresh_kept_figures(
         return False
 
 
+@offline_git()
 def run_checks(
     store: StorageFacade,
     *,

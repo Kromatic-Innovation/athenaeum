@@ -1171,17 +1171,15 @@ def preflight_question(pending_path: Path, decision_id: str) -> tuple[bool, str 
 
     Returns ``(ok, error_code, message)``. Never mutates.
     """
-    from athenaeum.answers import parse_pending_questions
+    from athenaeum.answers import id_not_found, parse_pending_questions
 
     if not _file_present(pending_path):
         msg = f"pending questions file not found: {pending_path}"
         return False, "file_missing", msg
-    target = next(
-        (pq for pq in parse_pending_questions(pending_path) if pq.id == decision_id),
-        None,
-    )
+    questions = parse_pending_questions(pending_path)
+    target = next((pq for pq in questions if pq.id == decision_id), None)
     if target is None:
-        return False, "id_not_found", f"question id not found: {decision_id}"
+        return False, "id_not_found", id_not_found(decision_id, questions)
     if target.answered:
         return (
             False,
@@ -2104,8 +2102,9 @@ def _apply_privacy_answer(
 
     ``approve`` and ``not private`` also need *owner_said*: this process was called by the
     owner's command, or by a person it has a proof of. What an answer file says about who
-    wrote it is a claim, so these two are never applied from a file that was found. A refusal
-    for want of a right or a person is final.
+    wrote it is a claim, so these two are never applied from a file that was found, and a
+    refusal of one of them is final. The others publish nothing: an answer the caller had no
+    right to apply waits for the next run.
     """
     from athenaeum.answer_ingest import privacy_answer_command
     from athenaeum.answers import resolve_by_id
@@ -2121,15 +2120,18 @@ def _apply_privacy_answer(
             message=message,
         )
 
+    verdict = read_privacy_verdict(pq.conflict_type, answer.verdict)
+    command = privacy_answer_command(store, pq.id, verdict or answer.verdict)
+    final = verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT)
+
     def refused(why: str, error_code: str) -> Any:
-        _refuse_for_good(answer.path, why)
+        if final:
+            _refuse_for_good(answer.path, why)
         return outcome(False, why, error_code)
 
     if not _known_person(answer) or is_settled_answer(answer):
         return refused("only a person may answer this question", ERROR_NOT_A_PERSON)
-    verdict = read_privacy_verdict(pq.conflict_type, answer.verdict)
-    command = privacy_answer_command(store, pq.id, verdict or answer.verdict)
-    if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT) and not owner_said:
+    if final and not owner_said:
         return refused(
             f"{verdict!r} is only taken from the owner's own command on this machine. "
             f"This answer is not kept for later. Give it with: {command}",
@@ -2139,6 +2141,10 @@ def _apply_privacy_answer(
     state, detail = settle_question(
         store, config, pq, answer.verdict, actor=answer.acted_by or None, ask_now=True
     )
+    if state == "forbidden" and not final:
+        return outcome(
+            False, f"{detail}; the next `athenaeum ingest-answers` run applies this answer", "held"
+        )
     if state == "forbidden":
         return refused(
             f"{detail}. This answer is not kept for later. The owner can give it with: {command}",

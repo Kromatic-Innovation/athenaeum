@@ -12,6 +12,7 @@ module that only needs to recognise a value does not import that surface.
 from __future__ import annotations
 
 import re
+import string
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import islice
@@ -32,6 +33,7 @@ __all__ = [
     "detect_bounce_verdict_fact",
     "detect_hard_bounce_fact",
     "find_bare_smtp_5xx_code",
+    "find_first_email",
     "find_hard_bounce_code",
     "find_inline_emails",
     "find_verified_bounce_verdict_token",
@@ -45,6 +47,7 @@ __all__ = [
     "is_excluded_phone_shape",
     "is_pii_flagged",
     "is_port_range",
+    "iter_email_spans",
     "iter_phone_spans",
     "normalize_identifier",
     "normalize_phone_token",
@@ -65,9 +68,40 @@ PII_FLAG = "pii"
 #: enough to flag a body/narrative line as "looks like inline contact data"
 #: without trying to be a fully RFC 5322-correct validator (a lint, not a
 #: hard gate).
+#:
+#: It says what an address looks like. To look for addresses in a text, use
+#: :func:`iter_email_spans` or :func:`find_first_email`: a search with this pattern starts
+#: again at every character of a long word and reads to its end (athenaeum#4514).
 EMAIL_PATTERN: str = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 
 EMAIL_RE = re.compile(EMAIL_PATTERN)
+
+#: The two sides of the ``@`` in :data:`EMAIL_PATTERN`.
+_EMAIL_LOCAL_CHARS = string.ascii_letters + string.digits + "._%+-"
+_EMAIL_DOMAIN_RE = re.compile(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def iter_email_spans(source: str) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of every email address in *source*, in text order.
+
+    The matches of ``EMAIL_RE.finditer(source)``, in time that grows with the length of the
+    text: it goes from one ``@`` to the next, and no character is read for two of them.
+    """
+    free = 0  # where the text after the last ``@`` or the last address starts
+    at = source.find("@")
+    while at != -1:
+        start = free + len(source[free:at].rstrip(_EMAIL_LOCAL_CHARS))
+        free = at + 1
+        if start < at and (domain := _EMAIL_DOMAIN_RE.match(source, at + 1)):
+            free = domain.end()
+            yield start, free
+        at = source.find("@", free)
+
+
+def find_first_email(text: str) -> str | None:
+    """The first email address in *text*, or ``None``."""
+    span = next(iter_email_spans(text), None)
+    return None if span is None else text[span[0] : span[1]]
 
 # A conservative phone-shaped token: 7+ digits allowing common separators
 # (spaces, dashes, dots, parens) and an optional leading '+' or '('.
@@ -607,7 +641,8 @@ def is_port_range(candidate: str) -> bool:
     parts = candidate.split("-")
     if len(parts) != 2 or not all(p.isdigit() and p for p in parts):
         return False
-    return int(parts[0]) < 65536 and int(parts[1]) < 65536
+    # A number too long to be a port can be too long for ``int`` (athenaeum#4514).
+    return all(len(p.lstrip("0")) <= 5 and int(p) < 65536 for p in parts)
 
 
 def is_excluded_phone_shape(token: str) -> bool:
@@ -845,7 +880,8 @@ def _plus_prefix_end(token: str) -> int | None:
     pieces = islice(re.compile(r"\S+").finditer(token, 0, line_end.start()), 4)
     for piece in reversed(list(pieces)):
         part = token[: piece.end()]
-        last_group = re.search(r"\d+$", piece.group())
+        # Start only at the first digit of a run, or a long one is read from each digit.
+        last_group = re.search(r"(?<!\d)\d+$", piece.group())
         if (
             last_group is not None
             and len(last_group.group()) >= _PLUS_PREFIX_MIN_LAST_GROUP
@@ -1001,12 +1037,8 @@ def is_pii_flagged(meta: dict[str, Any] | None) -> bool:
 
 def find_inline_emails(text: str) -> list[str]:
     """Return every email-shaped token found in *text*, in order, deduped."""
-    seen: list[str] = []
-    for m in EMAIL_RE.finditer(text or ""):
-        token = m.group(0)
-        if token not in seen:
-            seen.append(token)
-    return seen
+    text = text or ""
+    return list(dict.fromkeys(text[start:end] for start, end in iter_email_spans(text)))
 
 
 # ---------------------------------------------------------------------------

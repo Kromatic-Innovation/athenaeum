@@ -1955,6 +1955,19 @@ def raise_pending_question(
     }
 
 
+#: In the text of a question that got another id when it was reworded: the one it had.
+FORMER_ID_RE = re.compile(r"\(its id was ([0-9a-f]+) before\)")
+
+
+def id_not_found(question_id: str, questions: Iterable[PendingQuestion]) -> str:
+    """The message for *question_id*, with the id it has now when it got another one."""
+    now = next(
+        (q.id for q in questions if question_id in FORMER_ID_RE.findall(q.description)), None
+    )
+    moved = f"; it is {now} now, because its page changed. Read it again" if now else ""
+    return f"question id not found: {question_id}{moved}"
+
+
 def reword_open_question(
     pending_path: Path, question_id: str, *, question: str, context: str
 ) -> bool:
@@ -2085,7 +2098,7 @@ def resolve_by_id(
             rewritten_blocks.append(updated)
 
         if new_block_text is None:
-            msg = f"question id not found: {question_id}"
+            msg = id_not_found(question_id, parse_pending_questions_text(text))
             return {
                 "ok": False,
                 "error_code": "id_not_found",
