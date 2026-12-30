@@ -57,7 +57,7 @@ MIN_KEPT = 0.85
 STAGES = {"1": 900_000, "2b": 600_000, "2c": 600_000}
 #: The stage that goes on after stage 1, ``"2b"`` or ``"2c"``, as stage 1 printed it. Set in a
 #: commit of its own when stage 1 is done and found no winner; until then stage 2 refuses.
-AFTER_STAGE_1: str | None = None
+AFTER_STAGE_1: str | None = "2b"
 #: The environment variable the workflow gives the stage in.
 STAGE_ENV = "PRIVACY_CONFIRM_STAGE"
 
