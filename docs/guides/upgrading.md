@@ -72,14 +72,6 @@ command line, or by editing the file on the machine that holds the store). Revie
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.
 
-## I want to upgrade to 0.39.1
-
-This is a security release. Before you upgrade, stop nightly runs and syncing on every
-machine that has the store, and set `librarian.push_after_run` to `false`. Then follow the
-numbered steps under "Security" in the
-[CHANGELOG](../../CHANGELOG.md#0391---2026-12-29). They say how to find out whether earlier
-commits hold private contact files, and what to do if they do.
-
 ## I want to upgrade to 0.39.0
 
 Run `athenaeum doctor` after the upgrade, then work through each section below that
