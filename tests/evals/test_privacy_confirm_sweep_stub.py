@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +14,8 @@ import pytest
 from athenaeum import privacy_decide
 from athenaeum.models import TokenUsage
 from athenaeum.privacy_rules import CLEAR, MATCH
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
+from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals import privacy_confirm as sweep
 from tests.evals.test_privacy_decide_eval import NEVER_CLEAR, as_asked, load_cases
 from tests.privacy_support import checks
@@ -140,12 +143,28 @@ def test_the_choice() -> None:
     assert sweep.choose([leaky, _result("low", 84)]) is None
     cheap = _result("c", 95, tokens=0)
     assert sweep.choose([better, cheap]) is cheap
-    assert sweep.variant_e(safe, better).prompt == sweep.variant_c().prompt
-    assert sweep.variant_e(better, safe).prompt == sweep.variant_b().prompt
+    assert sweep.better_of(safe, better) == "2c" and sweep.better_of(better, safe) == "2b"
+    assert sweep.better_of(safe, leaky) == "2b"
+
+
+def test_the_stages() -> None:
+    small, strong = sweep.variants_of("1"), sweep.variants_of("2b")
+    assert [v.name for v in small] == ["A", "B", "C"]
+    assert {v.model for v in small} == {DEFAULT_CLASSIFY_MODEL}
+    assert [v.prompt for v in strong] == [small[0].prompt, small[1].prompt]
+    assert sweep.variants_of("2c")[1].prompt == small[2].prompt
+    assert {v.model for v in strong} == {DEFAULT_WRITE_MODEL}
+
+
+def test_the_workflow_offers_each_stage() -> None:
+    workflow = (Path(__file__).parents[2] / ".github/workflows/evals.yml").read_text("utf-8")
+    for stage in sweep.STAGES:
+        assert f"{sweep.STAGE_ENV}={stage}\n" in workflow
 
 
 def test_the_estimate_leaves_room_under_the_ceiling() -> None:
-    cost = sweep.estimate(PAGES)
-    print(cost)
-    assert sum(into + out for into, out, _ in cost.values()) < 0.85 * sweep.TOKEN_CEILING
-    assert sum(dollars for _, _, dollars in cost.values()) < 3
+    for stage, ceiling in sweep.STAGES.items():
+        cost = sweep.estimate(stage, PAGES)
+        print(stage, cost)
+        assert sum(into + out for into, out, _ in cost.values()) < 0.85 * ceiling
+        assert sum(dollars for _, _, dollars in cost.values()) < (1 if stage == "1" else 2)

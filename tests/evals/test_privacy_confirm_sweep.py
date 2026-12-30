@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import pytest
 
-from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals import privacy_confirm as sweep
 from tests.evals.harness import build_live_client, live_ready
 
@@ -18,15 +18,17 @@ def test_the_second_privacy_call(calibration_session: Any) -> None:
     ready, why = live_ready()
     if not ready:
         pytest.skip(why)
+    stage = os.environ.get(sweep.STAGE_ENV, "")
+    assert stage in sweep.STAGES, f"set {sweep.STAGE_ENV} to one of {', '.join(sweep.STAGES)}"
     client, pages = build_live_client(), sweep.load_pages()
     results: list[sweep.Result] = []
 
-    def run(variant: sweep.Variant) -> sweep.Result:
+    def run(variant: sweep.Variant) -> None:
         result = sweep.ask(variant, pages, client)
         results.append(result)
         print("\n".join(["", *result.wrong, "", sweep.HEAD, result.row()]), flush=True)
         used = sum(r.usage.input_tokens + r.usage.output_tokens for r in results)
-        assert used <= sweep.TOKEN_CEILING, used
+        assert used <= sweep.STAGES[stage], used
         calibration_session.input_tokens += result.usage.input_tokens
         calibration_session.output_tokens += result.usage.output_tokens
         for label, asked in result.asked.items():
@@ -37,12 +39,11 @@ def test_the_second_privacy_call(calibration_session: Any) -> None:
                 observed=f"{result.kept[label]} of {asked} kept",
                 passed=True,  # a measurement: the table says which variant is good enough
             )
-        return result
 
-    run(sweep.variant_a())
-    b, c = run(sweep.variant_b()), run(sweep.variant_c())
-    run(sweep.variant_a("D (A with the stronger model)", DEFAULT_WRITE_MODEL))
-    run(sweep.variant_e(b, c))
+    for variant in sweep.variants_of(stage):
+        run(variant)
     winner = sweep.choose(results)
     print("\n".join(["", sweep.HEAD, *(r.row() for r in results)]))
     print(f"winner: {winner.variant.name if winner else 'none is good enough'}")
+    if winner is None and stage == "1":
+        print(f"next: stage {sweep.better_of(results[1], results[2])}")

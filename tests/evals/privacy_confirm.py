@@ -5,7 +5,17 @@ The first call is left out. Each page comes with the words it would give for a c
 by hand, and the product's own code turns them into what the second call reads
 (:func:`athenaeum.privacy_decide._evidence`, ``_shown``). Every variant gets the same requests.
 
-How the winner is chosen was fixed before the first paid run: :func:`choose`.
+The order, fixed before the first paid run:
+
+1. Stage 1 asks variants A, B and C, with the small model. If :func:`choose` finds a winner
+   among them, that one is taken and there is no stage 2.
+2. If it finds none, stage 2 asks D (A with the stronger model) and E (the better of B and C
+   with it). Which of the two is the better, by :func:`better_of`, is printed by stage 1 and
+   given to stage 2 by hand; it is not worked out again. The same :func:`choose` then goes
+   over the results of both stages. No result of stage 1 can win there, since none was good
+   enough by itself, so stage 2 need not have them.
+
+A stage is one dispatch of the workflow (:data:`STAGES`), with its own ceiling.
 """
 
 from __future__ import annotations
@@ -31,8 +41,11 @@ TRIALS = 2
 #: The least share of public answers a winner keeps. The evaluation asks for 75%, of other
 #: pages and with a first call that loses some too.
 MIN_KEPT = 0.85
-#: This sweep's own ceiling, input and output of all variants.
-TOKEN_CEILING = 1_300_000
+#: What the workflow can ask for: the variants of a stage, and its ceiling, input and output
+#: together. The letter at the end is the better of B and C in stage 1.
+STAGES = {"1": 800_000, "2b": 550_000, "2c": 550_000}
+#: The environment variable the workflow gives the stage in.
+STAGE_ENV = "PRIVACY_CONFIRM_STAGE"
 
 _DATA = EVAL_DATA_ROOT / "privacy_confirm"
 #: Pages of the evaluation that are asked about here too: at most a third of the values.
@@ -189,10 +202,14 @@ def variant_c(name: str = "C", model: str = DEFAULT_CLASSIFY_MODEL) -> Variant:
     return Variant(name, model, _prompt("prompt_c.md"), upheld_by_one_answer)
 
 
-def variant_e(b: Result, c: Result) -> Variant:
-    """The better of B and C, by the rule of :func:`choose`, with the stronger model."""
-    make = variant_b if min((b, c), key=_rank) is b else variant_c
-    return make(f"E ({make().name} with the stronger model)", DEFAULT_WRITE_MODEL)
+def variants_of(stage: str) -> list[Variant]:
+    if stage == "1":
+        return [variant_a(), variant_b(), variant_c()]
+    make = {"2b": variant_b, "2c": variant_c}[stage]
+    return [
+        variant_a("D (A with the stronger model)", DEFAULT_WRITE_MODEL),
+        make(f"E ({make().name} with the stronger model)", DEFAULT_WRITE_MODEL),
+    ]
 
 
 # -- asking and choosing -----------------------------------------------------------------
@@ -285,6 +302,12 @@ def _rank(result: Result) -> tuple[int, float, float]:
     return result.let_through, -result.rate, result.dollars
 
 
+def better_of(b: Result, c: Result) -> str:
+    """The stage that goes on with the better of B and C: fewest let through, then most
+    public values kept, then the cheaper."""
+    return "2b" if min((b, c), key=_rank) is b else "2c"
+
+
 def choose(results: Iterable[Result]) -> Result | None:
     """The winner, or ``None``. No private or unexplained value let through in any trial comes
     first; of those the one that keeps most public values, and at least :data:`MIN_KEPT` of
@@ -293,18 +316,14 @@ def choose(results: Iterable[Result]) -> Result | None:
     return min(fit, key=_rank, default=None)
 
 
-def estimate(pages: Sequence[Page]) -> dict[str, tuple[int, int, float]]:
-    """Tokens in, tokens out and dollars for each variant, by the length of the requests: 3.6
+def estimate(stage: str, pages: Sequence[Page]) -> dict[str, tuple[int, int, float]]:
+    """Tokens in, tokens out and dollars for each variant of *stage*, by the length of the requests:
+    3.6
     characters a token, as in run 52817984742, and what each reply format takes for a value."""
     out: dict[str, tuple[int, int, float]] = {}
     values = sum(len(page.values) for page in pages)
-    for variant, reply in (
-        (variant_a(), 60),
-        (variant_b(), 60),
-        (variant_c(), 75),
-        (variant_a("D", DEFAULT_WRITE_MODEL), 60),
-        (variant_c("E", DEFAULT_WRITE_MODEL), 75),
-    ):
+    for variant in variants_of(stage):
+        reply = 75 if variant.upheld is upheld_by_one_answer else 60
         chars = sum(len(variant.prompt) + len(page.message) for page in pages)
         tokens, given = round(TRIALS * chars / 3.6), TRIALS * (values * reply + 15 * len(pages))
         into, price = rates(variant.model)
