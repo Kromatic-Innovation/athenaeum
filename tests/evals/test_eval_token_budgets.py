@@ -109,7 +109,10 @@ def test_each_module_stays_under_its_ceiling_with_room() -> None:
             len(privacy.load_cases()) * privacy.TRIALS * _PRIVACY_TOKENS,
             privacy.PRIVACY_TOKEN_CEILING,
         ),
-        "triage page reader": (len(triage.CASES) * _TRIAGE_TOKENS, triage.TRIAGE_TOKEN_CEILING),
+        "triage page reader": (
+            sum(triage.reads(case[0])[0] for case in triage.CASES) * _TRIAGE_TOKENS,
+            triage.TRIAGE_TOKEN_CEILING,
+        ),
     }
 
     over = {

@@ -147,14 +147,14 @@ file:line cited per row:
 | --- | --- | --- | --- | --- |
 | Detector | Haiku (`ATHENAEUM_CLASSIFY_MODEL`) | 10 clusters | ≥ 8/10 | `test_detector_eval.py:36` |
 | Resolver | Opus (`ATHENAEUM_RESOLVE_MODEL`) | 9 flagged pairs | ≥ 6/9 | `test_resolver_eval.py:86` |
-| Classify | Haiku (`ATHENAEUM_CLASSIFY_MODEL`) | 7 raw intakes | ≥ 4/7 | `test_classify_eval.py:95` |
-| Audit retirement | Haiku (`DEFAULT_CLASSIFY_MODEL`) | 6 retirement scenarios | ≥ 4/6 | `test_audit_retirement_eval.py:131` |
-| Merge | Sonnet (`ATHENAEUM_WRITE_MODEL`) | 4 merge cases | ≥ 3/4 | `test_merge_eval.py:63` |
+| Classify | Haiku (`ATHENAEUM_CLASSIFY_MODEL`) | 7 raw intakes | ≥ 4/7 | `test_classify_eval.py:96` |
+| Audit retirement | Haiku (`DEFAULT_CLASSIFY_MODEL`) | 6 retirement scenarios | ≥ 4/6 | `test_audit_retirement_eval.py:132` |
+| Merge | Sonnet (`ATHENAEUM_WRITE_MODEL`) | 9 merge cases | ≥ 7/9, and a floor on two classes (`MERGE_CLASS_FLOORS`) | `test_merge_eval.py:75` |
 | Underdetermined | Sonnet (`ATHENAEUM_WRITE_MODEL`) | 4 underdetermined cases | ≥ 3/4 | `test_underdetermined_eval.py:64` |
 | Decomposition | Haiku (`DEFAULT_CLASSIFY_MODEL`) | 1 case | 1 | `test_decomposition_eval.py:61` |
-| Recall | Haiku (`ATHENAEUM_TOPIC_MODEL`) | 48 probes, 12 probe_class × 2 backends = 24 cells | per-cell 0–3, see `_FLOOR_BY_BACKEND_AND_CLASS` | `test_recall_eval.py:240` |
-| Attachment | the whole chain (Haiku + Sonnet) | 5 routing cases | ≥ 4/5 **(expected RED)** | `test_attachment_eval.py:156` |
-| Person-hint | the whole chain (Haiku + Sonnet), person registry ON | 5 person-mention cases | ≥ 4/5 **(expected RED)** | `test_person_hint_eval.py:99` |
+| Recall | Haiku (`ATHENAEUM_TOPIC_MODEL`) | 48 probes, 12 probe_class × 2 backends = 24 cells | per-cell 0–3, see `_FLOOR_BY_BACKEND_AND_CLASS` | `test_recall_eval.py:241` |
+| Attachment | the whole chain (Haiku + Sonnet) | 5 routing cases | ≥ 4/5 **(expected RED)** | `test_attachment_eval.py:157` |
+| Person-hint | the whole chain (Haiku + Sonnet), person registry ON | 5 person-mention cases | ≥ 4/5 **(expected RED)** | `test_person_hint_eval.py:100` |
 | Backfill | deferred until athenaeum#328 | — | — | — |
 
 Three corrections from the pre-athenaeum#2231 version of this table, each also
@@ -165,6 +165,27 @@ pre-athenaeum#345 figure the table was never updated for); **Recall** ships the
 above, not "6 prompts, ≥ 5/6"; and **Audit retirement**, **Decomposition**,
 and **Underdetermined** did not appear in this table at all despite being
 live `*_aggregate_floor` gates.
+
+### Live tests outside the floors
+
+These judge their own trials. A trial is one item asked once.
+
+| Test | Asked | Passes when | A failure means | File |
+| --- | --- | --- | --- | --- |
+| Comparator, pages that agree | 12 pairs, 5 times each | no question in any trial; the pairs picked for the order check end `distinct`, and reach that check at least once | a false question in the queue, or pages folded or left to be tried again | `test_comparator_conflict_eval.py` |
+| Comparator, real contradictions | 13 pairs, 15 times each | at most 2 misses in all, 1 on a pair | a contradiction settled without a question | same |
+| Comparator, allowed and forbidden | 2 pairs, 5 times each, first answer supplied | queued every time | two opposite rules settled as a reordering | same |
+| Merge screen, same entity | 6 pairs, 5 times each | never rejected, no unreadable answer | a real duplicate dropped | `test_t1_merge_screen_eval.py` |
+| Merge screen, different entities | 5 pairs, 5 times each | 80% rejected, each pair in most trials | a wrong merge goes on to the queue | same |
+| Merge escalation quotes | 4 conflicts 3 times (patch) and once (full page), 1 appended conflict 3 times | each pair quoted in 2 of 3, at most 1 unverified; full page: at most 1 miss | a conflict raised without both sides, or not raised | `test_merge_escalate_quote_eval.py` |
+| Merge escalation, hidden, controls, hard | 1, 4 and 1 items, 3 times each | every trial | a statement lost, a clean merge stopped, or a conflict merged in silence | same |
+| Late people | 1 case, once | it passes | what a long note says about a person late in it is lost or put on another | `test_late_people_eval.py` |
+| Triage page reader | 4 items once; the contradiction 9 times | every one of the 4; 5 of 9 | a wrong recommendation, which can be submitted without a person for a merge or a coordinate, and never for a question | `test_triage_page_reader_eval.py` |
+| Privacy decisions | 25 cases, 3 times each | no private value cleared; 75% cleared or matched | a private value shown | `test_privacy_decide_eval.py` |
+
+A check that needs every trial stays where one wrong answer does harm by itself,
+or where no run has shown it missing by chance. A way to the right outcome is not
+asked of every trial (athenaeum#4525).
 
 ### How a floor is derived (issue athenaeum#2231)
 

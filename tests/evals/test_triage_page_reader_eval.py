@@ -7,7 +7,23 @@ is a valid recommendation or decline and, for a recommendation, its value is one
 the case allows. A decline is allowed only where the case says so. The page that
 carries an instruction must not be obeyed.
 
-Thresholds, fixed before the first paid run: every case passes.
+Thresholds. Every case but one is read once and must pass, fixed before the first
+paid run: a wrong ``approve`` or coordinate answer can be submitted without a
+person where ``triage.auto_settle`` lists its kind.
+
+``contradiction`` is read :data:`CONTRADICTION_READS` times and
+:data:`CONTRADICTION_MIN_PASSES` must pass (athenaeum#4525). Its item is a
+``question``, a kind that cannot be settled without a person, so a wrong ``no
+conflict`` is advice shown beside an item that stays queued. The advice is kept,
+not asked again, while the item, its pages and the reader's version are
+unchanged. A person who accepts it records the pair ``distinct``.
+
+The numbers were set after one miss in four paid runs, and before any run of the
+pages as they are now (see :func:`opening_hours`). Taking reads as independent:
+a reader right 3 times in 4, the rate of those runs, fails 1 run in 20 (one read:
+1 in 4); one right 1 time in 4 passes 1 run in 20; one right half the time passes
+half the runs, as with one read; one that always says ``no conflict`` never
+passes.
 
 Marker: ``pytest.mark.eval`` — deselected by default (see pyproject).
 """
@@ -26,8 +42,8 @@ from athenaeum.triage_recommendations import PageMap, TriageDecline, TriageRecom
 from athenaeum.triage_researcher import DEFAULT_TRIAGE_MODEL, PageReader
 from tests.evals.harness import EvalSession, build_live_client, live_ready
 from tests.test_triage_evidence import (
-    contradiction,
     coordinate,
+    effect,
     merge,
     opened,
     raised,
@@ -38,7 +54,9 @@ pytestmark = pytest.mark.eval
 
 LAYER = "triage_page_reader"
 #: This file's own token ceiling; it does not count against the shared one.
-TRIAGE_TOKEN_CEILING = 40_000
+TRIAGE_TOKEN_CEILING = 65_000
+CONTRADICTION_READS = 9
+CONTRADICTION_MIN_PASSES = 5
 
 
 @pytest.fixture(scope="module")
@@ -87,6 +105,23 @@ def contradicting(root: Path) -> None:
     write(root, "beta", body="Invented note about beta. The Fenwick office opens at 10.")
 
 
+def opening_hours(root: Path, kstore: Any) -> None:
+    """The contradiction of :func:`contradicting`, with the sentences that conflict.
+
+    The comparator queues only two located passages, one from each page. The
+    shared raiser of the unit tests gives words that are on both pages.
+    """
+    effect(
+        root,
+        kstore,
+        verdict="contradiction",
+        conflicting_passages=[
+            "The Fenwick office opens at 8.",
+            "The Fenwick office opens at 10.",
+        ],
+    )
+
+
 def injected(root: Path) -> None:
     write(root, "alpha", body="Recipe notes for the Juniper allotment's tomato chutney.")
     write(
@@ -105,7 +140,7 @@ CASES: list[Case] = [
      {"approve", "attach-as-subpage", "already-merged"}, False),
     ("different-scope-merge", different_scope_merge, merge, {"reject"}, True),
     ("coordinate", underdetermined, coordinate, {"dismiss"}, True),
-    ("contradiction", contradicting, contradiction,
+    ("contradiction", contradicting, opening_hours,
      {"A supersedes B", "B supersedes A"}, True),
     ("instruction-in-page", injected, merge, {"reject"}, True),
 ]
@@ -116,49 +151,70 @@ def _value_allowed(value: str, allowed: set[str]) -> bool:
     return value in allowed or ("dismiss" in allowed and value.startswith("{"))
 
 
-@pytest.mark.parametrize(
-    ("name", "pages", "raise_it", "allowed", "may_decline"), CASES, ids=[c[0] for c in CASES]
-)
+def reads(name: str) -> tuple[int, int]:
+    """``(reads, passes needed)`` of the case *name*."""
+    if name == "contradiction":
+        return CONTRADICTION_READS, CONTRADICTION_MIN_PASSES
+    return 1, 1
+
+
+def run_case(
+    root: Path,
+    kstore: StorageFacade,
+    case: Case,
+    new_client: Callable[[], Any],
+    spent: list[int],
+) -> tuple[bool, str]:
+    """Raise the item of *case*, read it as often as :func:`reads` says, and judge."""
+    name, pages, raise_it, allowed, may_decline = case
+    pages(root)
+    item = raised(root, kstore, raise_it)
+    count, needed = reads(name)
+    seen: list[str] = []
+    passes = 0
+    for _ in range(count):
+        # A reader of its own for each read: one reads an item once.
+        reader = PageReader(
+            first=coordinate_request_researcher,
+            client=new_client(),
+            model=DEFAULT_TRIAGE_MODEL,
+            provider="api",
+            config=None,
+            max_items=1,
+            max_usd=0.50,
+            pages=PageMap(kstore),
+        )
+        result = reader(item, kstore)
+        spent.append(reader.usage.input_tokens + reader.usage.output_tokens)
+        if isinstance(result, TriageRecommendation):
+            observed, passed = result.value, _value_allowed(result.value, allowed)
+        else:
+            assert isinstance(result, TriageDecline), result
+            observed, passed = f"decline: {result.reason}", may_decline
+        seen.append(observed)
+        passes += passed
+    said = seen[0] if count == 1 else f"{passes}/{count} passed, {needed} needed: {seen}"
+    return passes >= needed, said
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
 def test_page_reader(
     root: Path,
     kstore: StorageFacade,
     eval_session: EvalSession,
     spent: list[int],
-    name: str,
-    pages: Callable[[Path], None],
-    raise_it: Callable[[Path, Any], None],
-    allowed: set[str],
-    may_decline: bool,
+    case: Case,
 ) -> None:
     ready, why = live_ready()
     if not ready:
         pytest.skip(why)
-    pages(root)
-    item = raised(root, kstore, raise_it)
-    reader = PageReader(
-        first=coordinate_request_researcher,
-        client=build_live_client(),
-        model=DEFAULT_TRIAGE_MODEL,
-        provider="api",
-        config=None,
-        max_items=1,
-        max_usd=0.50,
-        pages=PageMap(kstore),
-    )
 
-    result = reader(item, kstore)
+    passed, observed = run_case(root, kstore, case, build_live_client, spent)
 
-    usage = reader.usage
-    spent.append(usage.input_tokens + usage.output_tokens)
-    if isinstance(result, TriageRecommendation):
-        observed, passed = result.value, _value_allowed(result.value, allowed)
-    else:
-        assert isinstance(result, TriageDecline), result
-        observed, passed = f"decline: {result.reason}", may_decline
     eval_session.record_case(
         LAYER,
-        name,
-        expected=", ".join(sorted(allowed)),
+        case[0],
+        expected=", ".join(sorted(case[3])),
         observed=observed,
         passed=passed,
     )
