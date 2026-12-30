@@ -188,11 +188,15 @@ from `athenaeum decisions answer` or `athenaeum decisions review` on this machin
 answers over MCP gets the full command back, whatever it says about who answered; only a caller
 the server itself identified as a person, with a proof, is an exception. An answer file in
 `raw/answers/` with one of these two answers is refused too, because what it says about itself
-proves nothing. A refused answer is final: no later run applies it.
+proves nothing. Such a refusal is final: no later run applies the answer. `private` and `reject`
+publish nothing, so when the caller may not use the private records they wait for the next run.
 
 An answer you write into `wiki/_pending_questions.md` yourself is taken only when it keeps the
 value private and changes no setting, because that file is synced and does not show who wrote in
 it. For the others the question opens again and names the command.
+
+If the command is stopped after your `not private` was written down, the next run finishes it.
+If `approve` is stopped, the question stays open; answer it again.
 
     athenaeum decisions answer --type question --id <id> \
       --answer '{"verdict": "not private"}' --shown-fingerprint current
@@ -219,21 +223,27 @@ it in the same model call. If it is private, or not clear, a pointer replaces th
 number; the other items of a list, such as the rest of `tags` or `aliases`, stay as they are.
 **What no detector flags is not noticed**, whatever the name of the field says.
 
-Not looked at are the names of fields (a question says so when a name shows the value too), fields a setting already keeps elsewhere, and those that
-belong on every page (`name`, `type`, `uid`, ...) or that athenaeum reads itself: ids, times,
-sources and marks, and ids that adapters write. These are
+Not looked at are the names of fields (a question says so when a name shows the value too),
+fields a setting already keeps elsewhere, and those that belong on every page (`name`, `type`,
+`uid`, ...) or that athenaeum reads itself: ids, times, sources and marks. These are
 `asserter`, `audience`, `audit_findings`, `audit_version`, `basis`, `bucket`, `claim_kind`,
 `cluster_id`, `data_class`, `deprecated`, `disposition`, `do_not_email`, `ephemeral`,
-`external_id`, `external_ids`, `folded_into`, `last_audited`, `memory_type`,
-`merge_rejected_with`, `merged_from`, `needs_split`, `on_behalf_of`, `originSessionId`,
-`originTurn`, `origin_session_id`, `origin_turn`, `parent`, `raised_from`, `refines`,
-`related`, `retired`, `retired_prior`, `source_object_id`, `source_ref`, `source_type`,
-`sources`, `status`, `superseded_at`, `superseded_by`, `superseded_claim`, `supersedes`,
-`valid_from`, `valid_until`, `apollo_id`, `apollo_organization_id`, `drive_folder_ids`,
-`google_contact_id`, `google_resource_name`, `hubspot_id`, `mural_board_ids`, `slack_channels`,
-`slack_user_ids`.
-Pages that are there already are not looked at either, and `emails`, `phones` and the other contact
-fields keep the settings they have.
+`folded_into`, `last_audited`, `memory_type`, `merge_rejected_with`, `merged_from`,
+`needs_split`, `on_behalf_of`, `originSessionId`, `originTurn`, `origin_session_id`,
+`origin_turn`, `parent`, `refines`, `related`, `retired`, `retired_prior`, `source_ref`,
+`source_type`, `sources`, `status`, `superseded_at`, `superseded_by`, `superseded_claim`,
+`supersedes`, `valid_from`, `valid_until`.
+
+In a field for the ids of other systems, what looks like an id is left alone: digits only, or
+one word without `@`, `+`, spaces or brackets. Anything else in it is looked at. These fields
+are `apollo_id`, `apollo_organization_id`, `drive_folder_ids`, `external_id`, `external_ids`,
+`google_contact_id`, `google_resource_name`, `hubspot_id`, `mural_board_ids`, `raised_from`,
+`slack_channels`, `slack_user_ids`, `source_object_id`. **A bare ten-digit number in one of
+them is taken for an id**, with dashes in it too, also when it is a phone number, and a note can
+use these names as well.
+
+Pages that are there already are not looked at either, and `emails`, `phones` and the other
+contact fields keep the settings they have.
 
 When a setting names a private location for the values of the rule that flagged the field
 (for `contact-details`, `storage.mapping.pii`), the first question about the field offers a

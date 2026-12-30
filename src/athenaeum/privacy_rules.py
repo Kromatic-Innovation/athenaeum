@@ -51,6 +51,8 @@ __all__ = [
     "awake_rules",
     "default_place",
     "detect",
+    "holds_adapter_ids",
+    "is_adapter_id",
     "may_be_private",
     "parse_rules",
     "sleeping_detectors",
@@ -107,8 +109,6 @@ _ENGINE_FIELDS = frozenset(
         "disposition",
         "do_not_email",
         "ephemeral",
-        "external_id",
-        "external_ids",
         "folded_into",
         "last_audited",
         "memory_type",
@@ -121,12 +121,10 @@ _ENGINE_FIELDS = frozenset(
         "origin_session_id",
         "origin_turn",
         "parent",
-        "raised_from",
         "refines",
         "related",
         "retired",
         "retired_prior",
-        "source_object_id",
         "source_ref",
         "source_type",
         "sources",
@@ -139,20 +137,26 @@ _ENGINE_FIELDS = frozenset(
         "valid_until",
     }
 )
-#: Ids an adapter writes and athenaeum joins pages on: numbers and names of other systems.
+#: Ids an adapter writes and athenaeum joins pages on: numbers and names of other systems. A
+#: note can use these names too, so only what looks like an id is left alone in them.
 _ADAPTER_IDS = frozenset(
     {
         "apollo_id",
         "apollo_organization_id",
         "drive_folder_ids",
+        "external_id",
+        "external_ids",
         "google_contact_id",
         "google_resource_name",
         "hubspot_id",
         "mural_board_ids",
+        "raised_from",
         "slack_channels",
         "slack_user_ids",
+        "source_object_id",
     }
 )
+_ID_RE = re.compile(r"[^\s@+()\[\]{}<>]+")
 _RESERVED_NAMES = frozenset({"stricter-note"})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
@@ -170,10 +174,20 @@ def may_be_private(field: str) -> bool:
     Not one that belongs on every page or that athenaeum itself reads, nor a field for
     contact details, which has settings of its own.
     """
-    return field not in _PAGE_ONLY_FIELDS | _ENGINE_FIELDS | _ADAPTER_IDS and field not in (
+    return field not in _PAGE_ONLY_FIELDS | _ENGINE_FIELDS and field not in (
         _CONTACT_GROUP,
         *DEFAULT_CONTACT_RULE_FIELDS,
     )
+
+
+def is_adapter_id(field: str, value: str) -> bool:
+    """Whether *value* in the frontmatter *field* is an id of another system: digits only, or
+    one word without anything an address or a written phone number has."""
+    return holds_adapter_ids(field) and _ID_RE.fullmatch(value) is not None
+
+
+def holds_adapter_ids(field: str) -> bool:
+    return field in _ADAPTER_IDS
 
 
 class PrivacyRuleError(StorageConfigError):

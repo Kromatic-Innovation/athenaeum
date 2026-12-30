@@ -678,7 +678,8 @@ def test_only_a_proven_person_the_server_identified_counts() -> None:
 def test_an_answer_refused_for_want_of_a_right_is_not_tried_again(
     root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
-    """The next run has more rights than the caller had."""
+    """The next run has more rights than the caller had. ``private`` publishes nothing and
+    waits for it."""
     from athenaeum import privacy_questions
     from athenaeum.storage import AccessDenied
 
@@ -692,9 +693,40 @@ def test_an_answer_refused_for_want_of_a_right_is_not_tried_again(
     with monkeypatch.context() as patch:
         patch.setattr(privacy_questions, "_settle", refuse)
         done = answer(root, asked, verdict)
-    assert done.error_code == "act_not_permitted" and "decisions answer" in done.message
     ingest(root)
+    if verdict == "private":
+        assert done.error_code == "held" and "ingest-answers" in done.message
+        assert [row["outcome"] for row in ledger_rows(root)] == ["revoked"]
+        return
+    assert done.error_code == "act_not_permitted" and "decisions answer" in done.message
     assert ledger_rows(root) == [] and [q.answered for q in questions(root)] == [False]
+
+
+@pytest.mark.parametrize("count", [1, 5], ids=["one", "group"])
+def test_an_answer_that_was_stopped_halfway_is_finished(
+    root: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    from athenaeum.storage import Cards
+
+    class Killed(BaseException):
+        pass
+
+    def killed(*_: Any, **__: Any) -> None:
+        raise Killed
+
+    many(root, count)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(Cards, "advance", killed)
+        with pytest.raises(Killed):
+            answer(root, asked, "not private")
+    assert len(ledger_rows(root)) == count and not questions(root)[0].answered
+    compile_store(root, Model({}), monkeypatch)
+    assert [q for q in questions(root) if not q.answered] == []
+    with opened(root) as store:
+        assert len(list(awaiting_put_back(store, load_config(root)))) == count
+        assert open_counts(store, load_config(root))["asked"] == 0
 
 
 def test_current_is_for_these_questions_and_says_what_is_answered(
@@ -845,7 +877,11 @@ def test_a_group_names_the_page_its_text_was_merged_into(
     compile_store(root, Model({}), monkeypatch)
     (now,) = questions(root)
     assert "Larkspur Press" in now.question and "Moss" not in now.question
-    assert "Moss" in asked.question
+    assert "Moss" in asked.question and now.id != asked.id
+    from athenaeum.decision_answers import preflight_question
+
+    _, code, message = preflight_question(root / "wiki" / "_pending_questions.md", asked.id)
+    assert code == "id_not_found" and f"it is {now.id} now" in message
 
 
 def test_up_to_three_values_are_a_question_each(
@@ -1069,6 +1105,26 @@ def test_an_id_of_an_adapter_is_no_number_to_call(
     with_field(root, value, field=field)
     compile_store(root, Model({}), monkeypatch)
     assert questions(root) == [] and "4155550134" in text_of(root, PAGE)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("hubspot_id", NUMBER),
+        ("external_ids", {"home": "(415) 555-0134"}),
+        ("raised_from", "jane@home.example.com"),
+        ("slack_channels", [STREET]),
+    ],
+)
+def test_the_name_of_an_id_field_does_not_let_a_value_stay(
+    root: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    with_field(root, value, field=field)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert "[sensitive:" in text_of(root, PAGE) and asked.conflict_type == "privacy-value"
+    (inner,) = value.values() if isinstance(value, dict) else [value]
+    assert (inner[0] if isinstance(inner, list) else inner) not in text_of(root, PAGE)
 
 
 @TRANSPORTS

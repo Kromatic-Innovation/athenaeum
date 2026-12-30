@@ -56,6 +56,7 @@ from athenaeum.privacy_rules import (
     active_rules,
     awake_rules,
     default_rule,
+    is_adapter_id,
     may_be_private,
 )
 from athenaeum.prompt_safety import defang_tag, fence_untrusted
@@ -1509,6 +1510,8 @@ def settle_note(
             for path, leaf in _leaves(value, (name,)):
                 shown = ".".join(str(part) for part in path if not isinstance(part, int))
                 written = str(leaf)
+                if is_adapter_id(name, written):
+                    continue
                 # Only what is flagged goes into the question, so a long list costs nothing.
                 if flagged_spans(rules, _lead(shown, rules, config) + written, page_type, config):
                     kind = WHOLE_FIELD if isinstance(leaf, str) else NUMBER_FIELD
