@@ -3314,10 +3314,13 @@ class StorageFacade:
 
     def _public_page_locations(self, ref: Ref, locations: Sequence[str]) -> list[str]:
         """Those of *locations* where *ref* is a page others may read."""
-        if not _hold_net.is_public_page(ref.namespace, ref.name):
-            return []
         return [
-            loc for loc in locations if self._locations[loc].adapter.corpus_policy.in_corpus
+            loc
+            for loc in locations
+            if self._locations[loc].adapter.corpus_policy.in_corpus
+            and _hold_net.is_public_page(
+                ref.namespace, ref.name, in_wiki=loc == DEFAULT_ADAPTER_NAME
+            )
         ]
 
     def _uncleared(

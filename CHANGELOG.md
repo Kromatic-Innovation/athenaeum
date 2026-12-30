@@ -188,6 +188,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   are already there, and `athenaeum privacy holds` lists the page writes that were held. The
   run summary counts them and `athenaeum doctor` warns about recent ones. No value is ever
   shown (athenaeum#4002).
+- A note or memory held for privacy is tried again as soon as something that decides about it
+  changes, such as the allowlist or a decision about its page. Until then no model is asked
+  about it again (athenaeum#4002).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
   their rule stay out of every commit athenaeum makes, like the attribution files beside them.
   `athenaeum doctor` counts them (athenaeum#3999).
@@ -199,6 +202,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- The digits of a UUID, such as the session id in a footnote, are no longer taken for a phone
+  number. About one random UUID in 120 was, everywhere a phone is detected: compiled pages,
+  `athenaeum storage lint-pii` and `migrate-pii`, `athenaeum outbound-lint`, the drop log, the
+  merge queue, sync and the privacy rules. A phone number beside a UUID is still found
+  (athenaeum#4002).
 - `athenaeum doctor` no longer starts git for every committed raw file, which took
   minutes on a store with thousands of them. With a routing or discard rule
   configured, the `raw_values_in_history` row now reads them through a few shared git

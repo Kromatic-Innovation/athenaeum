@@ -290,6 +290,7 @@ from athenaeum.run_bookkeeping import (
     STUCK_FILE_PREFIX,
     clear_model_waits,
     handle_bound_violation,
+    hold_out_privacy,
     hold_out_unworkable_raw,
     load_never_ingest_holdouts,
     load_quarantine_candidates,
@@ -297,6 +298,7 @@ from athenaeum.run_bookkeeping import (
     log_only_held_files,
     model_waits,
     name_vector_cache,
+    note_privacy_hold,
     quarantine_content_hash,
     record_machine_failure,
     record_model_wait,
@@ -2592,6 +2594,9 @@ class RunContext:
     # the lists above, so this hold-out is surfaced loudly rather than
     # silently swallowed.
     never_ingest_held_out_files: list[dict[str, Any]] = field(default_factory=list)
+    #: athenaeum#4002: refs left out because their page was held for privacy before and
+    #: nothing that decides about it has changed. No failure, and no model call.
+    privacy_held_files: list[str] = field(default_factory=list)
     # athenaeum#3316: ``source/filename`` refs of raw files set aside this run because
     # they declare an unaccepted format version. Exported to
     # ``out_run_stats["unsupported_format_files"]`` and counted in the entity
@@ -7129,6 +7134,8 @@ def _report_held_targeted(ctx: RunContext, named: list[RawFile]) -> None:
             reason = "backoff"
         elif raw.ref in never_ingest:
             reason = "never-ingest"
+        elif raw.ref in ctx.privacy_held_files:
+            reason = "privacy"
         else:
             reason = "batch-lease"
         ctx.note_outcome(raw, "held", reason)
@@ -7550,6 +7557,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # held_stuck=N` rather than a bare, unexplained `considered=0`.
         total_intake = len(ctx.raw_files)
         n_stuck_held, n_backoff_held, n_never_ingest_held = hold_out_unworkable_raw(ctx)
+        hold_out_privacy(ctx)
         if ctx.targeted:
             _report_held_targeted(ctx, _targeted_named)
         # Issue athenaeum#1295: bound here (empty), OUTSIDE the `if
@@ -8276,6 +8284,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 break
 
                         log.info("Processing: %s", raw.ref)
+                        privacy_decide.starting()
                         # Issue athenaeum#898: snapshot THIS file's starting cost and pass
                         # it (plus the resolved bounds) straight into process_one,
                         # which checks them itself — AFTER this file's LLM calls,
@@ -8633,6 +8642,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # outside the tier-3 action loop.
                             if ctx.dry_run:
                                 pass
+                            elif isinstance(
+                                exc, _storage.HeldPublicWrite | privacy_decide.UndecidedText
+                            ):
+                                note_privacy_hold(ctx, stuck_ledger, raw)
                             elif stuck_ledger_mod.is_machine_failure(exc):
                                 _crossed = record_machine_failure(
                                     stuck_ledger,
@@ -8797,7 +8810,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # toward the stuck-file threshold/backoff: every
                             # never-ingest file would otherwise inevitably
                             # cross it purely by being what it is.
-                            if not getattr(result, "retain_raw_by_design", False):
+                            if privacy_decide.was_held():  # athenaeum#4002
+                                note_privacy_hold(ctx, stuck_ledger, raw)
+                            elif not getattr(result, "retain_raw_by_design", False):
                                 _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
@@ -9244,7 +9259,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         elif (
             ctx.processed_count == 0
             and _entity_attempted == 0
-            and (ctx.stuck_files or ctx.backoff_skipped_files)
+            and (ctx.stuck_files or ctx.backoff_skipped_files or ctx.privacy_held_files)
         ):
             # Issue athenaeum#1322: a pass that filled its window, skipped
             # every slot as stuck/in-backoff, and attempted nothing is NOT
@@ -12567,7 +12582,8 @@ def _without_held(
     """*snapshot* without the files of a cluster whose page was held (athenaeum#4002).
 
     A file the stamp does not name counts as changed, so the next nightly run tries it again.
-    ``ingest`` has a stamp of its own and does not: it runs on every tick.
+    ``ingest`` has a stamp of its own and does not: it runs on every tick. The try asks no
+    model while nothing that decides about the page has changed.
     """
     held = {resolved_path(path) for path in stats.get("held_members", ())}
     if not held:
@@ -12831,6 +12847,7 @@ def _classify_ingest_backlog(
             raws,
             stuck_threshold=librarian_stuck_file_threshold(config),
             location=wiki_at.location,
+            config=config,
         )
         pending, set_aside = classify_waiting(
             files,
@@ -12879,6 +12896,7 @@ def _split_raws_by_takeable(
                 raws,
                 stuck_threshold=librarian_stuck_file_threshold(config),
                 location=wiki_at.location,
+                config=config,
             )
         )
         ledger = load_stuck_ledger(wiki_at.store, wiki_at.location)

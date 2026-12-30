@@ -77,7 +77,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 
-from athenaeum import batch_state, spend, storage
+from athenaeum import batch_state, privacy_decide, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.authority import AuthorityManifest
@@ -1246,6 +1246,18 @@ class ExcludedIndexCache:
         return self.indexes.setdefault(built.contacts_root, built)
 
 
+def _remember_held(raw: RawFile, knowledge_root: Path, config: dict[str, Any] | None) -> None:
+    """When a page of *raw* was held for privacy, let the next run leave the note alone until
+    something that decides about it changes (athenaeum#4002)."""
+    if privacy_decide.was_held():
+        store = facade_for(knowledge_root, config)
+        privacy_decide.remember_held(
+            privacy_decide.held_memory(store, config),
+            subject=raw.ref,
+            content=storage.read_file(raw.path),
+        )
+
+
 def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
@@ -1465,6 +1477,7 @@ def process_batch_run(
         st = _FileState(raw=raw)
         states.append(st)
         log.info("Processing (batch): %s", raw.ref)
+        privacy_decide.starting()
         try:
             # Issue athenaeum#3168: the same first-read screen process_one runs
             # (free-text value routing, then dropping fields a `to: []` rule
@@ -1570,6 +1583,7 @@ def process_batch_run(
             )
             if su_outcome is not None:
                 if su_outcome.status == STATUS_REFUSED:
+                    _remember_held(raw, wiki_dir.parent, config)
                     st.skipped.append(su_outcome.skipped_label)
                     st.retain_raw = True
                     if su_outcome.field_group_misfits:
@@ -1595,6 +1609,7 @@ def process_batch_run(
                     marked = tier0_marks(raw)
                 except Exception:  # one file's failure, as in the synchronous loop
                     log.exception("Failed to process %s", raw.ref)
+                    _remember_held(raw, wiki_dir.parent, config)
                     st.failed = True
                     continue
                 if marked is not None:
@@ -1688,6 +1703,7 @@ def process_batch_run(
                     )
         except Exception:
             log.exception("Failed to process %s", raw.ref)
+            _remember_held(raw, wiki_dir.parent, config)
             st.failed = True
             if st.t2_id is not None:
                 t2_raw_by_cid.pop(st.t2_id, None)  # no request was built for it
@@ -2667,6 +2683,7 @@ def process_batch_run(
             (result.in_flight_refs if held else deferred_now).append(st.raw.ref)
             continue
         finalized_any = True
+        privacy_decide.starting()
         # Budget gate for the same-page synchronous merges below: each one
         # is a live API call at finalize time, so over-cap files defer here
         # too (their batched tier-3 spend is wasted — acceptable, the next
@@ -3237,7 +3254,8 @@ def process_batch_run(
                 result.read_only_refused += _ro_refused
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
-                log.warning("  Retained (store-boundary link refused): %s", st.raw.path)
+                _remember_held(st.raw, wiki_dir.parent, config)
+                log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             else:
@@ -3261,6 +3279,7 @@ def process_batch_run(
             result.failed_refs.append(st.raw.ref)
         except Exception:
             log.exception("Failed to process %s", st.raw.ref)
+            _remember_held(st.raw, wiki_dir.parent, config)
             result.failed_refs.append(st.raw.ref)
 
     # Intake order: files deferred at phase-2/finalize precede the tail

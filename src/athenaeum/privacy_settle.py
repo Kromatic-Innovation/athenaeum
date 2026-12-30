@@ -36,6 +36,7 @@ __all__ = [
     "SETTLED",
     "UNDECIDED",
     "grouped_holds",
+    "pages_named",
     "pages_to_settle",
     "settle_page",
     "undecided",
@@ -86,15 +87,21 @@ def undecided(store: StorageFacade, name: str) -> PageValues | None:
     return PageValues(name, _page_ref(name, data), shown, held) if held else None
 
 
-def pages_to_settle(store: StorageFacade, ref: str | None) -> Iterator[PageValues]:
-    """The pages with undecided values: all, or the one whose uid or file name is *ref*."""
+def pages_named(store: StorageFacade, ref: str | None) -> Iterator[str]:
+    """The file names of the wiki's pages: all, or those whose uid or file name is *ref*."""
     for listed in store.pages.list(location=DEFAULT_ADAPTER_NAME):
         name = listed.meta.key.name
         if ref is not None:
             data = _read(store, name)
             stem = name.rpartition("/")[2].removesuffix(".md")
-            if data is None or ref not in (_page_ref(name, data), stem):
+            if data is None or ref.removesuffix(".md") not in (_page_ref(name, data), stem):
                 continue
+        yield name
+
+
+def pages_to_settle(store: StorageFacade, names: Iterable[str]) -> Iterator[PageValues]:
+    """Those of the pages *names* that have undecided values."""
+    for name in names:
         found = undecided(store, name)
         if found is not None:
             yield found

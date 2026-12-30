@@ -330,6 +330,15 @@ A file that one model did answer for, while the key for another was refused, is
 held as usual, so the same answer is not paid for on every run. An overloaded
 API, a lost connection and an empty credit balance also count as failures.
 
+A note whose page is held for privacy (athenaeum#4002) counts no failure either. The run
+that holds it exits `1` when the note was taken in as it is, and `0` when the librarian had
+written the page from it: the note is then reported as retained. Later runs leave the note alone, ask no model about it and exit `0`,
+until the note, the allowlist, a decision about its page, a privacy rule, another setting or
+the version of athenaeum changes; then the next run tries it again. When the model could not
+be asked, the note waits as after a failure, one day at most (with the batch transport it is
+tried again on the next run), and is never set aside. See
+[A page that is held](../guides/privacy-rules.md#a-page-that-is-held).
+
 A disk that takes no write is no fault of the file either, and counts no failure:
 
 - **The wiki folder takes no write** (full, over quota, read-only or closed): the

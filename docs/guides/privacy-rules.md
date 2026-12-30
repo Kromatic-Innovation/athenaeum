@@ -167,10 +167,15 @@ frontmatter once more. If a rule flags a value there and nobody has decided that
 stay, the page is not written at all. Nothing is taken out or changed: the page keeps what
 it had, and what it was to be written from stays where it is.
 
-- A note stays in `raw/` and is tried again on the next run, with the same limits as any
-  other note that fails.
-- An auto-memory page is tried again on each nightly run, not by `athenaeum ingest`. One the
-  model stays unsure about costs a question each night, within the spend limits.
+- A note stays in `raw/`. The run that held it exits `1` when the note was taken in as it
+  is, and `0` when the librarian had written the page from it. Later runs leave it alone, ask
+  no model about it and exit `0`, until something changes that decides about it: the note, the
+  allowlist, a "not PII" verdict, a recorded decision about its page, a privacy rule or
+  another setting, or the version of athenaeum. The next run after that tries it again.
+- An auto-memory page works the same way, on the nightly runs.
+- When the model could not be asked, or its reply could not be read, that is no answer: the
+  note is tried again without a change. After three replies in a row that could not be read
+  it waits for one.
 - An answer stays open, an approved merge is not done, and a correction keeps its batch.
 - A rename, a split or a merge stops before it changes a page.
 - An undo that would bring such a value back restores nothing.
@@ -195,10 +200,18 @@ is damaged or missing, it holds each page that has a new flagged value and write
 The check never makes a key. When `athenaeum.yaml` itself cannot be used, no page is written
 at all, and that is reported as an error in the file and not as a held page.
 There is no setting that turns the check off. A rule whose `detectors` list is empty flags
-nothing, so it holds nothing.
+nothing, so it holds nothing: such a rule is in effect a switch that turns the check off for
+what the rule is about.
 
-The check reads the text under the frontmatter, not the frontmatter, and not the lists of
-questions and merges. Pages that arrive by git, through a pull or a sync, are not checked.
+What is not checked:
+
+- The frontmatter, and the lists of questions and merges. Only the text under the
+  frontmatter is.
+- File names. A page called `ann-example-com.md` is written.
+- An address or a number that is the page's own name. It may also stand in the text of that
+  page, because its name shows it already.
+- Pages set aside, such as the copies in `wiki/_type_rejected/`. Search does not show them.
+- Pages that arrive by git, through a pull or a sync.
 
 ## Values that are not kept at all
 

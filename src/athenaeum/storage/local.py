@@ -567,6 +567,11 @@ register_kind(
 register_kind(
     "privacy_holds", private=True, relpath="privacy-holds.jsonl", apis=("ledger",)
 )
+# What was held and on what grounds (athenaeum#4002), so that it is tried again only when
+# those change. Private: a row names the page and has keyed hashes, never a value.
+register_kind(
+    "privacy_held", private=True, relpath="privacy-held.jsonl", apis=("ledger",)
+)
 # ``create_mode=0o644``: the old appenders (``store.append_line_durable``) created these
 # ``0644``; a new file keeps exactly that, whatever the umask (file modes never loosen,
 # epic Kromatic-Innovation/athenaeum#3221).

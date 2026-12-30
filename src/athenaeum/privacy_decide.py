@@ -72,6 +72,8 @@ from athenaeum.storage import (
     OUTCOME_REVOKED,
     STATE_MATCHED,
     STATE_UNSURE,
+    UNNAMED_PAGE,
+    UNREADABLE,
     AccessDenied,
     Cards,
     Clear,
@@ -79,7 +81,9 @@ from athenaeum.storage import (
     ClearsUnreadable,
     ConflictError,
     DiscardedPlacement,
+    Held,
     HeldIn,
+    HeldMemory,
     Span,
     ValueKey,
     allowed_values,
@@ -91,6 +95,7 @@ from athenaeum.storage import (
     note_discard,
     open_value_key,
     read_clears,
+    recent_holds,
     reconcile_allowlist,
     rule_revision,
 )
@@ -107,9 +112,13 @@ __all__ = [
     "UndecidedText",
     "decide_values",
     "deciding",
+    "held_memory",
     "parse_decision",
+    "remember_held",
     "settle_parts",
     "settle_text",
+    "starting",
+    "was_held",
 ]
 
 log = logging.getLogger(__name__)
@@ -194,6 +203,10 @@ class _Decider:
     config: dict[str, Any] | None
     usage: TokenUsage | None
     may_ask: Callable[[], bool]
+    #: Since :func:`starting`: why a question got no answer, and whether a text could not
+    #: be decided about at all.
+    missed: str = ""
+    failed: bool = False
     #: The damaged cards this run has warned about.
     warned: set[str] = field(default_factory=set)
 
@@ -219,6 +232,48 @@ def deciding(
         yield
     finally:
         _DECIDER.reset(token)
+
+
+#: Nobody answered: a limit was reached or the call failed. A reply came that could not be read.
+NO_REPLY, BAD_REPLY = "no-reply", "bad-reply"
+
+
+def held_memory(store: StorageFacade, config: dict[str, Any] | None) -> HeldMemory:
+    """What was held before, for whoever :func:`deciding` lets be asked."""
+    decider = _DECIDER.get()
+    asks = decider is not None and decider.client is not None
+    return HeldMemory(store, config, get_privacy_model(config) if asks else "")
+
+
+def starting() -> None:
+    """The caller starts on another note or memory. What was held before it, and whether a
+    question about it was answered, is forgotten (:func:`was_held`)."""
+    recent_holds(reset=True)
+    decider = _DECIDER.get()
+    if decider is not None:
+        decider.missed, decider.failed = "", False
+
+
+def was_held() -> tuple[tuple[str, tuple[Held, ...]], ...]:
+    """What was held for privacy since :func:`starting`; empty for nothing."""
+    decider = _DECIDER.get()
+    failed = decider is not None and decider.failed
+    unread = ((UNNAMED_PAGE, (Held(UNREADABLE, UNREADABLE),)),) if failed else ()
+    return (*recent_holds(), *unread)
+
+
+def remember_held(memory: HeldMemory, *, subject: str, content: bytes | None) -> bool:
+    """Let *memory* know what :func:`was_held` for *subject*.
+
+    ``False``, and nothing is remembered, when nobody answered the question about its
+    values: it is to be asked again.
+    """
+    decider = _DECIDER.get()
+    missed = decider.missed if decider is not None else ""
+    if content is None or missed == NO_REPLY:
+        return False
+    memory.remember(subject, content, was_held(), answered=not missed)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -373,8 +428,11 @@ def decide_values(
     client: LLMBackend,
     config: dict[str, Any] | None,
     usage: TokenUsage | None,
+    missed: Callable[[str], None] = lambda why: None,
 ) -> dict[str, str]:
     """Ask the model about *items*, in one call. ``{id: match | clear}``; never raises.
+
+    *missed* is told when there is no answer: :data:`NO_REPLY` or :data:`BAD_REPLY`.
 
     An id that is not in the answer is unsure: the call failed, the reply could not be
     read or was cut off, or the model was not sure.
@@ -419,16 +477,22 @@ def decide_values(
         )
     except Exception as exc:  # noqa: BLE001 -- a failed call leaves every value undecided
         log.warning("privacy: the decision call failed (%s)", type(exc).__name__)
+        missed(NO_REPLY)
         return {}
     if usage is not None and hasattr(response, "usage"):
         usage.add(*cache_usage_counts(response), model=model, knob="privacy")
     if getattr(response, "stop_reason", None) == "max_tokens":
         log.warning("privacy: the decision reply was cut off")
+        missed(BAD_REPLY)
         return {}
     try:
-        answers = parse_decision(response_text(response), listed)
+        reply = response_text(response)
+        if _only_object(reply) is None:
+            missed(BAD_REPLY)
+        answers = parse_decision(reply, listed)
     except (AttributeError, IndexError, ValueError):
         log.warning("privacy: the decision reply could not be read")
+        missed(BAD_REPLY)
         return {}
     return {ids[item_id]: decision for item_id, decision in answers.items()}
 
@@ -856,7 +920,10 @@ def _decide(
     matched = {i.norm for i in items if decided.get(i.id) == MATCH}
     open_items = [i for i in items if i.id not in decided and i.norm not in matched]
     asked: frozenset[str] = frozenset()
-    if open_items and decider.client is not None and decider.may_ask():
+    client = decider.client if open_items else None
+    if client is not None and not decider.may_ask():
+        client, decider.missed = None, NO_REPLY
+    if client is not None:
         asked = frozenset(i.id for i in open_items)
         answers = decide_values(
             open_items,
@@ -864,9 +931,10 @@ def _decide(
             page_name=shown_name,
             page_type=page.page_type,
             rules=page.rules,
-            client=decider.client,
+            client=client,
             config=decider.config,
             usage=decider.usage,
+            missed=lambda why: setattr(decider, "missed", why),
         )
         model = get_privacy_model(decider.config)
         for item in open_items:
@@ -1110,6 +1178,7 @@ def settle_text(
     if reading.failed:
         if decider is None:
             return Settled(text)
+        decider.failed = True
         raise UndecidedText("a privacy detector failed, so the page was not written")
     for setting in reading.dropped.values():
         note_discard(setting)
@@ -1204,5 +1273,6 @@ def settle_parts(
         context=built,
     ).text.split(mark)
     if len(settled) != len(given):
+        decider.failed = True
         raise UndecidedText("a flagged value reaches over the end of a text")
     return settled

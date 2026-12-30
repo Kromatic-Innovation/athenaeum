@@ -145,6 +145,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import athenaeum.storage.registry as _registry
+from athenaeum.models import is_dot_page
 from athenaeum.request_context import current_caller
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import keep_local, local, paths
@@ -308,6 +309,10 @@ def _privacy_object(
         owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
         if owner is None and any(name.startswith(f"{prefix}/") for prefix in intake):
             owner = "raw"
+    if owner is None:
+        in_wiki = name if layout is None else name.removeprefix("wiki/")
+        if (layout is None or in_wiki != name) and is_dot_page(in_wiki):
+            return "pages", in_wiki  # search shows it (athenaeum#4002)
     return owner or "", inner
 
 

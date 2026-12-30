@@ -689,6 +689,47 @@ def test_another_searchable_location_is_checked_and_a_private_one_is_not(
     assert (store.root / "vault" / NAME).read_bytes() == data
 
 
+@pytest.mark.parametrize("door", ["facade", "view"])
+def test_whatever_search_lists_in_a_location_is_checked(
+    make: Callable[..., Store], door: str
+) -> None:
+    """The names are asked of search itself, so the two rules cannot part."""
+    from athenaeum.search import _extra_page_kept
+
+    policy = {"embedded": True, "recallable": True, "merge_eligible": True}
+    team = {"backing_store": "markdown", "surface_root": "team", "corpus_policy": policy}
+    store = make(
+        {"storage": {"history": "none", "adapters": {**VAULT_ADAPTER, "team": team}}}
+    )
+    data = store.text(BODY).encode("utf-8")
+    names = [
+        "a.md", "_notes.md", "sub/_x.md", ".h.md", "sub/.h.md", "a/b/c.md",
+        "_store/x.md", "sub/_store/x.md", "x.txt",
+    ]  # fmt: skip
+    listed = {name for name in names if _extra_page_kept(name, "team", False, None, None)}
+    assert listed == set(names[:6])
+    held = set()
+    for name in names:
+        try:
+            if door == "facade":
+                store.facade.pages.put(name, data, location="team")
+            else:
+                storage.dir_view(store.root / "team").files.put(name, data)
+        except HeldPublicWrite:
+            held.add(name)
+    assert held == listed
+
+
+def test_a_hidden_page_that_search_lists_is_checked(store: Store) -> None:
+    from athenaeum.search import _iter_wiki_entries
+
+    files = storage.dir_view(store.root / "wiki").files
+    files.put(".hidden.md", store.text("Nothing.").encode("utf-8"))
+    assert ".hidden.md" in [name for name, _ in _iter_wiki_entries(store.facade)]
+    with pytest.raises(HeldPublicWrite):
+        files.put(".other.md", store.text(BODY).encode("utf-8"))
+
+
 @pytest.mark.parametrize("name", ["_pending_questions.md", "_index.md"])
 def test_the_engines_own_files_are_not_pages(store: Store, name: str) -> None:
     storage.dir_view(store.root / "wiki").files.put(name, BODY.encode())
@@ -743,6 +784,44 @@ def test_a_value_withheld_from_the_page_is_not_let_back_by_the_librarians_clear(
     store.put(f"Write to {value}.", "bbbb0002-other.md", uid="bbbb0002")
     store.clear(value, by=BY_OPERATOR)
     store.put(f"Write to {value}.")
+
+
+def test_the_withheld_values_are_read_once_and_again_after_a_change(
+    make: Callable[..., Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listing the folder for each value, or for each page, takes seconds in a large store."""
+    from athenaeum.storage import hold_net
+    from athenaeum.storage.withheld import Card
+
+    monkeypatch.setattr(hold_net, "_SETTLED_NS", 0)
+    listings = []
+    real = hold_net._CardFolder._unnamed
+    monkeypatch.setattr(
+        hold_net._CardFolder,
+        "_unnamed",
+        lambda self, named: listings.append(1) or real(self, named),
+    )
+    store = make()
+    values = [f"desk{n}@mossreed.example.com" for n in range(4)]
+    for uid in (UID, "bbbb0002", "bbbb0003"):
+        for value in values:
+            store.clear(value, page=uid)
+    folder = store.root / "vault" / "sensitivity" / RULE
+    folder.mkdir(parents=True)
+
+    def card(number: int, value: str, page: str) -> None:
+        made = Card(f"{number:02x}" * 16, RULE, "emails", "matched", (page,), value=value)
+        (folder / f"{made.record_id}.md").write_text(made.render(value), encoding="utf-8")
+
+    card(1, "else@mossreed.example.com", UID)
+    store.put(" ".join(values))
+    store.put(" ".join(values), "bbbb0002-other.md", uid="bbbb0002")
+    assert len(listings) == 1
+    # A card the index does not name, as after a crash between the two writes.
+    card(2, values[2], "bbbb0003")
+    with pytest.raises(HeldPublicWrite):
+        store.put(" ".join(values), "bbbb0003-other.md", uid="bbbb0003")
+    assert len(listings) == 2
 
 
 @pytest.mark.parametrize("strict_first", [True, False])

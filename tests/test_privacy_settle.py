@@ -83,6 +83,16 @@ def test_a_dry_run_says_what_the_count_means(
     assert "contact-details/email: 3" in out and "unreadable" not in out
 
 
+@pytest.mark.parametrize("dry", [["--dry-run"], []], ids=["dry", "apply"])
+def test_a_page_that_is_not_there_is_an_error(
+    root: Path, client: Client, capsys: pytest.CaptureFixture[str], dry: list[str]
+) -> None:
+    argv = ["privacy", "settle", "--path", str(root), *dry]
+    assert main([*argv, "nosuch"]) == 1
+    assert "no page" in capsys.readouterr().err and client.requests == []
+    assert main([*argv, "bbbb0001-fern.md"]) == 0  # it is there, with nothing to decide
+
+
 def test_settle_decides_about_every_page(
     root: Path, client: Client, capsys: pytest.CaptureFixture[str]
 ) -> None:

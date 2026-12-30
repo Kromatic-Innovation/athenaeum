@@ -124,7 +124,13 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.pii_attribution import AttributionContext, build_attribution_context
-from athenaeum.privacy_decide import UndecidedText, settle_parts
+from athenaeum.privacy_decide import (
+    UndecidedText,
+    held_memory,
+    remember_held,
+    settle_parts,
+    starting,
+)
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.run_settings import resolve_heartbeat_interval
 from athenaeum.storage import (
@@ -1330,6 +1336,22 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
 _SHOWN_SOURCE_FIELDS = ("claim", "excerpt", "source_ref", "verdict")
 
 
+def _shown_texts(entry: MergedWikiEntry) -> list[tuple[dict[str, Any], str]]:
+    """The source fields a page shows, as ``(source, field)``."""
+    return [
+        (source, name)
+        for source in entry.sources
+        for name in _SHOWN_SOURCE_FIELDS
+        if isinstance(source.get(name), str)
+    ]
+
+
+def _settled_from(entry: MergedWikiEntry) -> bytes:
+    """The texts :func:`settle_entry` decides about, before it does."""
+    shown = [source[name] for source, name in _shown_texts(entry)]
+    return json.dumps([entry.topic_slug, entry.body, *shown]).encode("utf-8")
+
+
 def settle_entry(
     entry: MergedWikiEntry,
     store: storage.StorageFacade,
@@ -1344,12 +1366,7 @@ def settle_entry(
     Raises:
         UndecidedText: the entry may not be written.
     """
-    shown = [
-        (source, name)
-        for source in entry.sources
-        for name in _SHOWN_SOURCE_FIELDS
-        if isinstance(source.get(name), str)
-    ]
+    shown = _shown_texts(entry)
     entry.body, *texts = settle_parts(
         [entry.body, *(source[name] for source, name in shown)],
         store=store,
@@ -1698,7 +1715,20 @@ def merge_clusters_to_wiki(
         def attribution() -> AttributionContext:
             return build_attribution_context(store, resolved_config)
 
+        held_before = held_memory(store, resolved_config) if out_wiki_root is None else None
         for entry in entries:
+            starting()
+            given = _settled_from(entry)
+            known = held_before.held(entry.filename, lambda: given) if held_before else None
+            if known is not None:
+                # athenaeum#4002: nothing that decides about it has changed, so nobody is
+                # asked again.
+                held += 1
+                held_members += [am.path for am in entry.resolved_members]
+                for page, on_it in known:
+                    storage.record_hold(page, on_it, writer="librarian", cache_dir=None)
+                write_heartbeat.tick(entry.cluster_id or "held", error=1)
+                continue
             try:
                 if out_wiki_root is None:
                     settle_entry(entry, store, attribution)
@@ -1724,6 +1754,8 @@ def merge_clusters_to_wiki(
                 # athenaeum#4002: not written, so its raw is kept and tried again.
                 held += 1
                 held_members += [am.path for am in entry.resolved_members]
+                if held_before is not None:
+                    remember_held(held_before, subject=entry.filename, content=given)
                 log.warning("merge: cluster %s is held: %s", entry.cluster_id, exc)
                 write_heartbeat.tick(entry.cluster_id or "held", error=1)
                 continue

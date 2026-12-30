@@ -37,7 +37,7 @@ import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeVar
 
 if TYPE_CHECKING:
@@ -359,6 +359,21 @@ def underscore_segment_excluded(parts: Iterable[str]) -> bool:
     surface walk all call it, so the rule has no second copy.
     """
     return any(part.startswith("_") for part in parts)
+
+
+def is_dot_page(rel: str) -> bool:
+    """Whether the ``wiki/``-relative *rel* is a ``.name.md`` that search lists as a page,
+    though no namespace of the store has such a name."""
+    return rel.startswith(".") and rel.endswith(".md") and "/" not in rel
+
+
+def is_surface_page(rel: str) -> bool:
+    """Whether *rel* is a page of a location other than the wiki, as the index scan sees it.
+
+    Any ``.md`` file that is not in a folder starting with ``_``. The check before a page is
+    written (athenaeum#4002) asks this too, so it covers what search can show.
+    """
+    return rel.endswith(".md") and not underscore_segment_excluded(PurePosixPath(rel).parent.parts)
 
 
 def asserter_identity_key(asserter: dict[str, object] | None) -> tuple[str, ...]:

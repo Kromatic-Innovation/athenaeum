@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum import batch_state, raw_screening
+from athenaeum import batch_state, privacy_decide, raw_screening
 from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.batch_state import is_about_the_request
@@ -1150,6 +1150,69 @@ def hold_out_unworkable_raw(ctx: Any) -> tuple[int, int, int]:
     return (n_stuck, n_backoff, n_never_ingest)
 
 
+def hold_out_privacy(ctx: Any) -> int:
+    """Leave out the notes held for privacy about which nothing has changed (athenaeum#4002).
+
+    They stay in ``raw/`` and cost no model call. Each is reported again as held, with the
+    command that settles it. How many there were.
+    """
+    if ctx.dry_run or not ctx.raw_files:
+        return 0
+    store = _storage.facade_for(ctx.knowledge_root, ctx.config)
+    memory = privacy_decide.held_memory(store, ctx.config)
+    if not memory:
+        return 0
+    kept: list[RawFile] = []
+    for raw in ctx.raw_files:
+        before = memory.held(raw.ref, functools.partial(_storage.read_file, raw.path))
+        if before is None:
+            kept.append(raw)
+            continue
+        ctx.privacy_held_files.append(raw.ref)
+        log.info("librarian-privacy-hold: %s waits; nothing about it has changed", raw.ref)
+        for page, held in before:
+            _storage.record_hold(page, held, writer="librarian", cache_dir=ctx.cache_dir)
+    ctx.raw_files = kept
+    return len(ctx.privacy_held_files)
+
+
+def note_privacy_hold(
+    ctx: Any,
+    ledger: dict[str, dict[str, Any]],
+    raw: Any,
+) -> None:
+    """Record that a page of *raw* was held for privacy. That is never counted as a failure.
+
+    It is left alone until something that decides about it changes
+    (:func:`hold_out_privacy`). When nobody answered the question about its values, it
+    waits as after a batch request error: longer each time, one day at most.
+    """
+    store = _storage.facade_for(ctx.knowledge_root, ctx.config)
+    kept = privacy_decide.remember_held(
+        privacy_decide.held_memory(store, ctx.config),
+        subject=raw.ref,
+        content=_storage.read_file(raw.path),
+    )
+    if kept:
+        ledger.pop(raw.ref, None)
+        return
+    entry = ledger.get(raw.ref)
+    digest = stuck_content_hash(raw)
+    earlier = entry if isinstance(entry, dict) and entry.get("hash") == digest else {}
+    # Read now: the call below changes the entry in place.
+    failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
+    record_stuck_failure(
+        ledger,
+        raw,
+        error="HeldPublicWrite",
+        action="privacy decision",
+        threshold=sys.maxsize,
+        now=ctx.now,
+        error_detail="nobody could be asked about the values on its page",
+    )
+    ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+
+
 def log_only_held_files(ctx: Any) -> bool:
     """Say how many files are on hold, and until when, on a run that found no other.
 
@@ -1158,7 +1221,8 @@ def log_only_held_files(ctx: Any) -> bool:
     waiting = len(ctx.backoff_skipped_files)
     stuck = len(ctx.stuck_files)
     refused = len(ctx.never_ingest_held_out_files)
-    if not waiting + stuck + refused:
+    private = len(ctx.privacy_held_files)
+    if not waiting + stuck + refused + private:
         return False
     parts = []
     if waiting:
@@ -1173,9 +1237,14 @@ def log_only_held_files(ctx: Any) -> bool:
         parts.append(f"{stuck} failed too many times and will not be tried again until edited")
     if refused:
         parts.append(f"{refused} matched a never-ingest rule and will not be compiled")
+    if private:
+        parts.append(
+            f"{private} held for privacy ('athenaeum privacy holds' lists them) and will be "
+            "tried again when something that decides about them changes"
+        )
     log.info(
         "Nothing compiled: %d raw file(s) found, all on hold. %s.",
-        waiting + stuck + refused,
+        waiting + stuck + refused + private,
         "; ".join(parts),
     )
     return True

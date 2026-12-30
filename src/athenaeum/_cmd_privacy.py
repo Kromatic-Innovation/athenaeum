@@ -104,17 +104,30 @@ def _cmd_holds(args: argparse.Namespace) -> int:
             f"{g['last']}  {g['page']}  rule={g['rule']} detector={g['detector']} "
             f"values={g['count']} held={g['times']} time(s) writer={g['writer']}"
         )
-    print("\nA held note stays in raw/ and is tried again. This list is not cleared by itself.")
+    print(
+        "\nA held note stays in raw/. It is tried again when something that decides about it "
+        "changes: the note, the allowlist, a decision about its page, a privacy rule or "
+        "another setting. This list is not cleared by itself."
+    )
     return 0
+
+
+def _no_such_page() -> int:
+    print("error: no page of the wiki has that uid or file name", file=sys.stderr)
+    return 1
 
 
 def _count(args: argparse.Namespace) -> int:
     """``settle --dry-run``. Exit codes: 0 counted; 1 the page named is not there."""
-    from athenaeum.privacy_settle import pages_to_settle
+    from athenaeum.privacy_settle import pages_named, pages_to_settle
     from athenaeum.storage import facade_for, load_config
 
     root = _resolve_knowledge_root(args)
-    found = list(pages_to_settle(facade_for(root, load_config(root)), args.page))
+    store = facade_for(root, load_config(root))
+    names = list(pages_named(store, args.page))
+    if args.page and not names:
+        return _no_such_page()
+    found = list(pages_to_settle(store, names))
     unusable = any(h.decisions_unreadable for p in found for h in p.held)
     by_rule: dict[str, int] = {}
     for page in found:
@@ -154,7 +167,8 @@ def _count(args: argparse.Namespace) -> int:
 
 @exit_when_compile_disabled("privacy")
 def _settle(args: argparse.Namespace) -> int:
-    """``settle``. Exit codes: 0 every value is decided; 1 no model, or some are not."""
+    """``settle``. Exit codes: 0 every value is decided; 1 no model, no such page, or some
+    values are not decided."""
     from athenaeum import privacy_settle, spend
     from athenaeum.models import TokenUsage
     from athenaeum.pii_attribution import build_attribution_context
@@ -182,6 +196,11 @@ def _settle(args: argparse.Namespace) -> int:
     lock = _acquire_or_exit(store, args, config)
     if isinstance(lock, int):
         return lock
+    names = list(privacy_settle.pages_named(store, args.page))
+    if args.page and not names:
+        if lock is not None:
+            lock.release()
+        return _no_such_page()
     usage, provider = TokenUsage(), resolve_provider(config, knob="privacy")
 
     @functools.cache
@@ -194,7 +213,7 @@ def _settle(args: argparse.Namespace) -> int:
     results: dict[str, int] = {privacy_settle.SETTLED: 0, privacy_settle.UNDECIDED: 0}
     try:
         with deciding(client, config, usage, may_ask=may_ask):
-            for page in list(privacy_settle.pages_to_settle(store, args.page)):
+            for page in list(privacy_settle.pages_to_settle(store, names)):
                 outcome = privacy_settle.settle_page(store, page, context())
                 results[outcome] += 1
                 if not args.json:

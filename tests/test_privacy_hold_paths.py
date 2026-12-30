@@ -286,18 +286,19 @@ def test_a_held_memory_is_tried_again_though_its_file_did_not_change(
     assert "by hand" in "".join(_auto_pages(root).values())
     asked = len(model.asked)
 
-    model.verdicts[EMAIL] = "clear"
-    compile_store(root, model, monkeypatch, **options)
-    assert len(model.asked) == asked + 1
-    assert LINE in "".join(_auto_pages(root).values())
-    compile_store(root, model, monkeypatch, **options)
-    assert len(model.asked) == asked + 1
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        json.dumps([{"value": EMAIL, "reason": "public"}]), encoding="utf-8"
+    )
+    for _ in range(2):
+        compile_store(root, model, monkeypatch, **options)
+        assert LINE in "".join(_auto_pages(root).values())
+    assert len(model.asked) == asked
 
 
 def test_an_undecided_memory_does_not_start_one_ingest_after_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``ingest`` runs on every tick: only the nightly run asks about the memory again."""
+    """``ingest`` runs on every tick. Neither it nor the nightly run asks again."""
     from athenaeum import librarian
     from tests.test_librarian_auto_memory import _write_am
 
@@ -314,13 +315,10 @@ def test_an_undecided_memory_does_not_start_one_ingest_after_another(
         with opened(root) as store:
             librarian.ingest(store, config=load_config(root), batch_mode=False, retire=False)
 
-    ingest()
-    first = len(model.asked)
-    for _ in range(2):
+    for _ in range(3):
         ingest()
-    assert len(model.asked) == first <= asked + 1
     compile_store(root, model, monkeypatch, retire=False)
-    assert len(model.asked) == first + 1
+    assert len(model.asked) == asked
 
 
 def test_a_page_named_after_the_value_is_not_named_in_any_report(

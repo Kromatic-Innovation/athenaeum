@@ -22,11 +22,13 @@ the one caller.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
-from collections import Counter
+import time
+from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -35,7 +37,7 @@ from typing import Any
 from athenaeum.clock import now_iso
 from athenaeum.config_core import ConfigFileError, StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
-from athenaeum.models import parse_frontmatter, resolve_page_type
+from athenaeum.models import is_dot_page, is_surface_page, parse_frontmatter, resolve_page_type
 from athenaeum.privacy_rules import (
     SCRUBBED_DETECTORS,
     PrivacyRule,
@@ -66,8 +68,8 @@ from athenaeum.storage.flagged import flagged_spans
 from athenaeum.storage.routing import available_adapters
 from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
 from athenaeum.storage.value_key import ValueKey
-from athenaeum.storage.wiki_dir import dir_view
-from athenaeum.storage.withheld import STATE_MATCHED, Card, card_from, card_location
+from athenaeum.storage.wiki_dir import dir_view, in_memory
+from athenaeum.storage.withheld import STATE_MATCHED, card_from, card_location
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
@@ -75,10 +77,14 @@ StorageFacade = Any
 __all__ = [
     "Held",
     "HeldPublicWrite",
+    "READ_ERRORS",
+    "UNNAMED_PAGE",
     "hold_counts",
     "hold_rows",
     "is_public_page",
+    "recent_holds",
     "record_hold",
+    "stored_key",
     "uncleared",
 ]
 
@@ -100,7 +106,7 @@ UNNAMED_PAGE = "(a page whose name is not shown)"
 _CARD_INDEX = "_index.jsonl"
 _SAFE_REF = re.compile(r"(?:name:)?[A-Za-z0-9._-]{1,200}\Z")
 #: What reading the records of a decision may raise. A denied read is an ``OSError``.
-_READ_ERRORS = (
+READ_ERRORS = (
     OSError,
     ValueError,
     BackendKeyError,
@@ -162,13 +168,17 @@ def describe(page: str, held: Sequence[Held]) -> str:
     )
 
 
-def is_public_page(namespace: str, name: str) -> bool:
-    """Whether an object is a page, whatever location it is in.
+def is_public_page(namespace: str, name: str, *, in_wiki: bool) -> bool:
+    """Whether an object of a location others may read is a page.
 
-    A surface has all its names in the ``pages`` namespace, so the engine's own files in
-    it (``_index.md``) are told apart by name, as in the knowledge root.
+    In the wiki the engine's own files (``_index.md``) are told apart by name. Any other
+    location has the rule search has for it, so what search can show is checked.
     """
-    return namespace == "pages" and wiki_class(name) == "pages"
+    if namespace != "pages":
+        return False
+    if in_wiki:
+        return wiki_class(name) == "pages" or is_dot_page(name)
+    return is_surface_page(name)
 
 
 @dataclass(frozen=True)
@@ -249,7 +259,7 @@ def uncleared(
         public = _public_values(rules, stored, config) if flags.spans else set()
     except ConfigFileError:
         raise  # no decision about this page: nothing can be written
-    except _READ_ERRORS:
+    except READ_ERRORS:
         return _shown(ref, ()), unreadable
     held: list[Held] = []
     if flags.failed:
@@ -297,7 +307,7 @@ def _shown(ref: str, values: Iterable[str]) -> str:
     return ref
 
 
-def _stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:
+def stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:
     """The store's key, or ``None`` when it has none. Read only: none is made, or moved.
 
     Raises:
@@ -330,6 +340,7 @@ class _Decided:
         self._rules = {rule.name: rule for rule in rules}
         self._names = names
         self._key, self._clears, self._patterns = key, clears, patterns
+        self._cards: dict[tuple[str, str], _CardFolder] = {}
 
     @classmethod
     def load(
@@ -343,7 +354,7 @@ class _Decided:
         """``None`` when any record of a decision cannot be read: then nothing is decided."""
         record = "the key of the value hashes"
         try:
-            key = _stored_key(store, config)
+            key = stored_key(store, config)
             record = CLEARS_FILENAME
             clears = read_clears(store)
             if key is None:
@@ -363,7 +374,7 @@ class _Decided:
             rows = allowlist_rows(clears, allowed.wanted(active_rules(config), key))
         except ConfigFileError:
             raise
-        except _READ_ERRORS as exc:
+        except READ_ERRORS as exc:
             # Only this error is known to have no text of the record in it.
             why = str(exc) if isinstance(exc, ClearsUnreadable) else type(exc).__name__
             log.warning("privacy: %s cannot be used: %s", record, why)
@@ -408,52 +419,109 @@ class _Decided:
         """
         try:
             location = card_location(rule, rule.field_of(value.detector), self._config)
-            adapter = available_adapters(self._config)[location]
-            files = dir_view(adapter.resolve_root(self._store.directory())).files
-            folder = f"{VAULT_RECORD_DIR}/{rule.name}/"
+            slot = (location, rule.name)
+            if slot not in self._cards:  # read once for all values of this write
+                root = available_adapters(self._config)[location].resolve_root(
+                    self._store.directory()
+                )
+                self._cards[slot] = _CardFolder(root, rule.name, self._key)
             by = self._key.exact if value.exact else self._key.of
             keys = {by(s) for s in value.spellings}
-            named, found = _indexed(files.read(f"{folder}{_CARD_INDEX}"), keys)
-            for record_id in found:
-                raw = files.read(f"{folder}{record_id}.md")
-                card = None if raw is None else card_from(raw.decode("utf-8"), rule.name)
-                if card is None or self._is_for_page(card):
-                    return True  # the index names it, so a card that is damaged counts
-            for listed in files.list(folder, recursive=False, pattern="*.md"):
-                if listed.key.name.removeprefix(folder).removesuffix(".md") in named:
-                    continue  # the index says what it holds
-                try:
-                    text = (files.read(listed.key.name) or b"").decode("utf-8")
-                    card = card_from(text, rule.name)
-                except ValueError:
-                    continue  # as the writer of the cards passes it over
-                if card is not None and self._is_for_page(card):
-                    held = {by(card.value)} if card.value is not None else set()
-                    if card.held_in is not None:
-                        held = {card.held_in.key}
-                    if held & keys:
-                        return True
+            return self._cards[slot].holds(keys, self._ref)
         except ConfigFileError:
             raise
-        except _READ_ERRORS:
+        except READ_ERRORS:
             return True
+
+
+#: The cards of a folder that its index does not name, as :meth:`_CardFolder._unnamed` last
+#: read them, and what they were read under. Kept while the process runs.
+_UNNAMED: dict[str, tuple[tuple[Any, ...], dict[str, set[str]]]] = {}
+#: How long a folder must be unchanged before a reading of it is kept: two changes in one
+#: tick of a coarse clock look like one.
+_SETTLED_NS = 2_000_000_000
+
+
+class _CardFolder:
+    """The withheld values of one rule in one location, read once for one write.
+
+    The index file is read each time. Listing the folder for the cards it does not name
+    takes long when there are thousands, so that is done again only after the folder, the
+    index or the key has changed. Every way the store writes a card changes the folder.
+    """
+
+    def __init__(self, root: Path, rule: str, key: ValueKey) -> None:
+        self._files, self._rule, self._key = dir_view(root).files, rule, key
+        self._folder = f"{VAULT_RECORD_DIR}/{rule}/"
+        raw = self._files.read(f"{self._folder}{_CARD_INDEX}")
+        named, self._ids = _indexed(raw)
+        found = local.probe(root / self._folder)
+        stamp = (
+            found.mtime_ns,
+            found.ctime_ns,
+            found.ino,
+            hashlib.sha256(raw or b"").digest(),
+            key.exact(""),
+        )
+        slot = str(root / self._folder)
+        kept = _UNNAMED.get(slot)
+        if found.mtime_ns is None or in_memory(root):
+            self._unnamed_pages = self._unnamed(named)
+        elif kept is not None and kept[0] == stamp:
+            self._unnamed_pages = kept[1]
+        else:
+            settled = time.time_ns() - found.mtime_ns > _SETTLED_NS
+            self._unnamed_pages = self._unnamed(named)
+            if settled:
+                _UNNAMED[slot] = (stamp, self._unnamed_pages)
+
+    def _unnamed(self, named: set[str]) -> dict[str, set[str]]:
+        """The pages of each matched card that is not in *named*, by the hash of its value."""
+        pages: dict[str, set[str]] = {}
+        for listed in self._files.list(self._folder, recursive=False, pattern="*.md"):
+            if listed.key.name.removeprefix(self._folder).removesuffix(".md") in named:
+                continue  # the index says what it holds
+            try:
+                text = (self._files.read(listed.key.name) or b"").decode("utf-8")
+                card = card_from(text, self._rule)
+            except ValueError:
+                continue  # as the writer of the cards passes it over
+            if card is None or card.state != STATE_MATCHED:
+                continue
+            if card.held_in is not None:
+                keys = {card.held_in.key}
+            else:
+                value = card.value
+                keys = set() if value is None else {self._key.of(value), self._key.exact(value)}
+            for one in keys:
+                pages.setdefault(one, set()).update(card.pages)
+        return pages
+
+    def holds(self, keys: set[str], page: str) -> bool:
+        """Whether a value with one of *keys* was matched for *page*."""
+        if any(page in self._unnamed_pages.get(key, ()) for key in keys):
+            return True
+        for record_id in {i for key in keys for i in self._ids.get(key, ())}:
+            raw = self._files.read(f"{self._folder}{record_id}.md")
+            card = None if raw is None else card_from(raw.decode("utf-8"), self._rule)
+            if card is None or (card.state == STATE_MATCHED and page in card.pages):
+                return True  # the index names it, so a card that is damaged counts
         return False
 
-    def _is_for_page(self, card: Card) -> bool:
-        return card.state == STATE_MATCHED and self._ref in card.pages
 
-
-def _indexed(raw: bytes | None, keys: set[str]) -> tuple[set[str], set[str]]:
-    """The cards the index file names, and those it names for one of *keys*.
+def _indexed(raw: bytes | None) -> tuple[set[str], dict[str, set[str]]]:
+    """The cards the index file names, and which of them it names for each hash.
 
     None at all when a line is damaged: every card is then read.
     """
     try:
         rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
-        named = {str(row["id"]) for row in rows}
-        return named, {str(row["id"]) for row in rows if str(row["key"]) in keys}
+        ids: dict[str, set[str]] = {}
+        for row in rows:
+            ids.setdefault(str(row["key"]), set()).add(str(row["id"]))
+        return {i for named in ids.values() for i in named}, ids
     except (ValueError, KeyError, TypeError):
-        return set(), set()
+        return set(), {}
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +529,7 @@ def _indexed(raw: bytes | None, keys: set[str]) -> tuple[set[str], set[str]]:
 # ---------------------------------------------------------------------------
 
 _HELD_THIS_RUN: Counter[str] = Counter()
+_RECENT: deque[tuple[str, tuple[Held, ...]]] = deque(maxlen=100)
 
 
 def record_hold(
@@ -469,6 +538,7 @@ def record_hold(
     """Count, log and write down one hold. A row that cannot be written stops nothing."""
     log.warning("privacy: %s", describe(page, held))
     _HELD_THIS_RUN["pages"] += 1
+    _RECENT.append((page, tuple(held)))
     try:
         ledger = local.ledger(HOLDS_KIND, cache_dir=cache_dir)
         for item in held:
@@ -484,6 +554,15 @@ def record_hold(
             )
     except (OSError, local.LocalRefusal) as exc:
         log.warning("privacy: a hold could not be recorded (%s)", type(exc).__name__)
+
+
+def recent_holds(*, reset: bool = False) -> tuple[tuple[str, tuple[Held, ...]], ...]:
+    """The pages this process held since the last reset, and what on them. For a run that
+    has to know which note a hold belongs to: some writers only report that they skipped."""
+    found = tuple(dict.fromkeys(_RECENT))
+    if reset:
+        _RECENT.clear()
+    return found
 
 
 def hold_counts(*, reset: bool = False) -> int:

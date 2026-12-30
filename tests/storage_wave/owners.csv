@@ -702,6 +702,7 @@ wb26-ops-health,tests/test_per_claim_provenance.py
 wb12-page-recompile,tests/test_per_type_write_routing.py
 wb03-pii-attribution,tests/test_person_registry.py
 wb02-pii,tests/test_phone_formats.py
+wb02-pii,tests/test_phone_in_uuid.py
 wb02-pii,tests/test_phone_next_to_number.py
 wb03-pii-attribution,tests/test_pii_attribution.py
 wb03-pii-attribution,tests/test_pii_attribution_judge.py
@@ -723,6 +724,7 @@ wb03-pii-attribution,tests/test_privacy_attribution_outcome.py
 wb04-pending-merges,tests/test_privacy_clears_carry.py
 wb03-pii-attribution,tests/test_privacy_decide.py
 wb03-pii-attribution,tests/test_privacy_guarantee.py
+wb03-pii-attribution,tests/test_privacy_held_again.py
 wb03-pii-attribution,tests/test_privacy_hold.py
 wb03-pii-attribution,tests/test_privacy_hold_net.py
 wb08-corrections,tests/test_privacy_hold_paths.py

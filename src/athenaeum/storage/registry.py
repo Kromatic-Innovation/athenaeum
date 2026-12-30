@@ -2682,6 +2682,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         personal_data=True,
     ),
     ArtifactDeclaration(
+        name="privacy-held",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind privacy_held (athenaeum#4002): what was held, "
+        "as keyed hashes of what decided it, so that it is tried again when that changes",
+        face="local",
+        kind="privacy_held",
+        anchor="cache",
+        path="privacy-held.jsonl",
+        private=True,
+        personal_data=True,
+    ),
+    ArtifactDeclaration(
         name="erasure-key",
         persistence_class="operational",
         operational_scope="machine-local",
