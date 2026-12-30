@@ -19,10 +19,10 @@ from athenaeum.answer_ingest import _writeback_source
 from athenaeum.answers import PendingQuestion
 from athenaeum.batch import collect_pending_batches, process_batch_run
 from athenaeum.config_core import StorageConfigError
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
-from athenaeum.decisions import list_pending_decisions
 from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki
 from athenaeum.merge_resolution import _with_pointers
 from athenaeum.models import EscalationItem, TokenUsage, parse_frontmatter

@@ -121,8 +121,8 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
-from athenaeum.page_labels import labelled
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
+from athenaeum.page_labels import labelled
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import (
     PersonHintSet,
@@ -1890,7 +1890,10 @@ def process_batch_run(
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
-                log.error("Tier-2 batch failed (%s) — affected files retried next run", _shown_error(exc, config))
+                log.error(
+                    "Tier-2 batch failed (%s) — affected files retried next run",
+                    _shown_error(exc, config),
+                )
                 t2_outcome = BatchOutcome()
         if t2_outcome.in_flight:
             # Issue athenaeum#1144: the classify batch is still running and paid
@@ -2686,7 +2689,10 @@ def process_batch_run(
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
-                log.error("Tier-3 batch failed (%s) — affected files retried next run", _shown_error(exc, config))
+                log.error(
+                    "Tier-3 batch failed (%s) — affected files retried next run",
+                    _shown_error(exc, config),
+                )
                 t3_outcome = BatchOutcome()
         if t3_outcome.batch_id and t3_outcome.batch_id == t2_batch_id:
             # One handle per batch id: the write record replaced the
