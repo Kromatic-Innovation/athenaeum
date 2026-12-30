@@ -63,6 +63,7 @@ def load_relevance_policy(
     valid_stores: "set[str] | frozenset[str] | None" = None,
     *,
     location: str | None = None,
+    occupied_is_error: bool = False,
 ) -> RelevancePolicy:
     """Load ``<wiki>/_schema/relevance-policy.md``.
 
@@ -70,10 +71,16 @@ def load_relevance_policy(
 
     A missing file returns the empty policy (``present=False``) — a complete
     no-op. A present-but-invalid file raises :class:`RelevancePolicyError`.
+    With *occupied_is_error*, so does something at the path that reads as absent
+    (a folder): a search index build cannot know what it would have said.
     """
     wiki_path = store.directory("wiki", location=location)
     data = storage.dir_view(wiki_path).schema.read(POLICY_FILENAME)
     if data is None:
+        if occupied_is_error:
+            found = local.probe(wiki_path / "_schema" / POLICY_FILENAME)
+            if found.exists or found.is_symlink:
+                raise RelevancePolicyError(f"invalid {POLICY_FILENAME}: not a file")
         return RelevancePolicy()
     try:
         text = data.decode("utf-8")

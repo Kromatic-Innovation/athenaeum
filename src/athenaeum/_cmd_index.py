@@ -766,6 +766,13 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                         file=sys.stderr,
                     )
                     backend = built.backend
+                if built.policy_problem is not None:
+                    print(
+                        "[warn] relevance-policy.md cannot be read, so raw intake notes "
+                        "are left out of the search index until it is fixed: "
+                        f"{built.policy_problem}",
+                        file=sys.stderr,
+                    )
                 _rebuild_off_corpus_index_if_live(
                     cfg, store, cache_dir, as_of, incremental
                 )

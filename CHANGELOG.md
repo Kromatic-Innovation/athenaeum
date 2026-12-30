@@ -102,6 +102,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
+- With a `relevance-policy.md` that cannot be read (or a folder in its place),
+  the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
+  indexed, the ones marked `never` included. Compiled pages are indexed as
+  before (athenaeum#4492).
+- Python code that builds a search index over raw intake folders must set a
+  caller: without one, `refresh_search_indexes`, `build_fts5_index` and
+  `build_vector_index` now raise `NoCallerError`. Wrap the call in
+  `with acting_as(RequestContext.system("cli")):`. Your own script or Python
+  code that passes raw intake folders without a caller stops with that error
+  (athenaeum#4492).
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
@@ -114,6 +124,35 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   to keep it. An unquoted `on`, `yes` or `true` still means `route`. Any other
   value that is not text, which was also ignored, is now refused. `athenaeum
   doctor` fails on a routing setting that cannot be read (athenaeum#3998).
+- A phone number written directly before another number is now found, and the
+  reported value is the phone number alone: `(555) 010-0177 12 Harbour Road` gives
+  `(555) 010-0177`, where nothing was found before, and `5550100177 48 Maple
+  Street` gives `5550100177`, not `5550100177 48`. A house number, year or date
+  before a phone number (`12 555-010-0177`, `2026-04-23 5550100177`), and a next
+  line that starts with a number, no longer hide it either. An unformatted
+  ten-digit id that starts with 2 to 9 looks the same as a phone number, so one
+  written beside a number or a date is now reported too. Some spellings are still
+  missed, such as `917 555 0177 48`, where nothing but spaces groups the digits,
+  and the second number in `5550100177 555-0100`, which was covered before. This
+  applies everywhere a phone is detected: compiled pages, `athenaeum storage
+  lint-pii`, `athenaeum outbound-lint` and the privacy rules' `phone` detector.
+  After upgrading, `athenaeum storage lint-pii` can report numbers it missed, and
+  an allowlist entry that holds the old wide value (`5550100177 48`) no longer
+  matches: shorten it to the phone number (athenaeum#4498).
+- Three more ways of writing a phone number are now found, everywhere a phone is
+  detected: with a 1 in front (`1-555-010-0177`, `1.555.010.0177`,
+  `1-(555) 010-0177`), whole in parentheses (`(555-010-0177)`, reported without
+  them), and a French number in pairs (`+33 1 23 45 67 89`). Some numbers that are
+  not phones look the same and can now be reported: in parentheses, an unformatted
+  ten-digit number that starts with 2 to 9 (an id, or a size in bytes), or a list
+  of three numbers with three, three and four digits; a code or a version number made of a 1 and then three,
+  three and four digits, with hyphens or dots; and a list that starts with `+33`,
+  one digit and four pairs.
+  Still missed are `1 555 010 0177` with spaces only, `(15550100177)`, and numbers
+  in pairs from other countries (`+45 12 34 56 78`). `athenaeum storage lint-pii`
+  can report numbers it missed before. `(5550100177) 48` is still reported with the
+  parentheses and the 48. A long line of unformatted numbers is also
+  checked much faster (athenaeum#4500).
 
 ### Added
 
@@ -131,6 +170,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   still stop at such a file (athenaeum#3999).
 - Eval harness: a layer for privacy decisions that reports how often a private value is
   wrongly cleared apart from everything else (athenaeum#3999).
+
+### Fixed
+
+- A search index rebuild now removes a raw note the relevance policy marks
+  `never` when an earlier build let it in: after the policy changed, or after a
+  build that ran without it. With a policy in place, the first rebuild after
+  upgrading reads each indexed raw note once per index (twice with the vector
+  backend) (athenaeum#4492).
+- `athenaeum doctor` now fails on a `relevance-policy.md` that cannot be read
+  (athenaeum#4492).
 
 ## [0.39.0] - 2026-12-28
 

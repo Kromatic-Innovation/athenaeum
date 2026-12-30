@@ -130,7 +130,7 @@ try:
 except Exception as e:
     print(f'rebuild: REFUSED: {e}', file=sys.stderr)
     sys.exit(1)
-# With no caller set, relevance-policy.md cannot be read and its 'never' notes get indexed.
+# A build of raw notes needs a caller: without one relevance-policy.md cannot be read.
 with acting_as(RequestContext.system('hook')):
     built = refresh_search_indexes(
         store, Path(sys.argv[2]), backend=sys.argv[3], config=config, wiki_location=location
