@@ -175,6 +175,30 @@ def test_what_stands_above_a_value_is_passed_on(name: str, text: str, said: list
         assert "### Bo" not in found.where
 
 
+@pytest.mark.parametrize(
+    ("text", "said", "unsaid"),
+    [
+        (f"## Private\n\n```\n# Public desk\n```\n\n{NUMBER}\n", "## Private", "# Public desk"),
+        (f"## Private\n\n~~~~ sh\n# Public desk\n~~~\n~~~~\n\n{NUMBER}\n", "## Private",
+         "# Public desk"),
+        (f"## Private\n\nRun:\n\n    # Public desk\n    x\n\n{NUMBER}\n", "## Private",
+         "# Public desk"),
+        (f"## Private\n\n```\n- Public desk:\n```\n- {NUMBER}\n", "## Private", "Public desk:"),
+        (f"Private:\n\n```\n| Public | Desk |\n|---|---|\n| x | {NUMBER} |\n```\n", "Private:",
+         "| Public | Desk |"),
+        # A fence that is never closed hides nothing.
+        (f"```\nx\n\n## Private\n\n{NUMBER}\n", "## Private", "zzz"),
+        # Four spaces in a list are a list.
+        (f"- Private\n\n    - Ada\n\n        - {NUMBER}\n", "- Private", "zzz"),
+    ],
+)  # fmt: skip
+def test_a_code_block_has_no_headings_lists_or_tables(text: str, said: str, unsaid: str) -> None:
+    text = f"{OPEN}.\n\n{text}"
+    found = look(text, [OPEN], NUMBER)
+    assert found is not None
+    assert said in found.where and unsaid not in found.where, found.where
+
+
 def test_what_is_left_out_of_a_long_sentence_is_marked() -> None:
     fill = " ".join(["and so on"] * 80)
     text = f"This is her own number, {fill}, {NUMBER}, {fill}, and {OPEN}."
@@ -466,7 +490,8 @@ def test_the_second_prompt_asks_for_what_speaks_against_it_first() -> None:
         # The kind of value is not whose it is.
         *((f"- {kind}: {NUMBER}", kind, False)
           for kind in ("Tel", "Tel.", "Phone", "E-Mail", "Mobile", "Contact", "Telefon", "Handy",
-                       "T\u00e9l\u00e9phone", "M\u00f3vil", "Tel. no.", "Phone 2")),
+                       "T\u00e9l\u00e9phone", "M\u00f3vil",
+                       "WhatsApp", "Signal", "Telegram", "Tel. no.", "Phone 2")),
         (f"| Who | Phone |\n|---|---|\n| | {NUMBER} |", "Phone", False),
         # Not nothing, but no answer either: that is for the second call to say.
         (f"- Direct: {NUMBER}", "Direct", True),
@@ -489,6 +514,18 @@ def test_the_label_of_another_value_is_none_of_this_one() -> None:
 
     assert with_label(spans[0], "Switchboard") and not with_label(spans[1], "Switchboard")
     assert not with_label(spans[1], other)
+    # A bracket or a cell with another value belongs to that one.
+    for page_text in (
+        f"- Ada: {NUMBER} (Switchboard: {other})  ",
+        f"- {other} (switchboard): {NUMBER}  ",
+        f"| Who | Home | Note |\n|---|---|---|\n| Ada | {NUMBER} | Switchboard {other} |",
+        f"| A | B | C | D |\n|---|---|---|---|\n| Ada | {NUMBER} | Switchboard | {other} |",
+        f"| A | B | C | D |\n|---|---|---|---|\n| Switchboard | {other} | Ada | {NUMBER} |",
+    ):
+        spans = [(page_text.index(v), page_text.index(v) + len(v)) for v in (other, NUMBER)]
+        seen = [(0, len(page_text))]
+        assert not with_label(spans[1], "Switchboard", page_text), page_text
+        assert with_label(spans[0], "Switchboard", page_text), page_text
     # Two values under one label.
     both = f"- Switchboard: {other} / {NUMBER}    "
     spans = [(both.index(v), both.index(v) + len(v)) for v in (other, NUMBER)]

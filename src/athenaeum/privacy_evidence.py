@@ -33,6 +33,7 @@ _MIN_WORDS = 3
 #: Words that say what kind of value it is, not whose: no reason by themselves.
 _KINDS = frozenset(
     "address addr cell cellphone contact contacts e email fax mail mob mobile no nr nos "
+    "signal telegram whatsapp "
     "number numbers phone phones ph street t tel telephone "
     "adresse adressen anschrift fon handy kontakt mobil mobilnummer nummer rufnummer strasse "
     "telefon telefonnummer "
@@ -71,6 +72,7 @@ _ITEM_LINE = re.compile(rf"[^\S\n]*{_ITEM}")
 _HEADING_LINE = re.compile(r" {0,3}(#{1,6})[^\S\n]+\S")
 _UNDERLINE = re.compile(r" {0,3}(=+|-+)[^\S\n]*$")
 _COLUMNS = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})")
 #: What stands between a label and its value, and where a label can begin on a line.
 _LABEL_ENDS = re.compile(r"(?:[:\uff1a=<(]|\s[-\u2013\u2014])[\s*_`\"\u201c<(]*$")
 _LABEL_BEGINS = re.compile(r"[;,.!?\u2022\u00b7]\s+")
@@ -256,6 +258,10 @@ def _around(text: str, sentences: Sequence[Sequence[Place]], place: Place) -> st
     return _cut(text, *place, place)
 
 
+def _touched(first: int, last: int, places: Iterable[Place]) -> bool:
+    return any(a < last and first < b for a, b in places)
+
+
 class _Lines:
     """The lines of a page, for what stands above a value and says what it is."""
 
@@ -267,9 +273,44 @@ class _Lines:
             self._places.append((at, at + len(line)))
             at += len(line) + 1
         self._lines = [text[a:b] for a, b in self._places]
+        #: The first line of the code block each line is in, or ``None``.
+        self._code = self._code_blocks()
+
+    def _code_blocks(self) -> list[int | None]:
+        """Nothing in a code block is a heading, a list or a table. A fence that is never
+        closed is none: it would hide every heading under it."""
+        code: list[int | None] = [None] * len(self._lines)
+        number, in_list = 0, False
+        while number < len(self._lines):
+            line = self._lines[number]
+            fence = _FENCE.match(line)
+            if fence is not None:
+                mark = re.compile(rf"\s*{fence.group(1)}{fence.group(1)[0]}*\s*$")
+                end = next(
+                    (n for n in range(number + 1, len(self._lines)) if mark.match(self._lines[n])),
+                    None,
+                )
+                if end is not None:
+                    code[number : end + 1] = [number] * (end + 1 - number)
+                    number = end + 1
+                    continue
+            if not self._blank(number):
+                if self._indent(number) < 4:
+                    in_list = _ITEM_LINE.match(line) is not None or (
+                        in_list and (self._indent(number) > 0 or not self._blank(number - 1))
+                    )
+                elif not in_list and (
+                    number == 0 or self._blank(number - 1) or code[number - 1] is not None
+                ):
+                    above = code[number - 1] if number else None
+                    code[number] = number if above is None else above
+            number += 1
+        return code
 
     def _level(self, number: int) -> int:
         """How deep a heading line *number* is; 0 for a line that is none."""
+        if self._code[number] is not None:
+            return 0
         heading = _HEADING_LINE.match(self._lines[number])
         if heading is not None:
             return len(heading.group(1))
@@ -280,7 +321,7 @@ class _Lines:
         return 0
 
     def _item(self, number: int) -> bool:
-        return _ITEM_LINE.match(self._lines[number]) is not None
+        return self._code[number] is None and _ITEM_LINE.match(self._lines[number]) is not None
 
     def _blank(self, number: int) -> bool:
         return not self._lines[number].strip()
@@ -332,6 +373,8 @@ class _Lines:
 
     def _top_of_table(self, number: int) -> int | None:
         """The line with the names of the columns, when line *number* is in a table."""
+        if self._code[number] is not None:
+            return None
         first = number
         while first >= 0 and "|" in self._lines[first]:
             if first and _COLUMNS.match(self._lines[first]) and "|" in self._lines[first - 1]:
@@ -350,7 +393,12 @@ class _Lines:
         if header is not None:
             cells, above = self._cells(number), self._cells(header)
             own = next((n for n, (a, b) in enumerate(cells) if a <= span[0] < b), None)
-            found = [cell for n, cell in enumerate(cells) if n != own]
+            # A cell with another value, or behind one, belongs to that one.
+            others = [n for n, (a, b) in enumerate(cells) if n != own and _touched(a, b, taken)]
+            after = max((n for n in others if own is not None and n < own), default=-1)
+            more = own is not None and any(n > own for n in others)
+            until = own if more and own is not None else len(cells)
+            found = [cell for n, cell in enumerate(cells) if after < n < until and n != own]
             if own is not None:
                 found += above[own : own + 1] if header != number else []
                 first, last = cells[own]
@@ -360,13 +408,15 @@ class _Lines:
                 start = before[0]  # a second value under the same label
             elif before[1] <= start:
                 first = max(first, before[1])
+                its_own = _IN_BRACKETS.match(self._text, first, start)
+                first = first if its_own is None else its_own.end()
                 break
         ahead = self._text[first:start]
-        if _LABEL_ENDS.search(ahead):
+        if header is not None or _LABEL_ENDS.search(ahead):
             begin = max((m.end() for m in _LABEL_BEGINS.finditer(ahead)), default=0)
             found.append((first + begin, start))
         behind = _IN_BRACKETS.match(self._text, span[1], last)
-        if behind is not None:
+        if behind is not None and not _touched(*behind.span(1), taken):
             found.append(behind.span(1))
         return found
 
@@ -421,6 +471,9 @@ class _Lines:
         return False
 
     def _top_of_text(self, number: int) -> int:
+        block = self._code[number]
+        if block is not None:
+            return block
         while number > 0 and not self._blank(number - 1) and not self._level(number - 1):
             number -= 1
         return number

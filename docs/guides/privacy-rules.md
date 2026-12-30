@@ -181,7 +181,8 @@ value on the page. Any other answer makes it unsure, so you get a question. When
 call fails or a limit is reached before it, the value is private too and a later run asks again.
 
 All of this goes by what the page says. A page that plainly states something false, for example
-that somebody's home number is the general line of a company, cannot be found out this way.
+that somebody's home number is the general line of a company, cannot be found out this way. In a script without spaces between words, such as Chinese, each
+character counts as a word here, so less is enough for the check on the page.
 
 When a merge raises a
 question for you instead, the question text goes through the same step, and so does the

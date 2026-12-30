@@ -147,3 +147,34 @@ def test_a_question_about_another_page_stays(
     move(root)
     left = questions(root)
     assert len(left) == 2 and all("Bo Reed (cccc0009)" in q.question for q in left)
+
+
+@pytest.mark.parametrize("many", [2, 5], ids=["single-questions", "one-question"])
+def test_a_question_goes_with_the_page_its_value_was_merged_into(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, many: int
+) -> None:
+    root = seed(tmp_path / "k", config())
+    lines = "\n".join(f"- d{n}@mossreed.example.com" for n in range(many))
+    note(root, 0, page("bbbb0001", "company", "Moss", lines))
+    fern = page("bbbb0002", "company", "Fern", "Grows ferns.")
+    note(root, 1, fern.replace("type: company\n", "type: company\naccess: personal\n"))
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    old, new = root / "wiki" / "bbbb0001-moss.md", root / "wiki" / "bbbb0002-fern.md"
+    taken = [line for line in old.read_text(encoding="utf-8").splitlines() if "- [" in line]
+    new.write_text(new.read_text(encoding="utf-8") + "\n".join(["", *taken, ""]), encoding="utf-8")
+    old.unlink()
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    asked = questions(root)
+    assert len(asked) == (1 if many > 3 else many)
+    for question in asked:  # the page the value is on now, and no other
+        said = question.entity + question.question + question.description
+        assert "Fern (bbbb0002)" in question.entity and "Moss" not in said
+        assert "Fern (bbbb0002)" in question.question
+    ids = [question.id for question in asked]
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    assert [question.id for question in questions(root)] == ids
+    write_config(root, LABEL_RULE)
+    assert len(move(root).moved) == 1
+    left = (root / "wiki" / QUEUE).read_text(encoding="utf-8")
+    assert questions(root) == [] and "Fern" not in left and "bbbb0002" not in left
+    assert not holding(cache, "Fern (bbbb0002)")
