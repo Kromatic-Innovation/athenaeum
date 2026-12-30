@@ -13,7 +13,9 @@ import anthropic as anthropic_mod
 import pytest
 import yaml
 
-from athenaeum import embedding
+from athenaeum import embedding, storage
+from athenaeum.answer_ingest import _writeback_source
+from athenaeum.answers import PendingQuestion
 from athenaeum.config_core import StorageConfigError
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.librarian import run
@@ -24,11 +26,18 @@ from athenaeum.page_labels import may_join
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
 from athenaeum.remember import _inject_provenance_frontmatter
+from athenaeum.request_context import RequestContext
 from athenaeum.storage import content_reader_for, load_config
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.routing import configured_routes
 from athenaeum.storage.withheld import card_from, read_locations
-from athenaeum.stricter_note import guard_for, keep_pointers, label_rule, takes_unlabelled
+from athenaeum.stricter_note import (
+    LabelRefusedError,
+    guard_for,
+    keep_pointers,
+    label_rule,
+    takes_unlabelled,
+)
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -274,14 +283,22 @@ def test_without_labels_the_note_joins_as_before(
 def test_a_structured_note_does_not_change_the_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
-    note = _note("zq000001", "confidential", extra=f"description: {SENTINEL}\n")
-    root = _root(tmp_path, [note])
+    note = (
+        "---\nuid: zq000001\ntype: company\nname: Thornhollow\naccess: confidential\n"
+        f"description: {SENTINEL}\n---\n\n## Notes\n\n{SENTINEL} was discussed.\n"
+    )
+    spec = {"sections": ["Notes"], "append_sections": ["Notes"], "set_keys": ["description"]}
+    config = {**CONFIG, "librarian": {"structured_upsert": {"company": spec}}}
+    root = _root(tmp_path, [note], config)
     before = _labels(root)
 
-    _compile(root, monkeypatch, batch)
+    asked = _compile(root, monkeypatch, batch)
 
+    assert not asked
     assert SENTINEL not in _outside(root)
     assert _labels(root) == before
+    [card] = _cards(root)
+    assert _page(root, "zq000001").count(card.pointer) == 1
 
 
 def test_the_card_is_where_a_reader_looks(tmp_path: Path) -> None:
@@ -516,3 +533,92 @@ def test_a_folded_draft_keeps_the_pointers_of_its_pages(tmp_path: Path) -> None:
         raw_block="",
     )
     assert pointer in _with_pointers([str(page)], page, pm).draft_merged_body
+
+
+@BOTH
+def test_a_question_raised_by_a_stricter_note_points_to_its_card(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    batch: bool,
+) -> None:
+    note = "---\naccess: confidential\n---\n\nSomebody wrote in.\n"
+    root = _root(tmp_path, [note])
+    caplog.set_level(logging.DEBUG)
+    name = f"{SENTINEL.lower()}@example.com"
+
+    _compile_as(root, monkeypatch, batch, _classifying(name))
+
+    questions = (root / "wiki" / "_pending_questions.md").read_text()
+    assert SENTINEL.lower() not in _outside(root).lower()
+    assert SENTINEL.lower() not in caplog.text.lower()
+    assert _cards(root)[0].pointer in questions
+
+
+def test_the_pointer_leads_to_the_whole_note_for_the_owner_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path, [_note("zq000001", "confidential")])
+    _compile(root, monkeypatch, False)
+    page = _page(root, "zq000001")
+    store = storage.open_facade(load_config(root), root)
+
+    with storage.acting_as(RequestContext.system("librarian")):
+        assert store.vault.resolve(page) == page
+    with storage.acting_as(RequestContext.system("cli")):
+        shown = store.vault.resolve(page)
+
+    assert f"discussed {SENTINEL}.\n\nIt stays between us." in shown
+
+
+@BOTH
+def test_a_value_a_rule_stores_nowhere_is_not_on_the_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    routes = [{"page_type": "company", "fields": ["gossip"], "to": []}]
+    config = {**CONFIG, "storage": {**CONFIG["storage"], "routes": routes}}
+    note = _note("zq000001", "confidential", extra="gossip: NEVERSTORED\n")
+    root = _root(tmp_path, [note], config)
+
+    _compile(root, monkeypatch, batch)
+
+    [card] = _cards(root)
+    assert SENTINEL in card.value
+    assert "NEVERSTORED" not in card.value
+
+
+@BOTH
+def test_the_drop_ledger_holds_no_text_of_a_stricter_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    config = {
+        **CONFIG,
+        "relevance": {"rules": [{"name": "no-gossip", "match": {"tags": ["gossip"]}}]},
+    }
+    note = f"---\naccess: confidential\ntags: [gossip]\n---\n\n{SENTINEL}\n"
+    root = _root(tmp_path, [note], config)
+
+    _compile(root, monkeypatch, batch)
+
+    assert SENTINEL not in _outside(root)
+
+
+def test_an_answer_for_a_looser_page_keeps_the_question_open(tmp_path: Path) -> None:
+    root = _root(tmp_path, [])
+    page = next((root / "wiki").glob("zq000003-*.md"))
+    before = page.read_text()
+    pq = PendingQuestion(
+        id="q1",
+        entity="Okonvar Press",
+        source=str(page),
+        question="Which?",
+        conflict_type="ambiguous",
+        description="",
+        created_at="2026-08-25",
+        answered=True,
+        answer_lines=["The first."],
+        raw_block="",
+    )
+    with pytest.raises(LabelRefusedError):
+        _writeback_source(pq, [root / "raw", root / "wiki"], config=load_config(root))
+    assert page.read_text() == before

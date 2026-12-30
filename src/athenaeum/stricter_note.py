@@ -45,8 +45,12 @@ from athenaeum.storage import (
 from athenaeum.store_links import admit_page_write
 
 __all__ = [
+    "WITHHELD",
     "NoteGuard",
+    "LabelRefusedError",
     "NotPlacedError",
+    "label_as",
+    "ledger_text",
     "guard_for",
     "keep_off_pages",
     "keep_pointers",
@@ -60,6 +64,12 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _ID_TRIES = 64
+#: What a log line says in place of a name that only a stricter note gave.
+WITHHELD = "(withheld)"
+
+
+class LabelRefusedError(RuntimeError):
+    """A write was refused by the labels; the question it came from stays open."""
 
 
 class NotPlacedError(RuntimeError):
@@ -246,8 +256,8 @@ def guard_for(
 ) -> NoteGuard | None:
     """The guard of the note at *path*, or ``None`` when no label rule is configured.
 
-    The label is read from the file as it is now, before a compile changes the text it
-    holds. *content* is kept when the file cannot be read, and then the label is not known.
+    The label is read from the file. The text kept is *content*, the note as the compile
+    screened it, so that what a rule stores nowhere is not stored on a card either.
     """
     cfg = load_config(root) if config is None else config
     labels = labels_of(cfg)
@@ -261,7 +271,7 @@ def guard_for(
     return NoteGuard(
         labels,
         ref=ref,
-        text=content if text is None else text,
+        text=content,
         label=None if text is None else labels.of(text),
         store=store,
         config=cfg,
@@ -325,7 +335,7 @@ def takes_unlabelled(path: Path, labels: Labels | None) -> bool:
 
 def refuses_rewrite(path: Path, labels: Labels | None) -> bool:
     """Whether there is a page at *path* whose label a page with no label cannot replace."""
-    return _page(path)[0] and not takes_unlabelled(path, labels)
+    return labels is not None and _page(path)[0] and not takes_unlabelled(path, labels)
 
 
 def labels_differ(paths: Sequence[Path], labels: Labels | None) -> bool:
@@ -347,3 +357,27 @@ def note_fits_unlabelled(path: Path, labels: Labels | None) -> bool:
         return True
     text = _page(path)[1]
     return text is not None and may_join(labels.of(text), labels.unlabelled, labels.order)
+
+
+def ledger_text(guard: NoteGuard | None, text: str) -> str:
+    """What a ledger may keep of *text*, from the note of *guard*.
+
+    For a note stricter than text with no label, the pointer to its card.
+
+    Raises:
+        NotPlacedError: the note could not be kept privately.
+    """
+    return text if guard is None or not guard.restricted else guard.place()
+
+
+def label_as(rendered: str, source: Path, labels: Labels | None) -> str:
+    """*rendered*, a new page made from the page at *source*, with a label no looser."""
+    text = None if labels is None else _page(source)[1]
+    if labels is None or text is None or may_join(
+        labels.of(text), labels.of(rendered), labels.order
+    ):
+        return rendered
+    meta, body = parse_frontmatter(rendered)
+    meta = dict(meta)
+    meta[labels.key] = labels.of(text) or labels.order[-1]
+    return render_frontmatter(meta) + "\n" + body

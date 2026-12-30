@@ -405,6 +405,7 @@ from athenaeum.storage import (
 from athenaeum.storage import local as _storage_local
 from athenaeum.storage_settings import resolve_hold_unscreened_raw
 from athenaeum.store_access_evidence import record_fetch, record_push
+from athenaeum.stricter_note import NotPlacedError, guard_for, ledger_text
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.tier0_marks import tier0_marks
 from athenaeum.tiers import (
@@ -8948,19 +8949,38 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 and not result.skipped
                                 and getattr(result, "relevance_drops", [])
                             )
-                            if ctx.drop_log_enabled and not _rel_whole:
+                            # athenaeum#4490: a ledger row never holds the text of a
+                            # note with a stricter label; it points to the note's card.
+                            _ledger_content, _ledger_guard = ctx.drop_log_enabled, None
+                            if ctx.drop_log_enabled and (
+                                _is_drop or getattr(result, "relevance_drops", [])
+                            ):
+                                try:
+                                    _ledger_guard = guard_for(
+                                        raw.ref,
+                                        raw.path,
+                                        raw.content,
+                                        _drops_store,
+                                        ctx.config,
+                                        root=ctx.knowledge_root,
+                                    )
+                                    ledger_text(_ledger_guard, "")
+                                except NotPlacedError as exc:
+                                    log.warning("  %s; the note stays in raw/", exc)
+                                    _ledger_content, _delete_after_rows = False, False
+                            if _ledger_content and not _rel_whole:
                                 for _rd in getattr(result, "relevance_drops", []):
                                     drops_mod.record_drop(
                                         _drops_store,
                                         raw_ref=raw.ref,
-                                        content=_rd.excerpt,
+                                        content=ledger_text(_ledger_guard, _rd.excerpt),
                                         stage=drops_mod.DROP_STAGE_OTHER,
                                         reason=_rd.reason,
                                         run_id=run_id_var.get(),
                                         now=ctx.now,
                                     )
                                     ctx.total_drops += 1
-                            if _is_drop and ctx.drop_log_enabled and not _edited:
+                            if _is_drop and _ledger_content and not _edited:
                                 _drop_stage = (
                                     drops_mod.DROP_STAGE_OTHER
                                     if result.skipped
@@ -8973,7 +8993,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 drops_mod.record_drop(
                                     _drops_store,
                                     raw_ref=raw.ref,
-                                    content=raw.content,
+                                    content=ledger_text(_ledger_guard, raw.content),
                                     stage=_drop_stage,
                                     reason=_drop_reason,
                                     run_id=run_id_var.get(),

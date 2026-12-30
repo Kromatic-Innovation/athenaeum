@@ -206,10 +206,10 @@ def test_a_bad_rule_is_refused_by_load_config(
     assert isinstance(caught.value, StorageConfigError)
 
 
-def test_labels_are_refused_until_whole_page_rules_exist(tmp_path: Path) -> None:
+def test_a_labels_block_with_an_order_alone_is_refused(tmp_path: Path) -> None:
     cfg = _cfg()
     cfg["privacy"]["labels"] = {"order": ["open"]}
-    with pytest.raises(PrivacyRuleError, match="does not support it yet"):
+    with pytest.raises(StorageConfigError, match="needs order, unlabelled and private_part"):
         _load(tmp_path, cfg)
 
 

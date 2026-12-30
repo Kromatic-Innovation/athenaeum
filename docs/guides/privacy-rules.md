@@ -293,9 +293,7 @@ When a page may not take a note, the note is not sent to the model for that
 page. The whole note is kept on a card in the `private_part` location, and the
 page gets one line that points to it
 (`[sensitive:stricter-note:<id> — ...]`), which `include_sensitive=true`
-resolves for a caller with access to that location. A grant for the class
-`stricter-note` is what lets a caller other than the owner read it. No page's
-label changes. A new page made from a note gets a label at least as strict as
+resolves for a caller who may read that location. No page's label changes. A new page made from a note gets a label at least as strict as
 the note's. If the card or the pointer cannot be written, the note stays in
 `raw/`.
 

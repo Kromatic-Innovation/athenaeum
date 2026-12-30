@@ -168,11 +168,13 @@ from athenaeum.storage import (
 )
 from athenaeum.store_links import admit_page_write
 from athenaeum.stricter_note import (
+    WITHHELD,
     NoteGuard,
     NotPlacedError,
     guard_for,
     keep_off_pages,
     keep_pointers,
+    ledger_text,
 )
 from athenaeum.structured_upsert import (
     STATUS_APPLIED,
@@ -1472,6 +1474,17 @@ def process_batch_run(
     ni_holdout_updates: dict[str, dict[str, Any]] = {}
 
     # --- Tier 0/1 + phase-1 assembly (budget gate per file, athenaeum#220) ---
+    def _guard(raw: RawFile) -> NoteGuard | None:
+        return guard_for(
+            raw.ref,
+            raw.path,
+            raw.content,
+            wiki_res.store,
+            cast("dict[str, Any] | None", config),
+            root=wiki_dir.parent,
+            location=wiki_res.location,
+        )
+
     for i, raw in enumerate([] if resume is not None else raw_files):
         if usage.api_calls >= max_api_calls:
             log.warning(
@@ -1556,6 +1569,13 @@ def process_batch_run(
                         else [(d.reason, d.excerpt) for d in _rp_gate.drops]
                     )
                     if resolve_drop_log(config):
+                        try:  # athenaeum#4490: no stricter text in the ledger
+                            _rp_guard = _guard(raw)
+                            _rp_rows = [(r, ledger_text(_rp_guard, t)) for r, t in _rp_rows]
+                        except NotPlacedError as exc:
+                            log.warning("  %s; the note stays in raw/", exc)
+                            st.failed = True
+                            continue
                         for _rp_reason, _rp_excerpt in _rp_rows:
                             drops_mod.record_drop(
                                 facade_for(wiki_dir.parent, config),
@@ -1864,17 +1884,6 @@ def process_batch_run(
         st.deferred = True
         return True
 
-    def _guard(raw: RawFile) -> NoteGuard | None:
-        return guard_for(
-            raw.ref,
-            raw.path,
-            raw.content,
-            wiki_res.store,
-            cast("dict[str, Any] | None", config),
-            root=wiki_dir.parent,
-            location=wiki_res.location,
-        )
-
     for st in [] if _t3_seeded else states:
         late_left: dict[str, list[tuple[int, str]]] = {}
         if st.failed or st.done or st.deferred or st.in_flight:
@@ -2121,13 +2130,16 @@ def process_batch_run(
             entity_index=index,
         )
         classified = address_outcome.kept
+        # athenaeum#4490: an address from a stricter note is not logged.
+        _guarded = _guard(st.raw)
+        _private = _guarded is not None and _guarded.restricted
         for _address, _uid, _display_name in address_outcome.resolved:
             log.info(
                 "%s: address=%s uid=%s name=%r (%s)",
                 TIER2_ADDRESS_RESOLVED_MARKER,
-                _address,
+                WITHHELD if _private else _address,
                 _uid,
-                _display_name,
+                WITHHELD if _private else _display_name,
                 st.raw.ref,
             )
         for _ref_name, _reason in address_outcome.declined:
@@ -2135,7 +2147,7 @@ def process_batch_run(
                 "%s: ref=%s address=%s reason=%s",
                 TIER2_ADDRESS_UNRESOLVED_MARKER,
                 st.raw.ref,
-                _ref_name,
+                WITHHELD if _private else _ref_name,
                 _reason,
             )
             st.address_escalations.append(
@@ -2309,6 +2321,13 @@ def process_batch_run(
                 _rel_rows = [(_rel_drops[-1].reason, st.raw.content)]
             else:
                 _rel_rows = [(d.reason, d.excerpt) for d in _rel_drops]
+            try:  # athenaeum#4490: no stricter text in the ledger
+                _rel_guard = _guard(st.raw)
+                _rel_rows = [(r, ledger_text(_rel_guard, t)) for r, t in _rel_rows]
+            except NotPlacedError as exc:
+                log.warning("  %s; the note stays in raw/", exc)
+                st.failed = True
+                continue
             for _rel_reason, _rel_text in _rel_rows:
                 drops_mod.record_drop(
                     facade_for(wiki_dir.parent, config),
@@ -2732,6 +2751,13 @@ def process_batch_run(
             deferred_now.append(st.raw.ref)
             continue
         if st.done:
+            if st.address_escalations and (guard := _guard(st.raw)) is not None:
+                try:
+                    st.address_escalations = guard.redact(st.address_escalations)
+                except NotPlacedError as exc:
+                    log.warning("  %s; the note stays in raw/", exc)
+                    result.failed_refs.append(st.raw.ref)
+                    continue
             _release(st.raw.ref)
             result.created += len(st.created)
             result.skipped += len(st.skipped)
@@ -2741,8 +2767,6 @@ def process_batch_run(
                 # ``st.done`` was set at classification time with nothing
                 # else to write. Flush the escalation(s) before unlinking —
                 # otherwise the raw file's deletion below destroys the fact.
-                if (guard := _guard(st.raw)) is not None:
-                    st.address_escalations = guard.redact(st.address_escalations)
                 tier4_escalate(
                     st.address_escalations,
                     wiki_dir / "_pending_questions.md",

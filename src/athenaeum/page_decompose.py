@@ -94,7 +94,7 @@ from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter,
 from athenaeum.page_labels import may_join
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import content_reader_for, dir_view, load_entity_index, local
-from athenaeum.stricter_note import label_rule
+from athenaeum.stricter_note import keep_pointers, label_rule
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -1214,6 +1214,9 @@ def apply_report(
 
     if problems:
         raise DecomposeError("; ".join(problems))
+
+    if source_path is not None:  # athenaeum#4490: a pointer stays on the page
+        rewrite_body = keep_pointers(_read_page(source_path)[1], rewrite_body)
 
     result = ApplyResult(
         # Count only resolutions for bullets in THIS report: a resolutions

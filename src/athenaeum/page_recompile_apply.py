@@ -271,6 +271,7 @@ from athenaeum.storage import (
     write_file,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import keep_pointers
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -1717,6 +1718,10 @@ def compute_apply(
                 subject=_str_field(page_meta, "subject"),
             )
             rendered = entity.render()
+            if labels is not None and labels.key in page_meta:  # athenaeum#4490
+                alone_meta, alone_body = parse_frontmatter(rendered)
+                alone_meta = {**alone_meta, labels.key: page_meta[labels.key]}
+                rendered = render_frontmatter(alone_meta) + "\n" + alone_body
             schema_issue = _schema_validation_issue(rendered, declared_types, name)
             if schema_issue is not None:
                 issues.append(schema_issue)
@@ -2158,6 +2163,8 @@ def compute_apply(
             new_meta["aliases"] = remaining_aliases
         else:
             new_meta.pop("aliases", None)
+    # athenaeum#4490: a pointer on the page stays on it.
+    new_parent_body = keep_pointers(parent_core, new_parent_body)
     new_parent_text = render_frontmatter(new_meta) + "\n" + new_parent_body
 
     return ComputedApply(

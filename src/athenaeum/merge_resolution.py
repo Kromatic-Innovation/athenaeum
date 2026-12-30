@@ -127,7 +127,7 @@ from athenaeum.store_boundary import (
     assert_same_surface,
     locator_for,
 )
-from athenaeum.stricter_note import keep_pointers, label_rule, labels_differ
+from athenaeum.stricter_note import keep_pointers, label_as, label_rule, labels_differ
 from athenaeum.undone_folds import (
     ERROR_UNDONE_BEFORE,
     UNDONE_BEFORE_MESSAGE,
@@ -2808,6 +2808,15 @@ def resolve_merge(
             if refusal := _label_refusal(store, _sources, target_path):
                 return refusal
             target_pm = _with_pointers(_sources, target_path, target_pm)
+            if _sources:  # athenaeum#4490: the new page is no looser than its sources
+                target_pm = replace(
+                    target_pm,
+                    draft_merged_body=label_as(
+                        target_pm.draft_merged_body,
+                        Path(_sources[0]),
+                        label_rule(store.loaded_config()),
+                    ),
+                )
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
                 return refusal
             _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)

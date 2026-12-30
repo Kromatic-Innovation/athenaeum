@@ -71,7 +71,7 @@ from athenaeum.storage import (
 )
 from athenaeum.storage_settings import resolve_storage_config_with_adapter
 from athenaeum.store_links import admit_page_write
-from athenaeum.stricter_note import NoteGuard, guard_for, keep_off_pages, keep_pointers
+from athenaeum.stricter_note import WITHHELD, NoteGuard, guard_for, keep_off_pages, keep_pointers
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
@@ -768,16 +768,6 @@ def process_one(
     _wres, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     effective_write_client = write_client if write_client is not None else client
     result = ProcessingResult(raw_file=raw)
-    # athenaeum#4490: built from the file as it is, before anything below changes the text.
-    guard = guard_for(
-        raw.ref,
-        raw.path,
-        raw.content,
-        _wres.store,
-        cast("dict[str, Any] | None", config),
-        root=knowledge_root,
-        location=_wres.location,
-    )
 
     # --- Sensitivity routing (issue athenaeum#1025; design note
     # docs/design/sensitivity-value-routing.md, the standing filter at raw-sweep
@@ -892,6 +882,17 @@ def process_one(
             raw_meta, raw_body = parse_frontmatter(raw.content)
             incoming_handles = collect_handles(raw_meta)
             sticky_access = parse_access(raw_meta)
+
+    # athenaeum#4490: the label is the file's; the text kept is the screened one.
+    guard = guard_for(
+        raw.ref,
+        raw.path,
+        raw.content,
+        _wres.store,
+        cast("dict[str, Any] | None", config),
+        root=knowledge_root,
+        location=_wres.location,
+    )
 
     # --- Tier 0: passthrough for pre-structured raw-intake ---
     # When upstream producers already emit valid wiki-schema frontmatter,
@@ -1302,13 +1303,15 @@ def process_one(
             entity_index=index,
         )
         classified = address_outcome.kept
+        # athenaeum#4490: an address from a stricter note is not logged.
+        _private = guard is not None and guard.restricted
         for _address, _uid, _display_name in address_outcome.resolved:
             log.info(
                 "%s: address=%s uid=%s name=%r",
                 TIER2_ADDRESS_RESOLVED_MARKER,
-                _address,
+                WITHHELD if _private else _address,
                 _uid,
-                _display_name,
+                WITHHELD if _private else _display_name,
             )
         address_escalations = []
         for _ref_name, _reason in address_outcome.declined:
@@ -1316,7 +1319,7 @@ def process_one(
                 "%s: ref=%s address=%s reason=%s",
                 TIER2_ADDRESS_UNRESOLVED_MARKER,
                 raw.ref,
-                _ref_name,
+                WITHHELD if _private else _ref_name,
                 _reason,
             )
             address_escalations.append(

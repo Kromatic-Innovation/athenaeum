@@ -82,7 +82,13 @@ from athenaeum.sidecar_blocks import (
     outside_fences,
 )
 from athenaeum.storage import local
-from athenaeum.stricter_note import label_rule, labels_differ, takes_unlabelled
+from athenaeum.stricter_note import (
+    LabelRefusedError,
+    keep_pointers,
+    label_rule,
+    labels_differ,
+    takes_unlabelled,
+)
 from athenaeum.triage_settled import HELD_MESSAGE, held_by
 
 log = logging.getLogger(__name__)
@@ -875,11 +881,12 @@ def _writeback_source(
         # takes no unlabelled text; and no edit may carry text between pages whose labels
         # differ.
         if pq.compiled_page or _parse_verdict(answer_text)[0] not in ENACTING_ACTIONS:
-            rule = label_rule(config, member_paths[0].parent.parent)
-            member_paths = [p for p in member_paths if takes_unlabelled(p, rule)]
-            if not member_paths:
-                log.warning("answers: no page of this answer takes it (privacy.labels)")
-                return 0
+            rule = label_rule(config, roots[0].parent)
+            if not all(takes_unlabelled(p, rule) for p in member_paths):
+                raise LabelRefusedError(
+                    "a page of this answer has a label that takes no unlabelled text "
+                    "(privacy.labels)"
+                )
             if labels_differ(member_paths, rule):
                 client = None
 
@@ -979,6 +986,7 @@ def _writeback_source(
                 if proposed:
                     edited = 0
                     for path, new_body in proposed.items():
+                        new_body = keep_pointers(dict(source_pairs).get(path), new_body)
                         meta = path_to_meta.get(path, {})
                         text_out = (
                             render_frontmatter(meta) + "\n" + new_body if meta else new_body
@@ -1034,7 +1042,7 @@ def _writeback_source(
             else:
                 log.warning("answers: source kept changing, not annotated: %s", path)
         return edited
-    except storage.HeldPublicWrite:
+    except (storage.HeldPublicWrite, LabelRefusedError):
         raise
     except Exception:
         log.exception("answers: source write-back failed for entity=%s", pq.entity)
@@ -1248,6 +1256,8 @@ def _writeback_compiled_page_once(
             answer_body, [(page_path, body)], passages, client, config, usage=usage
         )
         new_body = proposed.get(page_path)
+        if new_body is not None:
+            new_body = keep_pointers(body, new_body)
         if new_body is not None and new_body != body:
             write_text(
                 page_path,
@@ -2972,7 +2982,7 @@ def ingest_answers(
                         usage=usage,
                         redirects=redirects,
                     )
-                except storage.HeldPublicWrite as exc:
+                except (storage.HeldPublicWrite, LabelRefusedError) as exc:
                     not_written = one_line(str(exc))
             if report is not None:
                 report.files_written += edited
