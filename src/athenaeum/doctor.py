@@ -1632,7 +1632,7 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
 def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> CheckResult:
     """WARN about notes that failed too often to be tried again, and about a machine that
     refuses writes: in *wiki_folder* now, or for a note at its last try. Writes nothing."""
-    from athenaeum.intake import discover_raw_files
+    from athenaeum.intake import count_picked_memories, discover_raw_files
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
     from athenaeum.run_settings import librarian_stuck_file_threshold
@@ -1683,6 +1683,15 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"{len(refused)} note(s) not compiled because this machine refused the write "
             f"at {last.get('last_failed')} ({last.get('last_error_detail')}); they are "
             "tried again by themselves"
+        )
+    if memories := count_picked_memories(wiki_folder.parent, config):
+        parts.append(
+            f"{memories} memory file(s) that a privacy rule picks stay in raw/: no page is made "
+            "of them"
+        )
+        fixes.append(
+            "nothing, if that is what you want; otherwise change the label or type of those "
+            "files, or the rule"
         )
     if away := waiting_for_private_store(ledger, raws):
         parts.append(

@@ -195,9 +195,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   - A note is not committed when a rule picks its label or type, or when it has none and there
     is such a rule. It is deleted once it is compiled, as every note is, and can then be
     brought back only within `librarian.undo_window_days`.
+  - A memory file under `raw/auto-memory/` that a rule picks is compiled into no page, stays in
+    `raw/` and is not committed; `athenaeum doctor` counts it. Every other memory file is treated
+    as without the rule.
   - A page that is private as a whole keeps the email addresses and phone numbers in its text.
   - `read_entity` shows a moved page to a caller who may read its location, and joins the
-    contact record under the record's own right to read, as for a public page.
+    contact record under the record's own right to read, as for a public page. Anyone else gets
+    the answer for a uid that no page has.
   - A page that already links to a moved page can still be written. A link to a person whose
     contact record is in the same location as whole pages is allowed when the person's page
     is public.

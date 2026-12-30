@@ -6081,10 +6081,15 @@ def vault_page_path(
     dir passes :func:`athenaeum.contact_index_cache.record_for_uid` (athenaeum#4295).
 
     A page a privacy rule sent whole to a vault is looked for first, in the folder that
-    holds only such pages (athenaeum#4486): there it is a page whatever its type is.
+    holds only such pages (athenaeum#4486): there it is a page whatever its type is. A
+    caller who may not read the vault finds none there, as for a uid that no page has.
     """
     knowledge_path = store.directory()
     for _vault, folder in storage.whole_page_folders(config, knowledge_path):
+        try:  # as the caller, before the uid is looked at: the answer is that for any uid
+            storage.dir_view(folder).files.read(f"{storage.WHOLE_PAGES_DIR}.md")
+        except AccessDenied:
+            continue
         with internal_listing():
             path = (find_record or resolve_contact_record_for_uid)(folder, uid)
         if path is not None:

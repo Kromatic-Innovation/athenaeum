@@ -47,12 +47,13 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from athenaeum import sensitivity_routing, storage
+from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
@@ -278,6 +279,17 @@ def _prefixes(
     return raw_hold.prefixes_at(store.directory())
 
 
+def _memory_folders(knowledge_dir: Path, config: dict[str, Any] | None) -> Callable[[str], bool]:
+    """Whether a raw name is that of a file in a scope folder of a memory intake root."""
+    home = local.probe(knowledge_dir).resolved
+    roots = {
+        root.relative_to(home).as_posix()
+        for root in resolve_extra_intake_roots(knowledge_dir, config=config)
+        if root.is_relative_to(home)
+    }
+    return lambda rel: rel.count("/") > 1 and rel.rsplit("/", 2)[0] in roots
+
+
 def _ref_for(rel: str, prefixes: list[str]) -> str:
     """``RawFile.ref`` for a raw path: ``<source>/<file name>``."""
     for prefix in prefixes:
@@ -404,6 +416,8 @@ def screen_raw_intake(
     replace, then the ledger mark. A failure of any step leaves the raw file as
     it was, unscreened, and names it in the report.
     """
+    from athenaeum.intake import memory_is_picked, memory_kind
+
     knowledge_dir = store.directory()
     report = RawScreenReport()
     register_raw_root(store, raw)
@@ -419,6 +433,8 @@ def screen_raw_intake(
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)
     labels = label_rules(config)
+    routed = whole if "*" in whole else whole_page_types({**(config or {}), "privacy": {}})
+    in_scope_folder = _memory_folders(knowledge_dir, config)
     excluded = raw_hold.out_of_scope_sources(config)
     max_bytes = resolve_raw_file_max_bytes(config)
     # athenaeum#3523: the storage package's intake screen, by this call's config.
@@ -441,7 +457,11 @@ def screen_raw_intake(
             return False
         digest = raw_hold.sha(data)
         entry = ledger.get(rel)
-        if entry is not None and entry.get("sha") == digest:
+        state = entry.get("state") if entry is not None and entry.get("sha") == digest else None
+        # With a rule for whole pages, one the store screened as it wrote it, perhaps before
+        # there was the rule, is looked at again (athenaeum#4486).
+        again = state == raw_hold.STATE_HELD or (state == STATE_SCREENED and bool(labels))
+        if state is not None and not again:
             report.already += 1
             return False
         if max_bytes and len(data) > max_bytes:
@@ -455,8 +475,17 @@ def screen_raw_intake(
             log.warning("raw screening: %s is not UTF-8 text; it stays unscreened", rel)
             return False
         meta, _body = parse_frontmatter(text)
-        if _needs_processing(meta, whole, labels):
+        kind = memory_kind(rel.rpartition("/")[2], meta) if in_scope_folder(rel) else None
+        # athenaeum#4486: no rule moves the page of a memory file, so only its own label or
+        # type counts, and one no rule picks is treated as without page rules.
+        picked = memory_is_picked(config, kind, meta)
+        if _needs_processing(meta, *((whole, labels) if kind is None else (routed, PageRules()))):
             report.needs_processing.append(rel)
+            if again:
+                ledger[rel] = marked[rel] = {"sha": digest, "state": raw_hold.STATE_HELD}
+            return False
+        if state == STATE_SCREENED and not picked:
+            report.already += 1
             return False
         rewrite: RawRewrite | None = None
         try:
@@ -489,6 +518,10 @@ def screen_raw_intake(
             return False
         if rewrite is not None:
             report.rewritten.append(rewrite)
+        if picked:  # nothing compiles it, so its values are set aside here; it is not committed
+            ledger[rel] = marked[rel] = {"sha": digest, "state": raw_hold.STATE_HELD}
+            report.needs_processing.append(rel)
+            return False
         ledger[rel] = marked[rel] = {"sha": digest, "state": STATE_SCREENED}
         report.screened += 1
         return False
@@ -550,7 +583,8 @@ def unscreened_raw_files(
             found.append(rel)
             continue
         entry = ledger.get(rel)
-        if entry is None or entry.get("sha") != digest:
+        held_back = entry is not None and entry.get("state") == raw_hold.STATE_HELD
+        if entry is None or entry.get("sha") != digest or held_back:
             found.append(rel)
     return found
 
@@ -558,46 +592,44 @@ def unscreened_raw_files(
 def mark_processed(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
-    path: Path | Iterable[Path],
+    path: Path,
     *,
     cache_dir: Path | None = None,
-    unless_picked: bool = False,
 ) -> bool:
     """Record that a raw file that could not be screened has now been processed.
 
     Only a file that needed processing to be screened is marked; one whose
     screening failed stays held until a later run screens it (processing it does
-    not remove a value from the file). Returns whether the file was marked, for several
-    whether any was: they take one write of the ledger. With *unless_picked* a file that a
-    privacy rule itself picks for a private store is left out (athenaeum#4486).
+    not remove a value from the file). Returns whether the file was marked.
     """
-    knowledge_dir = Path(store.directory())
+    knowledge_dir = store.directory()
     if not hold_active(config):
         return False
-    root = local.probe(knowledge_dir).resolved
-    view = dir_view(knowledge_dir)
-    excluded, prefixes = raw_hold.out_of_scope_sources(config), _prefixes(store)
-    whole, labels = whole_page_types(config), label_rules(config)
-    marked: dict[str, dict[str, str]] = {}
-    for each in [path] if isinstance(path, Path) else path:
-        try:
-            rel = local.probe(Path(each)).resolved.relative_to(root).as_posix()
-            data = view.files.read(rel)
-            text = None if data is None else data.decode("utf-8")
-        except (*raw_hold.STORAGE_ERRORS, ValueError):
-            continue
-        if data is None or text is None or not raw_hold.in_scope(rel, excluded, prefixes):
-            continue
-        meta, _body = parse_frontmatter(text)
-        if not _needs_processing(meta, whole, labels):
-            continue
-        if unless_picked and labels.rule_for(meta) is not None:
-            continue
-        marked[rel] = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
-    if not marked:
-        return False
+    knowledge_dir = Path(knowledge_dir)
     try:
-        _update_ledger(store, cache_dir, lambda fresh: fresh.update(marked))
+        rel = (
+            local.probe(Path(path))
+            .resolved.relative_to(local.probe(knowledge_dir).resolved)
+            .as_posix()
+        )
+        data = dir_view(knowledge_dir).files.read(rel)
+        if data is None:
+            return False
+        text = data.decode("utf-8")
+    except (*raw_hold.STORAGE_ERRORS, ValueError):
+        return False
+    if not raw_hold.in_scope(rel, raw_hold.out_of_scope_sources(config), _prefixes(store)):
+        return False
+    meta, _body = parse_frontmatter(text)
+    if not _needs_processing(meta, whole_page_types(config), label_rules(config)):
+        return False
+    entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
+
+    def apply(fresh: dict[str, dict[str, str]]) -> None:
+        fresh[rel] = entry
+
+    try:
+        _update_ledger(store, cache_dir, apply)
     except OSError:
         return False
     return True

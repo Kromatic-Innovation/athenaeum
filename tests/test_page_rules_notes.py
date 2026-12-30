@@ -225,10 +225,11 @@ def test_a_merge_answer_starts_no_public_copy(root: Path, uid: str) -> None:
         assert _private_page_refusal(store, merge, None) is None
 
 
-@pytest.mark.parametrize("label", ["internal", "personal"])
-@pytest.mark.parametrize("there", [True, False], ids=["store-there", "store-away"])
-def test_a_caller_without_the_right_is_not_told_whether_a_private_page_exists(
-    root: Path, cache: Path, there: bool, label: str
+@pytest.mark.parametrize("rights", [(), ("vault",), ("hr",), ("vault", "hr")], ids=str)
+@pytest.mark.parametrize("label", ["internal", "personal", "secret"])
+@pytest.mark.parametrize("state", ["there", "away", "damaged", "never"])
+def test_a_merge_answer_tells_nobody_without_the_right_that_a_private_page_exists(
+    root: Path, cache: Path, state: str, label: str, rights: tuple[str, ...]
 ) -> None:
     """A merge answer is the one request that starts a page. Its reply is the same for the uid
     of a private page and for one that no page has, whatever the page would be labelled."""
@@ -237,22 +238,34 @@ def test_a_caller_without_the_right_is_not_told_whether_a_private_page_exists(
     from athenaeum.request_context import RequestContext
     from athenaeum.storage import facade
 
-    if there:
-        (root / MOVED).mkdir(parents=True)
-        (root / MOVED / PERSON_PAGE).write_text(labelled(), encoding="utf-8")
+    vault = VAULT_ADAPTER["vault"]
+    other = {"name": "hr", "select": {"label": "secret"}, "to": {"store": "hr"}}
+    both = {"vault": vault, "hr": {**vault, "surface_root": "hr"}}
+    cfg = config(LABEL_RULE, other, adapters=both)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (root / "hr" / storage.WHOLE_PAGES_DIR).mkdir(parents=True)
     (root / "wiki" / PERSON_PAGE).unlink()
-    allowed: list[bool] = []
     # The one store of the process, as on a server: each way a folder was opened is asked.
     store = facade.open_store(
-        load_config(root), root, vault_read_allowed=lambda caller, vault: allowed[-1]
+        load_config(root), root, vault_read_allowed=lambda caller, name: name in rights
     )
+    engine = RequestContext.system("cli")
+    if state != "never":
+        (root / MOVED).mkdir(parents=True)
+        (root / MOVED / PERSON_PAGE).write_text(labelled(), encoding="utf-8")
+        with storage.acting_as(engine):
+            storage.remember_private_pages(store, load_config(root))
+    if state in ("away", "damaged"):
+        shutil.rmtree(root / MOVED)
+    if state == "damaged":
+        (kept,) = (cache / "storage_moves").glob("places-*")
+        kept.write_text("{", encoding="utf-8")
     merges = root / "wiki" / "_pending_merges.md"
     remote = RequestContext(principal=("https://idp.example", "bob"), transport="mcp")
 
-    def answer(uid: str, may_read: bool) -> dict[str, Any]:
-        allowed.append(may_read)
+    def answer(uid: str) -> dict[str, Any]:
         merges.unlink(missing_ok=True)
-        with storage.acting_as(RequestContext.system("cli")):
+        with storage.acting_as(engine):
             write_pending_merge(
                 merges, merge_target_name="Merged Page", sources=[COMPANY_PAGE],
                 rationale="same", confidence=0.9, write_kind="create-merged", store=store,
@@ -262,13 +275,17 @@ def test_a_caller_without_the_right_is_not_told_whether_a_private_page_exists(
         with storage.acting_as(remote):
             return resolve_merge(merges, merge.id, "approve", store=store)
 
-    known, unknown = answer(PERSON_UID, False), answer("cccc0010", False)
-    assert known == unknown
-    assert known["ok"] is False and known["error_code"] == "private_store_not_readable"
-    assert "vault" not in json.dumps(known) and "Ada" not in json.dumps(known)
-    assert holding(root, LATER) <= {"wiki/_pending_merges.md"}
-    if there:  # someone who may read the store is told why
-        assert answer(PERSON_UID, True)["error_code"] == "private_page"
+    known, unknown = answer(PERSON_UID), answer("cccc0010")
+    if len(rights) < 2:
+        assert known == unknown
+        assert known["ok"] is False and known["error_code"] == "private_store_not_readable"
+        said = json.dumps(known)
+        assert not any(word in said for word in ("vault", "hr", "Ada"))
+        assert holding(root, LATER) <= {"wiki/_pending_merges.md"}
+    elif state == "never":
+        assert unknown["ok"] is (label == "internal")
+    else:  # someone who may read every such store is told why
+        assert known["ok"] is False and known["error_code"] == "private_page"
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["moved-page", "private-type"])
@@ -644,23 +661,31 @@ def test_a_note_kept_for_a_private_store_is_not_committed(
     assert git(git_root, "log", "--all", "--format=%h", "-S", LATER) == ""
 
 
-@pytest.mark.parametrize("label", ["", "access: personal\n"], ids=["no-label", "picked-label"])
-def test_a_memory_file_is_committed_once_its_page_is_in_the_wiki(
-    git_root: Path, monkeypatch: pytest.MonkeyPatch, label: str
-) -> None:
-    cfg = config(LABEL_RULE, history="git")
-    (git_root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    folder = git_root / "raw" / "auto-memory" / "scope"
-    folder.mkdir(parents=True)
-    said = f"---\nname: Kettle\ntype: feedback\n{label}---\n\n{LATER}.\n"
-    for name in ("a", "b"):
-        (folder / f"feedback_{name}.md").write_text(said, encoding="utf-8")
-    for _ in range(3):
-        assert compile_store(git_root, Counting({}), monkeypatch) == 0
-    assert len(list((git_root / "wiki").glob("auto-*.md"))) == 1
-    assert len(list(folder.glob("*.md"))) == 2
-    committed = git(git_root, "log", "--all", "--format=%h", "-S", LATER, "--", "raw")
-    assert (committed != "") is (label == "")
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("before", [False, True], ids=["rule-first", "note-first"])
+@pytest.mark.parametrize(
+    ("said", "committed"),
+    [("access: personal", False), ("source: x", False), ("access: internal", True)],
+)
+def test_a_note_the_store_wrote_is_held_like_one_that_was_dropped(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch,
+    said: str, committed: bool, before: bool, batch: bool,
+) -> None:  # fmt: skip
+    """``remember`` writes through the store, which screens the note as it writes it."""
+    from athenaeum.remember import write_raw_intake
+
+    file = git_root / "athenaeum.yaml"
+    ruled = file.read_text(encoding="utf-8")
+    if before:  # with a route, a note is screened also while there is no such rule
+        route = {"page_type": "person", "fields": ["emails"], "to": ["vault"]}
+        file.write_text(yaml.safe_dump(config(history="git", routes=[route])), encoding="utf-8")
+    with opened(git_root):
+        write_raw_intake(git_root / "raw" / "remember", f"---\n{said}\n---\n\n{LATER}.\n")
+    file.write_text(ruled, encoding="utf-8")
+    for _ in range(2):
+        assert compile_store(git_root, Counting({}), monkeypatch, batch=batch) == 0
+    found = git(git_root, "log", "--all", "--format=%h", "-S", LATER, "--", "raw")
+    assert (found != "") is committed
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])

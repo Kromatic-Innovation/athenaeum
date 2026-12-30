@@ -80,7 +80,7 @@ from athenaeum.storage.markers import record_id_for as _record_id_for
 from athenaeum.storage.markers import (
     render_vault_record as render_vault_record,
 )
-from athenaeum.storage.raw_hold import STORE_RAW_DIRNAME
+from athenaeum.storage.raw_hold import STATE_HELD, STORE_RAW_DIRNAME
 from athenaeum.storage.routing import (
     EXCLUDED,
     RemovedRoutingKeysError,
@@ -844,6 +844,21 @@ class RawScreening:
         ledger[f"{RAW_DIRNAME}/{name}"] = {"sha": sha, "state": state}
         self.save(ledger)
 
+    def written_state(self, name: str, data: bytes) -> str:
+        """The ledger state of *data*, which the store writes as *name*: held out of commits
+        when a privacy rule for whole pages picks it, or may (athenaeum#4486). A file already
+        released, which such a rule does not itself pick, stays released."""
+        if not self.labels:
+            return STATE_SCREENED
+        try:
+            meta = parse_frontmatter(data.decode("utf-8"))[0]
+        except UnicodeDecodeError:
+            return STATE_HELD
+        if not needs_processing(meta, self.whole, self.labels):
+            return STATE_SCREENED
+        before = self.load().get(f"{RAW_DIRNAME}/{name}", {}).get("state", STATE_HELD)
+        return STATE_HELD if self.labels.rule_for(meta) is not None else before
+
     def is_unadopted(
         self, name: str, data: bytes | None, ledger: dict[str, dict[str, str]] | None = None
     ) -> bool:
@@ -876,7 +891,8 @@ class RawScreening:
                     data: bytes | None = path.read_bytes()
                 except OSError:
                     data = None
-                if self.is_unadopted(name, data, ledger):
+                state = ledger.get(rel, {}).get("state")
+                if state == STATE_HELD or self.is_unadopted(name, data, ledger):
                     out.append(rel)
             return out
 

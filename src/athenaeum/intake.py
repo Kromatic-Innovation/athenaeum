@@ -675,6 +675,50 @@ def _intake_root_names(
     return names
 
 
+def memory_kind(name: str, meta: dict[str, Any] | None) -> str | None:
+    """The kind of the memory file *name* in a scope folder; ``None`` for a file that is
+    none, such as an entity note parked there."""
+    if name in _AUTO_MEMORY_SKIP_NAMES:
+        return None
+    named = AUTO_MEMORY_FILE_RE.match(name)
+    if named is not None:
+        return named.group(1).lower()
+    # The filename misses the convention -- fall back to the type the file declares about
+    # ITSELF. A file that declares no recognised type is still skipped, so this widens the
+    # claim predicate without loosening it.
+    return None if RAW_FILE_RE.match(name) else auto_memory_type_from_frontmatter(meta)
+
+
+def memory_is_picked(
+    config: dict[str, Any] | None, kind: str | None, meta: dict[str, Any] | None
+) -> bool:
+    """Whether a privacy rule for whole pages picks a memory file (athenaeum#4486).
+
+    What memory files say is compiled into public pages that no rule moves, so such a file
+    is compiled into none and stays in ``raw/``, out of commits."""
+    return kind is not None and storage.label_rules(config).picks_memory(meta, kind)
+
+
+def count_picked_memories(knowledge_dir: Path, config: dict[str, Any] | None) -> int:
+    """How many memory files stay in ``raw/`` because a privacy rule picks them. For
+    ``athenaeum doctor``."""
+    found = 0
+    if not storage.label_rules(config):
+        return found
+    for root in resolve_extra_intake_roots(knowledge_dir, config=config):
+        view = storage.dir_view(root, external_roots=[default_projects_root()])
+        for scope in view.files.dirs() if view.present() else ():
+            for each in view.files.list(f"{scope}/", recursive=False, pattern="*.md"):
+                try:
+                    data = view.files.read(each.key.name)
+                except _READ_ERRORS:
+                    continue
+                meta, _body = parse_frontmatter((data or b"").decode("utf-8", "replace"))
+                kind = memory_kind(each.key.name.rpartition("/")[2], meta)
+                found += memory_is_picked(config, kind, meta)
+    return found
+
+
 def discover_auto_memory_files(
     store: storage.StorageFacade,
     config: dict[str, object] | None = None,
@@ -800,6 +844,7 @@ def discover_auto_memory_files(
     ephemeral_scopes = resolve_ephemeral_scopes(resolved_config)
     operational_markers = resolve_operational_markers(resolved_config)
     dropped_ephemeral = 0
+    picked = 0
 
     # Issue athenaeum#1452: one recoverer per pass, so a scope's transcripts are
     # scanned once no matter how many of its memories need a session.
@@ -847,8 +892,7 @@ def discover_auto_memory_files(
                     continue
                 if held and _resolved(fpath) in held:
                     continue
-                m = AUTO_MEMORY_FILE_RE.match(fpath.name)
-                if m is None and RAW_FILE_RE.match(fpath.name):
+                if RAW_FILE_RE.match(fpath.name):
                     # Entity-schema file (<timestamp>-<uuid8>.md) parked in a
                     # scope dir -- a deliberate silent fall-through, claimed
                     # by the entity tier's own discovery, not auto-memory's.
@@ -861,17 +905,9 @@ def discover_auto_memory_files(
                 if text is None:
                     continue
                 meta, _body = parse_frontmatter(text)
-                if m is not None:
-                    memory_type = m.group(1).lower()
-                else:
-                    # Filename misses the convention -- fall back to the type
-                    # the file declares about ITSELF. A file that declares no
-                    # recognised type is still skipped, so this widens the
-                    # claim predicate without loosening it.
-                    declared = auto_memory_type_from_frontmatter(meta)
-                    if declared is None:
-                        continue
-                    memory_type = declared
+                memory_type = memory_kind(fpath.name, meta)
+                if memory_type is None:
+                    continue
                 # Issue athenaeum#278: drop ephemeral/operational intake before it can
                 # be clustered + merged into a permanent wiki entity.
                 drop_reason = classify_ephemeral(
@@ -888,6 +924,9 @@ def discover_auto_memory_files(
                         fpath,
                         drop_reason,
                     )
+                    continue
+                if memory_is_picked(resolved_config, memory_type, meta):
+                    picked += 1
                     continue
                 name = str(meta.get("name", "")) if meta else ""
                 description = str(meta.get("description", "")) if meta else ""
@@ -1132,6 +1171,12 @@ def discover_auto_memory_files(
             "auto-memory: dropped %d ephemeral/operational intake file(s) "
             "before clustering (issue athenaeum#278)",
             dropped_ephemeral,
+        )
+    if picked:
+        log.warning(
+            "auto-memory: %d file(s) that a privacy rule picks stay in raw/ and are compiled "
+            "into no page",
+            picked,
         )
     return files
 

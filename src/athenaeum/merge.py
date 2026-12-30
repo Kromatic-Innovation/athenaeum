@@ -98,7 +98,12 @@ from athenaeum.clusters import resolve_cluster_output_path
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.ephemeral import classify_ephemeral
 from athenaeum.footnote_markers import attach_markers, marker_label
-from athenaeum.intake import RAW_FILE_RE, discover_auto_memory_files
+from athenaeum.intake import (
+    RAW_FILE_RE,
+    discover_auto_memory_files,
+    memory_is_picked,
+    memory_kind,
+)
 from athenaeum.intake_settings import (
     resolve_ephemeral_scopes,
     resolve_operational_markers,
@@ -951,6 +956,8 @@ def merge_cluster_row(
                 )
                 continue
             meta, _ = parse_frontmatter(text)
+            if memory_is_picked(config, memory_kind(resolved.name, meta), meta):
+                continue  # athenaeum#4486: discovery leaves it in raw/, and says so
             scope_guess = resolved.parent.name
             origin_session_id = meta.get("originSessionId") if meta else None
             origin_turn_raw = meta.get("originTurn") if meta else None
@@ -1711,7 +1718,6 @@ def merge_clusters_to_wiki(
         written: list[MergedWikiEntry] = []
         held = 0
         held_members: list[Path] = []
-        compiled: list[Path] = []
 
         @functools.cache
         def attribution() -> AttributionContext:
@@ -1764,8 +1770,6 @@ def merge_clusters_to_wiki(
                 continue
             if page_path is not None:
                 written.append(entry)
-                if storage.page_rule_for(parse_frontmatter(text)[0], resolved_config) is None:
-                    compiled += [am.path for am in entry.resolved_members]
             log.info(
                 "merge: wrote %s (cluster %s, %d source(s)) "
                 "[write-before-detect retired, athenaeum#1256]",
@@ -1775,11 +1779,6 @@ def merge_clusters_to_wiki(
             )
             write_heartbeat.tick(entry.cluster_id or entry.topic_slug, compiled=1)
         write_heartbeat.done()
-        if out_wiki_root is None:
-            # athenaeum#4486: their page is in the wiki, so the notes may be committed now.
-            from athenaeum.raw_screening import mark_processed
-
-            mark_processed(store, resolved_config, compiled, unless_picked=True)
         if out_stats is not None:
             out_stats["erasure_refused"] = refused
             out_stats["erasure_routed_off_corpus"] = (

@@ -33,6 +33,7 @@ __all__ = [
     "STORE_RAW_DIRNAME",
     "RawHold",
     "in_scope",
+    "STATE_HELD",
     "ledger_entries",
     "ledger_object_at",
     "make_raw_hold",
@@ -61,6 +62,11 @@ STORAGE_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, ConflictError)
 #: root. Set by
 #: :func:`athenaeum.raw_screening.register_raw_root`, read by every scope check.
 EXTRA_RAW_ROOTS: dict[Path, set[str]] = {}
+
+
+#: The ledger state of a raw file whose values are set aside and which a privacy rule may
+#: still keep private as a whole: known to the store, and in no commit (athenaeum#4486).
+STATE_HELD = "held"
 
 
 def ledger_object_at(knowledge_dir: Path, cache_dir: Path | None) -> tuple[local.Area, str]:
@@ -168,7 +174,7 @@ def make_raw_hold(
                 held.append(rel)  # cannot prove it screened
                 continue
             entry = ledger.get(rel)
-            if entry is None or entry.get("sha") != digest:
+            if entry is None or entry.get("sha") != digest or entry.get("state") == STATE_HELD:
                 held.append(rel)
         return held
 

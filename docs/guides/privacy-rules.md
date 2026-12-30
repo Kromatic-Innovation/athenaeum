@@ -327,12 +327,13 @@ What happens to a page:
   `wiki/_field_constraint_rejected/`, `wiki/_store_link_rejected/`) moves with it, as
   `whole-pages/_type_rejected-<page>` and so on.
 - `read_entity` with `include_sensitive=true` shows it to a caller who may read the
-  location. Anyone else learns that the page exists and is withheld, and whether the page
-  itself has a do-not-email mark. The person's contact record keeps its own right to read, as
-  when the page was public: a caller who may not read the record is told nothing it holds, not
-  even a do-not-email mark that is only there, or how many addresses there are. For a caller
-  who may read it, the contact details are shown with the page when they are in the same
-  location; otherwise the answer says how many there are.
+  location. Without that flag the same caller learns that the page exists and is withheld,
+  and whether the page itself has a do-not-email mark. Anyone else gets the answer for a uid
+  that no page has, **also when the page has such a mark**. The person's contact record
+  keeps its own right to read, as when the page was public: a caller who may not read the
+  record is told nothing it holds, not even a do-not-email mark that is only there, or how
+  many addresses there are. For a caller who may read it, the contact details are shown with
+  the page when they are in the same location; otherwise the answer says how many there are.
 - Links to it stay on the other pages, which can still be written. The report lists them. A
   *new* link from a public page to a private one is refused, as before. If the location also
   holds contact records, a link to a person whose own page is public is not such a link.
@@ -378,6 +379,8 @@ name the page does not have can start a new public page. A merge or a correction
 start a public copy is refused. With such pages, or a rule for them, a merge that makes a new
 page with a `uid` can be approved only by someone who may read every private location: anyone
 else gets one and the same refusal, whether there is a private page with that `uid` or not.
+Someone who may add notes or approve merges can still notice that no public page appears for a
+name or `uid`, and guess that there is a private one.
 
 athenaeum does not commit a note in `raw/` that a rule may pick:
 
@@ -387,9 +390,22 @@ athenaeum does not commit a note in `raw/` that a rule may pick:
 A note with a label or a type that no rule picks is committed as usual, before athenaeum knows
 which page it is about, also when that page turns out to be in the private store. A note that
 is not committed is deleted once it is compiled, as every note is, and is then in no commit:
-you can bring it back only within `librarian.undo_window_days`. Memory files under
-`raw/auto-memory/` stay, and are committed once their page is in `wiki/`.
+you can bring it back only within `librarian.undo_window_days`.
 `librarian.hold_unscreened_raw: false` turns all of this off.
+
+Memory files under `raw/auto-memory/` are different, because what they say goes into pages that
+have no `uid` and that no rule moves:
+
+- A memory file that a rule picks, by its label or its type, is compiled into no page. It stays
+  in `raw/`, is not committed, and `athenaeum doctor` counts it. `recall` on this machine can
+  still find the file itself, as it finds every memory file.
+- Every other memory file, also one without a label, is compiled and committed as without the
+  rule.
+- **A memory page that was written before you added the rule stays public.** It loses the text
+  of such a file only when it is compiled again from other files. Look through `wiki/auto-*.md`
+  once and delete what should not be there.
+- The list `MEMORY.md` in such a folder has no label and is not committed while there is such a
+  rule.
 
 A page that is private as a whole keeps the email addresses and phone numbers in its text. They
 are not set aside on contact records, and the model is not asked about them. The whole page is
