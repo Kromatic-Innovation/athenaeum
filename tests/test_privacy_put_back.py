@@ -543,3 +543,66 @@ def test_text_that_holds_another_pointer_goes_back_with_it(
     done = answer(root, asked, "not private")
     assert done.applied and EMAIL not in text_of(root, PAGE)
     assert len(cards_of(root)) == 2  # its place is inside other withheld text
+
+
+# --- a page that is private as a whole (athenaeum#4486) ---
+
+
+def _private(root: Path, name: str) -> Path:
+    """A rule keeps the page *name* in the private store, and it moves there."""
+    import yaml
+
+    from athenaeum.storage_move import move_ruled_pages
+
+    path = root / "wiki" / name
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace("type: company\n", "type: company\naccess: personal\n", 1), encoding="utf-8"
+    )
+    kept = {"name": "kept", "select": {"label": "personal"}, "to": {"store": "vault"}}
+    settings = {**MAPPED, "privacy": {"rules": [kept]}}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    with opened(root) as store:
+        report = move_ruled_pages(load_config(root), store)
+    assert len(report.moved) == 1 and not path.exists()
+    return root / "vault" / "whole-pages" / name
+
+
+def test_a_private_page_keeps_the_record_its_pointer_leads_to(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    (card,) = cards_of(root)
+    pointer = text_of(root, PAGE).partition("Write to ")[2].partition(" on week")[0]
+    # A copy of the text on a page nobody was asked about, which is private by now.
+    text = page("bbbb0002", "company", "Fern", f"Ask {pointer} too.")
+    (root / "wiki" / FERN).write_text(text, encoding="utf-8")
+    fern = _private(root, FERN)
+    assert answer(root, asked, "not private").applied
+    assert EMAIL in text_of(root, PAGE)
+    assert pointer in fern.read_text(encoding="utf-8") and cards_of(root) == [card]
+
+
+def test_nothing_is_put_back_on_a_page_that_became_private(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(txn.Transaction, "commit", failing)
+        assert "the next run" in answer(root, asked, "not private").message
+    moss_page = _private(root, PAGE)
+    before = moss_page.read_bytes()
+    compile_store(root, Model({}), monkeypatch)
+    assert moss_page.read_bytes() == before and len(cards_of(root)) == 1
+    assert not (root / "wiki" / PAGE).exists()
+    # Back in the wiki, the next run does what the owner said.
+    (root / "athenaeum.yaml").write_text(json.dumps(MAPPED), encoding="utf-8")
+    moss_page.rename(root / "wiki" / PAGE)
+    compile_store(root, Model({}), monkeypatch)
+    assert EMAIL in text_of(root, PAGE) and cards_of(root) == []
