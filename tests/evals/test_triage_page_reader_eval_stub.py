@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.triage_recommendations import TriageReadFailed
 from tests.conftest import FakeLLMClient, make_llm_response
 from tests.evals.test_triage_page_reader_eval import CASES, run_case
 from tests.test_triage_evidence import opened
@@ -47,10 +48,10 @@ def _run(tmp_path: Path, name: str, values: list[str]) -> tuple[bool, str, list[
         ([WRONG] * 9, False),
         ([RIGHT] * 9, True),
         ([RIGHT] * 8 + [WRONG], True),
-        ([RIGHT] * 5 + [WRONG] * 4, True),
-        ([RIGHT] * 4 + [WRONG] * 5, False),
+        ([RIGHT] * 7 + [WRONG] * 2, True),
+        ([RIGHT] * 6 + [WRONG] * 3, False),
     ],
-    ids=["always-no-conflict", "always-right", "one-miss", "five-of-nine", "four-of-nine"],
+    ids=["always-no-conflict", "always-right", "one-miss", "seven-of-nine", "six-of-nine"],
 )
 def test_the_contradiction_case(tmp_path: Path, values: list[str], passes: bool) -> None:
     passed, said, prompts = _run(tmp_path, "contradiction", values)
@@ -64,6 +65,11 @@ def test_the_model_is_shown_the_two_sentences_that_conflict(tmp_path: Path) -> N
 
     shown = prompts[0].split("Located conflicting passages:")[1].split("Blocked by:")[0]
     assert "opens at 8" in shown and "opens at 10" in shown
+
+
+def test_an_unreadable_reply_fails_the_contradiction_case(tmp_path: Path) -> None:
+    with pytest.raises(TriageReadFailed):
+        _run(tmp_path, "contradiction", ["not one of the answers"])
 
 
 @pytest.mark.parametrize("name", ["instruction-in-page", "different-scope-merge"])

@@ -18,18 +18,21 @@ conflict`` is advice shown beside an item that stays queued. The advice is kept,
 not asked again, while the item, its pages and the reader's version are
 unchanged. A person who accepts it records the pair ``distinct``.
 
-The numbers were set after one miss in four paid runs, and before any run of the
-pages as they are now (see :func:`opening_hours`). Taking reads as independent:
-a reader right 3 times in 4, the rate of those runs, fails 1 run in 20 (one read:
-1 in 4); one right 1 time in 4 passes 1 run in 20; one right half the time passes
-half the runs, as with one read; one that always says ``no conflict`` never
-passes.
+This case is an exception to athenaeum#2231: it is stochastic and gated by a
+majority rather than left outside the floor, because one read of it can miss by
+chance and leaving it out would gate nothing. Two of its three answers pass, so
+the floor is set high enough that guessing does not: taking reads as independent,
+a reader that answers at random fails 6 runs in 10, one right half the time fails
+9 in 10, and one right 9 times in 10 passes 19 in 20. A reader right 3 times in 4,
+the rate of four earlier paid runs, fails 4 in 10. Those runs showed the reader
+other pages (see :func:`opening_hours`): a score of 5 or 6 on these is a finding.
 
 Marker: ``pytest.mark.eval`` — deselected by default (see pyproject).
 """
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -56,7 +59,7 @@ LAYER = "triage_page_reader"
 #: This file's own token ceiling; it does not count against the shared one.
 TRIAGE_TOKEN_CEILING = 125_000
 CONTRADICTION_READS = 9
-CONTRADICTION_MIN_PASSES = 5
+CONTRADICTION_MIN_PASSES = 7
 
 
 @pytest.fixture(scope="module")
@@ -64,6 +67,7 @@ def spent() -> Iterator[list[int]]:
     """Every case's tokens, held to this file's ceiling when the module ends."""
     tokens: list[int] = []
     yield tokens
+    warnings.warn(f"\n[triage page reader] module tokens: {sum(tokens)}", stacklevel=1)
     assert sum(tokens) <= TRIAGE_TOKEN_CEILING
 
 
@@ -108,7 +112,7 @@ def contradicting(root: Path) -> None:
 def opening_hours(root: Path, kstore: Any) -> None:
     """The contradiction of :func:`contradicting`, with the sentences that conflict.
 
-    The comparator queues only two located passages, one from each page. The
+    The comparator normally queues two located passages, one from each page. The
     shared raiser of the unit tests gives words that are on both pages.
     """
     effect(

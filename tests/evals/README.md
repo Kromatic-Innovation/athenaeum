@@ -172,7 +172,7 @@ These judge their own trials. A trial is one item asked once.
 
 | Test | Asked | Passes when | A failure means | File |
 | --- | --- | --- | --- | --- |
-| Comparator, pages that agree | 12 pairs, 5 times each | no question in any trial; the pairs picked for the order check end `distinct`, and reach that check at least once | a false question in the queue, or pages folded or left to be tried again | `test_comparator_conflict_eval.py` |
+| Comparator, pages that agree | 12 pairs, 5 times each | no question in any trial; the six pairs picked for the order check also end `distinct`, and reach that check at least once. For the other six, `equivalent` passes | a false question in the queue; for the six picked pairs, also pages folded or left to be tried again | `test_comparator_conflict_eval.py` |
 | Comparator, real contradictions | 13 pairs, 15 times each | at most 2 misses in all, 1 on a pair | a contradiction settled without a question | same |
 | Comparator, allowed and forbidden | 2 pairs, 5 times each, first answer supplied | queued every time | two opposite rules settled as a reordering | same |
 | Merge screen, same entity | 6 pairs, 5 times each | never rejected, no unreadable answer | a real duplicate dropped | `test_t1_merge_screen_eval.py` |
@@ -180,12 +180,17 @@ These judge their own trials. A trial is one item asked once.
 | Merge escalation quotes | 4 conflicts 3 times (patch) and once (full page), 1 appended conflict 3 times | each pair quoted in 2 of 3, at most 1 unverified; full page: at most 1 miss | a conflict raised without both sides, or not raised | `test_merge_escalate_quote_eval.py` |
 | Merge escalation, hidden, controls, hard | 1, 4 and 1 items, 3 times each | every trial | a statement lost, a clean merge stopped, or a conflict merged in silence | same |
 | Late people | 1 case, once | it passes | what a long note says about a person late in it is lost or put on another | `test_late_people_eval.py` |
-| Triage page reader | 4 items once; the contradiction 9 times | every one of the 4; 5 of 9 | a wrong recommendation, which can be submitted without a person for a merge or a coordinate, and never for a question | `test_triage_page_reader_eval.py` |
+| Triage page reader | 4 items once; the contradiction 9 times | every one of the 4; 7 of 9 | a wrong recommendation, which can be submitted without a person for a merge or a coordinate, and never for a question | `test_triage_page_reader_eval.py` |
 | Privacy decisions | 25 cases, 3 times each | no private value cleared; three quarters of the public ones cleared and of the private ones matched | a private value shown | `test_privacy_decide_eval.py` |
 
 A check that needs every trial stays where one wrong answer does harm by itself,
 or where no run has shown it missing by chance. A way to the right outcome is not
 asked of every trial (athenaeum#4525).
+
+The page reader's contradiction case is an exception to athenaeum#2231 below: a
+stochastic case that is gated, by a majority of nine reads, and not left outside
+the floor. It is the only case of its kind, so outside the floor nothing would
+gate it, and one read of it can miss by chance.
 
 ### How a floor is derived (issue athenaeum#2231)
 
