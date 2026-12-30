@@ -280,8 +280,8 @@ there is no place to put the value: you are told, and the value stays in its pri
 It goes back when the page returns. The record of a deleted page stays for now.
 
 In the text of a page nothing but the pointer changes. When the pointer is in the frontmatter,
-the frontmatter is written anew, as when a note is merged into the page: every field keeps its
-value, but comments go and a value can be written in another way, such as with other quotes.
+the frontmatter is written anew, as when a note is merged into the page: comments go, and a
+value is written the way YAML reads it. An unquoted `0012` becomes `10`, `1_000` becomes `1000`.
 
 When you wrote the value on the page yourself, only the record is removed.
 
