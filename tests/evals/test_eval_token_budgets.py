@@ -40,9 +40,10 @@ _QUOTE_TOKENS = 3_500
 #: the two long-note cases added since (estimated from their request sizes, taken high).
 _SHARED_TOKENS = 197_596 + 12_000
 
-#: One read per case, input and output together. An estimate, taken high: no paid
-#: run of the triage page reader exists yet.
-_TRIAGE_TOKENS = 4_000
+#: One read by the triage page reader, input and output together. No run prints it, so
+#: this is a bound: five reads stayed under the earlier ceiling of 40,000 in the four
+#: paid runs looked at for athenaeum#4525.
+_TRIAGE_TOKENS = 8_000
 #: One question per page, input and output together. Run 52817984742 used 94,007 for 90
 #: questions, at about 3.6 characters a token; the requests are now 4,100 characters on
 #: average, and a clear comes with its reason.
@@ -126,7 +127,10 @@ def test_each_module_stays_under_its_ceiling_with_room() -> None:
             _privacy(),
             privacy.PRIVACY_TOKEN_CEILING,
         ),
-        "triage page reader": (len(triage.CASES) * _TRIAGE_TOKENS, triage.TRIAGE_TOKEN_CEILING),
+        "triage page reader": (
+            sum(triage.reads(case[0])[0] for case in triage.CASES) * _TRIAGE_TOKENS,
+            triage.TRIAGE_TOKEN_CEILING,
+        ),
     }
 
     over = {
