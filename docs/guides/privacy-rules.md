@@ -193,6 +193,8 @@ these, unless a setting already keeps it elsewhere or it belongs on every page (
 `tags`, ...). When a rule flags something in it, the librarian decides about the whole field
 in the same model call. If it is private, or not clear, a pointer replaces the field's whole
 value. **A field in which no detector flags anything is not noticed**, whatever its name says.
+Fields with an id, a time, a source or a mark that athenaeum reads itself, such as `sources`,
+`related` or `valid_until`, are not looked at.
 Pages that are there already are not looked at, and `emails`, `phones` and the other contact
 fields keep the settings they have.
 

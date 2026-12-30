@@ -574,8 +574,9 @@ than one location, a question names the location of its page on a
 A question that starts with "Is the value kept off the page" or "Is the frontmatter field"
 is about a value athenaeum has already taken off a page because it may be private. Answer it
 with exactly the words it offers, such as `private` or `not private`; any other text is
-refused and the question stays open. Only a person can answer it. The text never shows the
-value. [Privacy rules](privacy-rules.md#when-nobody-is-sure) says what each answer does.
+refused and the question stays open. Only a person can answer it, with `athenaeum decisions
+answer`: `approve` and `not private` do nothing when they are written into the file. The text
+never shows the value. [Privacy rules](privacy-rules.md#when-nobody-is-sure) says what each answer does.
 
 ## Items about pages that are no longer live
 

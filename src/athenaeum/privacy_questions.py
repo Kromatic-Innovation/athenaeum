@@ -539,11 +539,11 @@ def settle_question(
 def settled_before(
     store: StorageFacade, config: dict[str, Any] | None, question: PendingQuestion
 ) -> bool:
-    """Whether the answer to *question* has been applied, as far as its record can show."""
+    """Whether no value waits for the answer to *question* any more, as far as the records
+    can be read. Its text may have been changed, so this gives no right to anything."""
     asked = f"{ASKED}{question.fingerprint}"
-    record_id = (question.source.split(":") + ["", ""])[2]
     try:
-        cards = [card for _, card in _every_card(store, config) if card.record_id == record_id]
+        cards = [card for _, card in _every_card(store, config)]
     except READ_ERRORS:
         return False
     return bool(cards) and all(asked not in card.statuses.values() for card in cards)

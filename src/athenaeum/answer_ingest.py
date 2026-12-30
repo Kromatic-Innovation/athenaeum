@@ -265,8 +265,9 @@ def _privacy_outcome(
 ) -> tuple[str, str]:
     """Close the question about a withheld value whose answer ``decisions answer`` applied.
 
-    An answer written into the file by hand is applied only when it keeps the value private
-    and changes no setting: the file is synced, and does not show who wrote in it.
+    The file is synced and does not show who wrote in it. So an answer written into it is
+    applied only when it keeps the value private and changes no setting. The others are never
+    applied from here, whatever the question says about itself.
     """
     from athenaeum.privacy_questions import JOINED, settle_question, settled_before
 
@@ -275,8 +276,9 @@ def _privacy_outcome(
         return "closed", "its page was retired; the value stays private"
     if (pq.answered_by_agent or pq.answerer_unknown) and answer != JOINED:
         return "held", "only a person may answer this question"
-    verdict = read_privacy_verdict(pq.conflict_type, answer)
-    if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT) and not settled_before(store, config, pq):
+    if read_privacy_verdict(pq.conflict_type, answer) in (RULE_VERDICT, NOT_PRIVATE_VERDICT):
+        if settled_before(store, config, pq):
+            return "applied", "it was settled before; nothing is changed"
         return "held", f"give this answer with: athenaeum decisions answer {pq.id}"
     outcome, detail = settle_question(store, config, pq, answer)
     return "applied" if outcome == "applied" else "held", detail

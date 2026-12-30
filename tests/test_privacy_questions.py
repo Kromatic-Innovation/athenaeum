@@ -449,6 +449,92 @@ def test_only_an_answer_that_keeps_it_private_is_taken_from_the_file(
     assert questions(root) == [] and ledger_rows(root)[0]["outcome"] == "revoked"
 
 
+@pytest.mark.parametrize("forged", ["record", "fingerprint", "after reject"])
+@pytest.mark.parametrize("verdict", ["not private", "approve"])
+def test_no_edit_of_the_file_gives_an_answer_that_makes_something_public(
+    root: Path, monkeypatch: pytest.MonkeyPatch, forged: str, verdict: str
+) -> None:
+    """Whatever the block says about itself, as when a synced copy of it was changed."""
+    from athenaeum.answer_ingest import ingest_answers
+
+    with_field(root, NUMBER)
+    moss(root, STREET, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    asked = {q.conflict_type: q for q in questions(root)}
+    rule, value = asked["privacy-rule"], asked["privacy-value"]
+    path = root / "wiki" / "_pending_questions.md"
+    before = path.read_text(encoding="utf-8")
+    if forged == "after reject":
+        # The other one is settled, and its record is what this one names now.
+        assert answer(root, rule, "reject").applied
+    else:
+        assert answer(root, value, "private").applied
+    rows, text = ledger_rows(root), before
+    ids = [q.source.split(":")[2] for q in (rule, value)]
+    if forged == "record":
+        text = text.replace(ids[0], ids[1])
+    elif forged == "fingerprint":
+        text = text.replace(rule.fingerprint, "0" * 16)
+    text = text.replace("- [ ] Is the frontmatter", "- [x] Is the frontmatter")
+    head, line, rest = text.partition("- [x] Is the frontmatter")
+    body, mark, tail = rest.partition("\n---")
+    path.write_text(f"{head}{line}{body}\n\n{verdict}\n{mark}{tail}", encoding="utf-8")
+    assert any(q.answered for q in questions(root))
+    with opened(root) as store:
+        ingest_answers(path, store=store, config=load_config(root))
+        counts = open_counts(store, load_config(root))
+    assert ledger_rows(root) == rows and not (root / "privacy-rules").exists()
+    assert counts["put_back"] == 0 and NUMBER not in text_of(root, PAGE)
+
+
+def test_an_unsure_address_is_found_and_a_parked_suspect_still_works(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first has a record and a question, and is no suspect; the second is as before."""
+    from athenaeum import pii_attribution as attribution
+    from athenaeum.cli import main
+
+    old = "introducer@example.org"
+    with opened(root) as store:
+        context = attribution.build_attribution_context(store, load_config(root))
+        verdict = attribution.AttributionVerdict(
+            disposition=attribution.DISPOSITION_SUSPECT,
+            checks=(
+                attribution.CheckEvidence(
+                    check_id=attribution.CHECK_D2_HELD_ELSEWHERE, uids=(COMPANY_UID,)
+                ),
+            ),
+            candidates=(COMPANY_UID,),
+            value_key=attribution.value_key_for(context, old),
+        )
+        attribution.park_suspect(
+            context,
+            old,
+            verdict,
+            target_uid=PERSON_UID,
+            target_name="Ada Quill",
+            writer=attribution.WRITER_OBSERVED_CONTACT,
+            source_ref="raw/sessions/note.md",
+            shadow=True,
+        )
+        suspect = attribution.suspect_id_for(verdict.value_key, PERSON_UID)
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    with opened(root) as store:
+        context = attribution.build_attribution_context(store, load_config(root))
+        assert len(list(attribution.iter_parked_suspects(context.private_root))) == 1
+    assert len(questions(root)) == 1
+    capsys.readouterr()
+    read = ["entity", "--uid", UID, "--class", "company", "--path", str(root)]
+    assert main(read) == 0 and EMAIL not in capsys.readouterr().out
+    assert main([*read, "--include-sensitive"]) == 0 and EMAIL in capsys.readouterr().out
+    assert main(["privacy", "holds", "--path", str(root), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["withheld"]["asked"] == 1
+    assert main(["attribution", "show", suspect, "--path", str(root)]) == 0
+    assert old in capsys.readouterr().out
+    assert main(["attribution", "place", suspect, "--path", str(root), "--as", "own"]) == 0
+
+
 def test_a_question_a_client_raised_settles_nothing(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
