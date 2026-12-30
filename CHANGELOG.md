@@ -126,11 +126,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   answer. One value has one pointer on every page, so two equal pointers would tell such a
   caller that two values are equal. This covers a server with `serve.sensitive_reads: off`
   (the `remote` profile) and a caller without read access to the place that keeps the
-  values. A search by any network caller ignores words of 32 hexadecimal digits, the form
-  of a pointer's id, and the review lists show no pointer to a network caller. The vector index
-  embeds the fixed text too: the first index build after the upgrade reads every page once
-  and embeds only the pages with a pointer again. Files, the command line and the owner's
-  local server are as before (athenaeum#4510).
+  values. The full-text index, the vector index and the keyword search hold the fixed text
+  for every pointer, so no search finds a page by a pointer's id, the owner's included, and the text a hook adds to a turn
+  shows the fixed text. Run `athenaeum reindex` once after the upgrade: until then an older
+  index still holds the ids. That build writes again only the pages with a pointer. Files,
+  and the pages the owner reads on the command line and the local server, are as before
+  (athenaeum#4510).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
   indexed, the ones marked `never` included. Compiled pages are indexed as

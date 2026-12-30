@@ -156,10 +156,6 @@ def _read_page(path: Path, shown_as: ShownAs) -> tuple[dict[str, Any], str]:
     return page if shown_as is None else (shown_as(page[0]), shown_as(page[1]))
 
 
-#: A record id as a word of a query.
-_RECORD_ID_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", re.IGNORECASE)
-
-
 # ---------------------------------------------------------------------------
 # Recall helpers
 # ---------------------------------------------------------------------------
@@ -1758,11 +1754,6 @@ def _recall_via_backend(
     (issue athenaeum#1514).
     """
     wiki_path = store.directory("wiki", location=location)
-    asked = query
-    if shown_as is not None:
-        # Every page is read as the caller sees it. The index holds pages as they are
-        # stored, so a record id is no word to look for.
-        query = _RECORD_ID_RE.sub(" ", query)
     from athenaeum import contact_patterns, pii
     from athenaeum.dimensions import scope_relation
     from athenaeum.models import parse_access
@@ -1805,11 +1796,7 @@ def _recall_via_backend(
         _readable_hits(store, indexed_roots, _refused, location=location) if _refused else None
     )
 
-    # The keyword engine scores the pages themselves, and its score is shown.
-    page_view = {} if shown_as is None or backend_name != "keyword" else {"shown_as": shown_as}
-
     def _query(engine: Any, **options: Any) -> list[tuple[str, str, float]]:
-        options.update(page_view)
         if may_show is not None:
             # Whatever the engine: one that does not take it fails.
             options["readable"] = functools.partial(_may_show_page, may_show)
@@ -1866,7 +1853,6 @@ def _recall_via_backend(
             backend_name=backend_name,
             top_k=window,
             type_filter=type_filter,
-            **page_view,
         )
         if off_corpus_result is not None:
             off_corpus_hits, off_corpus_root = off_corpus_result
@@ -2099,7 +2085,7 @@ def _recall_via_backend(
     )
 
     if not hits:
-        return f"No wiki pages matched query: {asked!r}{unrecognized_note}"
+        return f"No wiki pages matched query: {query!r}{unrecognized_note}"
 
     # Issue athenaeum#904 (AC4/AC5): currency-aware reorder, skipped entirely in
     # history mode. Reorders only — never changes which hits are present or
@@ -2487,7 +2473,7 @@ def _recall_via_backend(
     blocks: list[str] = [row.block for row in _rows]
     _pushed_hits: list[tuple[str, dict[str, object], int]] = [row.pushed_hit for row in _rows]
     if not blocks:
-        _no_match = f"No wiki pages matched query: {asked!r}{unrecognized_note}"
+        _no_match = f"No wiki pages matched query: {query!r}{unrecognized_note}"
         return _no_match
 
     parts: list[str] = [f"Found {len(blocks)} matching pages:\n"]
@@ -2535,7 +2521,7 @@ def _recall_via_backend(
         if session_id:
             record = push_metrics.build_push_record(
                 session_id=session_id,
-                query=asked,
+                query=query,
                 backend=backend_name,
                 hits=_pushed_hits,
                 session_attribution=attribution.attribution,

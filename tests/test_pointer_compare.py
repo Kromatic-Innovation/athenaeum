@@ -7,9 +7,12 @@ Every person, organisation and address here is invented.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
+import hashlib
 import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,9 @@ issuer = grant.issuer
 knowledge = grant.knowledge
 
 WRONG_EMAIL = "ada.quill@work.example.com"
+STREET, WRONG_STREET = "48 Maple Street, Springfield", "1200 Birch Lane, Springfield"
+#: What a person's page holds, and the right and a wrong guess at it.
+GUESSES = {"email": (PRIVATE_EMAIL, WRONG_EMAIL), "street": (STREET, WRONG_STREET)}
 POINTER = re.compile(r"\[sensitive:[\w-]+:([0-9a-f]{32})")
 #: What differs between two runs of one store whatever its values are.
 RUN = re.compile(
@@ -114,18 +120,20 @@ def replies(server: Any) -> dict[str, str]:
     return found
 
 
-def guessed(tmp_path: Path, config: dict[str, Any], guess: str, backend: str) -> dict[str, str]:
-    """A person's page holds an address; a remote caller notes *guess* about a company."""
+def guessed(
+    tmp_path: Path, config: dict[str, Any], held: str, guess: str, backend: str
+) -> dict[str, str]:
+    """A person's page holds *held*; a remote caller notes *guess* about a company."""
     root = seed(tmp_path / "home" / "store", config)
     model = Model(
-        {PRIVATE_EMAIL: "match", WRONG_EMAIL: "match"},
+        {value: "match" for values in GUESSES.values() for value in values},
         merge={
-            "# Ada Quill": f"Ada can be reached at {PRIVATE_EMAIL}.",
+            "# Ada Quill": f"Ada can be reached at {held}.",
             "# Larkspur Press": f"Larkspur Press can be reached at {guess}.",
         },
     )
     with pytest.MonkeyPatch.context() as patch:
-        note(root, 0, f"Ada Quill can be reached at {PRIVATE_EMAIL}.\n")
+        note(root, 0, f"Ada Quill can be reached at {held}.\n")
         assert compile_store(root, model, patch) == 0
         ask(serve(root), "remember", content=f"Larkspur Press can be reached at {guess}.")
         assert compile_store(root, model, patch) == 0
@@ -133,29 +141,31 @@ def guessed(tmp_path: Path, config: dict[str, Any], guess: str, backend: str) ->
         set(POINTER.findall((root / "wiki" / name).read_text(encoding="utf-8")))
         for name in (PERSON_PAGE, COMPANY_PAGE)
     ]
-    assert all(written) and (written[0] == written[1]) is (guess == PRIVATE_EMAIL)
+    assert all(written) and (written[0] == written[1]) is (guess == held)
     if backend == "fts5":
         from athenaeum.search import get_backend
 
         with opened(root) as store:
             get_backend("fts5").build_index(store, root.parent / "cache", config=load_config(root))
     found = replies(serve(root, backend=backend))
-    (tmp_path / "home").rename(tmp_path / f"done-{guess.partition('@')[2]}")
+    (tmp_path / "home").rename(tmp_path / f"done-{guess.partition('@')[2] or guess[:4]}")
     return found
 
 
 @pytest.mark.parametrize("backend", ["keyword", "fts5"])
 @pytest.mark.parametrize("config", [MAPPED, UNMAPPED], ids=["mapped", "unmapped"])
+@pytest.mark.parametrize("held, wrong_guess", GUESSES.values(), ids=GUESSES)
 def test_a_right_and_a_wrong_guess_get_the_same_replies(
-    tmp_path: Path, config: dict[str, Any], backend: str
+    tmp_path: Path, config: dict[str, Any], backend: str, held: str, wrong_guess: str
 ) -> None:
-    right = guessed(tmp_path, config, PRIVATE_EMAIL, backend)
-    wrong = guessed(tmp_path, config, WRONG_EMAIL, backend)
+    right = guessed(tmp_path, config, held, held, backend)
+    wrong = guessed(tmp_path, config, held, wrong_guess, backend)
 
     assert {"recall 0", "read_entity 0", "enumerate_entities 0"} <= set(right)
     assert "[sensitive:contact-details — value withheld]" in shown(right["read_entity 0"])
     assert "[sensitive:contact-details — value withheld]" in shown(right["recall 0"])
     assert right == wrong
+    assert not any(held in v for k, v in right.items() if k.startswith("read_entity"))
     assert not POINTER.search("".join([*right.values(), *wrong.values()]))
 
 
@@ -235,25 +245,157 @@ def test_a_listing_neither_matches_nor_encodes_a_record_id(tmp_path: Path) -> No
     assert {h["uid"] for h in [*cut["hits"], *rest["hits"]]} == {PERSON_UID, "aaaa0003"}
 
 
-@pytest.mark.parametrize("backend", ["keyword", "fts5"])
-def test_a_record_id_finds_no_page(tmp_path: Path, backend: str) -> None:
-    root = two_pointers(tmp_path, ID_ONE, ID_TWO)
+#: A record id as the screen makes one, and one that no page holds.
+HELD_ID, NO_ID = "3fa9c1d27b4e8a065d1c9f2e7a3bac4e", "7b2e4a915cdf3086ea4b17c9d5f2ae81"
+ACCENTS = str.maketrans("abcdef0123456789", "áƀćďéḟ\u0660123456789")
+
+
+def spellings(record: str) -> list[str]:
+    """Words the search engines take for *record*, or for a part of it."""
+    accented = [
+        record[:at] + record[at].translate(ACCENTS) + record[at + 1 :]
+        for letter in "ace"
+        for at in [record.find(letter)]
+        if at >= 0
+    ]
+    return [
+        record,
+        record.upper(),
+        *accented,
+        *(record + end for end in ("s", "es", "ed", "ing", "ly", "'s")),
+        record[:-1],
+        record[:-2],
+        record[1:],
+        record[2:],
+        record[:8],
+        record[:8] + "*",
+        f'"{record}"',
+        f"{record[:16]} {record[16:]}",
+        f"{record[:16]}-{record[16:]}",
+        f"{record[:8]}_{record[8:]}",
+        f"contact-details:{record}",
+        f"contact-details {record} quill",
+        pointer(record),
+    ]
+
+
+def indexed(root: Path) -> None:
+    from athenaeum.search import get_backend
+
     with opened(root) as store:
-        from athenaeum.search import get_backend
-
         get_backend("fts5").build_index(store, root.parent / "cache", config=load_config(root))
-    remote, local = serve(root, backend=backend), serve(root, sensitive_reads=None, backend=backend)
-    unknown = "ab" * 16
 
-    for query in ("{}", "contact-details {} quill", pointer("{}")):
-        known = ask(remote, "recall", query=query.format(ID_ONE))
-        assert known.replace(ID_ONE, "") == ask(
-            remote, "recall", query=query.format(unknown)
-        ).replace(unknown, "")
-    assert "Found 2" in ask(local, "recall", query=ID_ONE)
-    assert ask(remote, "read_entity", uid=ID_ONE, entity_class="person").replace(
-        ID_ONE, ""
-    ) == ask(remote, "read_entity", uid=unknown, entity_class="person").replace(unknown, "")
+
+@pytest.mark.parametrize("sensitive_reads", [False, None], ids=["remote", "owner"])
+@pytest.mark.parametrize("backend", ["keyword", "fts5"])
+def test_no_spelling_of_a_record_id_finds_a_page(
+    tmp_path: Path, backend: str, sensitive_reads: bool | None
+) -> None:
+    """The owner too: an engine holds the fixed text, whoever asks."""
+    root = two_pointers(tmp_path, HELD_ID, HELD_ID)
+    indexed(root)
+    server = serve(root, sensitive_reads=sensitive_reads, backend=backend)
+
+    def said(query: str) -> str:
+        reply = ask(server, "recall", query=query)
+        for echo in (repr(query), json.dumps(repr(query))[1:-1]):
+            reply = reply.replace(echo, "<query>")
+        if sensitive_reads is None:
+            # The owner is shown the pages, and the passage is picked from what they are
+            # shown: compare which pages were found, and their scores.
+            return str(re.findall(r"### \d+\. .*?\(score: [^)]*\)", reply))
+        return reply
+
+    def read(word: str) -> str:
+        """``read_entity`` asked for *word* as a uid, without the echo of it."""
+        reply = ask(server, "read_entity", uid=word, entity_class="person")
+        once = [json.dumps(word, ensure_ascii=flag)[1:-1] for flag in (False, True)]
+        twice = [json.dumps(w, ensure_ascii=False)[1:-1] for w in once]
+        for echo in sorted({word, repr(word), *once, *twice}, key=len, reverse=True):
+            reply = reply.replace(echo, "<uid>")
+        return reply
+
+    for held, never in zip(spellings(HELD_ID), spellings(NO_ID), strict=True):
+        assert said(held) == said(never), held
+    assert "Larkspur Press" in said("Words about")  # the pages are there to be found
+
+    for held, never in zip(spellings(HELD_ID), spellings(NO_ID), strict=True):
+        if sensitive_reads is False:
+            assert read(held) == read(never), held
+        for kind in ("substring", "regex"):
+            replies_to = [
+                ask(
+                    server,
+                    "enumerate_entities",
+                    entity_type="person",
+                    predicates=[{"fields": "description", "kind": kind, "value": value}],
+                )
+                for value in (held, never)
+            ]
+            if sensitive_reads is False:
+                assert replies_to[0] == replies_to[1], (kind, held)
+
+
+def as_before_the_upgrade(root: Path) -> None:
+    """The index of *root* as the last version left it: pointers and all, plain hashes."""
+    cache, wiki = root.parent / "cache", root / "wiki"
+    manifest = cache / "fts5-manifest.json"
+    found = json.loads(manifest.read_text(encoding="utf-8"))
+    found["version"] = 4
+    found["hashes"] = {
+        name: hashlib.sha256((wiki / name).read_bytes()).hexdigest() for name in found["hashes"]
+    }
+    manifest.write_text(json.dumps(found), encoding="utf-8")
+    with contextlib.closing(sqlite3.connect(cache / "wiki-index.db")) as conn, conn:
+        for name in found["hashes"]:
+            text = (wiki / name).read_text(encoding="utf-8")
+            if "[sensitive:" in text:
+                conn.execute("UPDATE wiki SET body = ? WHERE filename = ?", (text, name))
+
+
+def rows(root: Path) -> dict[str, tuple[int, str]]:
+    with contextlib.closing(sqlite3.connect(root.parent / "cache" / "wiki-index.db")) as conn:
+        found = conn.execute("SELECT filename, rowid, * FROM wiki").fetchall()
+    return {row[0]: (row[1], " ".join(map(str, row[2:]))) for row in found}
+
+
+@pytest.mark.parametrize("first", ["listing", "one file"])
+def test_the_first_build_after_an_upgrade_redoes_only_the_pages_with_a_pointer(
+    tmp_path: Path, first: str
+) -> None:
+    from athenaeum.search import get_backend, reindex_would_change
+
+    root = two_pointers(tmp_path, HELD_ID, HELD_ID)
+    plain = root / "wiki" / "bbbb0001-plain.md"
+    plain.write_text(page("bbbb0001", "person", "Plain", "Nothing withheld."), encoding="utf-8")
+    indexed(root)
+    assert HELD_ID not in str(rows(root))
+    as_before_the_upgrade(root)
+    before, cache = rows(root), root.parent / "cache"
+    assert HELD_ID in str(before)
+
+    with opened(root) as store:
+        config = load_config(root)
+        assert reindex_would_change(store, cache_dir=cache, config=config, backend="fts5")
+        if first == "one file":  # what `remember` does, before anything lists the pages
+            written = root / "wiki" / "cccc0001-new.md"
+            written.write_text(page("cccc0001", "person", "New", "Newer."), encoding="utf-8")
+            get_backend("fts5").build_index(store, cache, config=config, only_files=[written])
+    indexed(root)
+
+    after = rows(root)
+    assert HELD_ID not in str(after)
+    assert after[plain.name] == before[plain.name]  # not written again
+
+
+def test_an_upgrade_rewrites_nothing_in_a_store_without_pointers(tmp_path: Path) -> None:
+    root = seed(tmp_path / "home" / "store", UNMAPPED)
+    indexed(root)
+    as_before_the_upgrade(root)
+    before = rows(root)
+    assert before
+    indexed(root)
+    assert rows(root) == before
 
 
 def test_the_owner_on_this_machine_still_sees_each_pointer(tmp_path: Path) -> None:
@@ -278,7 +420,9 @@ def test_the_owner_on_this_machine_still_sees_each_pointer(tmp_path: Path) -> No
         turn = build_context(
             "Ada Quill", "s1", cache_dir=cache, use_llm=False, config=config, store=store
         )
-        assert ID_ONE in str(turn)
+        # What a turn is told comes from the index, which holds the fixed text.
+        marker = "[sensitive:contact-details — value withheld]"
+        assert ID_ONE not in str(turn) and marker in str(turn)
 
 
 def reading(
