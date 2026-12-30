@@ -835,11 +835,11 @@ def _say(
 
 
 def _own_record(every: Iterable[Cards], question: PendingQuestion) -> bool:
-    """Whether the record *question* names is there, or it is about several."""
+    """Whether the record *question* names is there or was. A question about several names none."""
     if question.conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
         return any(cards.any() for cards in every)
     record_id = (question.source.split(":") + ["", ""])[2]
-    return any(cards.card(record_id) is not None for cards in every)
+    return any(cards.had(record_id) for cards in every)
 
 
 def _rule_name(field: str) -> str:

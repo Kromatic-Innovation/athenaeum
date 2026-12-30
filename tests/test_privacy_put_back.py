@@ -411,6 +411,21 @@ def _privacy(root: Path, *args: str) -> int:
     return main(["privacy", "put-back", "--path", str(root), *args])
 
 
+def test_a_question_that_stayed_open_after_the_value_went_back_can_be_closed(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As after a kill between the two: the record is gone, and the answer is given again."""
+    from athenaeum.privacy_questions import settle_question
+
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    for _ in range(2):
+        with opened(root) as store:
+            done = settle_question(store, load_config(root), asked, "not private")
+        assert done[0] == "applied" and EMAIL in text_of(root, PAGE)
+
+
 def test_what_a_model_cleared_waits_for_the_command(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

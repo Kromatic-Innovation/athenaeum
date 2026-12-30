@@ -287,9 +287,14 @@ class Cards:
                 yield card
 
     def any(self) -> bool:
-        """Whether there is a card at all, readable or not."""
+        """Whether there is a card, readable or not, or was one."""
         pages = dir_view(self._dest.root).pages
-        return next(iter(pages.list(f"{self._folder}/")), None) is not None
+        there = next(iter(pages.list(f"{self._folder}/")), None) is not None
+        return there or bool(self._stored_index()[1])
+
+    def had(self, record_id: str) -> bool:
+        """Whether the card *record_id* is there or was, before its value went back."""
+        return self.card(record_id) is not None or record_id in self._stored_index()[1]
 
     def with_open_ones(self) -> Iterator[Card]:
         """The cards that wait for something on a page. The others are read, but not parsed,
