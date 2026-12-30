@@ -114,6 +114,9 @@ Privacy (athenaeum#3221)
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
     fails the write (``athenaeum storage privacy-audit`` prints the ledger grouped).
+    The step ends with the check for values nobody cleared (athenaeum#4002,
+    :mod:`athenaeum.storage.hold_net`): a page others may read that would get one is not
+    written, and :class:`~athenaeum.storage.HeldPublicWrite` is raised.
     No public parameter selects, skips or weakens the step, and none may be added.
 
 The module is ``wiki_dir`` and not ``wiki_view`` so that ``storage.wiki_view`` stays
@@ -142,6 +145,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import athenaeum.storage.registry as _registry
+from athenaeum.models import is_dot_page
 from athenaeum.request_context import current_caller
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import keep_local, local, paths
@@ -305,6 +309,10 @@ def _privacy_object(
         owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
         if owner is None and any(name.startswith(f"{prefix}/") for prefix in intake):
             owner = "raw"
+    if owner is None:
+        in_wiki = name if layout is None else name.removeprefix("wiki/")
+        if (layout is None or in_wiki != name) and is_dot_page(in_wiki):
+            return "pages", in_wiki  # search shows it (athenaeum#4002)
     return owner or "", inner
 
 
@@ -332,14 +340,17 @@ def _intake_of(access: _Access) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> bytes:
+def _privacy_step(
+    access: _Access, treatment: str, name: str, data: bytes, *, chunk: bool | None = None
+) -> bytes:
     """The bytes to store for *data*: the treatment the registry declares, applied.
 
     ``route`` is the owning facade's own screen (:meth:`StorageFacade._screen_for_view`,
     the code :meth:`StorageFacade._write` runs: a vault record first, then the pointer,
     a discard marker for a class with no vault, a refusal for a class no rule places);
     ``verify`` refuses a private value and never changes the bytes; ``opaque`` is
-    untouched (athenaeum#3225). *name* is relative to the owning location.
+    untouched (athenaeum#3225). *name* is relative to the owning location. *chunk* is given
+    for an append (:meth:`StorageFacade._screen_apply`).
 
     A view no facade owns has no configuration and no classifier, so it cannot screen:
     its bytes are stored as given. A write of store content there is refused before this
@@ -350,7 +361,15 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
     if store is None:
         return data
-    return store._screen_for_view(treatment, namespace, inner, data, access.location, access.caller)
+    screened = store._screen_for_view(
+        treatment, namespace, inner, data, access.location, access.caller, chunk=chunk
+    )
+    for other, location, layout, rel in access.others:
+        # Stores opened with different settings have different rules; one that holds the
+        # page is enough (athenaeum#4002).
+        owned, name_in_it = _privacy_object(rel, layout)
+        other._hold_for_view(owned, name_in_it, screened, location, access.caller, chunk=chunk)
+    return screened
 
 
 #: The machine-local ledger of :func:`_privacy_audit` (athenaeum#3522).
@@ -613,7 +632,9 @@ def _view_write(
         subject, access.layout if access.rel is not None else None, _intake_of(access)
     )
     _privacy_audit(access, treatment, subject, data)
-    stored = _privacy_step(access, treatment, subject, data)
+    stored = _privacy_step(
+        access, treatment, subject, data, chunk=whole_lines if op == "append" else None
+    )
     mark_raw: tuple[str, str | None, bytes] | None = None
     if op != "move" and not erasure and access.facade is not None and access.rel is not None:
         # athenaeum#3293: a raw item a view writes carries the source label: a new item is
@@ -1156,6 +1177,9 @@ class _Access:
     #: The facade that owns the name and its innermost location; ``None`` when unbound.
     facade: Any = None
     location: str | None = None
+    #: Each other open store that owns the name: the store, its location, the location's
+    #: layout and the name relative to it.
+    others: tuple[tuple[Any, str, Mapping[str, NamespaceLayout], str], ...] = ()
 
 
 def _ident(path: str | os.PathLike[str]) -> tuple[int, int] | None:
@@ -1655,7 +1679,13 @@ class DirView:
         else:
             engine = _Disk(self._root, self._external, sensitive)
         owners_key = tuple(sorted((s._serial, loc.name) for s, loc, _n in primary))
-        return _Access(engine, caller, owners_key, layout, "/".join(rel), store, location.name)
+        others = tuple(
+            (s, loc.name, loc.layout or SURFACE_LAYOUT, "/".join([*below, *leaf]))
+            for s, loc, below in primary[1:]
+        )
+        return _Access(
+            engine, caller, owners_key, layout, "/".join(rel), store, location.name, others
+        )
 
     # -- listings -------------------------------------------------------------------
 

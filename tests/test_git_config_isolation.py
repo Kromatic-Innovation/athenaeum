@@ -57,7 +57,8 @@ def hostile_env(tmp_path: Path) -> dict[str, str]:
         GIT_CONFIG_COUNT="1",
         GIT_CONFIG_KEY_0="core.hooksPath",
         GIT_CONFIG_VALUE_0=str(hooks),
-        PYTHONPATH=str(REPO_ROOT),
+        # ``src`` too: else the child takes the package from wherever it is installed.
+        PYTHONPATH=os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / "src")]),
     )
     return env
 

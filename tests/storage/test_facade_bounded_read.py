@@ -15,16 +15,16 @@ pytestmark = pytest.mark.usefixtures("as_owner")
 
 
 def test_a_bounded_facade_read_returns_the_leading_bytes(store: StorageFacade) -> None:
-    store.pages.put("a.md", b"0123456789")
+    store.pages.put("a.md", b"abcdefghij")
     ref = store.pages.ref("a.md")
-    assert store.read(ref, max_bytes=4) == b"0123"
-    assert store.read(ref, max_bytes=100) == b"0123456789"
-    assert store.read(ref) == b"0123456789"
+    assert store.read(ref, max_bytes=4) == b"abcd"
+    assert store.read(ref, max_bytes=100) == b"abcdefghij"
+    assert store.read(ref) == b"abcdefghij"
 
 
 def test_the_bound_is_applied_by_the_backend_not_after_a_full_read(tmp_path: Path) -> None:
     store = facade(tmp_path)
-    store.pages.put("a.md", b"0123456789")
+    store.pages.put("a.md", b"abcdefghij")
     ref = store.pages.ref("a.md")
     location, _key = store._plan("read", ref, None)[1][0]  # type: ignore[index]
     backend = store._locations[location].backend

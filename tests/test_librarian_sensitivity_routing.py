@@ -274,6 +274,9 @@ class TestDisabledByDefault:
         through verbatim, exactly as it did before this stage existed."""
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
+        # The owner says the address may be on a page (athenaeum#4002).
+        entry = f"- {{value: {SYNTHETIC_EMAIL}, reason: public}}\n"
+        (wiki_root / "_pii-allowlist.yml").write_text(entry, encoding="utf-8")
         raw = _raw_file(
             tmp_path / "raw" / "sessions",
             "20260810T094500Z-dddddddd.md",

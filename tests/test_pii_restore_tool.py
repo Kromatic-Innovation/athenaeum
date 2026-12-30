@@ -762,23 +762,37 @@ def test_build_restore_plan_honours_configured_safe_email_exact(fixture_repo: Pa
     )
 
 
-def test_apply_restore_plan_honours_configured_safe_email_exact(fixture_repo: Path) -> None:
+@pytest.mark.parametrize("allowed", [True, False])
+def test_apply_restore_plan_honours_configured_safe_email_exact(
+    fixture_repo: Path, allowed: bool
+) -> None:
     """Same wiring, through the write path: apply_restore_plan's own
     re-verify must use the same config-resolved allowlist build_restore_plan
-    did, so the configured address is actually written to disk."""
+    did, so the configured address is actually written to disk.
+
+    athenaeum#4002: the page is held, and the others are still restored, unless the
+    address is also in the owner's allowlist."""
     wiki_root, contacts_root = _roots(fixture_repo)
     (fixture_repo / "athenaeum.yaml").write_text(
         "storage:\n  mapping:\n    pii: excluded\n"
         "pii:\n  restore:\n    safe_email_exact:\n      - jane.doe@example.com\n"
     )
 
+    if allowed:
+        entry = "- {value: jane.doe@example.com, reason: public}\n"
+        (wiki_root / "_pii-allowlist.yml").write_text(entry, encoding="utf-8")
+
     plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
-        apply_restore_plan(plan, store=_opened(wiki_root.parent), contacts_root=contacts_root)
+        result = apply_restore_plan(
+            plan, store=_opened(wiki_root.parent), contacts_root=contacts_root
+        )
+    assert result.pages_held == (0 if allowed else 1)
+    assert result.sites_restored == (3 if allowed else 2)
 
     restored = (wiki_root / "person-a.md").read_text()
-    assert MARKER not in restored
-    assert "jane.doe@example.com" in restored
+    assert (MARKER not in restored) is allowed
+    assert ("jane.doe@example.com" in restored) is allowed
     # person-b.md's phone axis is untouched.
     assert MARKER in (wiki_root / "person-b.md").read_text()
 
