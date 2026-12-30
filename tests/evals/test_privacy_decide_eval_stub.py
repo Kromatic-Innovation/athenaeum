@@ -22,6 +22,7 @@ from tests.evals.harness import (
 from tests.evals.test_privacy_decide_eval import (
     NEVER_CLEAR,
     NotMeasured,
+    Watching,
     as_asked,
     counting_dropped,
     load_cases,
@@ -298,6 +299,17 @@ def test_the_second_call_sees_what_speaks_against_a_tempting_reason() -> None:
             assert words in " ".join(seen[value]["where"]), (value, seen[value])
     assert dropped.counts == [len(wrong), sum(TEMPTING[v][1] is None for v, _ in wrong),
                               sum(TEMPTING[v][1] is not None for v, _ in wrong)]  # fmt: skip
+
+
+def test_a_dropped_clear_is_explained() -> None:
+    slot = "+1 (555) 010-0110"
+    client = Client(_reply(lambda v, r: CLEAR if v == slot else UNSURE))
+    client.confirm = lambda items: confirmed(items, against="both are on the page")
+    watching = Watching(client)
+    run_cases(watching, TokenUsage(), trials=2)
+    said = str(watching)
+    assert said.startswith(f"  2 x {slot} (contact-details): because=")
+    assert "the switchboard is" in said and "against='both are on the page' shown='yes'" in said
 
 
 def test_a_failed_second_call_is_no_measurement() -> None:

@@ -389,6 +389,13 @@ see "Layer 2" below) against those fixtures -- no network, no credential.
 
 Locally: `pytest -m calibration tests/evals/ -v` (with a live key).
 
+**The sweep of the second privacy call** (`test_privacy_confirm_sweep.py`, athenaeum#4000) is
+a calibration run of its own: add `-f sweep=privacy-confirm` to the dispatch. Without it the
+attribution sweep runs, and never both. It asks the second call alone, with fixed inputs from
+`tests/evals/data/privacy_confirm/`, in five variants of prompt and model, and prints a table
+and the winner. How the winner is chosen is in `tests/evals/privacy_confirm.py::choose` and was
+fixed before the first run. It stays under 1.3M tokens.
+
 **A calibration run is not an `Evals:` receipt.** It does not run the default
 suite, so do not cite one on a PR. A PR's receipt is a `suite=default`
 dispatch. The gate enforces this: besides the run's own `success`

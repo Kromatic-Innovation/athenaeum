@@ -543,6 +543,13 @@ def test_the_label_of_another_value_is_none_of_this_one() -> None:
     assert with_label(spans[1], "Switchboard", both)
 
 
+def test_a_label_that_is_also_in_the_address_is_found_beside_it() -> None:
+    value = "bookings@mossreed.example.com"
+    for text in (f"- Bookings: {value}", f"| About | Mail |\n|---|---|\n| Bookings | {value} |"):
+        assert look(text, ["Bookings"], value) is not None
+    assert look(f"- {value}", ["bookings"], value) is None
+
+
 def test_the_name_of_a_field_is_no_label() -> None:
     text = f"It prints.\n\nswitchboard: {NUMBER}"
     assert look(text, ["switchboard"], NUMBER, names=["switchboard"], in_field=True) is None
