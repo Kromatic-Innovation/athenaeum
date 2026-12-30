@@ -638,6 +638,29 @@ def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
     return kept
 
 
+def recorded_value_key(
+    store: storage.StorageFacade, config: dict[str, Any] | None
+) -> storage.ValueKey | None:
+    """The store's key for the decisions already recorded; ``None`` when there is none that
+    can be used. Unlike :func:`build_attribution_context` it mints none (athenaeum#4003).
+    """
+
+    def load() -> bytes:
+        destination = storage.record_destination(
+            store, config, page_type=pii.PII_ENTITY_CLASS
+        )
+        place = storage.attribution_place(
+            store, config, surface_class=pii.PII_ENTITY_CLASS, given=destination
+        )
+        root = place.root if isinstance(place, storage.Destination) else place
+        present = storage.read_attribution_key(root)
+        if present is None:
+            raise ValueError("no key has been made")
+        return present
+
+    return storage.open_value_key(load)
+
+
 def require_usable_key(store: storage.StorageFacade, config: dict[str, Any] | None) -> None:
     """Raise :class:`~athenaeum.storage.AttributionKeyError` when *store* has a key that
     *this* caller cannot use. Makes none. For a run, which would otherwise fail one note

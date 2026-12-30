@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum privacy {settle,holds,put-back}`` (athenaeum#4002, athenaeum#4001).
+"""``athenaeum privacy {settle,scrub,holds,put-back}`` (athenaeum#4002, athenaeum#4001,
+athenaeum#4003).
 
 Presentation for :mod:`athenaeum.privacy_settle`. Neither command prints a value.
 """
@@ -51,6 +52,20 @@ def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
     _add_common(settle)
     _add_lock_args(settle)
 
+    scrub = sub.add_parser(
+        "scrub",
+        help="For pages compiled before the check before a write: take email addresses and "
+        "phone numbers off them and keep each off the wiki. Asks no model. Leaves what you "
+        "or the librarian said is not private. Counts only, unless --apply is given.",
+    )
+    scrub.add_argument("page", nargs="?", help="The uid or file name of one page.")
+    scrub.add_argument("--all", action="store_true", help="Every page of the wiki.")
+    how = scrub.add_mutually_exclusive_group()
+    how.add_argument("--apply", action="store_true", help="Write the pages.")
+    how.add_argument("--dry-run", action="store_true", help="Count only (the default).")
+    _add_common(scrub)
+    _add_lock_args(scrub)
+
     back = sub.add_parser(
         "put-back",
         help="Put withheld values back on their pages: those you said are not private, and "
@@ -95,9 +110,14 @@ def cmd_privacy(args: argparse.Namespace) -> int:
             print("error: name one page, or give --all", file=sys.stderr)
             return 2
         return _count(args) if args.dry_run else _settle(args)
+    if target == "scrub":
+        if bool(args.page) == bool(args.all):
+            print("error: name one page, or give --all", file=sys.stderr)
+            return 2
+        return _apply_scrub(args) if args.apply else _scrub(args)
     if target == "put-back":
         return _put_back(args)
-    print("usage: athenaeum privacy {settle,holds,put-back} [...]", file=sys.stderr)
+    print("usage: athenaeum privacy {settle,scrub,holds,put-back} [...]", file=sys.stderr)
     return 2
 
 
@@ -345,3 +365,69 @@ def _settle(args: argparse.Namespace) -> int:
         if questions:
             print(f"{questions} question(s) for you: athenaeum decisions list")
     return 1 if results[privacy_settle.UNDECIDED] else 0
+
+
+def _scrub(args: argparse.Namespace) -> int:
+    """``scrub``. Exit codes: 0 counted, or every page written; 1 no such page, or a page
+    was left as it is."""
+    from athenaeum import privacy_settle
+    from athenaeum.pii_attribution import build_attribution_context
+    from athenaeum.storage import ClearsUnreadable, facade_for, load_config
+
+    root = _resolve_knowledge_root(args)
+    config = load_config(root)
+    store = facade_for(root, config)
+    lock = None
+    if args.apply:
+        lock = _acquire_or_exit(store, args, config)
+        if isinstance(lock, int):
+            return lock
+    try:
+        names = [
+            name
+            for name in privacy_settle.pages_named(store, args.page)
+            if not any(part.startswith("_") for part in name.split("/"))
+        ]
+        if args.page and not names:
+            return _no_such_page()
+        try:
+            kept = privacy_settle.said_not_private(store, config)
+        except ClearsUnreadable as exc:
+            print(f"error: {exc}. Nothing was taken off a page.", file=sys.stderr)
+            return 1
+        found = (privacy_settle.plan_scrub(store, name, config, kept) for name in names)
+        plans = [plan for plan in found if plan is not None]
+        written: set[str] = set()
+        if args.apply and any(plan.spans for plan in plans):
+            context = build_attribution_context(store, config)
+            written = {
+                p.name for p in plans if p.spans and privacy_settle.scrub_page(store, p, context)
+            }
+    finally:
+        if lock is not None and not isinstance(lock, int):
+            lock.release()
+    left = [p for p in plans if p.left or (args.apply and p.spans and p.name not in written)]
+    values = sum(len(p.spans) for p in plans)
+    nowhere = sum(p.nowhere for p in plans)
+    if args.json:
+        rows = [{"page": p.shown, "values": len(p.spans), "left": p.left} for p in plans]
+        report = {"pages": rows, "values": values, "written": len(written), "applied": args.apply}
+        print(json.dumps({**report, "stored_nowhere": nowhere}, indent=2))
+        return 1 if args.apply and left else 0
+    for plan in plans:
+        if plan.left:
+            print(f"{plan.shown}: left as it is: {plan.left}")
+        elif plan.spans:
+            state = "" if not args.apply else " taken off" if plan.name in written else " left"
+            print(f"{plan.shown}: {len(plan.spans)} value(s){state}")
+    if nowhere:
+        print(f"{nowhere} value(s) that a setting stores nowhere were left, so nothing is lost.")
+    if args.apply:
+        print(f"{len(written)} page(s) written, {len(left)} left as they are.")
+        return 1 if left else 0
+    print(f"{values} value(s) on {len(plans)} page(s). Nothing was written; add --apply.")
+    return 0
+
+
+#: ``scrub --apply`` writes pages, so it stops where compiling is switched off.
+_apply_scrub = exit_when_compile_disabled("privacy")(_scrub)

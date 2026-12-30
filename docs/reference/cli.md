@@ -118,6 +118,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum privacy`](#athenaeum-privacy) (group) — Values the privacy rules flag: decide about those pages already have, and see which page writes were held. No value is ever printed.
 - [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - [`athenaeum privacy put-back`](#athenaeum-privacy-put-back) (command) — Put withheld values back on their pages: those you said are not private, and those a model cleared after they had left. Without a page it only counts them.
+- [`athenaeum privacy scrub`](#athenaeum-privacy-scrub) (command) — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you or the librarian said is not private. Counts only, unless --apply is given.
 - [`athenaeum privacy settle`](#athenaeum-privacy-settle) (command) — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 - [`athenaeum provenance`](#athenaeum-provenance) (group) — Read-only provenance-ledger lookups. `adapter --uid <uid>` prints which adapter/source produced a compiled page, from the adapter-provenance ledger.
 - [`athenaeum provenance adapter`](#athenaeum-provenance-adapter) (command) — Print the adapter-provenance ledger row(s) recorded for one compiled page uid -- source, source_object_id, raw_ref, and the captured adapter fields -- or say none were recorded.
@@ -1533,6 +1534,7 @@ Subcommands:
 
 - `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - `athenaeum privacy put-back` — Put withheld values back on their pages: those you said are not private, and those a model cleared after they had left. Without a page it only counts them.
+- `athenaeum privacy scrub` — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you or the librarian said is not private. Counts only, unless --apply is given.
 - `athenaeum privacy settle` — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 
 ## `athenaeum privacy holds`
@@ -1556,6 +1558,24 @@ Put withheld values back on their pages: those you said are not private, and tho
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--all` | off (flag absent) | — | Every page that has one. |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--json` | off (flag absent) | — | Emit JSON instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
+
+## `athenaeum privacy scrub`
+
+For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you or the librarian said is not private. Counts only, unless --apply is given.
+
+**Positional arguments:**
+
+- `page` — The uid or file name of one page.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--all` | off (flag absent) | — | Every page of the wiki. |
+| `--apply` | off (flag absent) | — | Write the pages. |
+| `--dry-run` | off (flag absent) | — | Count only (the default). |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--json` | off (flag absent) | — | Emit JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |

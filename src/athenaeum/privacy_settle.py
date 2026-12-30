@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decide about the flagged values pages already have, and report held writes (athenaeum#4002).
 
+:func:`scrub_page` is the backfill of the compile scrubber (athenaeum#4003): it takes email
+addresses and phone numbers off pages compiled before the check before a write, asks no
+model, and leaves what a person or the librarian said is not private.
+
 ``athenaeum privacy settle`` and ``athenaeum privacy holds`` are built on this module. A
 page written before the privacy rules keeps its values, and the check before a write lets
 them stay there; but the page cannot be renamed, split or merged into another until
@@ -13,30 +17,50 @@ Layering: tier 6 (routines).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from athenaeum import contact_patterns, pii
 from athenaeum.models import parse_frontmatter, resolve_page_type
-from athenaeum.pii_attribution import AttributionContext
+from athenaeum.pii_attribution import (
+    AttributionContext,
+    recorded_value_key,
+    scrub_compiled_contact_tokens,
+)
 from athenaeum.privacy_decide import UndecidedText, settle_text
+from athenaeum.privacy_rules import active_rules, default_rule
 from athenaeum.storage import (
+    ANY_PAGE,
+    BY_ALLOWLIST,
+    BY_OPERATOR,
     DEFAULT_ADAPTER_NAME,
+    OUTCOME_CLEAR,
+    ClearsUnreadable,
     ConflictError,
     Held,
     HeldPublicWrite,
     NotFoundError,
     StorageFacade,
+    allowed_values,
     clear_page_ref,
+    flagged_spans,
+    read_clears,
+    rule_revision,
 )
 
 __all__ = [
+    "ADDRESSES",
     "PageValues",
     "SETTLED",
+    "Scrub",
     "UNDECIDED",
     "grouped_holds",
     "pages_named",
     "pages_to_settle",
+    "plan_scrub",
+    "said_not_private",
+    "scrub_page",
     "settle_page",
     "undecided",
 ]
@@ -141,6 +165,152 @@ def settle_page(store: StorageFacade, page: PageValues, context: AttributionCont
         log.warning("privacy: page %s is left as it is (%s)", page.shown, type(exc).__name__)
         return UNDECIDED
     return UNDECIDED if undecided(store, page.name) else SETTLED
+
+
+# ---------------------------------------------------------------------------
+# The scrubber as a backfill (athenaeum#4003)
+# ---------------------------------------------------------------------------
+
+#: The fields of the values the scrubber takes out.
+ADDRESSES = ("emails", "phones")
+
+
+@dataclass(frozen=True)
+class Scrub:
+    """What the scrubber would take off one page. It holds places, not values."""
+
+    name: str
+    ref: str
+    shown: str
+    #: ``(start, end, field)`` in the body.
+    spans: tuple[tuple[int, int, str], ...] = ()
+    #: Values a setting stores nowhere: they are left, so that nothing is lost.
+    nowhere: int = 0
+    #: Why the page is left as it is, in place of anything above.
+    left: str = ""
+
+
+def said_not_private(store: StorageFacade, config: dict[str, Any]) -> Callable[[str, str], bool]:
+    """Whether a value may stay on a page: ``(page ref, value) -> bool``.
+
+    What a person said (an answer, the allowlist, a "not PII" verdict) and what the
+    librarian cleared. Reads only.
+
+    Raises:
+        ClearsUnreadable: the recorded decisions, or the key they are recorded under,
+            cannot be read. Nothing may be taken off a page then.
+    """
+    clears = read_clears(store)
+    allowed = allowed_values(store)
+    rows = list(clears)
+    key = recorded_value_key(store, config) if rows else None
+    if rows and key is None:
+        raise ClearsUnreadable("the key of the recorded decisions cannot be read")
+    norm = contact_patterns.normalize_identifier
+    pairs = {(page, norm(value)) for page, value in allowed.pairs}
+    revs = {rule.name: rule_revision(rule) for rule in active_rules(config)}
+
+    def kept(page: str, value: str) -> bool:
+        if pii.allowlist_matches(value, list(allowed.patterns)):
+            return True
+        if (ANY_PAGE, norm(value)) in pairs or (page, norm(value)) in pairs:
+            return True
+        if key is None:
+            return False
+        hashed = key.of(value)
+        for row in rows:
+            # A row of the allowlist counts only while its entry does, which is seen above.
+            if row.key != hashed or row.page not in (page, ANY_PAGE) or row.by == BY_ALLOWLIST:
+                continue
+            if clears.kept_private(page, row.rule, hashed):
+                continue
+            # A person's clear holds whatever became of the rule it was given under.
+            if row.by == BY_OPERATOR and row.outcome == OUTCOME_CLEAR:
+                return True
+            if clears.standing(page, row.rule, hashed, revs.get(row.rule, "")) is not None:
+                return True
+        return False
+
+    return kept
+
+
+def plan_scrub(
+    store: StorageFacade,
+    name: str,
+    config: dict[str, Any],
+    kept: Callable[[str, str], bool],
+) -> Scrub | None:
+    """What the scrubber would take off the page *name*; ``None`` for nothing.
+
+    Pointers, the page's own name, and what may stay (*kept*) are not touched. Writes
+    nothing.
+    """
+    data = _read(store, name)
+    if data is None:
+        return None
+    ref = _page_ref(name, data)
+    shown = store.undecided_values(name, data)[0]
+    try:
+        meta, body = parse_frontmatter(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return Scrub(name, ref, shown, left="it is not UTF-8 text")
+    found = flagged_spans((), body, resolve_page_type(meta) or None, config)
+    if found.failed:
+        return Scrub(name, ref, shown, left="a detector failed")
+    own = set(pii.name_field_pii_values({"name": str(meta.get("name") or "")}))
+    spans: list[tuple[int, int, str]] = []
+    nowhere = 0
+    for span in found.spans:
+        value = body[span.start : span.end]
+        where = default_rule().field_of(span.detector)
+        if where not in ADDRESSES or value in own or kept(ref, value):
+            continue
+        if span.dropped is not None:
+            nowhere += 1
+            continue
+        spans.append((span.start, span.end, where))
+    if not spans and not nowhere:
+        return None
+    if ref.startswith("name:"):
+        return Scrub(name, ref, shown, left="it has no uid, so no record can be its own")
+    return Scrub(name, ref, shown, tuple(sorted(spans)), nowhere)
+
+
+def scrub_page(store: StorageFacade, plan: Scrub, context: AttributionContext) -> bool:
+    """Take the values of *plan* off its page, filing or parking each; whether it was written.
+
+    :func:`~athenaeum.pii_attribution.scrub_compiled_contact_tokens` does it, as the compile
+    used to: every value is recorded off the wiki before the page is written.
+    """
+    found = store.pages.meta(plan.name, location=DEFAULT_ADAPTER_NAME)
+    data = _read(store, plan.name)
+    if found is None or data is None or not plan.spans:
+        return False
+    try:
+        text = data.decode("utf-8")
+        meta, body = parse_frontmatter(text)
+        scrubbed, _removed = scrub_compiled_contact_tokens(
+            body,
+            subject_uid=plan.ref,
+            source_ref=f"wiki/{plan.name}",
+            context=context,
+            target_name=str(meta.get("name") or "") or None,
+            target_type=resolve_page_type(meta) or None,
+            spans=plan.spans,
+        )
+        if scrubbed == body:
+            return False
+        new = text[: len(text) - len(body)] + scrubbed
+        store.pages.put(
+            plan.name,
+            new.encode("utf-8"),
+            expect=found.version,
+            location=DEFAULT_ADAPTER_NAME,
+        )
+    except (HeldPublicWrite, ConflictError, UnicodeDecodeError) as exc:
+        log.warning("privacy: page %s is left as it is (%s)", plan.shown, type(exc).__name__)
+        return False
+    return True
 
 
 def grouped_holds(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:

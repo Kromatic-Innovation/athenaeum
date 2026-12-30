@@ -903,6 +903,7 @@ wa2-models,tests/test_scoped_access.py
 wa2-models,tests/test_scoped_claims.py
 wa2-models,tests/test_screening.py
 wx-shared,tests/test_scripts_are_referenced.py
+wb03-pii-attribution,tests/test_scrubbers_are_backfills.py
 wb16-search-index,tests/test_search.py
 wb05-mcp-memory,tests/test_security_posture_tool_parity.py
 wb06-answers,tests/test_self_declared_authority_removed.py

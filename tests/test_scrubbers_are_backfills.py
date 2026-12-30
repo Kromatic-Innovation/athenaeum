@@ -1,0 +1,385 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The compile scrubbers are backfill commands; the compile settles instead (athenaeum#4003).
+
+Every person, organisation, address and number here is invented.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import hashlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import athenaeum
+from athenaeum import _cmd_merges, _cmd_storage, pending_merges_pii, pii_attribution, tiers
+from athenaeum.cli import main
+from athenaeum.doctor import check_unlooked_contact_values
+from athenaeum.pii_attribution import build_attribution_context, recorded_value_key
+from athenaeum.privacy_decide import UndecidedText
+from athenaeum.privacy_rules import active_rules, available_recognizers
+from athenaeum.storage.clears import BY_OPERATOR, Clear, append_clears, rule_revision
+from athenaeum.storage.loading import load_config
+from athenaeum.storage.markers import POINTER_RE
+from tests.privacy_support import (
+    MAPPED,
+    PERSON_PAGE,
+    PERSON_UID,
+    Model,
+    compile_store,
+    files_holding,
+    opened,
+    page,
+    seed,
+    text_of,
+    two_notes,
+    two_page_model,
+)
+from tests.test_batch_mode import _clean_env
+
+EMAIL = "desk@mossreed.example.com"
+OTHER = "press@mossreed.example.com"
+PHONE = "+1 415 555 0134"
+TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
+NO_RULE = {"name": "contact-details", "description": "Not private here.", "detectors": []}
+OFF = {"privacy": {"rules": [{**NO_RULE, "to": {"field": "contact_details"}}]}}
+SOURCE = Path(athenaeum.__file__).parent
+
+#: The four that only a command calls. The fifth is the compile's own helper, which keeps
+#: its name and only settles now.
+BACKFILLS = (
+    (pii_attribution, "scrub_compiled_contact_tokens"),
+    (pending_merges_pii, "scrub_pending_merges"),
+    (_cmd_storage, "_scrub_merge_sidecar"),
+    (_cmd_merges, "_cmd_scrub_pii"),
+)
+#: The modules of a compile or a merge run.
+COMPILE = ("librarian", "batch", "compile_file", "tiers", "merge", "memory_passes")
+
+
+def _no_scrubbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    def called(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a backfill was called in a run")
+
+    for module, name in BACKFILLS:
+        monkeypatch.setattr(module, name, called)
+
+
+# -- nothing in a run calls a backfill --------------------------------------------------
+
+
+def test_no_compile_module_names_a_backfill() -> None:
+    names = {name for _, name in BACKFILLS}
+    found = []
+    for module in COMPILE:
+        for node in ast.walk(ast.parse((SOURCE / f"{module}.py").read_text(encoding="utf-8"))):
+            said = getattr(node, "id", None) or getattr(node, "attr", None)
+            said = node.name if isinstance(node, ast.alias) else said
+            if said in names:
+                found.append((module, said))
+    assert not found
+
+
+@TRANSPORTS
+def test_a_run_calls_no_backfill_and_publishes_nothing_uncleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    two_notes(root)
+    model = two_page_model()
+    model.verdicts = {}  # nothing is cleared
+    _no_scrubbers(monkeypatch)
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    for name in (PERSON_PAGE,):
+        text = text_of(root, name)
+        assert "@home.example.com" not in text and POINTER_RE.search(text)
+
+
+def test_a_merge_only_run_calls_no_backfill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    _no_scrubbers(monkeypatch)
+    assert compile_store(root, two_page_model(), monkeypatch, merge_only=True) == 0
+
+
+# -- every compile has a decider --------------------------------------------------------
+
+#: Who calls what compiles pages, as ``(module, function)``.
+CALLERS = {
+    "process_one": {("librarian", "_run_entity_tier_phase")},
+    "process_batch_run": {
+        ("librarian", "_run_entity_tier_phase"),
+        ("batch", "collect_pending_batches"),
+    },
+    "collect_pending_batches": {("librarian", "_run_pending_batch_collect_phase")},
+    "_run_pending_batch_collect_phase": {("librarian", "_run_entity_tier_phase")},
+    "compile_auto_memory": {("librarian", "_run_auto_memory_phase")},
+    "merge_clusters_to_wiki": {
+        ("librarian", "_run_merge_only_phase"),
+        ("memory_passes", "compile_auto_memory"),
+        # Named exception: it writes an export of a past state to a folder of its own, not
+        # the wiki, asks no model and never scrubbed (athenaeum#4003).
+        ("merge", "compile_as_of"),
+    },
+}
+PHASES = {"_run_entity_tier_phase", "_run_auto_memory_phase", "_run_merge_only_phase"}
+
+
+def _calls(tree: ast.AST) -> list[tuple[str, str]]:
+    """``(function called, function it is called in)``."""
+    out = []
+    for outer in ast.walk(tree):
+        if not isinstance(outer, ast.FunctionDef):
+            continue
+        for node in ast.walk(outer):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                out.append((str(name), outer.name))
+    return out
+
+
+def test_every_caller_of_the_compile_is_known() -> None:
+    found: dict[str, set[tuple[str, str]]] = {name: set() for name in CALLERS}
+    for path in SOURCE.rglob("*.py"):
+        for called, inside in _calls(ast.parse(path.read_text(encoding="utf-8"))):
+            if called in found:
+                found[called].add((path.stem, inside))
+    assert found == CALLERS
+
+
+def test_each_compile_phase_runs_with_a_decider() -> None:
+    tree = ast.parse((SOURCE / "librarian.py").read_text(encoding="utf-8"))
+    deciding, seen = set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With) and "_deciding_privacy" in ast.dump(node.items[0]):
+            deciding |= {id(inner) for inner in ast.walk(node)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in PHASES and isinstance(node.ctx, ast.Load):
+            seen.append((node.id, id(node) in deciding))
+    assert sorted(seen) == sorted((name, True) for name in PHASES)
+
+
+def _helper(root: Path, body: str, **changes: Any) -> str:
+    with opened(root) as store:
+        context = build_attribution_context(store, load_config(root))
+        return str(
+            tiers._scrub_prose_compile_body(
+                body,
+                subject_uid=PERSON_UID,
+                target_name="Ada Quill",
+                target_type="person",
+                source_ref="test",
+                attribution_context=dataclasses.replace(context, **changes),
+            )
+        )
+
+
+def test_without_a_decider_a_flagged_value_leaves_the_page(tmp_path: Path) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    text = _helper(root, f"Write to {EMAIL} first.")
+    assert EMAIL not in text and POINTER_RE.search(text)
+    assert files_holding(root, EMAIL)  # and it is kept
+
+
+def test_without_a_store_a_flagged_value_stops_the_write(tmp_path: Path) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    with pytest.raises(UndecidedText):
+        _helper(root, f"Write to {EMAIL} first.", store=None)
+    assert _helper(root, "Nothing to see.", store=None) == "Nothing to see."
+
+
+def test_without_a_decider_a_failed_detector_stops_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+
+    def broken(**_kwargs: Any) -> Any:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(available_recognizers(None)["email"], "detect", broken)
+    with pytest.raises(UndecidedText):
+        _helper(root, f"Write to {EMAIL} first.")
+
+
+# -- what no rule looks for -------------------------------------------------------------
+
+
+def _said(model: Model) -> Model:
+    model.merge["# Ada Quill"] = f"Write to {EMAIL} first."
+    return model
+
+
+@TRANSPORTS
+def test_a_value_no_rule_looks_for_stays_on_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", {**MAPPED, **OFF})
+    two_notes(root)
+    compile_store(root, _said(two_page_model()), monkeypatch, batch=batch)
+    assert EMAIL in text_of(root, PERSON_PAGE)
+
+
+def test_a_value_a_setting_stores_nowhere_still_leaves(tmp_path: Path) -> None:
+    config = {**MAPPED, **OFF}
+    config["storage"] = {
+        **MAPPED["storage"],
+        "routes": [{"page_type": "person", "fields": ["emails"], "to": []}],
+    }
+    root = seed(tmp_path / "k", config)
+    assert EMAIL not in _helper(root, f"Write to {EMAIL} first.")
+
+
+@TRANSPORTS
+def test_a_value_a_class_routes_is_still_taken_off_at_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    config = {**MAPPED, "access": {"contact_details": "protect"}}
+    root = seed(tmp_path / "k", config)
+    two_notes(root)
+    compile_store(root, _said(two_page_model()), monkeypatch, batch=batch)
+    assert EMAIL not in text_of(root, PERSON_PAGE)
+
+
+@pytest.mark.parametrize(
+    ("config", "warned"),
+    [(OFF, True), (MAPPED, False), ({**OFF, "access": {"contact_details": "protect"}}, False)],
+    ids=["off", "shipped", "class-routed"],
+)
+def test_doctor_says_when_nothing_looks_for_a_contact_value(
+    config: dict[str, Any], warned: bool
+) -> None:
+    assert bool(check_unlooked_contact_values(config)) is warned
+
+
+# -- athenaeum privacy scrub ------------------------------------------------------------
+
+
+def _pages(body: str, **more: str) -> dict[str, str]:
+    return {PERSON_PAGE: page(PERSON_UID, "person", "Ada Quill", body), **more}
+
+
+def _tree(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in root.rglob("*")
+        if p.is_file() and not p.name.startswith(".athenaeum") and ".athenaeum" not in p.parts
+    }
+
+
+def _answered(root: Path, value: str) -> None:
+    """The owner says *value* is not private on the page."""
+    with opened(root) as store:
+        config = load_config(root)
+        build_attribution_context(store, config)
+        rule = next(r for r in active_rules(config) if r.name == "contact-details")
+        key = recorded_value_key(store, config)
+        assert key is not None
+        row = Clear(PERSON_UID, rule.name, rule_revision(rule), key.of(value), by=BY_OPERATOR)
+        append_clears(store, [row])
+
+
+@pytest.fixture
+def old(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A store with a page compiled before the check before a write."""
+    _clean_env(monkeypatch)
+    body = (
+        f"Write to {EMAIL} or {OTHER}, or call {PHONE}. "
+        "Kept: [sensitive:contact-details:0123456789abcdef0123456789abcdef — value withheld]."
+    )
+    return seed(tmp_path / "k", MAPPED, pages=_pages(body))
+
+
+def _scrub(root: Path, *flags: str) -> int:
+    return main(["privacy", "scrub", "--all", "--path", str(root), *flags])
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["default", "dry-run"])
+def test_scrub_counts_and_writes_nothing(
+    old: Path, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
+) -> None:
+    before = _tree(old)
+    assert _scrub(old, *flags) == 0
+    out = capsys.readouterr().out
+    assert "3 value(s) on 1 page(s)" in out and EMAIL not in out and PHONE not in out
+    assert _tree(old) == before
+
+
+def test_scrub_applies_keeps_what_it_removes_and_does_it_once(
+    old: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pointer = POINTER_RE.search(text_of(old, PERSON_PAGE))
+    assert pointer is not None
+    assert _scrub(old, "--apply") == 0
+    text = text_of(old, PERSON_PAGE)
+    for value in (EMAIL, OTHER, PHONE):
+        assert value not in text
+        held = files_holding(old, value)
+        assert held and not [name for name in held if name.startswith("wiki/")]
+    assert pointer.group(0) in text
+    after = _tree(old)
+    capsys.readouterr()
+    assert _scrub(old, "--apply") == 0
+    assert _tree(old) == after
+    assert EMAIL not in capsys.readouterr().out
+
+
+def test_scrub_leaves_what_the_owner_said_is_not_private(old: Path) -> None:
+    _answered(old, EMAIL)
+    assert _scrub(old, "--apply") == 0
+    text = text_of(old, PERSON_PAGE)
+    assert EMAIL in text and OTHER not in text and PHONE not in text
+
+
+def test_scrub_leaves_what_the_allowlist_names(old: Path) -> None:
+    (old / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- value: {OTHER}\n  reason: public desk\n", encoding="utf-8"
+    )
+    assert _scrub(old, "--apply") == 0
+    text = text_of(old, PERSON_PAGE)
+    assert OTHER in text and EMAIL not in text
+
+
+def test_scrub_stops_when_the_decisions_cannot_be_read(
+    old: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (old / "wiki" / "_privacy_clears.jsonl").write_text("{not json\n", encoding="utf-8")
+    before = text_of(old, PERSON_PAGE)
+    assert _scrub(old, "--apply") == 1
+    assert text_of(old, PERSON_PAGE) == before
+    assert "Nothing was taken off a page" in capsys.readouterr().err
+
+
+def test_scrub_leaves_the_page_its_own_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clean_env(monkeypatch)
+    text = page(PERSON_UID, "person", EMAIL, f"Also {OTHER}.")
+    root = seed(tmp_path / "k", MAPPED, pages={PERSON_PAGE: text})
+    assert _scrub(root, "--apply") == 0
+    assert EMAIL in text_of(root, PERSON_PAGE) and OTHER not in text_of(root, PERSON_PAGE)
+
+
+@pytest.mark.parametrize("argv", [["scrub"], ["scrub", "x", "--all"]], ids=["neither", "both"])
+def test_scrub_wants_one_page_or_all(argv: list[str]) -> None:
+    assert main(["privacy", *argv]) == 2
+
+
+# -- the other backfills still run ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["decisions", "scrub-pii"],
+        ["decisions", "scrub-pii", "--apply"],
+        ["storage", "migrate-pii", "--all"],
+        ["storage", "migrate-pii", "--all", "--apply"],
+    ],
+    ids=" ".join,
+)
+def test_each_other_backfill_runs(old: Path, argv: list[str]) -> None:
+    assert main([*argv, "--path", str(old)]) == 0

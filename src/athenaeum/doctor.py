@@ -2523,6 +2523,33 @@ def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     ]
 
 
+def check_unlooked_contact_values(config: dict) -> list[CheckResult]:
+    """One WARN row when no privacy rule or class looks for email or phone (athenaeum#4003).
+
+    Such a value stays on a compiled page; before, the compile took it out.
+    """
+    from athenaeum import privacy_rules
+
+    try:
+        rules = privacy_rules.active_rules(config)
+    except ValueError:
+        return []  # the settings checks report it
+    looked = {name for rule in rules for name in rule.detectors}
+    looked |= set(privacy_rules.sleeping_detectors(config))
+    off = [name for name in ("email", "phone") if name not in looked]
+    if not off:
+        return []
+    return [
+        CheckResult(
+            "unlooked_contact_values",
+            "warn",
+            f"no privacy rule looks for: {', '.join(off)}. A compile leaves such values "
+            "on the page.",
+            fix="add the detector to a rule; `athenaeum privacy scrub` cleans pages",
+        )
+    ]
+
+
 def check_placement_conflicts(config: dict) -> CheckResult:
     """FAIL when two settings place the same information in different locations.
 
@@ -3613,6 +3640,7 @@ def _checks_without_store(
             check_placement_conflicts(config),
             *check_sensitivity_routing(config),
             *check_class_route_deprecation(config),
+            *check_unlooked_contact_values(config),
             *check_sleeping_privacy_rules(config),
             *check_privacy_holds(resolved_cache_dir),
             check_unmarked_vault_locations(config),
@@ -3879,6 +3907,7 @@ def run_checks(
         check_placement_conflicts(config),
         *check_sensitivity_routing(config),
         *check_class_route_deprecation(config),
+        *check_unlooked_contact_values(config),
         *check_sleeping_privacy_rules(config),
         *check_privacy_holds(resolved_cache_dir),
         check_unmarked_vault_locations(config),

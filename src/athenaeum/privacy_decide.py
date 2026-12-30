@@ -291,6 +291,20 @@ def deciding(
         _DECIDER.reset(token)
 
 
+@contextmanager
+def deciding_or_withholding(config: dict[str, Any] | None) -> Iterator[None]:
+    """For a writer that must not leave an undecided value on a page (athenaeum#4003).
+
+    Inside :func:`deciding` nothing changes. Outside it no model is asked, as with no
+    client: a value without a recorded clear leaves the page and waits for a decision.
+    """
+    if _DECIDER.get() is not None:
+        yield
+        return
+    with deciding(None, config, None):
+        yield
+
+
 #: Nobody answered: a limit was reached or the call failed. A reply came that could not be read.
 NO_REPLY, BAD_REPLY = "no-reply", "bad-reply"
 

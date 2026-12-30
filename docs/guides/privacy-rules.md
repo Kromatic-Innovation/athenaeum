@@ -397,6 +397,17 @@ A page you have had for a long time can be held in this way after an upgrade, be
 versions find more ways to write a phone number. Nothing on the page has changed. Run
 `athenaeum privacy settle --all --dry-run` to see how many of your pages have such values.
 
+`athenaeum privacy scrub` is the other way to clean such pages, without a model. It takes
+each email address and phone number off a page, also one that no rule looks for, files it
+with the person or parks it for review, and leaves a plain gap, not a pointer. It does not
+touch a value that you or the librarian said is not private, one that
+`wiki/_pii-allowlist.yml` names, the page's own name, or the frontmatter. A value whose
+field is stored nowhere is left, because removing it would lose it. Without `--apply` it
+only counts. When the recorded decisions cannot be read it stops and changes nothing.
+
+A compile used to do this to every page it wrote. It no longer does (athenaeum#4003): an
+address or a number that no rule looks for stays on the page.
+
 `athenaeum privacy holds` lists the held pages by page, rule and detector. The run summary
 counts them as `privacy-holds`, and `athenaeum doctor` warns about those of the last week.
 None of them shows a value. When you know that a value may be public, list it in

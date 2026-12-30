@@ -175,8 +175,9 @@ from athenaeum.page_description import (
 )
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
-from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
-from athenaeum.privacy_decide import settle_text
+from athenaeum.pii_attribution import AttributionContext
+from athenaeum.privacy_decide import UndecidedText, deciding_or_withholding, settle_text
+from athenaeum.privacy_rules import awake_rules
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
     UNTRUSTED_DATA_CLAUSE,
@@ -213,7 +214,15 @@ from athenaeum.schema_text import (  # noqa: F401
 from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
 from athenaeum.spend_settings import get_classify_model as _get_classify_model
 from athenaeum.spend_settings import resolve_model
-from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local, note_discard
+from athenaeum.storage import (
+    ANY,
+    BackendKeyError,
+    ConflictError,
+    dir_view,
+    flagged_spans,
+    local,
+    note_discard,
+)
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
     TYPE_GUIDANCE_PROMPT,
@@ -5512,53 +5521,44 @@ def _scrub_prose_compile_body(
     source_ref: str,
     attribution_context: AttributionContext | None,
 ) -> str | None:
-    """Settle the flagged values of one compiled body, then scrub what stays undecided.
+    """Settle the flagged values of one compiled body (athenaeum#3999, athenaeum#4003).
 
-    :func:`athenaeum.privacy_decide.settle_text` (athenaeum#3999) keeps a cleared value and
-    puts a pointer in place of a matched one; the athenaeum#2216 prose-compile scrub then
-    takes out every email address and phone number that is still undecided.
+    :func:`athenaeum.privacy_decide.settle_text` keeps a cleared value and puts a pointer in
+    place of a matched or an undecided one. A value no privacy rule looks for stays. The
+    athenaeum#2216 scrub that took it out is a backfill command now
+    (``athenaeum privacy scrub``).
+
+    A caller outside :func:`~athenaeum.privacy_decide.deciding` has nobody to ask, so what a
+    rule flags leaves the page.
 
     Shared by :func:`tier3_entity_from_response`, :func:`parse_merge_ops_response`
-    and :func:`tier3_merge_full` — the three helpers both the synchronous and
-    batch transports converge on (design §10.2). ``attribution_context=None``
-    (every pre-athenaeum#2216 caller, since the default is ``None``) or
-    ``body=None`` passes straight through unchanged, matching the
-    ``None``-default convention :func:`athenaeum.storage_migrate.plan_pii_migration`
-    and the other athenaeum#2210 writers already use.
+    and :func:`tier3_merge_full` -- the three helpers both the synchronous and
+    batch transports converge on (design §10.2). ``attribution_context=None`` or
+    ``body=None`` passes straight through unchanged.
 
-    *target_type* MUST be ``None`` (unknown — D3 passes) rather than ``""``
-    when the real type cannot be resolved, never the other way around.
-    ``check_contact_attribution``'s D3 check (and D1-role) test
-    ``target_type is not None`` rather than truthiness, so an empty string
-    reads as "definitely not a person" and wrongly flags D3 on every
-    token — this is exactly the merge-path bug athenaeum#2216 fixed by
-    threading the real resolved type instead of ``action.entity_type``
-    (always ``""`` on every merge action — see the callers below). The
-    ``is not None``-vs-truthiness asymmetry itself is deliberately NOT
-    touched here — that is athenaeum#2210's seam code, and changing its
-    semantics could move dispositions in athenaeum#2210's own tests; it is
-    tracked as a separate finding, not fixed in this issue.
+    *target_type* is ``None`` when the type of the page is not known, never ``""``: the
+    attribution checks read ``""`` as "not a person" (athenaeum#2216).
+
+    Raises:
+        UndecidedText: the body may not be written.
     """
     if attribution_context is None or body is None:
         return body
-    settled = settle_text(
-        body,
-        page=subject_uid,
-        page_type=target_type,
-        page_name=target_name,
-        source_ref=source_ref,
-        context=attribution_context,
-    )
-    scrubbed, _removed = scrub_compiled_contact_tokens(
-        settled.text,
-        subject_uid=subject_uid,
-        source_ref=source_ref,
-        context=attribution_context,
-        target_name=target_name,
-        target_type=target_type,
-        spans=settled.undecided,
-    )
-    return scrubbed
+    config = attribution_context.config
+    if attribution_context.store is None:
+        # With no store nothing can be put away, so a text with a flagged value stops here.
+        if flagged_spans(awake_rules(config), body, target_type, config):
+            raise UndecidedText("there is no store to put a flagged value in")
+        return body
+    with deciding_or_withholding(config):
+        return settle_text(
+            body,
+            page=subject_uid,
+            page_type=target_type,
+            page_name=target_name,
+            source_ref=source_ref,
+            context=attribution_context,
+        ).text
 
 
 def _not_for_the_wiki(
@@ -5609,8 +5609,8 @@ def tier3_entity_from_response(
     narrowing it is out of scope here.
 
     *attribution_context* (issue athenaeum#2216, keyword-only, ``None`` by
-    default): when given, the prose-compile scrub
-    (:func:`scrub_compiled_contact_tokens`) runs on the constructed entity's
+    default): when given, the privacy step
+    (:func:`_scrub_prose_compile_body`) runs on the constructed entity's
     body before it is returned — the entity's own freshly minted ``uid`` is
     the scrub's subject, since a create has no existing page to target. This
     is one of the three shared helpers the design (§10.2) names as the
@@ -7400,8 +7400,8 @@ def parse_merge_ops_response(
     Issue athenaeum#469. Returns ``(updated_body, escalation_item, needs_fallback)``.
 
     *attribution_context* (issue athenaeum#2216, keyword-only, ``None`` by
-    default): when given, the prose-compile scrub
-    (:func:`scrub_compiled_contact_tokens`) runs on every non-``None`` body
+    default): when given, the privacy step
+    (:func:`_scrub_prose_compile_body`) runs on every non-``None`` body
     this function returns, with ``action.existing_uid`` as the scrub's
     subject — this is one of the three shared helpers the design (§10.2)
     names as the convergence point both the synchronous (:func:`tier3_merge`)
@@ -7893,8 +7893,8 @@ def tier3_merge_full(
     same guidance as the patch attempt it replaces.
 
     *attribution_context* (issue athenaeum#2216, keyword-only, ``None`` by
-    default): when given, the prose-compile scrub
-    (:func:`scrub_compiled_contact_tokens`) runs on whichever body this
+    default): when given, the privacy step
+    (:func:`_scrub_prose_compile_body`) runs on whichever body this
     function returns (the append-mode delta-applied body, or the full-echo
     replacement), with ``action.existing_uid`` as the scrub's subject. This
     is one of the three shared helpers the design (§10.2) names as the
