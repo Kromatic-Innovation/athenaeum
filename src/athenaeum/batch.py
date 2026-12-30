@@ -1246,11 +1246,12 @@ class ExcludedIndexCache:
         return self.indexes.setdefault(built.contacts_root, built)
 
 
-def _remember_held(raw: RawFile, knowledge_root: Path, config: dict[str, Any] | None) -> None:
+def _remember_held(
+    raw: RawFile, store: storage.StorageFacade, config: dict[str, Any] | None
+) -> None:
     """When a page of *raw* was held for privacy, let the next run leave the note alone until
     something that decides about it changes (athenaeum#4002)."""
     if privacy_decide.was_held():
-        store = facade_for(knowledge_root, config)
         privacy_decide.remember_held(
             privacy_decide.held_memory(store, config),
             subject=raw.ref,
@@ -1583,7 +1584,7 @@ def process_batch_run(
             )
             if su_outcome is not None:
                 if su_outcome.status == STATUS_REFUSED:
-                    _remember_held(raw, wiki_dir.parent, config)
+                    _remember_held(raw, facade_for(wiki_dir.parent, config), config)
                     st.skipped.append(su_outcome.skipped_label)
                     st.retain_raw = True
                     if su_outcome.field_group_misfits:
@@ -1609,7 +1610,7 @@ def process_batch_run(
                     marked = tier0_marks(raw)
                 except Exception:  # one file's failure, as in the synchronous loop
                     log.exception("Failed to process %s", raw.ref)
-                    _remember_held(raw, wiki_dir.parent, config)
+                    _remember_held(raw, facade_for(wiki_dir.parent, config), config)
                     st.failed = True
                     continue
                 if marked is not None:
@@ -1703,7 +1704,7 @@ def process_batch_run(
                     )
         except Exception:
             log.exception("Failed to process %s", raw.ref)
-            _remember_held(raw, wiki_dir.parent, config)
+            _remember_held(raw, facade_for(wiki_dir.parent, config), config)
             st.failed = True
             if st.t2_id is not None:
                 t2_raw_by_cid.pop(st.t2_id, None)  # no request was built for it
@@ -3254,7 +3255,7 @@ def process_batch_run(
                 result.read_only_refused += _ro_refused
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
-                _remember_held(st.raw, wiki_dir.parent, config)
+                _remember_held(st.raw, facade_for(wiki_dir.parent, config), config)
                 log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
@@ -3279,7 +3280,7 @@ def process_batch_run(
             result.failed_refs.append(st.raw.ref)
         except Exception:
             log.exception("Failed to process %s", st.raw.ref)
-            _remember_held(st.raw, wiki_dir.parent, config)
+            _remember_held(st.raw, facade_for(wiki_dir.parent, config), config)
             result.failed_refs.append(st.raw.ref)
 
     # Intake order: files deferred at phase-2/finalize precede the tail

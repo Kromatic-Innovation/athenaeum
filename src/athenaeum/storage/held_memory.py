@@ -65,9 +65,11 @@ class HeldMemory:
 
     def __init__(self, store: Any, config: dict[str, Any] | None, asker: str) -> None:
         self._store, self._config, self._asker = store, config, asker
-        self._ledger = local.ledger(HELD_KIND, cache_dir=store._cache_dir)
         self._rows: dict[tuple[str, str], dict[str, Any]] = {}
+        #: ``None`` when the cache folder may not hold it, as when it lies inside a store.
+        self._ledger: local.Ledger | None = None
         try:
+            self._ledger = local.ledger(HELD_KIND, cache_dir=store._cache_dir)
             for row in self._ledger.read(tolerant=True):
                 if _usable(row):  # a damaged one only costs another try
                     self._rows[row["subject"], row["asker"]] = row
@@ -141,6 +143,8 @@ class HeldMemory:
             "tries": tries + 1,
         }
         self._rows[hashed, self._asker] = row
+        if self._ledger is None:
+            return
         try:
             self._ledger.append(row)
         except (OSError, local.LocalRefusal):

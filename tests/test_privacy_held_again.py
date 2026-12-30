@@ -267,6 +267,21 @@ def test_a_damaged_record_stops_no_run_and_only_costs_another_try(
     assert compile_store(root, model, monkeypatch) == 1 and len(model.asked) == 2
 
 
+def test_a_cache_inside_a_store_remembers_nothing_and_stops_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Machine-local files may not lie beside store content, so there is no record there."""
+    from athenaeum.storage.held_memory import HeldMemory
+    from athenaeum.storage.hold_net import Held
+
+    compile_store(root, Model({}), monkeypatch)
+    with opened(root) as store:
+        monkeypatch.setattr(store, "_cache_dir", root / "wiki" / "cache")
+        memory = HeldMemory(store, load_config(root), "model")
+        memory.remember("note", b"text", ((UID, (Held("rule", "detector"),)),), answered=True)
+    assert not (root / "wiki" / "cache").exists()
+
+
 def test_without_the_key_or_the_record_a_note_is_tried(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
