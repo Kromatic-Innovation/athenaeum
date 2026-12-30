@@ -339,6 +339,8 @@ __all__ = [
     "WorkingTreeNotCleanError",
     "has_raw_hold",
     "has_repository",
+    "is_within_path",
+    "offline_git",
     "note_no_restore_point",
     "register_known_commands",
     "release_all_leases",
@@ -795,6 +797,7 @@ _WAVE_NAMES: dict[str, str] = {
     "ARTIFACT_REGISTRY": "athenaeum.storage.registry",
     "is_vault_record_name": "athenaeum.storage.registry",
     "HistoryError": "athenaeum.storage.backends.gitexec",
+    "offline_git": "athenaeum.storage.backends.gitexec",
     # Read-only: whether git hooks and commit signing run for a store, resolved in
     # gitexec's order (env, config override, registered repo, default off). The init
     # notice reads it through the seam (Kromatic-Innovation/athenaeum#3532).

@@ -1308,7 +1308,7 @@ def _holds_an_address(value: str) -> bool:
     """Whether *value* carries an e-mail address, behind ``mailto:`` or not."""
     from athenaeum import contact_patterns
 
-    return re.search(contact_patterns.EMAIL_PATTERN, value) is not None
+    return contact_patterns.find_first_email(value) is not None
 
 
 def _cross_type_guard(

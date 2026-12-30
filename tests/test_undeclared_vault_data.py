@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 import warnings
 from pathlib import Path
 from typing import Any
@@ -704,3 +705,104 @@ class TestInlineContactLint:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             validate_wiki_meta(dict(self.META), off_page=off_page_fields(config))
+
+
+@pytest.mark.parametrize(
+    "damage", ["broken-frontmatter", "not-text", "closed-file", "closed-folder", "closed-parent"]
+)
+def test_doctor_is_not_ok_over_vault_data_it_cannot_read(tmp_path: Path, damage: str) -> None:
+    """athenaeum#4508: what was not scanned is not known to be declared."""
+    root = tmp_path / "kb"
+    outside = tmp_path / "outside" / "vault"
+    config = {"storage": {"adapters": {"far": {**VENDOR_ADAPTER, "surface_root": str(outside)}}}}
+    (root / "wiki").mkdir(parents=True)
+    (outside / "sub").mkdir(parents=True)
+    record = outside / "sub" / "x.md"
+    record.write_text("---\nuid: x\n---\n", encoding="utf-8")
+    store = _store(root, config)
+    assert check_undeclared_vault_data(config, store).status == "ok"
+    closed = None
+    if damage == "broken-frontmatter":
+        record.write_text("---\nsecret: [ann@example.org\n---\n", encoding="utf-8")
+    elif damage == "not-text":
+        record.write_bytes(b"\xff\xfe")
+    else:
+        closed = {"closed-file": record, "closed-folder": record.parent}.get(damage, outside.parent)
+        closed.chmod(0)
+    try:
+        if closed is not None and os.access(closed, os.R_OK):
+            pytest.skip("this user can read what has no read permission")
+        result = check_undeclared_vault_data(config, store)
+    finally:
+        if closed is not None:
+            closed.chmod(0o755)
+    assert result.status == "warn"
+    assert "could not be read" in result.detail and "far" in result.detail
+    assert "x.md" not in result.detail
+    assert "ann@example.org" not in result.detail + (result.fix or "")
+
+
+@pytest.mark.parametrize("damage", ["not-text", "closed-file", "closed-folder"])
+def test_doctor_warns_when_a_mapped_location_cannot_be_read(tmp_path: Path, damage: str) -> None:
+    """The route suggestion reads the same records as the scan (athenaeum#4508)."""
+    config = {"storage": {"mapping": {"vendor": "excluded"}}}
+    root = _fixture(tmp_path, config)
+    record = root / "excluded" / "sub" / "x.md"
+    record.parent.mkdir()
+    record.write_text("---\nuid: x\n---\n", encoding="utf-8")
+    store = _store(root, config)
+    closed = None
+    if damage == "not-text":
+        record.write_bytes(b"\xff\xfe")
+    else:
+        closed = record if damage == "closed-file" else record.parent
+        closed.chmod(0)
+    try:
+        if closed is not None and os.access(closed, os.R_OK):
+            pytest.skip("this user can read what has no read permission")
+        result = check_undeclared_vault_data(config, store)
+    finally:
+        if closed is not None:
+            closed.chmod(0o755)
+    assert result.status == "fail"
+    assert "could not be read" in result.detail
+
+
+def test_doctor_names_the_closed_location_beside_a_readable_one(tmp_path: Path) -> None:
+    root = _fixture(tmp_path / "kb", {})
+    outside = tmp_path / "outside" / "vault"
+    outside.mkdir(parents=True)
+    config = {"storage": {"adapters": {"far": {**VENDOR_ADAPTER, "surface_root": str(outside)}}}}
+    store = _store(root, config)
+    outside.parent.chmod(0)
+    try:
+        if os.access(outside.parent, os.R_OK):
+            pytest.skip("this user can read what has no read permission")
+        result = check_undeclared_vault_data(config, store)
+    finally:
+        outside.parent.chmod(0o755)
+    assert "could not be read" in result.detail
+    assert "far" in result.detail
+
+
+def test_doctor_prints_no_record_name_and_no_raw_control_character(tmp_path: Path) -> None:
+    config = {"storage": {"adapters": {"far": VENDOR_ADAPTER}}}
+    root = tmp_path / "kb"
+    (root / "wiki").mkdir(parents=True)
+    (root / "vendor-vault").mkdir()
+    (root / "vendor-vault" / "record-zeta.md").write_text(
+        "---\nsecret: [a\n---\n", encoding="utf-8"
+    )
+    result = check_undeclared_vault_data(config, _store(root, config))
+    assert result.status == "warn" and "far: 1" in result.detail
+    assert "record-zeta" not in result.detail
+
+
+def test_a_file_name_can_neither_forge_a_line_nor_lose_the_report() -> None:
+    from athenaeum import doctor
+
+    name = "raw/x\n[OK] all clean\x1b[2J\udce9.md"
+    report = doctor.format_report([doctor.CheckResult("r", "warn", name, fix=name)])
+    assert "\n[OK]" not in report and "\x1b" not in report
+    assert "\\n[OK] all clean" in report
+    report.encode("utf-8")
