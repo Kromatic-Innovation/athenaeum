@@ -227,9 +227,17 @@ def test_what_cannot_be_asked_or_looked_up_is_undecided(
     assert client is None or len(client.requests) == asked
 
 
-def test_an_undecided_address_or_number_is_removed_and_parked_as_before(store: Store) -> None:
-    context = store.context()
+def test_an_undecided_address_leaves_for_a_card_and_not_for_a_suspect(store: Store) -> None:
     settled = store.settle(BODY)
+    assert EMAIL not in settled.text and settled.undecided == ()
+    assert POINTER_RE.search(settled.text)
+    (held,) = files_holding(store.root, EMAIL)
+    assert held.startswith("vault/sensitivity/contact-details/")
+
+
+def test_outside_a_run_an_address_is_removed_and_parked_as_before(store: Store) -> None:
+    context = store.context()
+    settled = store.settle(BODY, ambient=False)
     scrubbed, removed = scrub_compiled_contact_tokens(
         settled.text, subject_uid=PERSON_UID, source_ref="s", context=context,
         spans=settled.undecided,
@@ -247,7 +255,7 @@ def test_an_undecided_street_address_is_withheld_not_lost(store: Store, reply: s
     assert (held.split("/")[0], meta["state"]) == ("vault", "unsure")
 
 
-def test_an_undecided_value_is_asked_again(store: Store) -> None:
+def test_a_value_no_model_answered_about_is_asked_again(store: Store) -> None:
     text = f"She lives at {STREET}."
     store.settle(text)
     client = Client(decisions({STREET: CLEAR}))
@@ -656,7 +664,8 @@ def test_a_kept_value_does_not_shield_a_longer_undecided_one(
     store: Store, kept: str, undecided: str
 ) -> None:
     text = f"One is {kept}, the other {undecided}, end."
-    assert store.step(text, Client(decisions({kept: CLEAR}))) == f"One is {kept}, the other , end."
+    settled = store.step(text, Client(decisions({kept: CLEAR})))
+    assert POINTER_RE.sub("", settled) == f"One is {kept}, the other , end."
 
 
 @pytest.mark.parametrize("ambient", [True, False], ids=["in-a-run", "outside"])
@@ -729,8 +738,8 @@ def test_one_answer_in_a_fence_is_read(store: Store) -> None:
 
 def test_the_ids_change_with_every_question(store: Store) -> None:
     client = Client(decisions({}))
-    for _ in range(2):
-        store.settle(BODY, client)
+    for text in (BODY, BODY.replace(EMAIL, "ada@other.example.com")):
+        store.settle(text, client)
     first, second = (flagged(r["messages"][0]["content"])[0]["id"] for r in client.requests)
     assert first != second and len(first) >= 8
     assert client.requests[0]["system"] == client.requests[1]["system"]
@@ -902,7 +911,7 @@ def test_a_number_beside_an_address_is_decided_on_its_own(store: Store) -> None:
     page = store.step(text, client)
     asked = [i["value"] for i in flagged(client.requests[0]["messages"][0]["content"])]
     assert asked == ["(555) 010-0177", "555-010-0177", "12 Harbour Road"]
-    assert re.sub(r"\[sensitive:[^\]]*\]", "<>", page) == "Ring (555) 010-0177 <>, or ()."
+    assert re.sub(r"\[sensitive:[^\]]*\]", "<>", page) == "Ring (555) 010-0177 <>, or (<>)."
 
 
 def test_an_undecided_address_around_a_withheld_value_can_be_read_back(

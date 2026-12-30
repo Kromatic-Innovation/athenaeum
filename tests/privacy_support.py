@@ -6,6 +6,7 @@ Every person, organisation and address here is invented.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -186,6 +187,15 @@ def two_page_model(**verdicts: str) -> Model:
             "# Larkspur Press": f"General enquiries go to {GENERAL_EMAIL} on weekdays.",
         },
     )
+
+
+def leave_undecided_in_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the decision step pass over an undecided address or number, as a writer that
+    skips it would. The page is then for the check before a write to hold (athenaeum#4002)."""
+    from athenaeum import privacy_decide
+
+    left = functools.partial(privacy_decide._divided, withhold=False)
+    monkeypatch.setattr(privacy_decide, "_divided", left)
 
 
 def two_notes(root: Path) -> None:

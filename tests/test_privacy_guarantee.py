@@ -487,9 +487,10 @@ class Expected:
             for span in live
             if said[value := _norm(self.rest(span.start, span.end))] == {CLEAR}
         }
-        #: An undecided text that is an address but for the spaces around it is set aside
-        #: as that address.
+        #: An address no rule looks for is set aside, and so is a text that is that address
+        #: but for the spaces around it.
         contacts = {_norm(self.rest(s.start, s.end)) for s in live if s.contact}
+        contacts -= {_norm(self.rest(s.start, s.end)) for s in live if s.rule is not None}
         #: Every place of a live value: the characters that are left of it, and its fate.
         fates: list[tuple[frozenset[int], tuple[int, int], str]] = []
         owned = {

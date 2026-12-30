@@ -95,9 +95,11 @@ from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
     MERGE_VERDICTS,
+    PRIVACY_VALUE_CONFLICT_TYPE,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     is_coordinate_dismissal,
     read_merge_verdict,
+    read_privacy_verdict,
     shape_errors_only,
     validate_answer,
 )
@@ -256,6 +258,9 @@ ERROR_STALE = "stale"
 ERROR_HELD_UNCONFIRMED = "held_unconfirmed"
 #: ``agent_on_authority``: an agent answered an item only the owner may decide.
 ERROR_AGENT_ON_AUTHORITY = "agent_on_authority"
+#: ``not_a_person``: the question about a withheld value was answered by an agent, or by a
+#: tool that does not say who answered (athenaeum#4000).
+ERROR_NOT_A_PERSON = "not_a_person"
 
 _FINGERPRINT_PREFIX = "sha256:"
 
@@ -1375,12 +1380,12 @@ def preflight_answer_record(
     ``confirmation`` (authority) answered through the ``question`` applier is
     still treated as authority.
     """
-    from athenaeum.decision_framing import ROUTING_AUTHORITY, routing_for
+    from athenaeum.decision_framing import ROUTING_AUTHORITY, framing_type, routing_for
 
     item = live.item(answer.decision_type, answer.decision_id)
     if item is None:
         return None
-    routing = routing_for(str(item.get("type") or ""))
+    routing = routing_for(framing_type(item))
 
     def refused(error_code: str, message: str) -> DecisionAnswerOutcome:
         return DecisionAnswerOutcome(
@@ -2000,6 +2005,8 @@ def _apply_question_answer(
     # open rather than half-resolved.
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
+    if matched_pq is not None and matched_pq.conflict_type == PRIVACY_VALUE_CONFLICT_TYPE:
+        return _apply_privacy_answer(pending_path, matched_pq, answer, store=store)
 
     if matched_pq is not None and (held := _held_question(store, matched_pq, answer)):
         from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE
@@ -2041,6 +2048,46 @@ def _apply_question_answer(
         error_code=result.get("error_code"),
         message=result.get("message", ""),
     )
+
+
+def _apply_privacy_answer(
+    pending_path: Path,
+    pq: "PendingQuestion",
+    answer: DecisionAnswer,
+    *,
+    store: StorageFacade,
+) -> DecisionAnswerOutcome:
+    """Apply the owner's answer about a withheld value (athenaeum#4000).
+
+    Only a person's: no model, tool or rule may say that a value can be public, or that it
+    need not be asked about. Refused, or not possible now, the question stays open and the
+    value private.
+    """
+    from athenaeum.answers import resolve_by_id
+    from athenaeum.privacy_questions import settle_question
+
+    def outcome(applied: bool, message: str, error_code: str | None = None) -> Any:
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=applied,
+            error_code=error_code,
+            message=message,
+        )
+
+    if not _known_person(answer) or is_settled_answer(answer):
+        return outcome(False, "only a person may answer this question", ERROR_NOT_A_PERSON)
+    state, detail = settle_question(
+        store, storage.load_config(store.directory()), pq, answer.verdict
+    )
+    if state != "applied":
+        code = "invalid_decision" if read_privacy_verdict(answer.verdict) is None else "held"
+        return outcome(False, detail, code)
+    result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
+    if not result["ok"]:
+        return outcome(False, result.get("message", ""), result.get("error_code"))
+    return outcome(True, detail)
 
 
 def _attach_short_name_observation(
@@ -5499,6 +5546,7 @@ __all__ = [
     "ERROR_HELD_UNCONFIRMED",
     "ERROR_PERSON_ANSWER_WAITING",
     "ERROR_AGENT_ON_AUTHORITY",
+    "ERROR_NOT_A_PERSON",
     "AnswerRecordInvalid",
     "LiveQueue",
     "normalize_answer_record_fields",

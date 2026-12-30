@@ -15,11 +15,13 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.config_core import StorageConfigError
-from athenaeum.privacy_rules import PrivacyRule, default_rule, detect
+from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.privacy_rules import PrivacyRule, active_rules, default_rule, detect
 from athenaeum.storage.attribution_files import mark_cards
 from athenaeum.storage.backend import ConflictError
 from athenaeum.storage.config_file import require_usable_config_file
@@ -35,7 +37,13 @@ from athenaeum.storage.screen import RECORD_ID_RE, VAULT_RECORD_DIR
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
 from athenaeum.storage.withheld import (
+    ASKED,
+    MAX_TRIES,
+    STATE_BESIDE,
     STATE_MATCHED,
+    STATE_PUT_BACK,
+    STATE_UNSURE,
+    WAITING,
     Card,
     HeldIn,
     card_from,
@@ -47,12 +55,43 @@ from athenaeum.storage.withheld import (
 if TYPE_CHECKING:
     from athenaeum.storage.facade import StorageFacade
 
-__all__ = ["Cards"]
+__all__ = ["Cards", "every_cards"]
 
 log = logging.getLogger(__name__)
 
 _INDEX_FILENAME = "_index.jsonl"
 _ID_TRIES = 8
+
+
+def tries_of(status: str) -> int:
+    """How often a model failed to answer, of the status :data:`~.withheld.WAITING`."""
+    count = status.removeprefix(WAITING)
+    return int(count) if status.startswith(WAITING) and count.isdecimal() else 0
+
+
+def _status_after(old: str | None, new: str) -> str:
+    """What the status *old* for a page becomes when its value is put away as *new*.
+
+    A match, or a question the owner has, is not made undecided again.
+    """
+    if new.startswith(WAITING):
+        tries = tries_of(new) + tries_of(old or "")
+        new = STATE_UNSURE if tries >= MAX_TRIES else f"{WAITING}{tries}"
+        if old == STATE_UNSURE:
+            return old
+    if new == STATE_MATCHED or old is None:
+        return new
+    if new == STATE_PUT_BACK or new.startswith(ASKED):
+        return new  # what the owner said, or is asked now
+    if old == STATE_MATCHED or old.startswith(ASKED) or new == STATE_BESIDE:
+        return old
+    return new
+
+
+def _put_for(card: Card, page: str, state: str) -> Card:
+    if page:
+        return card.with_statuses({page: _status_after(card.status(page), state)})
+    return replace(card, state=STATE_MATCHED) if state == STATE_MATCHED else card
 
 
 class Cards:
@@ -76,6 +115,7 @@ class Cards:
         self._store = store
         self._config = config
         self._rule = rule
+        self.rule = rule.name
         self._key = key
         self.location = card_location(rule, field, config)
         self._dest: Destination = location_destination(store, config, location=self.location)
@@ -183,7 +223,7 @@ class Cards:
         """Make or update the card of *value* and return it.
 
         A value that has a card keeps it, and where the card says the value is: only the
-        page is added, and a decided value is never made undecided again.
+        status for *page* changes, to *state* or what :func:`_status_after` makes of it.
 
         When the contact record a card names no longer has the value, the value gets a new
         card that holds it. The old card stays as it is: somebody took the value off the
@@ -195,13 +235,9 @@ class Cards:
         """
         key = self.key_of(value, exact=exact)
         card = self.find(key)
-        pages = card.pages if card is not None else ()
-        pages = pages if not page or page in pages else (*pages, page)
         found = None if card is None else self._value_at(card, value)
         if card is not None and found is not None:
-            kept = replace(
-                card, pages=pages, state=STATE_MATCHED if card.state == STATE_MATCHED else state
-            )
+            kept = _put_for(card, page, state)
             if kept != card:
                 self._write(kept, value)
             return kept if found == value else self._written_so(value, page, rule_field, state)
@@ -209,11 +245,13 @@ class Cards:
             record_id=self._new_id(),
             rule=self._rule.name,
             rule_field=rule_field,
-            state=state,
-            pages=pages,
+            state=card.state if card is not None else STATE_UNSURE,
+            pages=card.pages if card is not None else (),
             held_in=held_in if card is None else None,
             value=None if held_in and card is None else value,
+            on=card.on if card is not None else (),
         )
+        made = _put_for(made, page, state)
         self._write(made, value)
         if self._key.stored:
             self._write_index([(key, made.record_id)])
@@ -222,6 +260,49 @@ class Cards:
             return self._written_so(value, page, rule_field, state)
         return made
 
+    def __iter__(self) -> Iterator[Card]:
+        """Every card there is that can be read."""
+        for listed in dir_view(self._dest.root).pages.list(f"{self._folder}/"):
+            card = self._read(listed.key.name.rpartition("/")[2].removesuffix(".md"))
+            if card is not None:
+                yield card
+
+    def card(self, record_id: str) -> Card | None:
+        """The card *record_id*, or ``None`` when it is not here or cannot be read."""
+        return self._read(record_id)
+
+    def value_of(self, record_id: str) -> str | None:
+        """The value the card *record_id* holds or leads to, or ``None`` when it is gone."""
+        card = self._read(record_id)
+        if card is None or card.held_in is None:
+            return None if card is None else card.value
+        raw = dir_view(self._dest.root).pages.read(self._name(record_id))
+        meta, _ = parse_frontmatter((raw or b"").decode("utf-8"))
+        return self._held_value(card.held_in, meta)
+
+    def advance(self, record_id: str, page: str, status: str) -> bool:
+        """:meth:`set_statuses`, for *page*, to what its status becomes by *status*."""
+        card = self._read(record_id)
+        after = None if card is None else _status_after(card.status(page), status)
+        return self.set_statuses(record_id, {page: after})
+
+    def set_statuses(self, record_id: str, statuses: Mapping[str, str | None]) -> bool:
+        """Give the pages in *statuses* theirs on the card; ``False`` when it cannot be read."""
+        card = self._read(record_id)
+        if card is None:
+            return False
+        changed = card.with_statuses(statuses)
+        if changed == card:
+            return True
+        name = self._name(record_id)
+        raw = dir_view(self._dest.root).pages.read(name)
+        meta, body = parse_frontmatter((raw or b"").decode("utf-8"))
+        meta |= {"pages": list(changed.pages), "state": changed.state, "on": dict(changed.on)}
+        if not changed.on:
+            del meta["on"]
+        put_record(self._dest, name, render_frontmatter(meta) + "\n" + body.lstrip("\n"))
+        return True
+
     def _written_so(self, value: str, page: str, rule_field: str, state: str) -> Card:
         return self.put(value, page=page, rule_field=rule_field, state=state, exact=True)
 
@@ -229,15 +310,17 @@ class Cards:
         """What a pointer to *card*, the card of *value*, gives; ``None`` when it is gone."""
         if card.held_in is None:
             return card.value
+        meta = {"record_id": card.record_id, "held_in": card.held_meta(value)}
+        return self._held_value(card.held_in, meta)
+
+    def _held_value(self, held_in: HeldIn, meta: Mapping[str, Any]) -> str | None:
         try:
-            dest = location_destination(
-                self._store, self._config, location=card.held_in.location
-            )
+            dest = location_destination(self._store, self._config, location=held_in.location)
         except StorageConfigError:
             return None
         pages = dir_view(dest.root).pages
         return held_value(
-            {"record_id": card.record_id, "held_in": card.held_meta(value)},
+            meta,
             read=pages.read,
             names=lambda: [m.key.name for m in pages.list("")],
         )
@@ -285,3 +368,16 @@ class Cards:
             if not any(span and span[0] < end and start < span[1] for span in hits):
                 break
         return record_id
+
+
+def every_cards(
+    store: StorageFacade, config: dict[str, Any] | None, key: ValueKey
+) -> Iterator[Cards]:
+    """The cards of every rule in effect, in each location a field of the rule has."""
+    for rule in active_rules(config):
+        seen: set[str] = set()
+        for field in (*rule.fields, None):
+            cards = Cards(store, config, rule, key, field=field)
+            if cards.location not in seen:
+                seen.add(cards.location)
+                yield cards

@@ -139,6 +139,11 @@ class Clears:
     def last(self, page: str, rule: str, key: str) -> Clear | None:
         return self._last.get((page, rule, key))
 
+    def kept_private(self, page: str, rule: str, key: str) -> bool:
+        """Whether a person said that the value is private on *page* (athenaeum#4000)."""
+        own = self.last(page, rule, key)
+        return own is not None and (own.outcome, own.by) == (OUTCOME_REVOKED, BY_OPERATOR)
+
     def __iter__(self) -> Any:
         return iter(self._last.values())
 
@@ -152,9 +157,9 @@ class Clears:
         """
         if not page:
             return None
-        own = self.last(page, rule, key)
-        if own is not None and own.outcome == OUTCOME_REVOKED and own.by == BY_OPERATOR:
+        if self.kept_private(page, rule, key):
             return None
+        own = self.last(page, rule, key)
         rows = [
             row
             for row in (own, self.last(ANY_PAGE, rule, key))
@@ -209,6 +214,8 @@ def _replaces(copy: Clear, there: Clear) -> bool:
     Only what a person said does. Of two rows of the librarian it is not known here which
     has the rule's own revision, and a value left out is only asked about again.
     """
+    if (copy.outcome, copy.by) == (OUTCOME_REVOKED, BY_OPERATOR):
+        return (there.outcome, there.by) != (OUTCOME_REVOKED, BY_OPERATOR)
     if copy.by not in _BY_A_PERSON or there.by == BY_OPERATOR:
         return False
     if there.by == BY_ALLOWLIST:
@@ -220,6 +227,8 @@ def carry_clears(
     store: StorageFacade, sources: Iterable[str], target: str, *, location: str | None = None
 ) -> int:
     """Copy the standing clears of the pages *sources* to *target*; how many were copied.
+
+    What a person said is private goes along too, and counts for more than any clear.
 
     For text that moves to a page about the **same subject**: a merge, a fold, a sub-page
     of one parent. Call it before the page is written. Text that moves to another
@@ -237,7 +246,9 @@ def carry_clears(
         clears = read_clears(store, location=location)
         copies: dict[_Slot, Clear] = {}
         for row in clears:
-            if row.page not in pages or row.outcome != OUTCOME_CLEAR or row.by == BY_NAME_FIELD:
+            if row.page not in pages or row.by == BY_NAME_FIELD:
+                continue
+            if row.outcome != OUTCOME_CLEAR and row.by != BY_OPERATOR:
                 continue
             copy = replace(row, page=target, origin=row.page)
             there = copies.get(copy.slot) or clears.last(*copy.slot)

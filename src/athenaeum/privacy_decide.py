@@ -7,7 +7,9 @@ A detector only flags. :func:`settle_text` decides each flagged value of a compi
   a pointer stands in for it on the page;
 * **clear**: it is not. It stays on the page and the decision is recorded
   (:mod:`athenaeum.storage.clears`), so it is not asked again;
-* **unsure**: anything else. It does not stay on the page and nothing is recorded.
+* **unsure**: anything else. It leaves the page too, for its private place, and stays there
+  while nobody decides. When a model said so the owner is asked; when no model answered, a
+  later run asks again (:mod:`athenaeum.privacy_questions`, athenaeum#4000).
 
 A model is asked only about values with no decision yet, in one call per page
 (:func:`decide_values`). No client, a failed call, a reached budget, a reply that cannot
@@ -64,16 +66,20 @@ from athenaeum.provider import (
     with_retry,
 )
 from athenaeum.storage import (
+    ASKED,
     BY_ALLOWLIST,
     BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
+    STATE_BESIDE,
     STATE_MATCHED,
+    STATE_PUT_BACK,
     STATE_UNSURE,
     UNNAMED_PAGE,
     UNREADABLE,
+    WAITING,
     AccessDenied,
     Cards,
     Checked,
@@ -111,6 +117,8 @@ __all__ = [
     "PRIVACY_DECIDE_SYSTEM",
     "Settled",
     "UndecidedText",
+    "Withheld",
+    "decide_again",
     "decide_values",
     "deciding",
     "held_memory",
@@ -437,12 +445,12 @@ def decide_values(
     usage: TokenUsage | None,
     missed: Callable[[str], None] = lambda why: None,
 ) -> dict[str, str]:
-    """Ask the model about *items*, in one call. ``{id: match | clear}``; never raises.
+    """Ask the model about *items*, in one call. ``{id: match | clear | unsure}``; never raises.
 
     *missed* is told when there is no answer: :data:`NO_REPLY` or :data:`BAD_REPLY`.
 
-    An id that is not in the answer is unsure: the call failed, the reply could not be
-    read or was cut off, or the model was not sure.
+    An id that is not in the answer was not decided about: the call failed, the reply could
+    not be read or was cut off, or there was no room for it.
 
     The model is given ids made for this one call, so that text on the page cannot hold a
     ready answer about them. They are in the user message only; the system prompt, which
@@ -496,12 +504,50 @@ def decide_values(
         reply = response_text(response)
         if _only_object(reply) is None:
             missed(BAD_REPLY)
+            return {}
         answers = parse_decision(reply, listed)
     except (AttributeError, IndexError, ValueError):
         log.warning("privacy: the decision reply could not be read")
         missed(BAD_REPLY)
         return {}
-    return {ids[item_id]: decision for item_id, decision in answers.items()}
+    return {ids[item.id]: answers.get(item.id, UNSURE) for item in listed}
+
+
+@dataclass(frozen=True)
+class Withheld:
+    """A value taken off a page before, in the text it was taken from (athenaeum#4000)."""
+
+    id: str
+    value: str
+    rule: str
+    spans: tuple[tuple[int, int], ...]
+
+
+def decide_again(
+    values: Sequence[Withheld], text: str, *, page_name: str, page_type: str | None
+) -> tuple[dict[str, str], str]:
+    """Ask the model about *values*, in *text*, which has them. ``({id: decision}, missed)``.
+
+    *missed* is :data:`NO_REPLY` when nobody could be asked, inside :func:`deciding` or
+    outside. An id without a decision got no answer that could be used.
+    """
+    decider = _DECIDER.get()
+    if decider is None or decider.client is None or not decider.may_ask():
+        return {}, NO_REPLY
+    rules = {rule.name: rule for rule in active_rules(decider.config)}
+    missed: list[str] = []
+    answers = decide_values(
+        [Flagged(v.id, v.value, v.rule, "", v.spans) for v in values],
+        text,
+        page_name=_Reading(tuple(rules.values()), page_name, page_type, decider.config).text,
+        page_type=page_type,
+        rules=rules,
+        client=decider.client,
+        config=decider.config,
+        usage=decider.usage,
+        missed=missed.append,
+    )
+    return answers, missed[-1] if missed else ""
 
 
 # ---------------------------------------------------------------------------
@@ -689,15 +735,18 @@ class _Reading:
             by_norm.setdefault(self.norm(span), []).append(span)
         for norm, spans in by_norm.items():
             items = [i for i in self.items if i.norm == norm]
-            answers = {decided.get(i.id, UNSURE) for i in items}
+            answers = {_answer(decided.get(i.id, UNSURE)) for i in items}
             if any(s.rule is None for s in spans):
                 answers.add(UNSURE)
             decision = MATCH if MATCH in answers else CLEAR if answers == {CLEAR} else UNSURE
-            chosen = [i for i in items if decided.get(i.id, UNSURE) == decision] or items
+            chosen = [i for i in items if _answer(decided.get(i.id, UNSURE)) == decision] or items
+            item = min(chosen, key=lambda i: i.whole, default=None)
+            own = decided.get(item.id, UNSURE) if item is not None else UNSURE
             yield _Group(
                 norm=norm,
                 decision=decision,
-                item=next(iter(sorted(chosen, key=lambda i: i.whole)), None),
+                item=item,
+                status=_STATUS.get(decision, own),
                 field=next((_CONTACT.field_of(s.detector) for s in spans if s.scrubbed), None),
                 places=set().union(*(self.places[s] for s in spans)),
             )
@@ -713,6 +762,17 @@ class _Group:
     item: Flagged | None
     field: str | None
     places: set[tuple[int, int]]
+    #: What its card says about it for this page (:meth:`~athenaeum.storage.Card.status`).
+    status: str
+
+
+def _answer(decision: str) -> str:
+    """The answer in *decision*: a value nobody decided about yet is not sure either."""
+    return decision if decision in (MATCH, CLEAR) else UNSURE
+
+
+#: A clear value is withheld only because one that is not shares text with it.
+_STATUS = {MATCH: STATE_MATCHED, CLEAR: STATE_BESIDE}
 
 
 #: The addresses and numbers the scrubber looks for, whatever the rules in effect are.
@@ -762,19 +822,34 @@ class _Page:
         index = self.context.entity_index
         return index is not None and index.get_by_uid(uid) is None
 
-    def held(self, item: Flagged) -> str | None:
-        """How *item* was matched before: ``"here"`` for this page, ``"gone"``, or ``None``.
+    def held(self, item: Flagged) -> tuple[str | None, bool]:
+        """What was decided about *item* when it was withheld before, and whether for this
+        page.
 
-        ``"gone"``: no page that carried the pointer exists. A run that stopped between
-        filing a value and writing its new page tries again under another uid.
+        The second is ``False`` for a decision about pages that do not exist any more: a run
+        that stopped between filing a value and writing its new page tries again under another
+        uid, and a merge moves the pointer to a page of another uid.
         """
         cards = self.cards(item)
         card = cards.find(cards.key_of(item.value, exact=item.exact))
-        if card is None or card.state != STATE_MATCHED:
-            return None
-        if self.uid in card.pages:
-            return "here"
-        return "gone" if all(self._gone(uid) for uid in card.pages) else None
+        if card is None:
+            return None, False
+        status = card.status(self.uid)
+        if status is not None and card.private_on(self.uid):
+            return status, True
+        gone = [s for uid, s in card.statuses.items() if self._gone(uid)]
+        if any(s == STATE_UNSURE or s.startswith(ASKED) for s in gone):
+            return STATE_UNSURE, False
+        whole = gone and len(gone) == len(card.pages) and card.state == STATE_MATCHED
+        return (STATE_MATCHED if whole else None), False
+
+    def cleared(self, item: Flagged) -> None:
+        """A value that was withheld from this page while nobody had decided is clear after
+        all, so its pointer can go back (athenaeum#4001)."""
+        cards = self.cards(item)
+        card = cards.find(cards.key_of(item.value, exact=item.exact))
+        if card is not None and (card.status(self.uid) or "").startswith(WAITING):
+            cards.set_statuses(card.record_id, {self.uid: STATE_PUT_BACK})
 
     def clear_of(self, item: Flagged, *, by: str, model: str | None = None) -> Clear:
         prompt = None if model is None else _PROMPT_SHA256
@@ -885,25 +960,30 @@ def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
     """The decisions *items* already have: a recorded clear, or a value held for this page.
 
     What a person wrote (an operator's row, the allowlist, a "not PII" verdict) comes
-    first, then a match for this page, then this page's own clear, and last a match for
-    pages that are gone.
+    first, then what was withheld from this page, then this page's own clear, and last what
+    was withheld from pages that are gone. A value the owner is, or will be, asked about is
+    :data:`UNSURE`: no model decides about it any more.
     """
     out: dict[str, str] = {}
     for item in items:
         standing = None
         if page.clears is not None:
             rev = rule_revision(page.rules[item.rule])
-            standing = page.clears.standing(page.uid, item.rule, page.key.of(item.value), rev)
+            slot = (page.uid, item.rule, page.key.of(item.value))
+            standing = page.clears.standing(*slot, rev)
+            if page.clears.kept_private(*slot):
+                out[item.id] = MATCH
+                continue
         if standing is not None and standing.by in (BY_OPERATOR, BY_ALLOWLIST):
             out[item.id] = CLEAR
             continue
-        held = page.held(item)
-        if held == "here":
-            out[item.id] = MATCH
-        elif standing is not None:
+        status, here = page.held(item)
+        if status is not None and status.startswith(WAITING):
+            continue
+        if standing is not None and not here:
             out[item.id] = CLEAR
-        elif held == "gone":
-            out[item.id] = MATCH
+        elif status is not None:
+            out[item.id] = MATCH if status == STATE_MATCHED else UNSURE
     return out
 
 
@@ -916,14 +996,19 @@ def _decide(
     *,
     shown_name: str,
 ) -> tuple[dict[str, str], frozenset[str]]:
-    """``{id: decision}`` for every item, and the ids the model was asked about."""
+    """``{id: decision}``, and the ids the model was asked about.
+
+    An item without a decision has none yet: its decision is :data:`WAITING` and how many
+    replies about it could not be used this time.
+    """
     decided = _recorded(page, items)
     if page.clears is None:
-        return {i.id: decided.get(i.id, UNSURE) for i in items}, frozenset()
+        return {i.id: decided.get(i.id, f"{WAITING}0") for i in items}, frozenset()
     named = set(pii.name_field_pii_values({"name": page.name})) if page.name else set()
     rows: dict[str, Clear] = {}
     for item in items:
-        if item.id in decided and decided[item.id] == CLEAR:
+        slot = (page.uid, item.rule, page.key.of(item.value))
+        if decided.get(item.id) == CLEAR or page.clears.kept_private(*slot):
             continue
         if item.value in named:
             decided[item.id] = CLEAR
@@ -936,11 +1021,13 @@ def _decide(
     matched = {i.norm for i in items if decided.get(i.id) == MATCH}
     open_items = [i for i in items if i.id not in decided and i.norm not in matched]
     asked: frozenset[str] = frozenset()
+    no_answer = f"{WAITING}0"
     client = decider.client if open_items else None
     if client is not None and not decider.may_ask():
         client, decider.missed = None, NO_REPLY
     if client is not None:
         asked = frozenset(i.id for i in open_items)
+        why: list[str] = []
         answers = decide_values(
             open_items,
             text,
@@ -950,12 +1037,18 @@ def _decide(
             client=client,
             config=decider.config,
             usage=decider.usage,
-            missed=lambda why: setattr(decider, "missed", why),
+            missed=why.append,
         )
+        if why:
+            decider.missed = why[-1]
+        if NO_REPLY not in why:
+            no_answer = f"{WAITING}1"
         model = get_privacy_model(decider.config)
         for item in open_items:
             if item.id in answers:
                 decided[item.id] = answers[item.id]
+                if answers[item.id] == UNSURE:
+                    continue
                 row = page.clear_of(item, by=BY_LIBRARIAN, model=model)
                 last = page.clears.last(*row.slot)
                 if answers[item.id] == CLEAR:
@@ -966,8 +1059,11 @@ def _decide(
     if rows and not page.record(list(rows.values())):
         for item_id, row in rows.items():
             if row.outcome == OUTCOME_CLEAR:
-                decided[item_id] = UNSURE
-    return {i.id: decided.get(i.id, UNSURE) for i in items}, asked
+                decided[item_id] = f"{WAITING}0"
+    for item in open_items:
+        if decided.get(item.id) == CLEAR:
+            page.cleared(item)
+    return {i.id: decided.get(i.id, no_answer) for i in items}, asked
 
 
 def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
@@ -1089,42 +1185,43 @@ def _around(a: tuple[int, int], b: tuple[int, int]) -> bool:
 
 
 def _divided(
-    groups: Iterable[_Group],
+    groups: Iterable[_Group], *, withhold: bool = True
 ) -> tuple[dict[tuple[int, int], tuple[Flagged, str]], dict[tuple[int, int], str]]:
     """Where a pointer goes, with the item and state it stands for, and what the scrubber
     takes out, with its field.
 
-    An undecided address or number is the scrubber's. When it, or a value that may stay,
-    partly overlaps something that leaves the page, it is withheld too, so that no piece
-    of either is left; so is an undecided one around a withheld value, so that it can be
-    read back whole. One that lies inside a withheld value is on that value's card.
+    An address or number no rule looks for is the scrubber's, and any undecided one when
+    not *withhold*. When it, or a value that may stay, partly overlaps something that leaves
+    the page, it is withheld too, so that no piece of either is left; so is an undecided one
+    around a withheld value, so that it can be read back whole. One that lies inside a
+    withheld value is on that value's card.
     """
     withheld: dict[tuple[int, int], tuple[Flagged, str]] = {}
     aside: dict[tuple[int, int], str] = {}
-    items: dict[tuple[int, int], Flagged] = {}
+    items: dict[tuple[int, int], tuple[Flagged, str]] = {}
     for group in groups:
         item = group.item
         for place in group.places:
             if item is not None:
-                items.setdefault(place, item)
+                items.setdefault(place, (item, group.status))
             if group.decision == MATCH and item is not None:
                 withheld[place] = (item, STATE_MATCHED)
-            elif group.decision == UNSURE and group.field and (item is None or item.whole):
+            elif group.decision == UNSURE and group.field and (item is None or not withhold):
                 aside[place] = group.field
             elif group.decision == UNSURE and item is not None:
-                withheld.setdefault(place, (item, STATE_UNSURE))
+                withheld.setdefault(place, (item, group.status))
     moved = True
     while moved:
         moved = False
         leaving = [*withheld, *aside]
-        for place, item in items.items():
+        for place, stands_for in items.items():
             if place not in withheld and any(
                 _partly(place, other)
                 or (place in aside and other in withheld and _around(place, other))
                 for other in leaving
             ):
                 aside.pop(place, None)
-                withheld[place] = (item, STATE_UNSURE)
+                withheld[place] = stands_for
                 moved = True
     return withheld, {
         place: name
@@ -1174,16 +1271,21 @@ def settle_text(
     page_name: str | None,
     source_ref: str,
     context: AttributionContext,
+    need_answer: bool = False,
 ) -> Settled:
     """Settle every value the privacy rules flag in *text*, the body of page *page*.
 
-    Returns the text with a pointer for each matched value and without the values a setting
-    stores nowhere, and the values that may stay. An undecided email address or phone
-    number is left for the scrubber, which the caller runs next with
-    :attr:`Settled.undecided`; any other undecided value is withheld here.
+    Returns the text with a pointer for each value that is matched or undecided and without
+    the values a setting stores nowhere, and the values that may stay. An email address or
+    phone number no rule looks for is left for the scrubber, which the caller runs next with
+    :attr:`Settled.undecided`.
+
+    With *need_answer* nothing is withheld for want of one: the text is that of a page that
+    is there already.
 
     Raises:
-        UndecidedText: a detector failed. Nothing is on the page yet; the note is retried.
+        UndecidedText: a detector failed, or with *need_answer* not one of the values could be
+            decided about now. Nothing is on the page yet; the note is retried.
     """
     if context.store is None:
         return Settled(text)
@@ -1200,7 +1302,7 @@ def settle_text(
         note_discard(setting)
     if decider is None:
         groups = list(reading.groups(_standing_clears(context, page, items) if items else {}))
-        _, aside = _divided(g for g in groups if g.field is not None)
+        _, aside = _divided((g for g in groups if g.field is not None), withhold=False)
         undecided = _rewritten(reading.text, {}, aside)[1]
         return Settled(reading.text, (), _cleared(groups), undecided)
     decided: dict[str, str] = {}
@@ -1219,6 +1321,8 @@ def settle_text(
             # The name goes into the question, so it is read like the text.
             shown_name=_Reading(rules, page_name or "", page_type, context.config).text,
         )
+        if need_answer and decided and all(d.startswith(WAITING) for d in decided.values()):
+            raise UndecidedText("no value could be decided about")
     groups = list(reading.groups(decided))
     withheld, aside = _divided(groups)
     made: dict[tuple[str, str, str, str], str] = {}
@@ -1230,7 +1334,8 @@ def settle_text(
         stand_ins[start, end] = made[slot]
     settled, undecided = _rewritten(reading.text, stand_ins, aside)
     outcomes = tuple(
-        Outcome(i.rule, i.detector, decided.get(i.id, UNSURE), i.id in asked) for i in items
+        Outcome(i.rule, i.detector, _answer(decided.get(i.id, UNSURE)), i.id in asked)
+        for i in items
     )
     if outcomes:
         counts = {d: sum(o.decision == d for o in outcomes) for d in (MATCH, CLEAR, UNSURE)}
@@ -1256,10 +1361,8 @@ def settle_parts(
 ) -> list[str]:
     """Settle the texts a writer other than the tier-3 merge puts on page *page*.
 
-    For a writer whose text is not scrubbed: an undecided email address or phone number
-    stays in the text, and the check before the page is written holds the page
-    (athenaeum#4002). *parts* are settled together, so a page costs at most one call.
-    Outside :func:`deciding` the parts come back as they are. *context* gives the
+    For a writer whose text is not scrubbed. *parts* are settled together, so a page costs at
+    most one call. Outside :func:`deciding` the parts come back as they are. *context* gives the
     attribution context when the caller has one for many pages.
 
     Raises:

@@ -227,7 +227,7 @@ def test_an_undecided_value_that_starts_with_a_cleared_one_leaves_the_page(
     model.merge["# Larkspur Press"] = f"Write to {GENERAL_EMAIL} or to {longer} instead."
     compile_store(root, model, monkeypatch, batch=batch)
     company = text_of(root, COMPANY_PAGE)
-    assert f"Write to {GENERAL_EMAIL} or to  instead." in company
+    assert f"Write to {GENERAL_EMAIL} or to  instead." in POINTER_RE.sub("", company)
 
 
 @TRANSPORTS

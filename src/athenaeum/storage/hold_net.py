@@ -75,7 +75,7 @@ from athenaeum.storage.routing import available_adapters
 from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view, in_memory
-from athenaeum.storage.withheld import STATE_MATCHED, card_from, card_location
+from athenaeum.storage.withheld import card_from, card_location
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
@@ -92,6 +92,7 @@ __all__ = [
     "is_public_page",
     "recent_holds",
     "record_hold",
+    "shown_page",
     "stored_key",
     "uncleared",
 ]
@@ -302,7 +303,7 @@ def uncleared(
     except ConfigFileError:
         raise  # no decision about this page: nothing can be written
     except READ_ERRORS:
-        return Checked(_shown(ref, ()), unreadable)
+        return Checked(shown_page(ref, ()), unreadable)
     held: list[Held] = []
     if flags.failed:
         held.append(Held(UNREADABLE, UNREADABLE))
@@ -337,12 +338,12 @@ def uncleared(
     elif decided is not None and decided.unreadable:
         held.append(Held(UNREADABLE, DECISIONS, 0))
     held += [Held(rule, detector, count) for (rule, detector), count in sorted(counts.items())]
-    shown = _shown(ref, (s for v in values for s in v.spellings))
+    shown = shown_page(ref, (s for v in values for s in v.spellings))
     state = None if decided is None or not held else decided.state_for(shown)
     return Checked(shown, tuple(held), state)
 
 
-def _shown(ref: str, values: Iterable[str]) -> str:
+def shown_page(ref: str, values: Iterable[str]) -> str:
     """*ref* as a report may show it: not when a flagged value may be in it."""
 
     def squeezed(text: str) -> str:
@@ -539,7 +540,7 @@ class _CardFolder:
                 _UNNAMED[slot] = (stamp, self._unnamed_pages)
 
     def _unnamed(self, named: set[str]) -> dict[str, set[str]]:
-        """The pages of each matched card that is not in *named*, by the hash of its value."""
+        """The pages a value is to stay off, by its hash, of each card not in *named*."""
         pages: dict[str, set[str]] = {}
         for listed in self._files.list(self._folder, recursive=False, pattern="*.md"):
             if listed.key.name.removeprefix(self._folder).removesuffix(".md") in named:
@@ -549,7 +550,7 @@ class _CardFolder:
                 card = card_from(text, self._rule)
             except ValueError:
                 continue  # as the writer of the cards passes it over
-            if card is None or card.state != STATE_MATCHED:
+            if card is None:
                 continue
             if card.held_in is not None:
                 keys = {card.held_in.key}
@@ -557,11 +558,11 @@ class _CardFolder:
                 value = card.value
                 keys = set() if value is None else {self._key.of(value), self._key.exact(value)}
             for one in keys:
-                pages.setdefault(one, set()).update(card.pages)
+                pages.setdefault(one, set()).update(filter(card.private_on, card.pages))
         return pages
 
     def holds(self, keys: set[str], page: str) -> bool:
-        """Whether a value with one of *keys* was matched for *page*.
+        """Whether a value with one of *keys* is to stay off *page*: matched, or undecided.
 
         Raises:
             ValueError: a card the index names for it is missing or damaged, so nobody knows.
@@ -573,7 +574,7 @@ class _CardFolder:
             card = None if raw is None else card_from(raw.decode("utf-8"), self._rule)
             if card is None:
                 raise ValueError("a card the index names cannot be read")
-            if card.state == STATE_MATCHED and page in card.pages:
+            if card.private_on(page):
                 return True
         return False
 

@@ -17,7 +17,7 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +59,17 @@ __all__ = [
 
 STATE_MATCHED = "matched"
 STATE_UNSURE = "unsure"
+#: More of what a value can be for one page (:meth:`Card.status`, athenaeum#4000). No model
+#: has answered yet; the number after it says how often one failed to.
+WAITING = "waiting:"
+#: The owner was asked; the fingerprint of the question follows.
+ASKED = "asked:"
+#: Clear, and left only because it shares text with a value that left.
+STATE_BESIDE = "beside"
+#: Not private after all. The pointer still stands on the page (athenaeum#4001).
+STATE_PUT_BACK = "put-back"
+#: How often a model may fail to answer about a value before the owner is asked.
+MAX_TRIES = 3
 _BODY_LEAD = (
     "A value kept off the page it was found on, by a privacy rule. This record is "
     "outside the corpus: not embedded, recalled, or merge-eligible."
@@ -86,7 +97,8 @@ class HeldIn:
 class Card:
     """One card. ``value`` is the body; ``None`` when ``held_in`` says who holds it.
 
-    ``pages`` is a hint of which pages have carried the pointer, never a count.
+    ``pages`` is a hint of which pages have carried the pointer, never a count. ``on`` has
+    the status of those for which it is not ``state``.
     """
 
     record_id: str
@@ -96,6 +108,29 @@ class Card:
     pages: tuple[str, ...] = ()
     held_in: HeldIn | None = None
     value: str | None = None
+    on: tuple[tuple[str, str], ...] = ()
+
+    def status(self, page: str) -> str | None:
+        """What was decided about the value for *page*; ``None`` when it was never on it."""
+        return dict(self.on).get(page, self.state) if page in self.pages else None
+
+    @property
+    def statuses(self) -> dict[str, str]:
+        return dict.fromkeys(self.pages, self.state) | dict(self.on)
+
+    def private_on(self, page: str) -> bool:
+        """Whether the value is to stay off *page*, decided or not."""
+        return self.status(page) not in (None, STATE_BESIDE, STATE_PUT_BACK)
+
+    def with_statuses(self, statuses: Mapping[str, str | None]) -> Card:
+        """This card with *statuses* for the pages in it; ``None`` takes a page off."""
+        merged = {**self.statuses, **statuses}
+        kept = {page: status for page, status in merged.items() if status is not None}
+        state = self.state
+        if kept:
+            state = STATE_MATCHED if STATE_MATCHED in kept.values() else STATE_UNSURE
+        on = tuple((page, status) for page, status in kept.items() if status != state)
+        return replace(self, state=state, pages=tuple(kept), on=on)
 
     @property
     def pointer(self) -> str:
@@ -115,6 +150,7 @@ class Card:
             "rule_field": self.rule_field,
             "pages": list(self.pages),
             "state": self.state,
+            **({"on": dict(self.on)} if self.on else {}),
         }
         body = f"{_BODY_LEAD}\n"
         if self.held_in is not None:
@@ -285,7 +321,7 @@ def card_from(text: str, rule: str) -> Card | None:
     if not isinstance(meta, dict) or str(meta.get("sensitivity_class") or "") != rule:
         return None
     pages = meta.get("pages")
-    held = meta.get("held_in")
+    held, on = meta.get("held_in"), meta.get("on")
     if isinstance(held, dict):
         try:
             held_in = HeldIn(
@@ -307,6 +343,7 @@ def card_from(text: str, rule: str) -> Card | None:
         pages=tuple(str(p) for p in pages) if isinstance(pages, list) else (),
         held_in=held_in,
         value=value,
+        on=tuple((str(p), str(s)) for p, s in on.items()) if isinstance(on, dict) else (),
     )
 
 

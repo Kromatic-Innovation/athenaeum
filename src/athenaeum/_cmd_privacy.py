@@ -53,7 +53,7 @@ def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
     holds = sub.add_parser(
         "holds",
         help="The page writes held on this machine because a value was not decided, by page "
-        "and rule, newest first.",
+        "and rule, newest first, and how many withheld values nobody has decided about.",
     )
     holds.add_argument(
         "--cache-dir",
@@ -89,13 +89,22 @@ def cmd_privacy(args: argparse.Namespace) -> int:
 
 
 def _cmd_holds(args: argparse.Namespace) -> int:
+    from athenaeum.privacy_questions import open_counts
     from athenaeum.privacy_settle import grouped_holds
-    from athenaeum.storage import hold_rows
+    from athenaeum.storage import facade_for, hold_rows, load_config
 
     groups = grouped_holds(hold_rows(args.cache_dir))
+    root = _resolve_knowledge_root(args)
+    config = load_config(root)
+    counts = open_counts(facade_for(root, config), config)
     if args.json:
-        print(json.dumps(groups, indent=2))
+        print(json.dumps({"holds": groups, "withheld": counts}, indent=2))
         return 0
+    print(
+        f"Withheld values nobody has decided about: {counts['waiting']} wait for a model's "
+        f"answer, {counts['asked']} for yours (athenaeum decisions list). "
+        f"{counts['put_back']} may go back on their page."
+    )
     if not groups:
         print("No page write was held.")
         return 0
@@ -169,7 +178,7 @@ def _count(args: argparse.Namespace) -> int:
 def _settle(args: argparse.Namespace) -> int:
     """``settle``. Exit codes: 0 every value is decided; 1 no model, no such page, or some
     values are not decided."""
-    from athenaeum import privacy_settle, spend
+    from athenaeum import privacy_questions, privacy_settle, spend
     from athenaeum.models import TokenUsage
     from athenaeum.pii_attribution import build_attribution_context
     from athenaeum.privacy_decide import deciding
@@ -218,6 +227,7 @@ def _settle(args: argparse.Namespace) -> int:
                 results[outcome] += 1
                 if not args.json:
                     print(f"{page.shown}: {outcome}")
+            questions = privacy_questions.review(store, config)
     finally:
         spend.record_spend(
             usage,
@@ -229,7 +239,9 @@ def _settle(args: argparse.Namespace) -> int:
         if lock is not None:
             lock.release()
     if args.json:
-        print(json.dumps({**results, "applied": True}))
+        print(json.dumps({**results, "questions": questions, "applied": True}))
     else:
         print(f"{results['settled']} page(s) settled, {results['undecided']} not.")
+        if questions:
+            print(f"{questions} question(s) for you: athenaeum decisions list")
     return 1 if results[privacy_settle.UNDECIDED] else 0

@@ -25,6 +25,7 @@ from tests.privacy_support import (
     MAPPED,
     Model,
     compile_store,
+    leave_undecided_in_the_text,
     note,
     opened,
     page,
@@ -42,6 +43,11 @@ TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "bat
 @pytest.fixture(autouse=True)
 def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", "0")
+
+
+@pytest.fixture(autouse=True)
+def left_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    leave_undecided_in_the_text(monkeypatch)
 
 
 @pytest.fixture

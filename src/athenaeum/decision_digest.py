@@ -67,6 +67,7 @@ from athenaeum.decision_framing import (
     STATE_PENDING,
     answerable_as,
     counted,
+    framing_type,
     priority_for,
     reversibility_for,
     routing_for,
@@ -208,7 +209,7 @@ def queue_digest(
     by_type: Counter[str] = Counter(str(i.get("type") or "") for i in pending)
     by_routing: dict[str, int] = {r: 0 for r in ROUTING_CLASSES}
     for item in pending:
-        route = routing_for(str(item.get("type") or ""))
+        route = routing_for(framing_type(item))
         by_routing[route] = by_routing.get(route, 0) + 1
     answerable, unanswerable = split_answerable(pending)
     unanswerable_total = len(unanswerable)
@@ -237,7 +238,7 @@ def queue_digest(
         # athenaeum#4239: listed, but never one of the few offered.
         if answerable_as(dtype) is None or item.get("not_offered"):
             continue
-        prio = priority_for(item, routing=routing_for(dtype), today=today)
+        prio = priority_for(item, routing=routing_for(framing_type(item)), today=today)
         created = str(item.get("created_at") or "")
         presentation = stored_presentation(stored, item.get("id"), state_digest_for(item))
         recommendation = (presentation or {}).get("recommendation")
@@ -267,7 +268,7 @@ def queue_digest(
                 "type": dtype,
                 "summary": item.get("summary"),
                 "age_days": age_days(str(item.get("created_at") or ""), today=today),
-                "reversibility": reversibility_for(dtype),
+                "reversibility": reversibility_for(framing_type(item)),
                 "priority": prio,
                 "framed": stored_presentation(stored, item.get("id"), digest) is not None,
             }

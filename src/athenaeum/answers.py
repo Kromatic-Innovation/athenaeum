@@ -1708,6 +1708,7 @@ def raise_pending_question(
     narrowed_scope: str = "",
     implemented_behavior: str = "",
     alternative: str = "",
+    conflict_type: str = "",
 ) -> dict:
     """Append a NEW agent-raised block to ``_pending_questions.md`` (athenaeum#912).
 
@@ -1769,6 +1770,9 @@ def raise_pending_question(
             Confirmation-only.
         alternative: The road not taken — what a human might have wanted
             instead. Confirmation-only.
+        conflict_type: What kind of question it is, for one whose answer athenaeum itself
+            applies (athenaeum#4000). Never taken from a client: ``raise_decision`` does
+            not offer it.
 
     Returns:
         A dict with ``ok`` (bool), ``error_code`` (``"invalid_question"`` |
@@ -1904,6 +1908,7 @@ def raise_pending_question(
             header,
             f"- [ ] {one_line(q)}",
             "",
+            *([f"**Conflict type**: {one_line(conflict_type)}"] if conflict_type else []),
             f"**Description**: {escape_block_text(ctx)}",
         ]
         if kind == "confirmation":

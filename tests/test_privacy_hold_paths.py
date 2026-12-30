@@ -49,6 +49,7 @@ from tests.privacy_support import (
     Model,
     compile_store,
     files_holding,
+    leave_undecided_in_the_text,
     ledger_rows,
     note,
     opened,
@@ -141,7 +142,7 @@ def structured(uid: str, name: str, body: str, page_type: str = "company") -> st
 
 @TRANSPORTS
 @pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_a_structured_note_is_settled_or_held(
+def test_a_structured_note_is_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, verdict: str
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
@@ -153,11 +154,6 @@ def test_a_structured_note_is_settled_or_held(
     assert "by hand" in text_of(root, "bbbb0002-fern-works.md")
     path = root / "wiki" / "bbbb0001-moss-and-reed.md"
     assert [[i["value"] for i in asked] for asked in model.asked] == [[EMAIL]]
-    if verdict == "unsure":
-        assert not path.exists()
-        assert len(raw_notes(root)) == 1 and hold_rows()
-        assert {f.split("/")[0] for f in files_holding(root, EMAIL)} == {"raw"}
-        return
     assert raw_notes(root) == [] and hold_rows() == []
     if verdict == "clear":
         assert LINE in path.read_text(encoding="utf-8")
@@ -181,7 +177,7 @@ def test_a_note_cannot_get_a_clear_for_every_page(
 
 @TRANSPORTS
 @pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_a_structured_update_is_settled_or_held(
+def test_a_structured_update_is_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, verdict: str
 ) -> None:
     upsert = {"company": {"sections": ["Notes"], "append_sections": ["Notes"]}}
@@ -189,16 +185,12 @@ def test_a_structured_update_is_settled_or_held(
     body = "Original body line.\n\n## Notes\n\n- Old line."
     pages = {COMPANY_PAGE: page(COMPANY_UID, "company", "Larkspur Press", body)}
     root = seed(tmp_path / "k", config, pages=pages)
-    before = text_of(root, COMPANY_PAGE)
     note(root, 0, structured(COMPANY_UID, "Larkspur Press", f"## Notes\n\n- {LINE}"))
     compile_store(root, Model({EMAIL: verdict}), monkeypatch, batch=batch)
     after = text_of(root, COMPANY_PAGE)
-    if verdict == "unsure":
-        assert after == before and len(raw_notes(root)) == 1 and hold_rows()
-        return
     assert "- Old line." in after and raw_notes(root) == []
     assert (LINE in after) == (verdict == "clear")
-    assert bool(POINTER_RE.search(after)) == (verdict == "match")
+    assert bool(POINTER_RE.search(after)) == (verdict != "clear")
 
 
 # -- auto-memory pages ---------------------------------------------------------------
@@ -230,7 +222,7 @@ def _auto_pages(root: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_an_auto_memory_page_is_settled_or_held(tmp_path: Path, verdict: str) -> None:
+def test_an_auto_memory_page_is_settled(tmp_path: Path, verdict: str) -> None:
     root = seed(
         tmp_path / "k", {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}, pages={}
     )
@@ -244,12 +236,9 @@ def test_an_auto_memory_page_is_settled_or_held(tmp_path: Path, verdict: str) ->
         pages = _auto_pages(root)
         assert len(client.requests) == 1
         assert any("by hand" in text for text in pages.values())
-        if verdict == "unsure":
-            assert len(written) == len(pages) == 1 and stats["held_for_privacy"] == 1
-            return
         assert len(written) == len(pages) == 2 and stats["held_for_privacy"] == 0
         assert any(EMAIL in text for text in pages.values()) == (verdict == "clear")
-        if verdict == "match":
+        if verdict != "clear":
             assert [f.split("/")[0] for f in files_holding(root / "wiki", EMAIL)] == []
         # The next pass gives the same pages and asks nothing.
         with deciding(client, config, None):
@@ -271,6 +260,7 @@ def test_a_held_memory_is_tried_again_though_its_file_did_not_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A later run looks at changed files only, so a held one may not count as compiled."""
+    leave_undecided_in_the_text(monkeypatch)
     from tests.test_librarian_auto_memory import _write_am
 
     config = {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
@@ -299,6 +289,7 @@ def test_an_undecided_memory_does_not_start_one_ingest_after_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``ingest`` runs on every tick. Neither it nor the nightly run asks again."""
+    leave_undecided_in_the_text(monkeypatch)
     from athenaeum import librarian
     from tests.test_librarian_auto_memory import _write_am
 
@@ -373,6 +364,7 @@ def test_a_commit_has_the_value_of_a_held_page_only_in_its_source_note(
 ) -> None:
     """A real run on a store without settings, with git history. The value is in no commit
     but as the source note, and nothing says there that a page was held."""
+    leave_undecided_in_the_text(monkeypatch)
     from tests.test_librarian_auto_memory import _write_am
 
     root = seed(tmp_path / "k", {"recall": {"extra_intake_roots": ["raw/auto-memory"]}})
@@ -410,7 +402,7 @@ def test_a_commit_has_the_value_of_a_held_page_only_in_its_source_note(
 
 
 @pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_retiring_raw_files_adds_no_undecided_claim_and_loses_no_raw(
+def test_retiring_raw_files_publishes_no_undecided_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
     from athenaeum import retire
@@ -436,7 +428,7 @@ def test_retiring_raw_files_adds_no_undecided_claim_and_loses_no_raw(
     left = sorted(p.name for p in (root / "raw" / "auto-memory").rglob("*.md"))
     text = "\n".join(_auto_pages(root).values())
     assert (PHONE in text) == (verdict == "clear")
-    assert left == (["desk_address.md", "print_method.md"] if verdict == "unsure" else [])
+    assert left == []
 
 
 PHONE = "+1 415 555 0134"
@@ -728,6 +720,7 @@ def test_upkeep_of_an_old_page_goes_on(
 
 
 def test_no_row_of_a_run_has_a_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    leave_undecided_in_the_text(monkeypatch)
     root = seed(tmp_path / "k", MAPPED)
     two_notes(root)
     note(root, 2, structured("bbbb0001", "Moss and Reed", LINE))
