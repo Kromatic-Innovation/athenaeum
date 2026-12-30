@@ -183,6 +183,7 @@ def test_read_paths_at_gives_what_read_path_at_gives(repo: Repository, root: Pat
         "wiki/ two  blanks .md ": b"3\n",
         "wiki/[a]*?.md": b"4\n",
         " leading.md": b"5\n",
+        "\ttab.md": b"5\n",
         ":colon.md": b"6\n",
         "wiki/bad.fail": b"7\n",
         "wiki/after.md": b"8\n",
@@ -192,7 +193,9 @@ def test_read_paths_at_gives_what_read_path_at_gives(repo: Repository, root: Pat
     for rel, data in payloads.items():
         write(root / rel, data)
     (root / "wiki" / "link.up").symlink_to("target")
-    write(root / ".gitattributes", "*.up filter=up\n*.fail filter=broken\n")
+    # The last three name no file here, but what is left of three names git would cut short.
+    cut = "/wiki/return.md filter=up\n/leading.md filter=up\n/tab.md filter=up\n"
+    write(root / ".gitattributes", "*.up filter=up\n*.fail filter=broken\n" + cut)
     rev = commit_all(root, "mixed")
     git(root, "config", "filter.up.smudge", "cat; echo added by the filter")
     git(root, "config", "filter.broken.smudge", "false")
@@ -212,8 +215,36 @@ def test_read_paths_at_gives_what_read_path_at_gives(repo: Repository, root: Pat
             assert found["wiki/link.up"] == b"target" and found["wiki/bad.fail"] == "failed"
             assert found["wiki/changed.up"] == b"9\nadded by the filter\n"
             assert found["wiki/after.md"] == b"8\n" and found["wiki/absent.md"] is None
+            for name in ("wiki/return.md\r", " leading.md", "\ttab.md"):
+                assert found[name] == payloads[name]
     with pytest.raises(ValueError):
         repo.read_paths_at(["wiki/ada.md", "../elsewhere.md"], "HEAD")
+
+
+def test_read_paths_at_reads_every_file_from_one_commit(repo: Repository, root: Path) -> None:
+    names = ["raw/a.md", "raw/b.md", "raw/own\nread.md"]  # the last one has its own git
+    for name in names:
+        write(root / name, "old\n")
+    commit_all(root, "old")
+    reading = repo.read_paths_at(names, "HEAD")
+    assert next(reading) == (names[0], b"old\n")
+    for name in names:
+        write(root / name, "new\n")
+    commit_all(root, "new")
+    assert list(reading) == [(name, b"old\n") for name in names[1:]]
+
+
+def test_read_paths_at_never_asks_git_for_a_submodule(
+    repo: Repository, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = git(root, "rev-parse", "HEAD")
+    git(root, "update-index", "--add", "--cacheinfo", f"160000,{head},raw/module")
+    git(root, "commit", "-q", "-m", "a submodule")
+    assert repo.read_path_at("raw/module", "HEAD") is None
+    monkeypatch.setattr(
+        gitexec.ObjectReader, "read", lambda *a: pytest.fail("the listing says what it is")
+    )
+    assert list(repo.read_paths_at(["raw/module"], "HEAD")) == [("raw/module", None)]
 
 
 def test_read_paths_at_reads_the_rest_when_an_object_or_a_folder_is_damaged(

@@ -416,7 +416,8 @@ class ObjectReader:
             with selectors.DefaultSelector() as ready:
                 ready.register(proc.stdout, selectors.EVENT_READ)
                 while not reply.endswith(tail):
-                    if not ready.select(max(0.0, deadline - time.monotonic())):
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not ready.select(left):
                         self._kill()
                         raise GitTimeoutError(self._limit, self._asked, b"", b"", argv=self._argv())
                     chunk = os.read(proc.stdout.fileno(), 1 << 16)

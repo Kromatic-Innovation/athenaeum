@@ -7,9 +7,12 @@ All values are synthetic markers.
 from __future__ import annotations
 
 import argparse
+import gc
 import logging
 import shutil
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -934,6 +937,24 @@ def git_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return started
 
 
+@contextmanager
+def _counting(git_starts: list[str]) -> Iterator[None]:
+    """Count from here, with every dropped store already collected and none collected here.
+
+    The first access check after the collector takes a dropped store opens it again, once,
+    and that starts git: when the collector runs must not decide what is counted.
+    """
+    was_on = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        git_starts.clear()
+        yield
+    finally:
+        if was_on:
+            gc.enable()
+
+
 def _one_file_at_a_time(cfg: dict, store: storage.StorageFacade) -> list[tuple[str, list[str]]]:
     """What ``committed_raw_with_values`` did before athenaeum#4504: one read per file."""
     root = Path(store.directory())
@@ -1015,10 +1036,11 @@ def test_the_row_starts_the_same_git_processes_for_few_and_many_raw_files(
             _put_raw(kb, f"Mail {ROUTED}.\n", f"{number:04}.md")
         _git(kb, "add", "-A")
         _git(kb, "commit", "-qm", f"{total} files")
-        git_starts.clear()
-        assert len(raw_screening.committed_raw_with_values(cfg, store)) == total
+        with _counting(git_starts):
+            assert len(raw_screening.committed_raw_with_values(cfg, store)) == total
         return [" ".join(line.split()[:3]) for line in git_starts]
 
+    starts_with(2)  # a store the setup dropped is opened again here, once
     few = starts_with(3)
     many = starts_with(60)
     assert few == many, "the number of git processes must not follow the number of raw files"
@@ -1094,14 +1116,14 @@ def test_no_doctor_row_starts_git_once_per_file(
             page.write_text(f"---\nname: Page {number}\n---\nText.\n", encoding="utf-8")
         _git(kb, "add", "-A")
         _git(kb, "commit", "-qm", f"{total} files")
-        git_starts.clear()
-        results = doctor.run_checks(
-            open_test_store(kb),
-            cache_dir=tmp_path / "cache",
-            claude_config_dir=tmp_path / "claude",
-            fetch=lambda url, timeout: b"{}",
-            home=tmp_path,
-        )
+        with _counting(git_starts):
+            results = doctor.run_checks(
+                open_test_store(kb),
+                cache_dir=tmp_path / "cache",
+                claude_config_dir=tmp_path / "claude",
+                fetch=lambda url, timeout: b"{}",
+                home=tmp_path,
+            )
         row = next(r for r in results if r.name == "raw_values_in_history")
         assert row.status == "warn" and row.detail.startswith(f"{total} committed raw file(s)")
         return [" ".join(line.split()[:3]) for line in git_starts]

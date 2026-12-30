@@ -442,15 +442,15 @@ def read_file_at_revision(repo: Path, rev: str, path: str) -> bytes | None:
 
 
 def read_files_at_revision(
-    repo: Path, rev: str, rels: Sequence[str]
+    repo: Path, rev: str, rels: Iterable[str]
 ) -> Iterator[bytes | HistoryError | None]:
     """:func:`read_file_at_revision` of each of *rels*, in order, from a few git processes.
 
-    One content is held at a time. A read that fails gives its :class:`HistoryError` in
-    place of the content, and the next one goes on. A file the shared git cannot be asked
-    for on one line, or did not answer for, is read by :func:`read_file_at_revision`.
+    One content is held at a time, and each of *rels* is taken just before it is read. A
+    read that fails gives its :class:`HistoryError` in place of the content, and the next
+    one goes on. A file the shared git cannot be asked for on one line, or did not answer
+    for, is read by :func:`read_file_at_revision`.
     """
-    wanted = {os.fsencode(rel) for rel in rels}
     blobs: dict[bytes, tuple[bytes, bytes]] | None = {}
     try:
         listed = _git_out(repo, "ls-tree", "-r", "-z", rev).split(b"\0")
@@ -462,7 +462,7 @@ def read_files_at_revision(
         blobs, listed = None, []
     for entry in listed:
         meta, _, name = entry.partition(b"\t")
-        if blobs is not None and name in wanted:
+        if blobs is not None and meta:
             mode, kind, oid = meta.split()
             if kind == b"blob":
                 blobs[name] = (mode, oid)
@@ -1908,7 +1908,8 @@ class Repository:
     :meth:`push` consult the raw hold registered for :attr:`root`, as the functions
     they wrap do; :meth:`remove_paths` and :meth:`move_path` refuse a held path.
 
-    Git policy: every command runs through :func:`~.gitexec.run_git` under the store's
+    Git policy: every command runs through :func:`~.gitexec.run_git`, or for
+    :meth:`read_paths_at` :class:`~.gitexec.ObjectReader`, under the store's
     one policy (no prompt, a timeout, hooks and signing only with
     ``storage.git.hooks_and_signing``). :meth:`pull` and :meth:`push` are no exception.
 
@@ -2203,41 +2204,56 @@ class Repository:
         time (athenaeum#4504). A read that fails gives its :class:`~.gitexec.HistoryError`
         as the content.
 
-        Every path is authorized by itself, exactly as :meth:`read_path_at` does it, by this
-        call and before anything is read. A refusal is raised; with *on_refused* the refused
+        Every path is authorized by itself, exactly as :meth:`read_path_at` does it: by this
+        call, before anything is read, and again just before its own read, so access
+        withdrawn in between is noticed. A refusal is raised; with *on_refused* the refused
         path is passed to it instead, is not read, and the others are.
         """
-        allowed: list[tuple[str, str]] = []
+        # A list: the first round is over when this call returns.
+        named = (os.fspath(path) for path in paths)
+        allowed = [path for path, _ in self._ask_each(named, on_refused)]
+        return self._read_allowed(allowed, rev, on_refused)
+
+    def _ask_each(
+        self, paths: Iterable[str], on_refused: Callable[[str], None] | None
+    ) -> Iterator[tuple[str, str]]:
+        """``(path, repository-relative path)`` of each of *paths* that may be read now."""
         for path in paths:
             try:
                 rel = self._ask_at("history.read", path)
             except PermissionError:
                 if on_refused is None:
                     raise
-                on_refused(os.fspath(path))
+                on_refused(path)
             else:
-                allowed.append((os.fspath(path), rel))
-        return self._read_allowed(allowed, rev)
+                yield path, rel
 
     def _read_allowed(
-        self, allowed: list[tuple[str, str]], rev: str
+        self, allowed: list[str], rev: str, on_refused: Callable[[str], None] | None
     ) -> Iterator[tuple[str, bytes | HistoryError | None]]:
         if not allowed:
             return
+        reading = ""
+
+        def rels() -> Iterator[str]:
+            nonlocal reading
+            for reading, rel in self._ask_each(allowed, on_refused):
+                yield rel
+
         # Named once, so every file is read from the same commit.
         try:
             known = run_git(
                 self.root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False
             )
         except GitTimeoutError as exc:
-            yield from ((path, exc) for path, _ in allowed)
+            yield from ((path, exc) for path in allowed)
             return
         if known.returncode != 0:
-            yield from ((path, None) for path, _ in allowed)
+            yield from ((path, None) for path in allowed)
             return
         commit = known.stdout.decode().strip()
-        contents = read_files_at_revision(self.root, commit, [rel for _, rel in allowed])
-        yield from zip((path for path, _ in allowed), contents, strict=True)
+        for content in read_files_at_revision(self.root, commit, rels()):
+            yield reading, content
 
     def content_id(self, path: str | os.PathLike[str]) -> str:
         """The blob id the working file's bytes have, committed or not."""

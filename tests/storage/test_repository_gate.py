@@ -359,15 +359,39 @@ def test_a_read_of_many_paths_asks_about_each_and_reads_no_refused_one(
         monkeypatch.setattr(
             git_module,
             "read_files_at_revision",
-            lambda at, rev, rels: (read.extend(rels), real(at, rev, rels))[1],
+            lambda at, rev, rels: real(at, rev, (read.append(rel) or rel for rel in rels)),
         )
         refused: list[str] = []
         found = list(repo.read_paths_at(paths, "HEAD", on_refused=refused.append))
-        assert authorizer.asked == one_by_one
+        # Every path first, then each path that may be read once more, before its read.
+        assert authorizer.asked[: len(one_by_one)] == one_by_one
+        again = authorizer.asked[len(one_by_one) :]
+        authorizer.asked.clear()
+        for path in ("raw/a.md", "raw/b.md"):
+            repo.read_path_at(path, "HEAD")
+        assert again == authorizer.asked != []
         assert refused == [f"{inner}/x.md", "raw/gone.md"]
         assert found == [("raw/a.md", b"raw\n"), ("raw/b.md", b"b\n")]
         assert read == ["raw/a.md", "raw/b.md"]
         assert _refused_on(lambda: repo.read_paths_at(paths, "HEAD")) == excluded
+
+
+def test_access_withdrawn_during_a_read_of_many_paths_refuses_the_rest(tmp_path: Path) -> None:
+    authorizer = RecordingAuthorizer()
+    root, _ = _knowledge(tmp_path, authorizer=authorizer)
+    for name in ("b", "c"):
+        write(root / "raw" / f"{name}.md", f"{name}\n")
+    commit_all(root, "more")
+    paths = ["raw/a.md", "raw/b.md", "raw/c.md"]
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        refused: list[str] = []
+        reading = repo.read_paths_at(paths, "HEAD", on_refused=refused.append)
+        raising = repo.read_paths_at(paths, "HEAD")
+        assert next(reading) == next(raising) == ("raw/a.md", b"raw\n")
+        authorizer.deny = {("history.read", HOME)}
+        assert list(reading) == [] and refused == ["raw/b.md", "raw/c.md"]
+        assert _refused_on(lambda: next(raising)) == HOME
 
 
 def test_a_path_that_is_not_in_the_working_tree_asks_about_the_whole_repository(
