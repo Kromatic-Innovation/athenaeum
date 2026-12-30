@@ -263,8 +263,11 @@ def test_a_merge_answer_tells_nobody_without_the_right_that_a_private_page_exist
     merges = root / "wiki" / "_pending_merges.md"
     remote = RequestContext(principal=("https://idp.example", "bob"), transport="mcp")
 
+    made = root / "wiki" / "merged-page.md"
+
     def answer(uid: str) -> dict[str, Any]:
         merges.unlink(missing_ok=True)
+        made.unlink(missing_ok=True)  # an allowed merge made it; each answer starts a new page
         with storage.acting_as(engine):
             write_pending_merge(
                 merges, merge_target_name="Merged Page", sources=[COMPANY_PAGE],
@@ -273,7 +276,9 @@ def test_a_merge_answer_tells_nobody_without_the_right_that_a_private_page_exist
             )  # fmt: skip
             (merge,) = parse_pending_merges(merges)
         with storage.acting_as(remote):
-            return resolve_merge(merges, merge.id, "approve", store=store)
+            reply = resolve_merge(merges, merge.id, "approve", store=store)
+        assert made.exists() is reply["ok"]
+        return reply
 
     known, unknown = answer(PERSON_UID), answer("cccc0010")
     if len(rights) < 2:
@@ -283,7 +288,8 @@ def test_a_merge_answer_tells_nobody_without_the_right_that_a_private_page_exist
         assert not any(word in said for word in ("vault", "hr", "Ada"))
         assert holding(root, LATER) <= {"wiki/_pending_merges.md"}
     elif state == "never":
-        assert unknown["ok"] is (label == "internal")
+        # No page has either uid, so only the label counts, and for both alike.
+        assert known["ok"] is unknown["ok"] is (label == "internal")
     else:  # someone who may read every such store is told why
         assert known["ok"] is False and known["error_code"] == "private_page"
 
