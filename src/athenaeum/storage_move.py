@@ -1049,6 +1049,13 @@ class _RuledMover:
     def finish(self) -> None:
         """Say what the clean-up leaves, keep the report, and close the records. What cannot
         be found out only changes the report."""
+        if self.arrived or page_rules(self.config):
+            uids = [move.page.uid for move in self.arrived]
+            try:
+                storage.remember_private_pages(self.store, self.config, moved=uids)
+            except (*_MOVE_ERRORS, local.LocalRefusal) as exc:
+                self.failed = True
+                self.report.unfinished.append(f"the list of pages in private stores ({exc})")
         if not self.arrived:
             return
         report = self.report
@@ -1340,10 +1347,4 @@ def move_ruled_pages(
             report.unfinished.append(f"the move of the page with uid {page.uid}: {exc}")
     mover.clean_up()
     mover.finish()
-    if page_rules(config) or mover.arrived:
-        arrived = [move.page.uid for move in mover.arrived]
-        try:
-            storage.remember_private_pages(store, config, moved=arrived)
-        except (*_MOVE_ERRORS, local.LocalRefusal) as exc:
-            report.unfinished.append(f"the list of pages in private stores ({exc})")
     return report
