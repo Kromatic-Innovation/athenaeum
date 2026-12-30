@@ -279,7 +279,7 @@ class Killed(BaseException):
     """Stands in for a killed process."""
 
 
-@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1", "forget", "clean-up"])
+@pytest.mark.parametrize("at", ["recorded", "step:0", "step:1", "forget", "clean-up"])
 def test_a_stopped_move_ends_with_one_copy(
     root: Path, cache: Path, at: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -323,12 +323,42 @@ def test_a_page_written_during_the_move_goes_as_it_is_now(root: Path, cache: Pat
     assert holding(cache) == set()
 
 
-@pytest.mark.parametrize("other", ["someone else's page\n", labelled(body="Another text.")])
-def test_a_name_taken_during_the_move_loses_no_page(root: Path, other: str) -> None:
+FLAGGED = "Her mobile is +1 415 555 0134 and her mail is ada.quill@home.example.com."
+
+
+@pytest.mark.parametrize("at", ["recorded", "step:0", "step:1"])
+def test_a_name_another_page_takes_during_the_move_loses_neither(
+    root: Path, cache: Path, at: str
+) -> None:
+    """The page ends in the private store under a free name. It is never written to the wiki
+    to save it: a check there may refuse the text."""
+    taken = root / MOVED / PERSON_PAGE
+    other = page("zzzz9999", "person", "Other Person")
+    source = labelled(body=FLAGGED)
+    (root / "wiki" / PERSON_PAGE).write_text(source, encoding="utf-8")
+
+    def on_step(label: str) -> None:
+        if label == at and (not taken.exists() or taken.read_text(encoding="utf-8") != other):
+            taken.parent.mkdir(parents=True, exist_ok=True)
+            taken.write_text(other, encoding="utf-8")
+
+    move(root, on_step=on_step)
+    report = move(root)  # the page may wait for the next run, in the wiki
+    assert report.unfinished == [] and report.left == []
+    assert taken.read_text(encoding="utf-8") == other
+    second = root / MOVED / PERSON_PAGE.replace(".md", "-2.md")
+    assert second.read_text(encoding="utf-8") == source
+    assert not (root / "wiki" / PERSON_PAGE).exists()
+    assert holding(cache, "555 0134") == set()
+    assert "555 0134" in read(root, PERSON_UID, include_excluded=True)["body"]
+
+
+def test_another_version_that_comes_during_the_move_keeps_both(root: Path) -> None:
+    other = labelled(body="Another text.")
     taken = root / MOVED / PERSON_PAGE
 
     def on_step(label: str) -> None:
-        if label == "journaled":
+        if label == "recorded":
             taken.parent.mkdir(parents=True, exist_ok=True)
             taken.write_text(other, encoding="utf-8")
 
@@ -684,3 +714,255 @@ def test_the_plan_writes_nothing(root: Path) -> None:
         plan = plan_ruled_pages(load_config(root), store)
         assert [p.name for p in plan.pages] == [PERSON_PAGE]
         assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+# -- what the clean-up must not lose or miss ----------------------------------------------------
+
+
+def _refused(root: Path, text: str) -> None:
+    folder = root / "wiki" / "_type_rejected"
+    folder.mkdir(exist_ok=True)
+    (folder / PERSON_PAGE).write_text(text, encoding="utf-8")
+
+
+def test_a_refused_version_never_replaces_an_earlier_one(root: Path) -> None:
+    kept = root / MOVED / f"_type_rejected-{PERSON_PAGE}"
+    kept.parent.mkdir(parents=True)
+    kept.write_text(labelled(body="The first refused text."), encoding="utf-8")
+    _refused(root, labelled(body="The second refused text."))
+    assert move(root).unfinished == []
+    texts = [p.read_text(encoding="utf-8") for p in kept.parent.glob("_type_rejected-*")]
+    assert len(texts) == 2
+    assert any("first" in t for t in texts) and any("second" in t for t in texts)
+    assert not list((root / "wiki" / "_type_rejected").iterdir())
+
+
+def test_the_same_page_under_another_name_is_not_copied_again(root: Path) -> None:
+    there = root / MOVED / "an-older-name.md"
+    there.parent.mkdir(parents=True)
+    there.write_text(labelled(), encoding="utf-8")
+    report = move(root)
+    assert [p.file for p in report.moved] == ["an-older-name.md"]
+    assert holding(root) == {f"{MOVED}/an-older-name.md"}
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["no-commit", "broken-git"])
+def test_git_trouble_only_changes_the_report(
+    root: Path, cache: Path, capsys: Any, broken: bool
+) -> None:
+    cfg = config(LABEL_RULE, history="git")
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    git(root, "init", "-q")
+    if broken:
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "start")
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/not-there\n", encoding="utf-8")
+    _refused(root, labelled(body=f"{SECRET} Refused."))
+    with opened(root) as store:
+        reindex(store, config=load_config(root))
+    assert cli.main(["storage", "move-private", "--path", str(root), "--apply"]) == 0
+    assert "Git could not say" in capsys.readouterr().out
+    assert all(name.startswith(MOVED) for name in holding(root))
+    assert holding(cache) == set()
+
+
+def test_text_a_killed_run_left_in_the_undo_folder_goes(root: Path, cache: Path) -> None:
+    """A half-written copy, and the copy of a refused version that is gone from its folder."""
+    from athenaeum.storage import undo
+
+    _refused(root, labelled(body=f"{SECRET} Refused."))
+    real = undo.forget_undo_for
+
+    def die_after_the_refused_one(ref: Any, *args: Any, **options: Any) -> Any:
+        if ref is not None and ref.namespace == "quarantine":
+            raise Killed
+        return real(ref, *args, **options)
+
+    with pytest.MonkeyPatch.context() as patched, pytest.raises(Killed):
+        patched.setattr(undo, "forget_undo_for", die_after_the_refused_one)
+        move(root)
+    header = json.dumps({"ref": None, "path": "x"}).encode()
+    half = cache / "undo" / f".001798611499280-c6db7b5a.undo.4242.{'a' * 32}"
+    half.write_bytes(header + b"\n" + labelled().encode()[:-20])
+    other = cache / "undo" / f".001798611499281-c6db7b5b.undo.4242.{'b' * 32}"
+    other.write_bytes(header + b"\n" + page(COMPANY_UID, "company", "Larkspur Press").encode())
+    assert holding(cache)
+    report = move(root)
+    assert report.finished == 1 and holding(cache) == set() and report.left == []
+    assert other.exists()  # not a copy of the page
+
+
+def test_a_search_index_in_another_folder_is_cleaned_too(root: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other-cache"
+    with opened(root) as store:
+        cfg = load_config(root)
+        reindex(store, config=cfg)
+        reindex(store, cache_dir=other, config=cfg)
+        assert query_fts5_index(MARKER, other)
+        move_ruled_pages(cfg, store, cache_dir=other)
+    assert holding(other) == set() and not query_fts5_index(MARKER, other)
+    assert holding(tmp_path / "cache") == set()
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        ("She resigned Friday.", "she resigned FRIDAY"),
+        ("Le café près du château était fermé.", "le café près du château était fermé"),
+    ],
+    ids=["short", "accents"],
+)
+def test_a_quote_is_found_in_a_question_and_in_a_json_row(
+    root: Path, body: str, said: str
+) -> None:
+    (root / "wiki" / PERSON_PAGE).write_text(labelled(body=body), encoding="utf-8")
+    block = (
+        '## [2026-12-01] Entity: "{}" (from sessions/a.md)\n\n- [ ] Which?\n\n'
+        "**Description**: {}\n"
+    )
+    text = "\n---\n\n".join(
+        [block.format("Ada Quill", said), block.format("Ada Quill", "Is she still there?")]
+    )
+    with opened(root) as store:
+        store.queue.put("_pending_questions.md", f"# Pending Questions\n\n{text}".encode())
+    row = json.dumps({"text": f"Ada Quill\n{said}"})  # escapes what is not ASCII
+    (root / "wiki" / "_drops.jsonl").write_text(row + "\n", encoding="utf-8")
+    report = move(root)
+    assert report.questions == 1 and report.quoted_in == ["_drops.jsonl"]
+    left = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
+    assert "Is she still there?" in left and said not in left
+
+
+# -- what the report says ------------------------------------------------------------------------
+
+
+def test_files_a_rule_selects_and_no_move_takes_are_reported(root: Path, tmp_path: Path) -> None:
+    wiki = root / "wiki"
+    (wiki / "people").mkdir()
+    (wiki / "people" / "n.md").write_text(labelled(), encoding="utf-8")
+    (wiki / ".hidden.md").write_text(labelled(), encoding="utf-8")
+    (tmp_path / "outside.md").write_text(labelled(), encoding="utf-8")
+    (wiki / "linked.md").symlink_to(tmp_path / "outside.md")
+    left = {page.name: page.reason for page in move(root).left}
+    assert set(left) == {"people/n.md", ".hidden.md", "linked.md"}
+    assert "folder" in left["people/n.md"] and "dot" in left[".hidden.md"]
+    assert "link" in left["linked.md"]
+
+
+def test_a_rule_that_selects_no_page_is_named(
+    root: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    typo = {**LABEL_RULE, "name": "typing-mistake", "select": {"label": "personnal"}}
+    cfg = config(LABEL_RULE, typo)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    command = ["storage", "move-private", "--path", str(root)]
+    assert cli.main(command) == 0
+    out = capsys.readouterr().out
+    assert "rule 'typing-mistake' selects no page" in out and "rule 'own' selects" not in out
+    # Also once every page of the other rule has moved.
+    assert move(root).unused == ["typing-mistake"] == move(root).unused
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    assert "privacy rule 'typing-mistake' selects no page" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("select", "text"),
+    [
+        ({"page_type": "Person"}, labelled()),
+        ({"label": "yes"}, labelled("yes")),
+        ({"label": "off"}, labelled("[Off]")),
+    ],
+    ids=["type-case", "yaml-yes", "yaml-off-in-a-list"],
+)
+def test_a_rule_reads_labels_and_types_as_they_are_written(
+    root: Path, select: dict[str, str], text: str
+) -> None:
+    cfg = config({**LABEL_RULE, "select": select})
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (root / "wiki" / PERSON_PAGE).write_text(text, encoding="utf-8")
+    assert [p.name for p in move(root).moved] == [PERSON_PAGE]
+
+
+def test_a_page_two_rules_send_to_two_stores_is_named(root: Path, capsys: Any) -> None:
+    second = {**VAULT_ADAPTER["vault"], "surface_root": "hr"}
+    by_type = {"name": "people", "select": {"page_type": "person"}, "to": {"store": "hr"}}
+    cfg = config(by_type, LABEL_RULE, adapters={**VAULT_ADAPTER, "hr": second})
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert cli.main(["storage", "move-private", "--path", str(root)]) == 0
+    assert "also selected by 'people' for 'hr'; 'own' comes first" in capsys.readouterr().out
+    (moved,) = move(root).moved
+    assert (moved.rule, moved.target) == ("own", "vault")
+
+
+# -- links without a page rule, as before (athenaeum#3174) ---------------------------------
+
+
+STAFF = [{"page_type": "staff-file", "to": ["vault"]}]
+RECORD = f"---\nuid: {PERSON_UID}\nname: Ada Quill\nemails: [a@b.example]\n---\n"
+
+
+@pytest.mark.parametrize("ruled", [False, True], ids=["no-page-rule", "page-rule"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        page(PERSON_UID, "staff-file", "Ada Quill"),
+        page(PERSON_UID, "Staff-File", "Ada Quill"),
+        page(PERSON_UID, "memo", "Ada Quill"),
+        page(PERSON_UID, "memo", "Ada Quill").replace("type: memo\n", ""),
+        RECORD,
+    ],
+    ids=["routed", "other-case", "not-routed", "no-type", "record"],
+)
+def test_a_new_link_to_a_file_in_a_private_store_is_refused(
+    root: Path, text: str, ruled: bool
+) -> None:
+    cfg = config(*([LABEL_RULE] if ruled else []), routes=STAFF)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (root / "wiki" / PERSON_PAGE).unlink()
+    (root / "vault").mkdir()
+    (root / "vault" / "x.md").write_text(text, encoding="utf-8")
+    source = page("aaaa0003", "concept", "N", f"See [[{PERSON_UID}]].")
+    path = root / "wiki" / "aaaa0003-n.md"
+    with opened(root) as store:
+        assert not admit_page_write(store, path, source)
+        # With a public page of the same uid the link leads there, once a page rule makes
+        # contact records and pages share a store. Without one it is refused as before.
+        public = page(PERSON_UID, "person", "Ada Quill")
+        (root / "wiki" / PERSON_PAGE).write_text(public, encoding="utf-8")
+        assert admit_page_write(store, path, source) is ruled
+
+
+# -- a contact record's own right to read (athenaeum#4229) ----------------------------------------
+
+
+@pytest.mark.parametrize("vault", ["vault", "hr"], ids=["one-store", "two-stores"])
+def test_what_only_the_record_holds_needs_the_right_to_the_record(root: Path, vault: str) -> None:
+    fields = ["emails", "phones", "former_emails", "alt_emails"]
+    cfg = config(
+        LABEL_RULE,
+        adapters={**VAULT_ADAPTER, "hr": {**VAULT_ADAPTER["vault"], "surface_root": "hr"}},
+        mapping={"pii": vault},
+        routes=[{"page_type": "person", "fields": fields, "to": [vault]}],
+    )
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (root / vault).mkdir()
+    (root / vault / "record.md").write_text(
+        f"---\nuid: {PERSON_UID}\nemails: [ada@home.example.com]\ndo_not_email: true\n---\n",
+        encoding="utf-8",
+    )
+    move(root)
+    for included in (True, False):
+        # The page may be read when it is asked for; the server resolves no contact record.
+        got = read(root, PERSON_UID, include_excluded=included, contacts_pinned_off=True)
+        assert (MARKER in json.dumps(got)) is included
+        assert got["contact_details_withheld"] is True
+        assert got["do_not_email"]["marked"] is False and got["redactions"] == []
+        assert "ada@home" not in json.dumps(got)
+        # The owner is told of the mark, as for a public page.
+        mine = read(root, PERSON_UID, include_excluded=included)
+        assert mine["do_not_email"]["marked"] is True
+        assert ("ada@home" in json.dumps(mine)) is (included and vault == "vault")
+    there = root / MOVED / PERSON_PAGE
+    there.write_text(labelled().replace("type: ", "do_not_email: true\ntype: "), encoding="utf-8")
+    shut = read(root, PERSON_UID, contacts_pinned_off=True)
+    assert shut["do_not_email"]["marked"] is True  # the page itself says so

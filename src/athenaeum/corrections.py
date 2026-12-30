@@ -2501,6 +2501,11 @@ def _process_correction_record(
                 f"create violates schema for type {resolution.entity_type!r}: {exc}"
             )
 
+        try:
+            if storage.place_of_new_page(store, config, created_meta) is not None:
+                return _raised("a privacy rule keeps new pages of this type in a private store")
+        except storage.ReadOnlySurfaceError as exc:
+            return _raised(str(exc))
         uid = str(created_meta["uid"])
         entity_name0 = str(created_meta["name"])
         entity_path = index.wiki_directory() / f"{uid}-{slugify(entity_name0)}.md"

@@ -153,8 +153,20 @@ class PrivacyRule:
 
 
 def label_key(value: Any) -> str:
-    """How two labels are compared: as text, without surrounding space or case."""
+    """How two labels, or two page types, are compared: as text, without surrounding space
+    or case."""
     return "" if value is None else str(value).strip().casefold()
+
+
+#: YAML reads some plain words as true or false, so what the page says is not known any more.
+_YES, _NO = frozenset({"yes", "true", "on"}), frozenset({"no", "false", "off"})
+
+
+def _label_matches(rule: str, found: Any) -> bool:
+    """Whether the frontmatter value *found* is the label *rule* names."""
+    if isinstance(found, bool):
+        return label_key(rule) in (_YES if found else _NO)
+    return label_key(rule) == label_key(found)
 
 
 @dataclass(frozen=True)
@@ -192,14 +204,22 @@ class PageRules:
         general. Two rules for one label or one type name the same store, so which of them
         answers makes no difference.
         """
+        return next(iter(self.rules_for(meta)), None)
+
+    def rules_for(self, meta: Mapping[str, Any] | None) -> tuple[PageRule, ...]:
+        """Every rule that selects the page, the one that places it first."""
         if not self.rules or not isinstance(meta, Mapping):
-            return None
+            return ()
         raw = meta.get(self.key)
-        labels = {label_key(v) for v in (raw if isinstance(raw, list) else [raw])} - {""}
-        page_type = str(meta.get("type") or "").strip()
-        by_label = (r for r in self.rules if r.label is not None and label_key(r.label) in labels)
-        by_type = (r for r in self.rules if page_type and r.page_type == page_type)
-        return next(by_label, None) or next(by_type, None)
+        labels = [v for v in (raw if isinstance(raw, list) else [raw]) if label_key(v)]
+        kind = label_key(meta.get("type"))
+        by_label = (
+            r
+            for r in self.rules
+            if r.label is not None and any(_label_matches(r.label, v) for v in labels)
+        )
+        by_type = (r for r in self.rules if kind and label_key(r.page_type) == kind)
+        return (*by_label, *by_type)
 
 
 @dataclass(frozen=True)
@@ -328,7 +348,7 @@ def _parse_page_rule(where: str, name: str, raw: dict[str, Any]) -> PageRule:
             "detectors."
         )
     chosen = _text(select[named[0]])
-    if named == ["page_type"] and chosen in ("*", _REBUILT_PAGE_TYPE):
+    if named == ["page_type"] and label_key(chosen) in ("*", _REBUILT_PAGE_TYPE):
         raise PrivacyRuleError(
             f"{where} selects page type '{chosen}'. "
             + (
@@ -417,9 +437,9 @@ def page_rules(config: dict[str, Any] | None) -> PageRules:
     """The rules that select whole pages (athenaeum#4486). Raises as :func:`parse_rules`."""
     block = _block(config)
     found = tuple(rule for rule in _parse_all(block) if isinstance(rule, PageRule))
-    first: dict[tuple[str | None, str | None], PageRule] = {}
+    first: dict[tuple[str | None, ...], PageRule] = {}
     for rule in found:
-        chosen = (None if rule.label is None else label_key(rule.label), rule.page_type)
+        chosen = tuple(None if x is None else label_key(x) for x in (rule.label, rule.page_type))
         earlier = first.setdefault(chosen, rule)
         if earlier.store != rule.store:
             what = f"label '{rule.label}'" if rule.label else f"page type '{rule.page_type}'"

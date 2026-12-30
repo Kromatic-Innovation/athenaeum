@@ -650,7 +650,11 @@ def entity_read(
     from athenaeum.identity_resolution import contact_details_readable
 
     # athenaeum#4229: decided before any record is looked up.
-    contacts_withheld = _vault_page is None and not contact_details_readable(
+    # A page a privacy rule moved to a vault keeps its contact record's own rule
+    # (athenaeum#4486).
+    contacts_withheld = (
+        _vault_page is None or _vault_page.by_rule
+    ) and not contact_details_readable(
         knowledge_store,
         config,
         surface_class,

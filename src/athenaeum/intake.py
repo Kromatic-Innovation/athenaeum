@@ -1844,7 +1844,15 @@ def tier0_passthrough(
     *index* (:meth:`~athenaeum.models.EntityIndex.register` also guards this
     independently — see its docstring). ``None`` (every pre-athenaeum#1183
     caller) leaves a ``type: person`` raw on the ORIGINAL wiki/*index*
-    path, byte-for-byte unchanged. No LLM client is imported by this
+    path, byte-for-byte unchanged.
+
+    A page a privacy rule selects (athenaeum#4486) is written to its private store at once,
+    and is in no index; the entity returned for it has no name, because callers log it. A
+    note for a page that is in a private store starts nothing and gives ``None``:
+    :func:`athenaeum.structured_upsert.tier0_structured_upsert`, the next step on both
+    transports, then keeps the note.
+
+    No LLM client is imported by this
     function or by :mod:`athenaeum.person_registry`, so this branch cannot
     make a provider call regardless of *person_registry*.
     """
@@ -1869,6 +1877,14 @@ def tier0_passthrough(
         if index.get_by_uid(uid) is not None:
             return None
         target_root = wiki_dir
+    private = None
+    if location in (None, storage.DEFAULT_ADAPTER_NAME):
+        try:
+            private = storage.place_of_new_page(store, storage.store_config(store), meta)
+        except storage.ReadOnlySurfaceError:
+            return None
+    if private is not None:
+        target_root, target_registry = private.root, None
 
     # athenaeum#3316: `intake_format` is the engine's own key; drop exactly it.
     meta.pop(INTAKE_FORMAT_KEY, None)
@@ -1937,6 +1953,11 @@ def tier0_passthrough(
         return entity
 
     target_view.pages.put(filename, (render_frontmatter(meta) + "\n" + body).encode("utf-8"))
+    if private is not None:
+        storage.note_vault_page(private.location)
+        return WikiEntity(
+            uid=uid, type=etype, name="a page in a private store", access=entity.access
+        )
     if target_registry is not None:
         target_registry.register(
             PersonRegistryEntry(

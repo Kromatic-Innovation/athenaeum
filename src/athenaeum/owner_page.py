@@ -195,6 +195,14 @@ def set_owner(
         page = _find_page(store, uid)
         result.page_path = page or wiki_root
         if page is None:
+            private = storage.private_page_with(store, load_config(root), uid)
+            if private is not None:
+                result.page_path = private
+                result.warnings.append(
+                    "your page is in a private store; a changed name or alias is recorded in "
+                    "athenaeum.yaml only, so add it to the page yourself"
+                )
+                break
             today = date.today().isoformat()
             entity = WikiEntity(
                 uid=uid,
@@ -207,10 +215,14 @@ def set_owner(
                 body=f"# {name}\n\nThe owner of this knowledge base.\n",
                 source="manual:athenaeum-owner-set",
             )
-            page = wiki_root / entity.filename
+            # The page is labelled "personal"; a privacy rule may keep such pages elsewhere.
+            meta, _ = parse_frontmatter(entity.render())
+            place = storage.place_of_new_page(store, load_config(root), meta)
+            folder = wiki_root if place is None else place.root
+            page = folder / entity.filename
             try:
                 # Create only: a page that appeared since the lookup is found again.
-                dir_view(wiki_root).files.put(
+                dir_view(folder).files.put(
                     entity.filename, entity.render().encode("utf-8"), expect=None
                 )
             except ConflictError:

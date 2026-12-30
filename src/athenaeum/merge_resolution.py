@@ -949,6 +949,31 @@ def _hold_refusal(
     }
 
 
+def _private_page_refusal(
+    store: storage.StorageFacade, pm: PendingMerge, location: str | None
+) -> dict | None:
+    """The refusal of a merge whose new page a privacy rule keeps in a private store, or
+    whose page is in one already (athenaeum#4486); ``None`` for any other."""
+    if location not in (None, storage.DEFAULT_ADAPTER_NAME):
+        return None
+    meta, _ = parse_frontmatter(pm.draft_merged_body)
+    if not isinstance(meta, dict) or not str(meta.get("uid") or "").strip():
+        return None  # such a page is not moved either: nothing could read it there
+    try:
+        place = storage.place_of_new_page(store, storage.store_config(store), meta)
+        why = f"a privacy rule keeps the merged page in '{place.location}'" if place else ""
+    except storage.ReadOnlySurfaceError as exc:
+        why = str(exc)
+    if not why:
+        return None
+    return {
+        "ok": False,
+        "error_code": "private_page",
+        "message": f"{why}. Nothing was merged; put the merged text there by hand",
+        "resolved_block": None,
+    }
+
+
 def _carry_to_merged_page(
     store: storage.StorageFacade,
     sources: list[str],
@@ -2762,6 +2787,8 @@ def resolve_merge(
                 for s in target_pm.sources
             ]
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
+                return refusal
+            if refusal := _private_page_refusal(store, target_pm, location):
                 return refusal
             _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)
             try:

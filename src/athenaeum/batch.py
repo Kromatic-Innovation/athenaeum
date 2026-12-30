@@ -3321,6 +3321,9 @@ class BatchCollectResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
+    #: Refs that update a page which went to a private store meanwhile (athenaeum#4486).
+    #: Nothing is written for them; the raw stays on disk. No failure.
+    kept_refs: list[str] = field(default_factory=list)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).
     in_flight_refs: list[str] = field(default_factory=list)
@@ -3471,10 +3474,29 @@ def _states_for_classify_handle(
     return states, dropped
 
 
+def _updates_page_that_moved(entry: dict[str, Any], moved: Callable[[str], bool]) -> bool:
+    """Whether the work document *entry* of a file updates a page *moved* says yes to."""
+    merges = entry.get("merges")
+    specs = merges.values() if isinstance(merges, dict) else ()
+    sync = entry.get("sync_merges")
+    found = [spec.get("action") for spec in specs if isinstance(spec, dict)]
+    found.extend(sync if isinstance(sync, list) else ())
+    actions = (_action_from_json(each) for each in found)
+    return any(a is not None and moved(a.existing_uid or "") for a in actions)
+
+
 def _states_for_write_handle(
-    handle: batch_state.PendingBatch, *, out: "BatchCollectResult", reader: ContentReader
+    handle: batch_state.PendingBatch,
+    *,
+    out: "BatchCollectResult",
+    reader: ContentReader,
+    moved: Callable[[str], bool] = lambda uid: False,
 ) -> tuple[list[_FileState], list[str]]:
     """Rebuild the per-file states a collected ``write`` batch applies to.
+
+    *moved* says whether the page with a uid went to a private store since the batch was
+    sent (athenaeum#4486). A file that updates one is dropped whole and its note is kept:
+    :attr:`BatchCollectResult.kept_refs`.
 
     Everything comes from the handle's ``work`` document — see
     :func:`_tier3_work_document`. A handle with no usable document (recorded
@@ -3502,6 +3524,12 @@ def _states_for_write_handle(
         if raw is None:
             _log_discard(reason or "raw-missing", ref, handle.batch_id)
             out._count(reason or "raw-missing")
+            dropped.append(ref)
+            continue
+        if _updates_page_that_moved(entry, moved):
+            _log_discard("page-moved", ref, handle.batch_id)
+            out._count("page-moved")
+            out.kept_refs.append(ref)
             dropped.append(ref)
             continue
         st = _FileState(raw=raw)
@@ -3974,7 +4002,18 @@ def collect_pending_batches(
                 store=parent_store,
             )
         elif knob == "write":
-            states, dropped = _states_for_write_handle(handle, out=out, reader=reader)
+            states, dropped = _states_for_write_handle(
+                handle,
+                out=out,
+                reader=reader,
+                moved=lambda uid: (
+                    index.page_for_update(uid) is None
+                    and storage.private_page_with(
+                        parent_store, cast("dict[str, Any] | None", config), uid
+                    )
+                    is not None
+                ),
+            )
         else:
             log.warning(
                 "collect: handle %s has an unknown knob %r", batch_id, knob
@@ -3989,13 +4028,13 @@ def collect_pending_batches(
             )
             continue
 
-        out.failed_refs.extend(dropped)
+        out.failed_refs.extend(ref for ref in dropped if ref not in out.kept_refs)
         if not states:
             _retire_uncollected(
                 effective_cache_dir,
                 wiki_res.store,
                 handle,
-                reason="no-context",
+                reason="only-moved-pages" if set(dropped) & set(out.kept_refs) else "no-context",
                 out=out,
                 reservation=reservation,
             )

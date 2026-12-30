@@ -6088,6 +6088,9 @@ def read_entity(
         athenaeum.storage.UndeclaredVaultDataError: *include_excluded* is set
             and the installation has undeclared vault data (athenaeum#3170).
     """
+    #: A page in a private store is asked for with the caller's right to that store, which
+    #: is not the right to the contact record (athenaeum#4486).
+    page_included = include_excluded
     if contacts_withheld:
         include_excluded = False
         excluded_index = None
@@ -6163,7 +6166,7 @@ def read_entity(
         return _vault_page_read(
             uid,
             store,
-            include_excluded,
+            page_included,
             config,
             find_vault_record,
             record_path=record_path,
@@ -6240,6 +6243,9 @@ class VaultPageHolder(NamedTuple):
     """The vault holding a whole page: its name, ``None`` when no vault route names it."""
 
     vault: str | None
+    #: A privacy rule sent the page there (athenaeum#4486). Its contact record is still the
+    #: record of a page, with its own right to read.
+    by_rule: bool = False
 
 
 def vault_page_holder(
@@ -6257,7 +6263,9 @@ def vault_page_holder(
     page = vault_page_path(store, config, uid, find_record=find_record)
     if page is None:
         return None
-    return VaultPageHolder(storage.vault_of_page(store, config, page))
+    return VaultPageHolder(
+        storage.vault_of_page(store, config, page), page.parent.name == storage.WHOLE_PAGES_DIR
+    )
 
 
 def _vault_page_read(
@@ -6279,14 +6287,21 @@ def _vault_page_read(
     returned; without it the result says the page exists and is withheld, and
     carries no field value, no body and not the page's file name.
 
-    *record_path* is the entity's contact record. Its values are returned only when it is
-    in the page's own vault, the one the caller was checked for; elsewhere the read says
-    that they exist. A do-not-email mark on the page or the record is always reported: a
-    page that moved to a vault must not read as "no mark" (athenaeum#4486).
+    A page a privacy rule sent there (athenaeum#4486) was public before, joined to the
+    entity's contact record. *record_path* is that record, ``None`` when the caller may not
+    read it: then nothing it holds is reported, no mark and no count, as for a public page.
+    Its values are returned only when it is in the page's own vault, the one the caller was
+    checked for; elsewhere the read says that they exist. A do-not-email mark on the page
+    itself is reported also when the page is withheld.
     """
     page_path = vault_page_path(store, config, uid, find_record=find_record)
     if page_path is None:
         return None
+    by_rule = page_path.parent.name == storage.WHOLE_PAGES_DIR
+    if not by_rule:
+        record_path = None
+    if include_excluded:
+        storage.require_declared_for_sensitive_read(config)
     if record_path is not None and include_excluded:
         vault = storage.vault_of_page(store, config, page_path)
         return _joined_read(
@@ -6299,11 +6314,13 @@ def _vault_page_read(
             config=config,
         )
     if not include_excluded:
-        with internal_listing():  # only whether a mark is there leaves
-            marked = do_not_email_state(
-                read_bounce_record(record_path) if record_path is not None else None,
-                parse_frontmatter(_read_page_text(page_path))[0],
-            ).marked
+        marked = False
+        if by_rule:
+            with internal_listing():  # only whether a mark is there leaves
+                marked = do_not_email_state(
+                    read_bounce_record(record_path) if record_path is not None else None,
+                    parse_frontmatter(_read_page_text(page_path))[0],
+                ).marked
         return EntityRead(
             uid=uid,
             page_path=page_path.parent,
@@ -6326,7 +6343,7 @@ def _vault_page_read(
         redactions=(),
         contact_included=True,
         contact_record_path=page_path,
-        do_not_email=do_not_email_state(None, frontmatter),
+        do_not_email=do_not_email_state(None, frontmatter) if by_rule else DoNotEmailState(),
     )
 
 

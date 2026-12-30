@@ -84,6 +84,7 @@ import importlib.resources
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -2640,6 +2641,10 @@ def try_lock(name: str, *, cache_dir: Path | str | None = None) -> Iterator[bool
 # ---------------------------------------------------------------------------
 
 
+#: A temporary file of :func:`_write_atomic_at`: ``.<name>.<pid>.<uuid hex>``.
+_TEMP_NAME = re.compile(r"^\..+\.\d+\.[0-9a-f]{32}$")
+
+
 class Area:
     """A directory of named objects: put, read, append, list, delete.
 
@@ -2838,6 +2843,31 @@ class Area:
         finally:
             os.close(area_fd)
         return sorted(found)
+
+    def sweep_temps(self, matches: Callable[[bytes], bool]) -> int:
+        """Remove the leftover temporary files of :meth:`put` whose bytes *matches* says yes
+        to; return how many. They are of a process that was killed: :meth:`list` hides them."""
+        try:
+            area_fd, _ = self._holder("_", create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return 0
+        removed = 0
+        try:
+            with os.scandir(area_fd) as top:
+                names = [entry.name for entry in top if _TEMP_NAME.match(entry.name)]
+            for name in names:
+                try:
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC, dir_fd=area_fd)
+                    with os.fdopen(fd, "rb") as fh:
+                        data = fh.read()
+                    if matches(data):
+                        os.unlink(name, dir_fd=area_fd)
+                        removed += 1
+                except FileNotFoundError:
+                    continue  # its writer finished
+        finally:
+            os.close(area_fd)
+        return removed
 
     def delete(self, name: str) -> None:
         try:

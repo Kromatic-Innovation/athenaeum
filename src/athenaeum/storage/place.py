@@ -43,16 +43,19 @@ from __future__ import annotations
 
 import hashlib
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.privacy_rules import PageRule
+from athenaeum.request_context import internal_listing
 from athenaeum.storage.facade import StorageFacade, as_store
-from athenaeum.storage.local import probe
+from athenaeum.storage.local import cache_root, probe
 from athenaeum.storage.routing import (
+    ReadOnlySurfaceError,
     available_adapters,
+    page_rule_for,
     placement_for,
     resolve_adapter_for_class,
     rule_target_names,
@@ -60,10 +63,13 @@ from athenaeum.storage.routing import (
     whole_page_folders,
     whole_page_write_root,
 )
+from athenaeum.storage.undo import page_uid
 from athenaeum.storage.wiki_dir import dir_view
 
 __all__ = [
     "Destination",
+    "PrivatePageExists",
+    "WholePagePlace",
     "DiscardedPlacement",
     "append_ledger",
     "field_destination",
@@ -71,12 +77,16 @@ __all__ = [
     "location_destination",
     "location_root",
     "move_record",
+    "place_of_new_page",
+    "private_page_with",
     "put_record",
     "record_destination",
     "records_root_for_read",
     "remove_record",
     "remove_record_entry",
     "require_whole_page_place",
+    "store_cache_dir",
+    "store_config",
     "store_key",
     "value_class_destination",
     "vault_of_page",
@@ -245,6 +255,91 @@ def whole_page_destination(
     home = _knowledge_path(store)
     root = None if rule is None else whole_page_write_root(rule.store, config, home)
     return root, tuple(folder for _name, folder in whole_page_folders(config, home))
+
+
+class PrivatePageExists(ReadOnlySurfaceError):
+    """The page a text is for is in a private store, so no public page may be started.
+
+    A :class:`ReadOnlySurfaceError`, which every writer answers by keeping what it has.
+    """
+
+
+class WholePagePlace(NamedTuple):
+    """Where a privacy rule sends a new page: the location's name and the folder in it."""
+
+    location: str
+    root: Path
+
+
+#: Folder of whole private pages -> file name -> (its stamp, its uid), for each open store.
+_PRIVATE_UIDS: weakref.WeakKeyDictionary[Any, dict[Path, dict[str, tuple[Any, str]]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def private_page_with(
+    store: StorageFacade | None, config: dict[str, Any] | None, uid: str
+) -> Path | None:
+    """The page with *uid* that a privacy rule sent whole to a private store, or ``None``.
+
+    Asked for a yes or no, as the store: nothing of the page may leave the caller. Only
+    files that changed since the last question are read.
+    """
+    if not uid:
+        return None
+    facade = as_store(store)
+    known = _PRIVATE_UIDS.setdefault(facade, {})
+    for _name, folder in whole_page_folders(config, _knowledge_path(facade)):
+        with internal_listing():
+            pages = dir_view(folder).pages
+            stamps = pages.stamps()
+            if stamps is None:  # a link among them, or no folder on disk
+                stamps = {meta.key.name: (meta.version,) for meta in pages.list(hidden=True)}
+            before = known.get(folder, {})
+            now = {
+                name: before[name]
+                if name in before and before[name][0] == stamp
+                else (stamp, page_uid(pages.read(name)))
+                for name, stamp in stamps.items()
+            }
+        known[folder] = now
+        for name, (_stamp, found) in now.items():
+            if found == uid:
+                return folder / name
+    return None
+
+
+def place_of_new_page(
+    store: StorageFacade | None, config: dict[str, Any] | None, meta: Mapping[str, Any]
+) -> WholePagePlace | None:
+    """Where the page with the frontmatter *meta* starts when a privacy rule has a say
+    (athenaeum#4486); ``None`` when none has. The one question before a page that is not
+    there yet is written to the wiki.
+
+    Raises :class:`PrivatePageExists` when its uid is that of a page in a private store,
+    whatever label *meta* has, and as :func:`athenaeum.storage.whole_page_write_root` when
+    the place a rule names cannot take it. The writer then keeps its source.
+    """
+    uid = str(meta.get("uid") or "").strip()
+    if not uid:
+        return None  # nothing could read such a page in a private store, so none is moved
+    rule = page_rule_for(meta, config)
+    root, folders = whole_page_destination(store, config, rule)
+    if not folders:
+        return None
+    if private_page_with(store, config, uid) is not None:
+        raise PrivatePageExists("the page is in a private store, so no public page is started")
+    return None if rule is None or root is None else WholePagePlace(rule.store, root)
+
+
+def store_config(store: StorageFacade) -> dict[str, Any] | None:
+    """The configuration *store* was opened with."""
+    return store._config
+
+
+def store_cache_dir(store: StorageFacade) -> Path:
+    """The machine folder *store* files its undo copies in."""
+    return cache_root(store._cache_dir)
 
 
 def store_key(store: StorageFacade | None) -> str:

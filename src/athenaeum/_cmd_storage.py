@@ -406,15 +406,6 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Perform the move. Without this flag nothing is written.",
     )
-    private_p.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=None,
-        help=(
-            "Where open moves are recorded and the search index is (default: "
-            "ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum)."
-        ),
-    )
     private_p.add_argument("--json", action="store_true", help="Emit the plan or report as JSON.")
     _add_lock_args(private_p)
 
@@ -775,7 +766,7 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
             sys.stdout.write(json.dumps({"dry_run": True, **asdict(plan)}) + "\n")
             return 0
         print(f"dry run: {len(plan.pages)} page(s) would move to a private store")
-        _print_ruled(plan.pages, plan.left, plan.links)
+        _print_ruled(plan.pages, plan.left, plan.links, plan.unused)
         if plan.pages:
             print("re-run with --apply to move them. `athenaeum run` moves them too.")
         return 0
@@ -789,14 +780,14 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     with lock:
-        report = storage_move.move_ruled_pages(config, store, cache_dir=args.cache_dir)
+        report = storage_move.move_ruled_pages(config, store)
     if args.json:
         sys.stdout.write(json.dumps({"dry_run": False, **asdict(report)}) + "\n")
         return 1 if report.unfinished else 0
     print(f"moved {len(report.moved)} page(s) to a private store")
     if report.finished:
         print(f"finished {report.finished} move(s) an earlier run had started")
-    _print_ruled(report.moved, report.left, report.links)
+    _print_ruled(report.moved, report.left, report.links, report.unused)
     if report.questions:
         print(
             f"{report.questions} question(s) quoted a moved page. They are now in "
@@ -811,6 +802,11 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
             "Earlier commits of the wiki's repository still hold the moved pages, and so does "
             "every copy they were pushed to. This command does not change commits."
         )
+    elif report.earlier_commits is None:
+        print(
+            "Git could not say whether earlier commits of the wiki's repository hold the moved "
+            "pages. If it has commits, assume that they do. `athenaeum doctor` checks it."
+        )
     if report.kept_as:
         print(f"this report: {report.kept_as}")
     for line in report.unfinished:
@@ -818,11 +814,18 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
     return 1 if report.unfinished else 0
 
 
-def _print_ruled(pages: "Any", left: "Any", links: "Any") -> None:
+def _print_ruled(pages: "Any", left: "Any", links: "Any", unused: "Any") -> None:
     for page in pages:
-        print(f"  move {page.name}  (uid {page.uid}) to {page.target!r} by rule {page.rule!r}")
+        named = f" as {page.file}" if page.file else ""
+        print(
+            f"  move {page.name}  (uid {page.uid}) to {page.target!r}{named} by rule {page.rule!r}"
+        )
+        if page.also:
+            print(f"    also selected by {page.also}; {page.rule!r} comes first")
     for page in left:
         print(f"  stays {page.name}: {page.reason}")
+    for rule in unused:
+        print(f"  rule {rule!r} selects no page. Check how the label or type is written.")
     if links:
         print(
             f"{len(links)} link(s) on other pages lead to these pages. They are not changed; the "

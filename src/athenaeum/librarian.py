@@ -1643,9 +1643,22 @@ def _apply_pending_batch_leases(ctx: "RunContext") -> None:
     ctx.raw_files = kept
 
 
+def _in_private_store(ctx: "RunContext", entity: Any) -> bool:
+    """Whether a privacy rule sent the new page *entity* to a private store: its name
+    belongs in no public record (athenaeum#4486)."""
+    try:
+        store = run_wiki(ctx).store
+        return _storage.private_page_with(store, ctx.config, entity.uid) is not None
+    except Exception:  # noqa: BLE001 - the page is written already; its name stays out
+        log.warning("could not tell whether a new page is private; its name is not recorded")
+        return True
+
+
 def _record_uncompared(ctx: "RunContext", created: list[Any]) -> None:
     """Note pages created without a name comparison, for a later one (athenaeum#4190)."""
     for entity in created:
+        if _in_private_store(ctx, entity):
+            continue
         ctx.uncompared_unsaved[entity.uid] = {"name": entity.name, "since": now_iso(ctx.now)}
     ctx.names_not_compared += len(created)
     _save_uncompared(ctx)
@@ -6432,6 +6445,14 @@ def _time_needed_after_entity(ctx: RunContext) -> float | None:
     return needed
 
 
+def _warn_unused_page_rules(names: Sequence[str]) -> None:
+    for name in names:  # a rule's name is configuration, not a page
+        log.warning(
+            "page move: privacy rule %r selects no page; check how its label or type is written",
+            name,
+        )
+
+
 def _run_page_move_phase(ctx: RunContext) -> None:
     """Move the pages a privacy rule selects to their private store (athenaeum#4486).
 
@@ -6452,6 +6473,7 @@ def _run_page_move_phase(ctx: RunContext) -> None:
         if ctx.dry_run:
             if page_rules(ctx.config):
                 plan = plan_ruled_pages(ctx.config, wiki.store)
+                _warn_unused_page_rules(plan.unused)
                 log.info(
                     "dry run: privacy rules would move %d page(s) to a private store and "
                     "leave %d in place; %s",
@@ -6470,15 +6492,19 @@ def _run_page_move_phase(ctx: RunContext) -> None:
         return
     if report.silent:
         return
+    _warn_unused_page_rules(report.unused)
     ctx.run_profile.append(("page-move", 0.0, {"reason": "completed", **report.counts()}))
     if report.moved or report.finished:
+        earlier = "; earlier commits still hold them" if report.earlier_commits else ""
+        if report.earlier_commits is None:
+            earlier = "; git could not say whether earlier commits hold them"
         log.info(
             "page move: %d page(s) moved whole to a private store; %d link(s) to them stay "
             "on other pages and %d record file(s) still quote them%s. Names: %s",
             len(report.moved) + report.finished,
             len(report.links),
             len(report.quoted_in),
-            "; earlier commits still hold them" if report.earlier_commits else "",
+            earlier,
             report.kept_as,
         )
     if report.left:

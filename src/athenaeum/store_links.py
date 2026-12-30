@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -49,7 +49,6 @@ from athenaeum.storage import (
     resolve_locator_surfaces,
     surface_visibility,
     vault_page_roots,
-    vault_route_for_page_type,
     whole_page_folders,
 )
 from athenaeum.store_boundary import (
@@ -158,15 +157,43 @@ def _page_uid(path: Path) -> str:
     return str(meta.get("uid") or "") if isinstance(meta, dict) else ""
 
 
-def _is_page_of(vault: str, path: Path, config: dict[str, Any] | None) -> bool:
-    """Whether the file *path* at the top of *vault* is a whole page, and not the contact
-    record of a public page. What cannot be read counts as one, so a link to it is judged."""
-    text = _page_text(path)
-    if text is None:
+def _public_page_has(
+    store: storage.StorageFacade,
+    uid: str,
+    index: EntityIndex | None,
+    reader: ContentReader,
+    location: str | None,
+) -> bool:
+    """Whether a page of the wiki at *location* carries *uid*."""
+    from athenaeum.entity_index_cache import page_by_uid_filename
+
+    if not uid:
+        return False
+    if index is not None and index.get_by_uid(uid) is not None:
         return True
-    meta, _ = parse_frontmatter(text)
-    kind = str(meta.get("type") or "") if isinstance(meta, dict) else ""
-    return vault_route_for_page_type(kind, config) == vault
+    if page_by_uid_filename(store, uid, reader=reader, location=location) is not None:
+        return True
+    wiki_dir = store.directory("wiki", location=location)
+    return index is None and PageLocator(wiki_dir, reader=reader).locate_uid(uid) is not None
+
+
+def _starts_public_copy(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    page_path: Path,
+    meta: Mapping[str, Any],
+    wiki_dir: Path,
+    location: str | None,
+) -> bool:
+    """Whether writing *page_path* would start a page in the wiki that belongs elsewhere."""
+    if location not in (None, storage.DEFAULT_ADAPTER_NAME) or not isinstance(meta, dict):
+        return False
+    if _resolved(page_path.parent) != _resolved(wiki_dir) or local.probe(page_path).exists:
+        return False
+    try:
+        return storage.place_of_new_page(store, config, meta) is not None
+    except storage.ReadOnlySurfaceError:
+        return True
 
 
 def _page_present(open_view: Callable[[], storage.DirView], name: str) -> bool:
@@ -324,9 +351,9 @@ def _vault_link_violations(
     vault_roots: Mapping[str, Path],
     reader: ContentReader,
     *,
-    whole: Iterable[tuple[str, Path]],
-    config: dict[str, Any] | None,
-    skip: Collection[tuple[str, str]],
+    whole: Sequence[tuple[str, Path]] = (),
+    skip: Collection[tuple[str, str]] = (),
+    has_public_page: Callable[[str], bool] = lambda uid: False,
 ) -> list[LinkViolation]:
     """Links from a page outside every vault to a page inside one (athenaeum#3174).
 
@@ -336,21 +363,21 @@ def _vault_link_violations(
     uid tells every reader of the main store that a withheld record exists and
     which one. A page inside a vault may link anywhere.
 
-    *whole* names the folders that hold only whole pages; at the top of a vault a file may
-    also be the contact record of a public page. *skip* holds the links the page has
-    already: a page that linked to another before that one moved to a vault can still be
-    written (athenaeum#4486).
+    *whole* names the folders with the pages a privacy rule sent to a vault
+    (athenaeum#4486); with none the other two arguments decide nothing. *skip* holds the
+    links the page has already: a page that linked to another before that one moved can
+    still be written. A rule may name a vault that holds the contact records of public
+    pages. A link to one of those (*has_public_page* of its uid) leads to the public page.
     """
     resolved = _resolved(page_path)
     if any(_resolved(root) in resolved.parents for root in vault_roots.values()):
         return []
     found: list[LinkViolation] = []
-    refs = [ref for ref in extract_link_refs(meta, body) if ref not in skip]
-    if not refs:
-        return []
+    every = extract_link_refs(meta, body)
     tops = [(name, root, False) for name, root in vault_roots.items()]
-    for name, root, only_pages in [*tops, *((name, path, True) for name, path in whole)]:
-        if not local.probe(root).is_dir:
+    for name, root, moved in [*tops, *((name, path, True) for name, path in whole)]:
+        refs = [ref for ref in every if not (moved and ref in skip)]
+        if not refs or not local.probe(root).is_dir:
             continue
         # A vault is walked as a folder: the lookup needs its pages, not its store.
         index = PageLocator(root, reader=reader).index()
@@ -368,7 +395,9 @@ def _vault_link_violations(
                     ),
                     None,
                 )
-            if target is None or not (only_pages or _is_page_of(name, target, config)):
+            if target is None:
+                continue
+            if whole and not moved and has_public_page(_page_uid(target)):
                 continue
             found.append(
                 LinkViolation(
@@ -426,6 +455,10 @@ def admit_page_write(
 ) -> bool:
     """The ONE call every page-writing path makes before it writes (athenaeum#2619).
 
+    ``False`` also for a page that is not there and would start a public copy of one a
+    privacy rule keeps in a private store (athenaeum#4486): the page may have moved after the
+    write was prepared. That text is not parked, because the parked copy would be public.
+
     ``True`` admits the write; ``False`` refuses it (parked, ledgered and logged
     by :func:`guard_entity_store_links`) and the caller must skip it -- and, if
     the write came from a raw intake file, retain that raw rather than delete
@@ -446,8 +479,15 @@ def admit_page_write(
     vault_roots = vault_page_roots(cfg, knowledge_root)
     if vault_roots:
         _vmeta, _vbody = parse_frontmatter(content)
+        _whole = whole_page_folders(cfg, knowledge_root)
+        if _whole and _starts_public_copy(store, cfg, page_path, _vmeta, wiki_dir, location):
+            log.warning(
+                "write REFUSED (%s): the page is in a private store, or belongs in one", source
+            )
+            return False
+        _reader = content_reader_for(knowledge_root, cfg)
         _had: set[tuple[str, str]] = set()
-        for _old in (_page_text(page_path) or "", *text_from):
+        for _old in (_page_text(page_path) or "", *text_from) if _whole else ():
             _old_meta, _old_body = parse_frontmatter(_old)
             _had.update(
                 extract_link_refs(_old_meta if isinstance(_old_meta, dict) else {}, _old_body)
@@ -457,10 +497,10 @@ def admit_page_write(
             _vmeta if isinstance(_vmeta, dict) else {},
             _vbody,
             vault_roots,
-            content_reader_for(knowledge_root, cfg),
-            whole=whole_page_folders(cfg, knowledge_root),
-            config=cfg,
+            _reader,
+            whole=_whole,
             skip=_had,
+            has_public_page=lambda uid: _public_page_has(store, uid, index, _reader, location),
         )
         if vault_violations:
             _refuse_write(
