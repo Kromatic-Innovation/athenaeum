@@ -482,13 +482,16 @@ plaintext a checkout would write and not the committed bytes.
 
 **That property means sync runs filter commands (athenaeum#3128).** A git
 clean or smudge filter is an arbitrary command. Store reads of a file as a
-commit holds it (`read_file_at_revision`, and `read_blob` when given a path)
-run `git cat-file --filters`. That covers the `sync.mode: integrate` merge and
-the push-time filing checks. Integrate-mode writes of a merged file
-(`build_merged_tree`) run `git hash-object --path`. Both execute whatever
+commit holds it (`read_file_at_revision`, `read_files_at_revision`, and
+`read_blob` when given a path) run `git cat-file --filters`. That covers the
+`sync.mode: integrate` merge, the push-time filing checks and the
+`raw_values_in_history` row of `athenaeum doctor`, which reads committed raw
+files when a routing or discard rule is configured. Integrate-mode writes of a
+merged file (`build_merged_tree`) run `git hash-object --path`. Both execute whatever
 filter driver the store's attributes select for that path. The command runs
 as the librarian's user, with its environment, during the sync step that
-runs before compile (`athenaeum run`). Nobody has to check anything out for it
+runs before compile (`athenaeum run`), or when `athenaeum doctor` runs. There it
+is the user who started it, with that user's environment. Nobody has to check anything out for it
 to happen. With no filter configured these calls behave like plain
 `git cat-file blob` and `git hash-object`, and nothing extra runs.
 
@@ -501,11 +504,12 @@ What this means for a store cloned from someone else:
 - **A named driver you already define will run on their content.** If the
   store's `.gitattributes` names a driver that your global or system config
   defines (for example a decryption filter you set up for your own stores),
-  sync runs that command over every file the attribute matches.
+  sync runs that command over every file the attribute matches, and
+  `athenaeum doctor` over every raw file it matches.
 - **A copied store is different from a cloned one.** A store set up by
   copying someone's whole directory, `.git/config` included, carries their
-  filter commands, and sync will run them.
-- **Check before the first sync** of a store you did not create:
+  filter commands, and sync and `athenaeum doctor` will run them.
+- **Check before the first sync or `athenaeum doctor`** of a store you did not create:
   `git config --show-origin --get-regexp '^filter\.'` lists every driver
   command git would use there, and `git check-attr filter -- <path>` (or the
   store's `.gitattributes`) shows which paths select one. These are the same
