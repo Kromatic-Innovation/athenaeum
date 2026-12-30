@@ -111,8 +111,8 @@ LONGER = [
 WORDS = [
     "Ring", "ask", "first", "Salary: 90k, ask", "earns 90k", "Maple Hall", "MAPLE HALL",
     "123-45-6789", "and", "the 1989 Garden Square meeting", "ref", "IL 62704", "note 7",
-    "gripe", "a gripe", "code 7215", "GRIPE", "Gripe", "maple hall", "note Maple Hall bob",
-    "ref MAPLE HALL", "See Maple Hall bob@x.test",
+    "gripe", "a gripe", "code 7215", "GRIPE", "Gripe", "maple hall", "ref MAPLE HALL",
+    "note Maple Hall bob. ref MAPLE HALL. See Maple Hall bob@x.test",
 ]  # fmt: skip
 #: Text in languages that put no spaces between words.
 UNSPACED = [
