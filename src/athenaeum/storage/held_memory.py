@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import athenaeum
@@ -29,6 +30,7 @@ from athenaeum.storage import local
 from athenaeum.storage.allowed import allowed_values
 from athenaeum.storage.clears import read_clears
 from athenaeum.storage.hold_net import (
+    NOT_RECORDED,
     READ_ERRORS,
     UNREADABLE,
     Checked,
@@ -44,6 +46,9 @@ __all__ = ["HeldBefore", "HeldMemory"]
 HELD_KIND = "privacy_held"
 #: How often a question whose reply could not be read is asked before the hold is kept.
 _UNREADABLE_TRIES = 3
+#: How long a note then waits whose decisions could not be written down. That can end without
+#: a change to anything that decides about it.
+_NOT_RECORDED_WAIT = timedelta(days=1)
 
 #: What was held: each page as a report shows it, with what on it nobody cleared.
 HeldBefore = tuple[tuple[str, tuple[Held, ...]], ...]
@@ -66,6 +71,14 @@ def _usable(row: dict[str, Any]) -> bool:
         )
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def _is_over(at: Any) -> bool:
+    """Whether the wait that began *at* is over; also when that is no time."""
+    try:
+        return datetime.now(timezone.utc) - datetime.fromisoformat(str(at)) >= _NOT_RECORDED_WAIT
+    except (TypeError, ValueError):
+        return True
 
 
 class HeldMemory:
@@ -114,6 +127,8 @@ class HeldMemory:
         for row in rows:
             if row["tries"] < _UNREADABLE_TRIES and not row["answered"]:
                 continue
+            if row.get("not_recorded") and _is_over(row.get("at")):
+                continue
             before = tuple(
                 (page, tuple(Held(rule, detector, count) for rule, detector, count in held))
                 for page, held in row["pages"]
@@ -125,20 +140,31 @@ class HeldMemory:
             if about is None or data is None:
                 continue
             if row["state"] == self._state(self._key, about, hashlib.sha256(data).hexdigest()):
+                if row.get("not_recorded"):  # said again with the first page
+                    (page, held), *rest = before
+                    before = ((page, (*held, Held(UNREADABLE, NOT_RECORDED))), *rest)
                 return before
         return None
 
-    def report_unread(self, subject: str) -> None:
-        """List *subject*, the note itself, as held: its text could not be looked at, so which
-        page it is for is not known."""
-        held = (Held(UNREADABLE, UNREADABLE),)
-        record_hold(subject, held, writer="librarian", cache_dir=self._store._cache_dir)
+    def report(self, subject: str, why: str, *, counted: bool) -> None:
+        """List *subject*, the note itself, as held, for *why*: :data:`~.hold_net.UNREADABLE`
+        or what else the detector of a row says. *counted*: no page of it was."""
+        held = (Held(UNREADABLE, why),)
+        cache_dir = self._store._cache_dir
+        record_hold(subject, held, writer="librarian", cache_dir=cache_dir, counted=counted)
 
     def remember(
-        self, subject: str, digest: str, found: Sequence[Checked], *, answered: bool
+        self,
+        subject: str,
+        digest: str,
+        found: Sequence[Checked],
+        *,
+        answered: bool,
+        recorded: bool = True,
     ) -> bool:
         """Write down that *subject* was held. *answered*: whether whoever was asked gave an
-        answer that could be read. One that did not is asked again, a few times.
+        answer that could be read. One that did not is asked again, a few times. So is one
+        whose answer could not be *recorded*, and after that once a day.
 
         *digest* is the SHA-256 of the bytes the pages were made from and *found* what the
         checks read, not what is there now: either may have changed in the meantime, and
@@ -162,8 +188,9 @@ class HeldMemory:
             "asker": self._asker,
             "pages": [[page, [[h.rule, h.detector, h.count] for h in on]] for page, on in held],
             "state": state,
-            "answered": answered,
+            "answered": answered and recorded,
             "tries": tries + 1,
+            **({} if recorded else {"not_recorded": True}),
         }
         self._rows[hashed, self._asker] = row
         try:

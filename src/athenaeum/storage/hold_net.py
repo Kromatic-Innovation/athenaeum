@@ -106,6 +106,8 @@ UNREADABLE = "unreadable"
 #: Stands for the detector beside :data:`UNREADABLE` when it is the recorded decisions that
 #: cannot be read. Its count is 0: the values are counted under their rules.
 DECISIONS = "recorded-decisions"
+#: The same when a decision was made and could not be written down.
+NOT_RECORDED = "decision-not-recorded"
 #: Stands for the rule when a setting stores such a value nowhere.
 STORED_NOWHERE = "stored-nowhere"
 #: Said for a page whose name may have the value in it.
@@ -193,6 +195,11 @@ class HeldPublicWrite(ScreeningError, OSError):
 def describe(page: str, held: Sequence[Held]) -> str:
     """One sentence on a hold, with the command that settles it."""
     flagged = [h for h in held if h.rule != UNREADABLE]
+    if any(h.detector == NOT_RECORDED for h in held):
+        return (
+            f"page {page} was not written: a decision about a value in it could not be written "
+            "down, so it does not count"
+        )
     if not flagged:
         return f"page {page} was not written: the privacy check could not read what it needs"
     rules = ", ".join(sorted({h.rule for h in flagged}))
@@ -609,13 +616,15 @@ def record_hold(
     writer: str,
     cache_dir: Path | str | None,
     state: str | None = None,
+    counted: bool = True,
 ) -> None:
     """Count, log and write down one hold. A row that cannot be written stops nothing.
 
-    *state* is that of :class:`Checked`, for :func:`recent_holds`.
+    *state* is that of :class:`Checked`, for :func:`recent_holds`. Not *counted*: it says
+    more about a hold that was counted already.
     """
     log.warning("privacy: %s", describe(page, held))
-    _HELD_THIS_RUN["pages"] += 1
+    _HELD_THIS_RUN["pages"] += counted
     _RECENT.append(Checked(page, tuple(held), state))
     try:
         ledger = local.ledger(HOLDS_KIND, cache_dir=cache_dir)

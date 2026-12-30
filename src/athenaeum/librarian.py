@@ -301,6 +301,7 @@ from athenaeum.run_bookkeeping import (
     name_vector_cache,
     note_privacy_hold,
     quarantine_content_hash,
+    record_batch_holds,
     record_machine_failure,
     record_model_wait,
     record_request_errors,
@@ -7392,6 +7393,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
     record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
+    record_batch_holds(ctx, outcome.privacy_held)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -7605,7 +7607,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             if not log_only_held_files(ctx):
                 log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
-            if ctx.collected_refs and not ctx.dry_run:
+            # athenaeum#4002: also when the note stays, held, and another page of it was written.
+            _applied = ctx.collected_refs or ctx.total_created or ctx.total_updated
+            if _applied and not ctx.dry_run:
                 _cwiki = run_wiki(ctx)
                 if ctx.total_created or ctx.total_updated:
                     rebuild_index(_cwiki.store, config=ctx.config, location=_cwiki.location)
@@ -7937,12 +7941,14 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         set(outcome.failed_refs)
                         | set(outcome.deferred_refs)
                         | set(outcome.in_flight_refs)
+                        | set(outcome.privacy_held)
                     )
                     record_request_errors(
                         ctx,
                         outcome.request_errors,
                         [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
                     )
+                    record_batch_holds(ctx, outcome.privacy_held)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
@@ -8828,7 +8834,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             if privacy_decide.was_held() and not getattr(
                                 result, "refused_otherwise", False
                             ):
-                                note_privacy_hold(ctx, stuck_ledger, raw)
+                                note_privacy_hold(
+                                    ctx,
+                                    stuck_ledger,
+                                    raw,
+                                    written=bool(getattr(result, "pages_written", 0)),
+                                )
                             elif not getattr(result, "retain_raw_by_design", False):
                                 _crossed = record_stuck_failure(
                                     stuck_ledger,

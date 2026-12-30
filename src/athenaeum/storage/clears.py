@@ -129,12 +129,16 @@ def clear_page_ref(uid: object, stem: str = "") -> str:
 
 
 class Clears:
-    """The rows of one ledger, last one per page, rule and value."""
+    """The rows of one ledger, last one per page, rule and value; the operator's comes first."""
 
     def __init__(self, rows: Iterable[Clear] = ()) -> None:
         self._last: dict[_Slot, Clear] = {}
         for row in rows:
-            self._last[row.slot] = row
+            there = self._last.get(row.slot)
+            # The operator may answer while a model is being asked. Its row then comes after
+            # the operator's, and does not count.
+            if there is None or there.by != BY_OPERATOR or row.by == BY_OPERATOR:
+                self._last[row.slot] = row
 
     def last(self, page: str, rule: str, key: str) -> Clear | None:
         return self._last.get((page, rule, key))

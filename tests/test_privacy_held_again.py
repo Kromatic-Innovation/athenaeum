@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +18,16 @@ from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.pii_verdicts import record_not_pii
 from athenaeum.privacy_rules import active_rules
 from athenaeum.storage import content_reader_for, hold_net, hold_rows, load_config, local
-from athenaeum.storage.clears import Clear, append_clears, rule_revision
+from athenaeum.storage.clears import (
+    BY_OPERATOR,
+    OUTCOME_REVOKED,
+    Clear,
+    append_clears,
+    rule_revision,
+)
 from athenaeum.storage.runlock import RunLock
 from athenaeum.stuck_ledger import load_stuck_ledger, write_stuck_ledger
-from tests.conftest import _forget_described_stores
+from tests.conftest import _forget_described_stores, init_git_repo
 from tests.privacy_support import (
     MAPPED,
     Model,
@@ -32,6 +39,7 @@ from tests.privacy_support import (
     seed,
     text_of,
 )
+from tests.test_4188_batch_orphan_spend import _quick_polls
 
 UID = "bbbb0001"
 PAGE = f"{UID}-moss.md"
@@ -169,7 +177,7 @@ def test_no_answer_is_not_an_answer(
     with opened(root) as store:
         waiting = load_stuck_ledger(store)
         assert all(entry["failures"] == 0 and entry["waits"] for entry in waiting.values())
-        assert bool(waiting) is not batch
+        assert waiting
         write_stuck_ledger(store, {})  # as when the wait is over
     model.answer = None
     compile_store(root, model, monkeypatch, batch=batch)
@@ -575,3 +583,230 @@ def test_a_deeply_nested_row_is_a_damaged_row(
     hold_rows()
     page_file = root / "wiki" / PAGE
     assert not page_file.exists() or EMAIL not in page_file.read_text(encoding="utf-8")
+
+
+# --- a note a batch keeps, and how often a note is tried again ---
+
+
+def _git_store(
+    root: Path, config: dict[str, Any], *, pages: dict[str, str] | None = None
+) -> Path:
+    """A store with git history that leaves a raw note out of it until it is processed."""
+    storage = {k: v for k, v in config["storage"].items() if k != "history"}
+    whole = {"page_type": "health", "fields": ["*"], "to": ["vault"]}
+    storage["routes"] = [*storage["routes"], whole]
+    seed(root, {**config, "storage": storage}, pages=pages)
+    (root / ".gitignore").write_text("vault/\n", encoding="utf-8")
+    init_git_repo(root)
+    return root
+
+
+def _committed(root: Path, value: str) -> set[str]:
+    """The files that have *value* in any commit of *root*."""
+    found = subprocess.run(
+        ["git", "-C", str(root), "log", "--all", "--format=", "--name-only", f"-S{value}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return {line for line in found.stdout.splitlines() if line}
+
+
+def _leave_in_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The step that decides about the person's page lets everything through."""
+    from athenaeum import tiers
+    from tests.privacy_support import PERSON_UID
+
+    real = tiers._scrub_prose_compile_body
+    monkeypatch.setattr(
+        tiers,
+        "_scrub_prose_compile_body",
+        lambda body, **kw: body if kw["subject_uid"] == PERSON_UID else real(body, **kw),
+    )
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("why", ["nobody decided", "a read failed"])
+def test_the_note_of_a_held_page_is_in_no_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, why: str
+) -> None:
+    from tests.privacy_support import PRIVATE_EMAIL, two_page_model
+
+    root = _git_store(tmp_path / "k", MAPPED)
+    note(root, 0, f"Ada Quill gave an address today: {PRIVATE_EMAIL}\n")
+    model = two_page_model()
+    if why == "nobody decided":
+        _leave_in_the_text(monkeypatch)
+    else:
+        model = two_page_model(**{PRIVATE_EMAIL: "clear"})
+        _fails_once(monkeypatch, hold_net, "read_clears")
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert hold_rows() and list((root / "raw" / "sessions").glob("*.md"))
+    note(root, 1, "Nothing about anybody.\n")  # so that the next run commits something
+    if why != "a read failed":
+        compile_store(root, model, monkeypatch, batch=batch)
+    assert _committed(root, PRIVATE_EMAIL) == set()
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("there", [False, True], ids=["create", "structured-update"])
+def test_a_held_note_that_is_taken_in_as_it_is_does_not_count_as_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, there: bool
+) -> None:
+    from athenaeum import raw_screening
+
+    pages = {PAGE: page(UID, "company", "Moss")} if there else {}
+    upsert = {"company": {"sections": ["Notes"]}}
+    config = {**MAPPED, "librarian": {"structured_upsert": upsert}}
+    root = _git_store(tmp_path / "k", config, pages=pages)
+    note(root, 0, page(UID, "company", "Moss", f"## Notes\n\nWrite to {EMAIL}."))
+    marked: list[Any] = []
+    monkeypatch.setattr(raw_screening, "mark_processed", lambda *a, **k: marked.append(a))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    assert hold_rows() and marked == []
+
+
+def test_the_note_of_a_page_held_when_its_batch_is_collected_is_in_no_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.privacy_support import PRIVATE_EMAIL, two_page_model
+
+    root = _git_store(tmp_path / "k", MAPPED)
+    note(root, 0, f"Ada Quill gave an address today: {PRIVATE_EMAIL}\n")
+    _leave_in_the_text(monkeypatch)
+    model = two_page_model()
+    batches = model.client.batches
+    batches._never_end = True
+    with monkeypatch.context() as patched:
+        _quick_polls(patched, timeout=60.0)
+        compile_store(root, model, monkeypatch, batch=True)
+    assert not hold_rows() and batches.submitted
+    batches._never_end = False
+    for number in range(1, 5):
+        note(root, number, "Nothing about anybody.\n")
+        compile_store(root, model, monkeypatch, batch=True)
+    assert hold_rows() and list((root / "raw" / "sessions").glob("*.md"))
+    assert _committed(root, PRIVATE_EMAIL) == set()
+
+
+@TRANSPORTS
+def test_a_page_that_was_written_gets_the_note_three_times_at_most(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    from athenaeum import batch as batch_module
+    from athenaeum import compile_file
+    from tests.privacy_support import COMPANY_PAGE, PERSON_PAGE, PRIVATE_EMAIL, two_page_model
+
+    root = seed(tmp_path / "k", MAPPED)
+    note(root, 0, "Ada Quill of Larkspur Press gave an address today.\n")
+    module = batch_module if batch else compile_file
+    admit, read, page_now = module.admit_page_write, hold_net.card_location, [""]
+
+    def admitting(store: Any, path: Path, *args: Any, **kwargs: Any) -> bool:
+        page_now[0] = path.name
+        return admit(store, path, *args, **kwargs)
+
+    def unreadable(*args: Any, **kwargs: Any) -> Any:
+        if page_now[0] == PERSON_PAGE:
+            raise OSError(5, "Input/output error")
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(module, "admit_page_write", admitting)
+    monkeypatch.setattr(hold_net, "card_location", unreadable)
+    model = two_page_model(**{PRIVATE_EMAIL: "clear"})
+    for _ in range(5):
+        compile_store(root, model, monkeypatch, batch=batch)
+        page_now[0] = ""
+    assert PRIVATE_EMAIL not in text_of(root, PERSON_PAGE)
+    assert text_of(root, COMPANY_PAGE).count("General enquiries") == 3
+
+
+def _decisions_cannot_be_written(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    real, failing = privacy_decide.append_clears, [True]
+
+    def append(*args: Any, **kwargs: Any) -> Any:
+        if failing[0]:
+            raise OSError(30, "Read-only file system")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(privacy_decide, "append_clears", append)
+    return failing
+
+
+@pytest.mark.parametrize("kind", ["live", "batch", "memory"])
+def test_a_decision_that_cannot_be_written_down_is_asked_for_three_times_and_then_daily(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    from datetime import timedelta
+
+    from athenaeum.storage import held_memory
+
+    if kind == "memory":
+        root = _memory_store(tmp_path, f"Write to {EMAIL} first.")
+    else:
+        root = seed(tmp_path / "k", MAPPED)
+        note(root, 0, TEXT)
+    failing = _decisions_cannot_be_written(monkeypatch)
+    model = Model({EMAIL: "clear"})
+
+    def once() -> None:
+        compile_store(root, model, monkeypatch, batch=kind == "batch", retire=kind != "memory")
+
+    for _ in range(6):
+        caplog.clear()
+        once()
+        assert "could not be written down" in caplog.text and EMAIL not in caplog.text
+    assert len(model.asked) == 3
+    assert "decision-not-recorded" in {row["detector"] for row in hold_rows()}
+    monkeypatch.setattr(held_memory, "_NOT_RECORDED_WAIT", timedelta(0))  # a day later
+    failing[0] = False
+    once()
+    assert len(model.asked) == 4
+    assert any(EMAIL in p.read_text(encoding="utf-8") for p in (root / "wiki").glob("*.md"))
+
+
+def test_a_held_memory_costs_no_other_call_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _memory_store(tmp_path, f"Write to {EMAIL} first.")
+    model, calls = Model({}), []
+    respond = model.respond
+
+    def answer(params: dict[str, Any]) -> str:
+        calls.append(1)
+        system = str(params.get("system"))
+        if "EPISTEMIC KIND" in system:
+            return '{"claim_kind": "policy"}'
+        return '{"bucket": "durable"}' if "HOW IT DECAYS" in system else respond(params)
+
+    model.client = type(model.client)(answer)
+    compile_store(root, model, monkeypatch, retire=False)
+    paid = len(calls)
+    for _ in range(3):
+        compile_store(root, model, monkeypatch, retire=False)
+    assert paid == 3 and len(calls) == paid and hold_rows()
+
+
+@TRANSPORTS
+def test_what_the_owner_decides_while_the_model_is_asked_stands(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    model = Model({})
+
+    def answer(items: Any) -> str:
+        with opened(root) as store:
+            config = load_config(root)
+            rule = next(iter(active_rules(config)))
+            key = value_key_for(build_attribution_context(store, config), EMAIL)
+            row = Clear(
+                UID, rule.name, rule_revision(rule), key, by=BY_OPERATOR, outcome=OUTCOME_REVOKED
+            )
+            append_clears(store, [row])
+        return json.dumps(
+            {"decisions": [{"id": i["id"], "rule": i["rule"], "decision": "clear"} for i in items]}
+        )
+
+    model.answer = answer
+    for _ in range(2):
+        compile_store(root, model, monkeypatch, batch=batch)
+    assert not (root / "wiki" / PAGE).exists()
