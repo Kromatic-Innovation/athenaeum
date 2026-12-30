@@ -583,7 +583,6 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "STATE_MATCHED",
             "STATE_UNSURE",
             "discard_setting",
-            "keep_note_card",
             "note_pointer",
         ),
         ("athenaeum.storage.withheld", ""),
@@ -598,6 +597,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     **dict.fromkeys(
         (
             "Cards",
+            "keep_note_card",
         ),
         ("athenaeum.storage.cards", ""),
     ),

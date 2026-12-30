@@ -38,10 +38,9 @@ from athenaeum.storage.routing import (
     same_folder,
     settings_over,
 )
-from athenaeum.storage.screen import VAULT_RECORD_DIR, vault_read_targets
+from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
 from athenaeum.storage.vault_records import value_from_vault_body
-from athenaeum.storage.wiki_dir import dir_view
 
 __all__ = [
     "Card",
@@ -366,38 +365,3 @@ def held_value(
 def note_pointer(record_id: str) -> str:
     """The pointer a page carries to a note kept off it (athenaeum#4490)."""
     return pointer_text(STRICTER_NOTE, record_id)
-
-
-def keep_note_card(
-    store: Any,
-    config: dict[str, Any] | None,
-    *,
-    location: str,
-    record_id: str,
-    text: str,
-    page: str = "",
-) -> str:
-    """Write the card of a note kept off a looser page in *location*; the pointer to it.
-
-    A card that is there gains *page*; one that would not change is not written.
-    """
-    from athenaeum.storage.place import location_destination, put_record
-
-    dest = location_destination(store, config, location=location)
-    name = f"{VAULT_RECORD_DIR}/{STRICTER_NOTE}/{record_id}.md"
-    raw = dir_view(dest.root).pages.read(name)
-    old = None if raw is None else card_from(raw.decode("utf-8"), STRICTER_NOTE)
-    pages = old.pages if old is not None else ()
-    if page and page not in pages:
-        pages = (*pages, page)
-    card = Card(
-        record_id=record_id,
-        rule=STRICTER_NOTE,
-        rule_field="note",
-        state=STATE_MATCHED,
-        pages=pages,
-        value=text,
-    )
-    if card != old:
-        put_record(dest, name, card.render(text))
-    return card.pointer
