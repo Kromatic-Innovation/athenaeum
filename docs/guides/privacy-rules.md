@@ -239,12 +239,12 @@ fields a setting already keeps elsewhere, and those that belong on every page (`
 `supersedes`, `valid_from`, `valid_until`.
 
 In a field for the ids of other systems, what looks like an id is left alone: digits only, or
-one word without `@`, `+`, spaces or brackets. Anything else in it is looked at. These fields
-are `apollo_id`, `apollo_organization_id`, `drive_folder_ids`, `external_id`, `external_ids`,
-`google_contact_id`, `google_resource_name`, `hubspot_id`, `mural_board_ids`, `raised_from`,
-`slack_channels`, `slack_user_ids`, `source_object_id`. **A bare ten-digit number in one of
-them is taken for an id**, with dashes in it too, also when it is a phone number, and a note can
-use these names as well.
+one word with a letter in it and without `@`, `+`, spaces or brackets. Anything else in it is
+looked at. These fields are `apollo_id`, `apollo_organization_id`, `drive_folder_ids`,
+`external_id`, `external_ids`, `google_contact_id`, `google_resource_name`, `hubspot_id`,
+`mural_board_ids`, `raised_from`, `slack_channels`, `slack_user_ids`, `source_object_id`. **A
+bare ten-digit number in one of them is taken for an id**, also when it is a phone number, and
+a note can use these names too. With dashes or dots in it, it is looked at.
 
 Pages that are there already are not looked at either, and `emails`, `phones` and the other
 contact fields keep the settings they have.

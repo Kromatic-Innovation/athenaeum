@@ -1114,6 +1114,8 @@ def test_an_id_of_an_adapter_is_no_number_to_call(
         ("external_ids", {"home": "(415) 555-0134"}),
         ("raised_from", "jane@home.example.com"),
         ("slack_channels", [STREET]),
+        ("hubspot_id", "415-555-0134"),
+        ("external_ids", {"crm": "415.555.0134"}),
     ],
 )
 def test_the_name_of_an_id_field_does_not_let_a_value_stay(
