@@ -14,7 +14,7 @@ import pytest
 
 from athenaeum import privacy_decide
 from athenaeum.answers import PendingQuestion, parse_pending_questions, raise_pending_question
-from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+from athenaeum.decision_answers import write_and_apply_decision_answer, write_decision_answer
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.privacy_questions import (
     JOINED,
@@ -83,20 +83,29 @@ CLI = {"host": "cli", "surface": "tty", "adapter": "athenaeum-cli"}
 
 
 def answer(root: Path, question: PendingQuestion, verdict: str, **who: Any) -> Any:
-    """What ``athenaeum decisions answer`` does with the owner's answer."""
-    who = who or {"channel": CLI}
+    """What ``athenaeum decisions answer`` does with the owner's answer. With *who*, what an
+    answer from somewhere else does that says this about itself."""
+    given = who or {"channel": CLI, "owner_said": True}
     with opened(root) as store:
         shown = next(d for d in list_pending_decisions(store) if d["id"] == question.id)
-        write_decision_answer(
+        written = {"shown_fingerprint": shown["fingerprint"], **given}
+        done = write_and_apply_decision_answer(
             store,
+            config=load_config(root),
             decision_id=question.id,
             decision_type="question",
             verdict=verdict,
-            shown_fingerprint=shown["fingerprint"],
-            **who,
+            **written,
         )
-        outcomes = apply_decision_answers(store, config=load_config(root)).outcomes
-        return [o for o in outcomes if o.decision_id == question.id][-1]
+    assert done.outcome is not None
+    return done.outcome
+
+
+def ingest(root: Path) -> None:
+    """What the nightly run does with answer files and ticked boxes."""
+    from athenaeum.cli import main
+
+    assert main(["ingest-answers", "--path", str(root)]) in (0, 1)
 
 
 @pytest.fixture(params=[MAPPED, UNMAPPED, HISTORY], ids=["mapped", "unmapped", "history"])
@@ -600,29 +609,113 @@ def test_no_text_in_the_file_silences_a_question(
 @pytest.mark.parametrize(
     "who",
     [
-        {"answerer": {"kind": "human", "id": "user"}},
+        {"answerer": {"kind": "human", "id": "Ada Quill"}},
         {
-            "answerer": {"kind": "human", "id": "Human"},
+            "answerer": {"kind": "human", "id": "Ada Quill"},
             "channel": {"host": "a", "adapter": "athenaeum-mcp"},
         },
         {"channel": {"host": "a-host", "surface": "question-ui", "adapter": "athenaeum-mcp"}},
-        {"channel": None},
+        {"channel": CLI},
+        {"acted_by": {"id": "agent:x", "kind": "agent", "proof": "local-account"}},
+        {"acted_by": {"id": "ada", "kind": "person", "proof": "key-signed"}, "channel": CLI},
     ],
-    ids=["no-name", "mcp-no-name", "mcp", "nothing"],
+    ids=["named", "mcp-named", "mcp", "says-cli", "agent", "says-proven"],
 )
 @pytest.mark.parametrize("verdict", ["not private", "approve"])
-def test_a_permissive_answer_needs_a_named_person_or_the_owners_command(
+def test_only_the_owners_own_command_makes_something_public(
     root: Path, monkeypatch: pytest.MonkeyPatch, who: dict[str, Any], verdict: str
 ) -> None:
+    """What an answer says about who gave it is a claim, and no later run believes it."""
     with_field(root, NUMBER)
     compile_store(root, Model({}), monkeypatch)
     (asked,) = questions(root)
     done = answer(root, asked, verdict, **who)
-    assert not done.applied and ledger_rows(root) == [] and not (root / "privacy-rules").exists()
-    if done.error_code == "answerer_not_a_person" or "name" in done.message:
-        assert "decisions answer" in done.message or "person" in done.message
-    named = {"answerer": {"kind": "human", "id": "Ada Quill"}}
-    assert answer(root, asked, verdict, **named).applied
+    assert not done.applied
+    if done.error_code != "not_a_person":
+        assert done.error_code == "owner_only" and "athenaeum decisions answer" in done.message
+    for _ in range(2):
+        ingest(root)
+        compile_store(root, Model({}), monkeypatch)
+    assert ledger_rows(root) == [] and not (root / "privacy-rules").exists()
+    assert [q.answered for q in questions(root)] == [False]
+    assert answer(root, asked, verdict).applied
+
+
+@pytest.mark.parametrize("verdict", ["not private", "approve"])
+def test_an_answer_file_that_was_found_makes_nothing_public(
+    root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    with_field(root, NUMBER)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    with opened(root) as store:
+        (shown,) = list_pending_decisions(store)
+        write_decision_answer(
+            store,
+            decision_id=asked.id,
+            decision_type="question",
+            verdict=verdict,
+            shown_fingerprint=shown["fingerprint"],
+            channel=CLI,
+        )
+    ingest(root)
+    assert ledger_rows(root) == [] and not (root / "privacy-rules").exists()
+    assert [q.answered for q in questions(root)] == [False]
+
+
+def test_only_a_proven_person_the_server_identified_counts() -> None:
+    from athenaeum.decision_answers import proven_person
+
+    assert proven_person({"id": "ada", "kind": "person", "proof": "token-verified"})
+    for kind, proof in (
+        ("agent", "key-signed"), ("person", "declared"), ("person", "none"), ("person", "?"),
+    ):  # fmt: skip
+        assert not proven_person({"id": "ada", "kind": kind, "proof": proof})
+    assert not proven_person(None) and not proven_person({})
+
+
+@pytest.mark.parametrize("verdict", ["private", "not private"])
+def test_an_answer_refused_for_want_of_a_right_is_not_tried_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    """The next run has more rights than the caller had."""
+    from athenaeum import privacy_questions
+    from athenaeum.storage import AccessDenied
+
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise AccessDenied("read refused", location="vault", reason="no-grant")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(privacy_questions, "_settle", refuse)
+        done = answer(root, asked, verdict)
+    assert done.error_code == "act_not_permitted" and "decisions answer" in done.message
+    ingest(root)
+    assert ledger_rows(root) == [] and [q.answered for q in questions(root)] == [False]
+
+
+def test_current_is_for_these_questions_and_says_what_is_answered(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.cli import main
+
+    values = many(root, 4)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    path = root / "wiki" / "_pending_questions.md"
+    other = raise_pending_question(path, "Is it?", "context")["decision_id"]
+    base = ["decisions", "answer", "--type", "question", "--path", str(root), "--json"]
+    base += ["--shown-fingerprint", "current", "--include-sensitive", "--answer"]
+    capsys.readouterr()
+    assert main([*base, '{"verdict": "yes"}', "--id", str(other)]) == 1
+    assert "only for a question about a withheld" in capsys.readouterr().err
+    assert main([*base, '{"verdict": "private"}', "--id", asked.id]) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["applied"] and "values now: 4" in out.err
+    assert all(value in out.err and value not in out.out for value in values)
 
 
 def test_approve_writes_nothing_when_the_records_cannot_be_used(
@@ -682,21 +775,77 @@ def test_more_than_three_values_of_a_page_are_one_question(
     there = Model({}, merge={"# Larkspur Press": f"Ask {', '.join(values)}."})
     compile_store(root, there, monkeypatch, batch=batch)
     (asked,) = questions(root)
-    assert "Are the 5 values" in asked.question and "Larkspur Press" in asked.question
+    assert "5 values." in asked.description and "Larkspur Press" in asked.question
     assert not any(v in asked.raw_block for v in values)
     with opened(root) as store:
         (plain,) = list_pending_decisions(store)
         (shown,) = list_pending_decisions(store, include_sensitive=True)
     assert "withheld_values" not in plain and sorted(shown["withheld_values"]) == values
-    # What leaves the same page later belongs to it.
+    assert plain["summary"].endswith(" 5 values.")
+    # What leaves the same page later belongs to it, and the question says so.
     note(root, 1, "Larkspur Press moved again.\n")
     more = "Or desk5@mossreed.example.com and desk6@mossreed.example.com."
     compile_store(root, Model({}, merge={"# Larkspur Press": more}), monkeypatch, batch=batch)
     assert text_of(root, COMPANY_PAGE).count("[sensitive:") == 7
-    assert [q.id for q in questions(root)] == [asked.id]
+    (now,) = questions(root)
+    assert now.id == asked.id and "7 values." in now.description
+    # An answer to what it said before covers nothing.
+    old = {"channel": CLI, "owner_said": True, "shown_fingerprint": plain["fingerprint"]}
+    late = answer(root, asked, "not private", **old)
+    assert late.error_code == "stale" and ledger_rows(root) == []
+    before = (root / "wiki" / "_pending_questions.md").read_bytes()
+    compile_store(root, Model({}), monkeypatch)
+    assert (root / "wiki" / "_pending_questions.md").read_bytes() == before
     assert answer(root, asked, "private").applied
     rows = ledger_rows(root)
     assert len(rows) == 7 and {r["outcome"] for r in rows} == {"revoked"}
+
+
+def test_not_private_covers_only_what_the_question_showed(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when a value joined and the text of the question could not say so."""
+    from athenaeum.storage import every_cards, stored_key
+
+    many(root, 4)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    moss(root, STREET, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    status = f"asked:{asked.fingerprint}"
+    with opened(root) as store:
+        config = load_config(root)
+        key = stored_key(store, config)
+        assert key is not None
+        ((cards, late),) = (
+            (cards, card)
+            for cards in every_cards(store, config, key)
+            for card in cards
+            if "bbbb0002" in card.statuses
+        )
+        cards.set_statuses(late.record_id, {"bbbb0002": status})
+        (shown,) = (d for d in list_pending_decisions(store) if d["id"] == asked.id)
+    assert " 4 values." in shown["summary"]
+    done = answer(root, asked, "not private")
+    assert done.error_code == "stale" and ledger_rows(root) == []
+    now = next(q for q in questions(root) if q.fingerprint == asked.fingerprint)
+    assert "5 values." in now.description
+
+
+def test_a_group_names_the_page_its_text_was_merged_into(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    many(root, 4)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    old, other = root / "wiki" / PAGE, root / "wiki" / COMPANY_PAGE
+    moved = [n for n in old.read_text(encoding="utf-8").splitlines() if n.startswith("- [")]
+    old.unlink()
+    other.write_text(other.read_text(encoding="utf-8") + "\n" + "\n".join(moved) + "\n")
+    compile_store(root, Model({}), monkeypatch)
+    (now,) = questions(root)
+    assert "Larkspur Press" in now.question and "Moss" not in now.question
+    assert "Moss" in asked.question
 
 
 def test_up_to_three_values_are_a_question_each(
@@ -900,6 +1049,26 @@ def test_a_field_name_that_tells_the_value_is_not_shown(
     (asked,) = questions(root)
     assert asked.conflict_type == "privacy-value" and name not in asked.raw_block
     assert "a frontmatter field" in asked.question
+
+
+def test_a_question_says_when_the_name_of_a_field_still_shows_the_value(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_field(root, {NUMBER: NUMBER}, field="reach")
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert "The name of the frontmatter field has the value in it too" in asked.description
+    assert NUMBER not in asked.raw_block and NUMBER in text_of(root, PAGE)
+
+
+@pytest.mark.parametrize("field", ["external_ids", "raised_from", "hubspot_id"])
+def test_an_id_of_an_adapter_is_no_number_to_call(
+    root: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    value = {"crm": "4155550134"} if field == "external_ids" else "4155550134"
+    with_field(root, value, field=field)
+    compile_store(root, Model({}), monkeypatch)
+    assert questions(root) == [] and "4155550134" in text_of(root, PAGE)
 
 
 @TRANSPORTS

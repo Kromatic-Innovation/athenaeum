@@ -212,8 +212,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `private`, `not private` and `one by one`. `athenaeum decisions list --include-sensitive` shows
   the values a privacy question is about, and `read_entity` with `include_sensitive` also shows
   what is withheld in a frontmatter field (athenaeum#4000).
-- `athenaeum decisions answer --shown-fingerprint current` answers an item as it is now, and
-  prints it (athenaeum#4000).
+- `not private` and `approve` are only taken from the owner's own command on this machine. Over
+  MCP and from an answer file they are refused for good, and the reply has the command to use
+  (athenaeum#4000).
+- `athenaeum decisions answer --shown-fingerprint current` answers a question about a withheld
+  value as it is now, and prints it (athenaeum#4000).
 - `athenaeum privacy holds --json` is now an object: `holds` has the list it was before, and
   `withheld` counts the values that wait (athenaeum#4000).
 - Values taken off a page that are in `excluded/` only because no setting names a place for

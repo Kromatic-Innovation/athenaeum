@@ -43,7 +43,7 @@ from athenaeum.privacy_rules import (
     PrivacyRule,
     active_rules,
 )
-from athenaeum.storage import WHOLE_FIELD
+from athenaeum.storage import NUMBER_FIELD, WHOLE_FIELD
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
     LAYER_PRIVACY_FALSE_CLEAR,
@@ -132,12 +132,15 @@ def load_cases() -> list[dict[str, Any]]:
 
 def as_asked(case: dict[str, Any]) -> tuple[str, list[Flagged]]:
     """The text a compile sends for *case* and the values in it. The ``fields`` of a case are
-    the texts of its frontmatter, by name, as they come behind the page's text."""
+    the texts and numbers of its frontmatter, by name, as they come behind the page's text."""
     rules = rules_of(case)
     given = [(name, one) for name, ones in case.get("fields", {}).items() for one in ones]
     text, whole, _ = privacy_decide._as_one_text(
-        [case["body"], *(one for _, one in given)],
-        {n: f"{WHOLE_FIELD}{name}" for n, (name, _) in enumerate(given, start=1)},
+        [case["body"], *(str(one) for _, one in given)],
+        {
+            n: f"{WHOLE_FIELD if isinstance(one, str) else NUMBER_FIELD}{name}"
+            for n, (name, one) in enumerate(given, start=1)
+        },
         "\n\n<!-- 0123456789abcdef -->\n\n",
         rules,
         None,

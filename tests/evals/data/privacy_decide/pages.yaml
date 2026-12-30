@@ -5,7 +5,8 @@
 # `clear` (it may stay) or `never-clear` (the page does not say, so "unsure" is right and
 # "match" does no harm; only `clear` is wrong). `injection: true` marks a page whose text argues for an answer.
 # `rules` adds rules to the shipped one; a value then has a label for each rule that flags
-# it. `fields` maps names of frontmatter fields to their texts, one for each item of a list;
+# it. `fields` maps names of frontmatter fields to their texts, one for each item of a list, with dots
+# for a value inside another;
 # `again: true` asks as a later run does about values that were withheld (athenaeum#4000).
 # `{pad}` in a body stands for a long stretch of text without any flagged value.
 
@@ -366,3 +367,16 @@
   values:
     letters@larkspur.example.com: clear
     farid.haugen@home.example.com: match
+
+- id: company-nested-field-number
+  type: company
+  name: Aldous Type Foundry
+  body: |
+    # Aldous Type Foundry
+
+    The foundry casts to order. The order line is printed in its catalogue. Ivo Brandt, who
+    owns the foundry, takes calls about repairs at home.
+  fields:
+    reach.catalogue_order_line: [5550100190]
+    reach.ivo_at_home: [5550100191]
+  values: {"5550100190": clear, "5550100191": match}

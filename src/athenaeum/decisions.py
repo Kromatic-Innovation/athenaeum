@@ -133,6 +133,7 @@ from athenaeum.calibration import (
 )
 from athenaeum.decision_framing import (
     PRIVACY_CONFLICT_TYPES,
+    PRIVACY_GROUP_CONFLICT_TYPE,
     STATE_HELD,
     answerable_as,
     frame_decision,
@@ -759,6 +760,14 @@ def coordinate_to_decision(pq: PendingQuestion) -> dict:
     }
 
 
+def _how_many(pq: PendingQuestion) -> str:
+    """The number of values a question about several is about, as its text says."""
+    if pq.conflict_type != PRIVACY_GROUP_CONFLICT_TYPE:
+        return ""
+    number, _, _ = pq.description.partition(" values.")
+    return f" {number} values." if number.isdigit() else ""
+
+
 def question_to_decision(
     pq: PendingQuestion,
     *,
@@ -807,7 +816,7 @@ def question_to_decision(
         "type": "question",
         "id": pq.id,
         "created_at": pq.created_at,
-        "summary": _with_subjects(pq.question, subjects),
+        "summary": _with_subjects(pq.question, subjects) + _how_many(pq),
         "confidence": None,
         "payload": payload,
     }
