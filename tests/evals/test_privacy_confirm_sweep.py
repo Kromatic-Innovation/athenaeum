@@ -20,17 +20,19 @@ def test_the_second_privacy_call(calibration_session: Any) -> None:
         pytest.skip(why)
     stage = os.environ.get(sweep.STAGE_ENV, "")
     assert stage in sweep.STAGES, f"set {sweep.STAGE_ENV} to one of {', '.join(sweep.STAGES)}"
-    if stage != "1":
-        assert stage == sweep.AFTER_STAGE_1, (
-            f"stage {stage} was asked for, and AFTER_STAGE_1 is {sweep.AFTER_STAGE_1}"
-        )
+    if stage in ("2b", "2c"):
+        assert stage == sweep.AFTER_STAGE_1, f"AFTER_STAGE_1 is {sweep.AFTER_STAGE_1}"
+    if stage == "4":
+        assert stage == sweep.AFTER_STAGE_3, f"AFTER_STAGE_3 is {sweep.AFTER_STAGE_3}"
+        assert sweep.STAGE_3_COST is not None, "set STAGE_3_COST to what stage 3 did cost"
     client, pages = build_live_client(), sweep.load_pages()
     results: list[sweep.Result] = []
 
     def run(variant: sweep.Variant) -> None:
-        result = sweep.ask(variant, pages, client)
+        result = sweep.ask(variant, pages, client, dollars=sweep.dollars_for(stage))
         results.append(result)
-        print("\n".join(["", *result.wrong, "", sweep.HEAD, result.row()]), flush=True)
+        lines = ["", *result.said, "", *result.wrong, "", sweep.HEAD, result.row()]
+        print("\n".join(lines), flush=True)
         used = sum(r.usage.input_tokens + r.usage.output_tokens for r in results)
         assert used <= sweep.STAGES[stage], used
         calibration_session.input_tokens += result.usage.input_tokens
@@ -52,5 +54,7 @@ def test_the_second_privacy_call(calibration_session: Any) -> None:
     if winner is None and stage == "1":
         after = sweep.better_of(results[1], results[2])
         print(f"next: {f'stage {after}; commit it as AFTER_STAGE_1' if after else 'nothing'}")
+    elif winner is None and stage == "3":
+        print(f"next: stage 4; AFTER_STAGE_3 = '4', STAGE_3_COST = {results[0].dollars:.4f}")
     elif winner is None:
-        print("nothing further is tried with paid runs")
+        print("no more tests: a clear from a model counts as undecided")

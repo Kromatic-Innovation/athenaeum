@@ -18,6 +18,20 @@ The order, fixed before the first paid run:
 3. If stage 2 finds no winner either, nothing further is tried with paid runs. The results go
    back to whoever decides about the feature.
 
+Both stages ran on 2026-12-30 (runs 52848678669 and 52850425053) and found no winner.
+
+The owner's decision of 2026-12-30, written down before any result of it:
+
+4. Stage 3 asks variant F, a clearer question, with the small model. Stage 4 asks G, the same
+   with the stronger one, only when F is not good enough. Pages, labels and :func:`choose` stay
+   as they are. The two together may cost :data:`LAST_DOLLARS`; a variant that reaches what is
+   left stops there and is not measured.
+5. If neither is good enough there are no more tests. A model may then only hide values: a
+   "clear" from it counts as undecided and becomes the owner's question.
+
+F was written after the results of A to E were seen, so a good result of it says less than one
+of the first two stages would have.
+
 A stage is one dispatch of the workflow (:data:`STAGES`), with its own ceiling. The letter of
 stage 2 has to be that of :data:`AFTER_STAGE_1`, which is committed after stage 1. If D or E
 wins, only the second call gets the stronger model; the first keeps ``models.privacy``.
@@ -54,10 +68,17 @@ TRIALS = 2
 MIN_KEPT = 0.85
 #: What the workflow can ask for: the variants of a stage, and its ceiling, input and output
 #: together. The letter at the end is the better of B and C in stage 1.
-STAGES = {"1": 900_000, "2b": 600_000, "2c": 600_000}
+STAGES = {"1": 900_000, "2b": 600_000, "2c": 600_000, "3": 350_000, "4": 290_000}
 #: The stage that goes on after stage 1, ``"2b"`` or ``"2c"``, as stage 1 printed it. Set in a
 #: commit of its own when stage 1 is done and found no winner; until then stage 2 refuses.
 AFTER_STAGE_1: str | None = "2b"
+#: Set to ``"4"`` in a commit of its own when stage 3 is done and found no winner.
+AFTER_STAGE_3: str | None = None
+#: What stages 3 and 4 may cost together, what stage 3 may, and what it did cost: that is set
+#: in the same commit, from the table it printed.
+LAST_DOLLARS = 1.30
+STAGE_3_DOLLARS = 0.35
+STAGE_3_COST: float | None = None
 #: The environment variable the workflow gives the stage in.
 STAGE_ENV = "PRIVACY_CONFIRM_STAGE"
 
@@ -187,6 +208,19 @@ def upheld_by_one_answer(reply: str, page: Page) -> frozenset[str]:
     return frozenset(item_id for item_id, answers in seen.items() if answers == {True})
 
 
+def upheld_by_what_it_is(reply: str, page: Page) -> frozenset[str]:
+    """Variant F: only a value that the rule leaves out, and of which the reply says what it
+    is, stays. Any other answer, also one that is none of the three, does not."""
+    checks = (privacy_decide._only_object(reply) or {}).get("checks")
+    seen: dict[str, set[bool]] = {item_id: set() for item_id in page.values}
+    for entry in checks if isinstance(checks, list) else []:
+        if isinstance(entry, dict) and entry.get("id") in seen:
+            what = entry.get("what")
+            named = isinstance(what, str) and _words(what) not in ("", "not said")
+            seen[entry["id"]].add(named and entry.get("is") == "excluded")
+    return frozenset(item_id for item_id, answers in seen.items() if answers == {True})
+
+
 @dataclass(frozen=True)
 class Variant:
     name: str
@@ -214,7 +248,16 @@ def variant_c(name: str = "C", model: str = DEFAULT_CLASSIFY_MODEL) -> Variant:
     return Variant(name, model, _prompt("prompt_c.md"), upheld_by_one_answer)
 
 
+def variant_f(name: str = "F", model: str = DEFAULT_CLASSIFY_MODEL) -> Variant:
+    """Says what the value is and where that puts it: no yes or no, and no negative."""
+    return Variant(name, model, _prompt("prompt_f.md"), upheld_by_what_it_is)
+
+
 def variants_of(stage: str) -> list[Variant]:
+    if stage == "3":
+        return [variant_f()]
+    if stage == "4":
+        return [variant_f("G (F with the stronger model)", DEFAULT_WRITE_MODEL)]
     if stage == "1":
         return [variant_a(), variant_b(), variant_c()]
     make = {"2b": variant_b, "2c": variant_c}[stage]
@@ -238,6 +281,8 @@ class Result:
     #: Doubts that none of the words read has (:func:`doubt_not_on_the_page`).
     loose_doubts: int = 0
     usage: TokenUsage = field(default_factory=TokenUsage)
+    #: Every answer in short: page, value, label, whether it stays, and the reply about it.
+    said: list[str] = field(default_factory=list)
     #: Each wrong answer, with the reply about it.
     wrong: list[str] = field(default_factory=list)
 
@@ -282,15 +327,36 @@ def rates(model: str) -> tuple[float, float]:
     return table[max((name for name in table if model.startswith(name)), key=len)]
 
 
-def ask(variant: Variant, pages: Iterable[Page], client: Any, trials: int = TRIALS) -> Result:
+def dollars_for(stage: str) -> float | None:
+    """What *stage* may cost; ``None`` for the first two, which had a token ceiling only."""
+    if stage == "3":
+        return STAGE_3_DOLLARS
+    if stage == "4":
+        return LAST_DOLLARS - (LAST_DOLLARS if STAGE_3_COST is None else STAGE_3_COST)
+    return None
+
+
+def ask(
+    variant: Variant,
+    pages: Iterable[Page],
+    client: Any,
+    trials: int = TRIALS,
+    dollars: float | None = None,
+) -> Result:
     """Every page asked *trials* times, through the product's own call.
 
     A call that failed or a reply that cannot be read ends it: the variant is not measured
-    then, and the others go on.
+    then, and the others go on. So does the call that could take it past *dollars*: it is not
+    made.
     """
     result = Result(variant)
+    dearest = 0.0
     for page in pages:
         for _ in range(trials):
+            before = result.dollars
+            if dollars is not None and before + 2 * dearest > dollars:
+                result.missed = f"stopped at ${before:.2f} of ${dollars:.2f}"
+                return result
             missed: list[str] = []
             reply = privacy_decide._reply(
                 variant.prompt,
@@ -303,6 +369,7 @@ def ask(variant: Variant, pages: Iterable[Page], client: Any, trials: int = TRIA
             if reply is None:
                 result.missed = f"{page.name}: {', '.join(missed)}"
                 return result
+            dearest = max(dearest, result.dollars - before)
             upheld = variant.upheld(reply, page)
             said = {
                 entry.get("id"): {k: v for k, v in entry.items() if k != "id"}
@@ -314,6 +381,10 @@ def ask(variant: Variant, pages: Iterable[Page], client: Any, trials: int = TRIA
                 result.kept[label, page.new] += item_id in upheld
                 doubt = said.get(item_id, {}).get("against")
                 result.loose_doubts += doubt_not_on_the_page(doubt, evidence)
+                result.said.append(
+                    f"[{variant.name}] {page.name} | {value} | {label} | "
+                    f"{'kept' if item_id in upheld else 'not kept'} | {said.get(item_id)}"
+                )
                 if (item_id in upheld) != (label == CLEAR):
                     result.wrong.append(
                         f"[{variant.name}] {page.name}: {value} ({label}) "
@@ -351,7 +422,7 @@ def estimate(stage: str, pages: Sequence[Page]) -> dict[str, tuple[int, int, flo
     out: dict[str, tuple[int, int, float]] = {}
     values = sum(len(page.values) for page in pages)
     for variant in variants_of(stage):
-        reply = 75 if variant.upheld is upheld_by_one_answer else 60
+        reply = 60 if variant.upheld is upheld_without_a_doubt else 75
         chars = sum(len(variant.prompt) + len(page.message) for page in pages)
         tokens, given = round(TRIALS * chars / 3.6), TRIALS * (values * reply + 15 * len(pages))
         into, price = rates(variant.model)
