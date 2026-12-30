@@ -633,5 +633,8 @@ def _inject_provenance_frontmatter(
         # is taken into that block, so that the note is no looser than it was.
         found = labels.read(content)
         if labels.restricts(found):
-            rendered = labels.no_looser(rendered, found)
+            meta_top, body_top = parse_frontmatter(rendered)
+            meta_top = dict(meta_top)
+            meta_top[labels.key] = found.written or found.label or labels.order[-1]
+            rendered = render_frontmatter(meta_top) + "\n" + body_top.lstrip("\n")
     return rendered

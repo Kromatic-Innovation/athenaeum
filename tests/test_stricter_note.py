@@ -31,6 +31,7 @@ from athenaeum.models import EscalationItem, RawFile, TokenUsage, parse_frontmat
 from athenaeum.page_labels import may_join
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
+from athenaeum.quarantine import quarantine_file, release_quarantine
 from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import content_reader_for, load_config
@@ -90,10 +91,12 @@ _PAGES = {
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _env(monkeypatch: pytest.MonkeyPatch) -> Any:
     _clean_env(monkeypatch)
     monkeypatch.setattr(embedding, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
     monkeypatch.setattr(embedding, "_EF_LOADED", True)
+    yield
+    _STORES.clear()
 
 
 def _note(uid: str, label: str | None, *, extra: str = "") -> str:
@@ -119,6 +122,19 @@ def _root(tmp_path: Path, notes: list[str], config: dict[str, Any] | None = CONF
     return root
 
 
+def _store(root: Path) -> Any:
+    """The store as the command line opens it: with the settings of *root*, so that it
+    knows the labels and the private location."""
+    _store_over(root)  # sets the caller, and closes with the test
+    opened = _STORES.get(root)
+    if opened is None:
+        opened = _STORES[root] = storage.facade_for(root, load_config(root))
+    return opened
+
+
+_STORES: dict[Path, Any] = {}
+
+
 def _compile(root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool) -> list[str]:
     """Run a compile; what was asked of the model."""
     asked: list[str] = []
@@ -133,7 +149,7 @@ def _compile(root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool) -> list[s
 
     client = _FakeClient(respond)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
-    assert run(_store_over(root), batch_mode=batch) == 0
+    assert run(_store(root), batch_mode=batch) == 0
     return asked
 
 
@@ -366,7 +382,7 @@ def _compile_as(
 
     client = _FakeClient(record)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
-    assert run(_store_over(root), batch_mode=batch) == 0
+    assert run(_store(root), batch_mode=batch) == 0
     return asked
 
 
@@ -471,7 +487,7 @@ def test_pages_with_different_labels_are_not_merged(
         absorbed_path=str(gone),
     )
 
-    report = merge_duplicate_persons([pair], apply=True, store=_store_over(root))
+    report = merge_duplicate_persons([pair], apply=True, store=_store(root))
 
     if merged:
         assert report.merged == 1
@@ -680,8 +696,8 @@ def test_a_stricter_note_that_needs_no_model_is_kept_off(
 
 
 def _guard_of(root: Path) -> Any:
-    [raw] = discover_raw_files(_store_over(root), reader=content_reader_for(root, {}))
-    guard = guard_for(raw, _store_over(root), load_config(root), root=root)
+    [raw] = discover_raw_files(_store(root), reader=content_reader_for(root, {}))
+    guard = guard_for(raw, _store(root), load_config(root), root=root)
     assert guard is not None
     return guard
 
@@ -717,9 +733,9 @@ def test_a_batch_collected_after_the_page_became_looser(
     classify = _FakeClient(respond, allow_sync=False, never_end=knob == "classify")
     write = _FakeClient(respond, allow_sync=False, never_end=knob == "write")
     process_batch_run(
-        discover_raw_files(_store_over(root), reader=content_reader),
+        discover_raw_files(_store(root), reader=content_reader),
         wiki_index(root / "wiki", reader=content_reader),
-        _store_over(root),
+        _store(root),
         classify,
         FALLBACK_TYPES,
         FALLBACK_TAGS,
@@ -740,7 +756,7 @@ def test_a_batch_collected_after_the_page_became_looser(
 
     collect_pending_batches(
         wiki_index(root / "wiki", reader=content_reader),
-        _store_over(root),
+        _store(root),
         classify,
         FALLBACK_TYPES,
         FALLBACK_TAGS,
@@ -829,6 +845,7 @@ def test_remember_keeps_a_label_its_own_block_would_hide() -> None:
     written = _inject_provenance_frontmatter(
         "\n---\naccess: confidential\n---\nx\n", "sessions", None, labels=rule
     )
+    assert parse_frontmatter(written)[0]["access"] == "confidential"
     assert not may_join(rule.of(written), "internal", ORDER)
 
 
@@ -890,7 +907,7 @@ def test_no_page_is_written_when_its_label_changes_during_the_compile(
 
     client = _FakeClient(respond)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
-    run(_store_over(root), batch_mode=batch)
+    run(_store(root), batch_mode=batch)
 
     assert "access: confidential" in page.read_text()
     assert SENTINEL not in page.read_text()
@@ -924,13 +941,13 @@ def _compile_failing(root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool) -
 
     client = _FakeClient(respond)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
-    run(_store_over(root), batch_mode=batch)
+    run(_store(root), batch_mode=batch)
     return asked
 
 
 def test_the_index_does_not_name_a_stricter_page(tmp_path: Path) -> None:
     root = _root(tmp_path, [])
-    rebuild_index(_store_over(root), config=load_config(root))
+    rebuild_index(_store(root), config=load_config(root))
 
     index = (root / "wiki" / "_index.md").read_text()
     assert "Thornhollow" in index and "Vantor Mills" not in index
@@ -980,7 +997,7 @@ def test_a_compiled_page_written_again_keeps_label_and_pointers(
         "rationale": "s",
     }
     _write_clusters(root, [row])
-    store = _store_over(root)
+    store = _store(root)
     merge_clusters_to_wiki(store, config=load_config(root))
     page = next((root / "wiki").glob("auto-*.md"))
     pointer = pointer_text("stricter-note", "0" * 32)
@@ -1007,7 +1024,7 @@ def test_a_failed_batch_does_not_log_what_the_model_said(
 
     client = _FakeClient(respond)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
-    run(_store_over(root), batch_mode=True)
+    run(_store(root), batch_mode=True)
 
     assert SENTINEL not in caplog.text
 
@@ -1017,7 +1034,7 @@ def test_a_stricter_note_over_a_bound_is_not_moved_under_the_wiki(
     tmp_path: Path, label: str, stays: bool
 ) -> None:
     root = _root(tmp_path, [_note("zq000001", label)])
-    store = _store_over(root)
+    store = _store(root)
     [path] = (root / "raw").rglob("*.md")
     raw = RawFile(
         path=path,
@@ -1040,3 +1057,40 @@ def test_a_stricter_note_over_a_bound_is_not_moved_under_the_wiki(
             )
 
     assert moved.called is not stays
+
+
+def test_a_question_about_a_merge_of_a_stricter_note_holds_none_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path, [_note("zq000002", "confidential")])
+    client = _FakeClient(lambda params: "ESCALATE: Berlin or Paris")
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+
+    run(_store(root), batch_mode=False)
+
+    assert SENTINEL not in _outside(root)
+    assert any(SENTINEL in card.value for card in _cards(root))
+
+
+def test_a_released_quarantined_note_stays_off_the_looser_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path, [_note("zq000001", "confidential")])
+    store = _store(root)
+    [path] = (root / "raw").rglob("*.md")
+    raw = RawFile(
+        path=path,
+        source=path.parent.name,
+        timestamp="20240410T120000Z",
+        uuid8="aabbccd0",
+        reader=content_reader_for(root),
+    )
+    record = quarantine_file(
+        raw, wiki_store=store, raw_store=store, bound="bytes", detail="d", violations=1
+    )
+    release_quarantine(store, store, quarantine_id=record["id"])
+
+    asked = _compile(root, monkeypatch, False)
+
+    assert SENTINEL not in _outside(root)
+    assert not any(SENTINEL in request for request in _merge_requests(asked))
