@@ -982,7 +982,7 @@ class _RuledMover:
             if ours and not move.arrived:
                 move = self._record(replace(move, arrived=True))
             if ours or (move.arrived and there is not None):  # or edited there since
-                self._note_arrival(move, there)
+                self._note_arrival(move)
                 return True
             return self._bring_back(move)
         if not ours:
@@ -995,13 +995,13 @@ class _RuledMover:
         meta = self.store.pages.meta(page.there, location=page.target)
         return self.move(page, again=False, over=None if meta is None else meta.version)
 
-    def _note_arrival(self, move: _Open, there: bytes | None) -> None:
+    def _note_arrival(self, move: _Open) -> None:
         """*move*'s page is in the private store alone. Its undo copies go at once: they are
-        whole copies of it. The rest is for :meth:`clean_up`."""
+        whole copies of it. The rest is for :meth:`clean_up`, also the copies under its uid."""
         self.arrived.append(move)
         pages = self.store.pages
         try:
-            self.store.forget_undo(pages.ref(move.page.name), pages=[there])
+            self.store.forget_undo(pages.ref(move.page.name))
             self.store.forget_undo(pages.ref(move.page.name, location=DEFAULT_ADAPTER_NAME))
         except UndoError as exc:
             self.failed = True
@@ -1214,14 +1214,17 @@ class _Quotes:
     """Whether a text names a page and says something the page says.
 
     That is several words in a row from its body or from one frontmatter value; for a body or
-    a value of fewer words, all of them, two at least. A shorter quote is not found.
+    a value of fewer words, all of them, two at least. A shorter quote is not found, nor one
+    in a text that does not name the page by its title, alias, uid or file name.
     """
 
     def __init__(self, page: RuledPage, data: bytes) -> None:
         self.page = page
-        names = (page.uid, page.name.removesuffix(".md"), page.title)
-        self._names = [_folded(name) for name in names if name]
         meta, body = _split(data)
+        aliases = meta.get("aliases")
+        names = [page.uid, page.name.removesuffix(".md"), page.title]
+        names.extend(str(x) for x in (aliases if isinstance(aliases, list) else ()) if x)
+        self._names = [_folded(name) for name in names if name]
         title = _words(page.title)
         lines = [line for line in body.splitlines() if _words(line) != title]
         said = [
@@ -1337,4 +1340,10 @@ def move_ruled_pages(
             report.unfinished.append(f"the move of the page with uid {page.uid}: {exc}")
     mover.clean_up()
     mover.finish()
+    if page_rules(config) or mover.arrived:
+        arrived = [move.page.uid for move in mover.arrived]
+        try:
+            storage.remember_private_pages(store, config, moved=arrived)
+        except (*_MOVE_ERRORS, local.LocalRefusal) as exc:
+            report.unfinished.append(f"the list of pages in private stores ({exc})")
     return report

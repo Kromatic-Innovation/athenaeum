@@ -3321,7 +3321,8 @@ class BatchCollectResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
-    #: Refs that update a page which went to a private store meanwhile (athenaeum#4486).
+    #: Refs that update, or may be about, a page which went to a private store meanwhile
+    #: (athenaeum#4486).
     #: Nothing is written for them; the raw stays on disk. No failure.
     kept_refs: list[str] = field(default_factory=list)
     #: Refs still held by a batch that had not ended at collect time, plus any
@@ -3410,6 +3411,16 @@ def _log_discard(reason: str, ref: str, batch_id: str) -> None:
     )
 
 
+def _keep_for_moved_page(
+    out: "BatchCollectResult", ref: str, batch_id: str, dropped: list[str]
+) -> None:
+    """Apply nothing for the file *ref*, and keep it: its page is in a private store by now."""
+    _log_discard("page-moved", ref, batch_id)
+    out._count("page-moved")
+    out.kept_refs.append(ref)
+    dropped.append(ref)
+
+
 def _states_for_classify_handle(
     handle: batch_state.PendingBatch,
     index: EntityIndex,
@@ -3444,6 +3455,13 @@ def _states_for_classify_handle(
             _log_discard(reason or "raw-missing", record.ref, handle.batch_id)
             out._count(reason or "raw-missing")
             dropped.append(record.ref)
+            continue
+        # athenaeum#4486: the model was told that the page is known, so its answer leaves the
+        # page out. With the page in a private store the note would be used up for nothing.
+        if storage.may_mean_page_moved_since(
+            store, cast("dict[str, Any] | None", config), handle.submitted_at, raw.content
+        ):
+            _keep_for_moved_page(out, record.ref, handle.batch_id, dropped)
             continue
         # athenaeum#3168: the raw is re-read from disk, so re-apply the
         # first-read screen the submitting run applied.
@@ -3527,10 +3545,7 @@ def _states_for_write_handle(
             dropped.append(ref)
             continue
         if _updates_page_that_moved(entry, moved):
-            _log_discard("page-moved", ref, handle.batch_id)
-            out._count("page-moved")
-            out.kept_refs.append(ref)
-            dropped.append(ref)
+            _keep_for_moved_page(out, ref, handle.batch_id, dropped)
             continue
         st = _FileState(raw=raw)
         skipped = entry.get("skipped")

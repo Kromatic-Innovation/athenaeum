@@ -480,7 +480,7 @@ def admit_page_write(
     if vault_roots:
         _vmeta, _vbody = parse_frontmatter(content)
         _whole = whole_page_folders(cfg, knowledge_root)
-        if _whole and _starts_public_copy(store, cfg, page_path, _vmeta, wiki_dir, location):
+        if _starts_public_copy(store, cfg, page_path, _vmeta, wiki_dir, location):
             log.warning(
                 "write REFUSED (%s): the page is in a private store, or belongs in one", source
             )

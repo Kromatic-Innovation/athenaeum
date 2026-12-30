@@ -42,17 +42,24 @@ The write helpers go through the directory view of the destination's root:
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
+import unicodedata
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
+from athenaeum.models import parse_frontmatter
 from athenaeum.privacy_rules import PageRule
 from athenaeum.request_context import internal_listing
 from athenaeum.storage.facade import StorageFacade, as_store
+from athenaeum.storage.local import area as local_area
 from athenaeum.storage.local import cache_root, probe
 from athenaeum.storage.routing import (
+    WHOLE_PAGES_DIR,
     ReadOnlySurfaceError,
     available_adapters,
     page_rule_for,
@@ -76,13 +83,17 @@ __all__ = [
     "is_issued",
     "location_destination",
     "location_root",
+    "may_mean_page_moved_since",
     "move_record",
+    "name_key",
     "place_of_new_page",
+    "private_names_away",
     "private_page_matches",
     "private_page_with",
     "put_record",
     "record_destination",
     "records_root_for_read",
+    "remember_private_pages",
     "remove_record",
     "remove_record_entry",
     "require_whole_page_place",
@@ -93,6 +104,8 @@ __all__ = [
     "vault_of_page",
     "whole_page_destination",
 ]
+
+log = logging.getLogger(__name__)
 
 #: What only this module holds: the constructor of :class:`Destination` refuses without it.
 _ISSUER = object()
@@ -236,25 +249,35 @@ def location_root(
 
 
 def require_whole_page_place(
-    store: StorageFacade | None, config: dict[str, Any] | None, *, location: str
+    store: StorageFacade, config: dict[str, Any] | None, *, location: str
 ) -> None:
     """Refuse when no whole page may be written to *location* now (athenaeum#4486).
 
-    Raises as :func:`athenaeum.storage.whole_page_write_root` does.
+    Raises as :func:`athenaeum.storage.whole_page_write_root` does, and
+    :class:`ReadOnlySurfaceError` when pages were kept there and their folder is gone: the
+    disk is not connected, and whatever is at that path now is another folder.
     """
     whole_page_write_root(location, config, _knowledge_path(store))
+    if location in _away(store, config):
+        raise ReadOnlySurfaceError(
+            f"location {location!r} is not there: pages were kept in its folder "
+            f"{WHOLE_PAGES_DIR}/, which is gone. If you removed it yourself, make an empty one"
+        )
 
 
 def whole_page_destination(
-    store: StorageFacade | None, config: dict[str, Any] | None, rule: PageRule | None
+    store: StorageFacade, config: dict[str, Any] | None, rule: PageRule | None
 ) -> tuple[Path | None, tuple[Path, ...]]:
     """``(folder a new page goes to, every folder of whole private pages)`` (athenaeum#4486).
 
     The first is that of the page *rule* that selects the page, ``None`` without one. It
-    raises as :func:`athenaeum.storage.whole_page_write_root` does.
+    raises as :func:`require_whole_page_place` does.
     """
     home = _knowledge_path(store)
-    root = None if rule is None else whole_page_write_root(rule.store, config, home)
+    root = None
+    if rule is not None:
+        require_whole_page_place(store, config, location=rule.store)
+        root = whole_page_write_root(rule.store, config, home)
     return root, tuple(folder for _name, folder in whole_page_folders(config, home))
 
 
@@ -272,41 +295,152 @@ class WholePagePlace(NamedTuple):
     root: Path
 
 
-#: Folder of whole private pages -> file name -> (its stamp, its uid), for each open store.
-_PRIVATE_UIDS: weakref.WeakKeyDictionary[Any, dict[Path, dict[str, tuple[Any, str]]]] = (
-    weakref.WeakKeyDictionary()
-)
+class _Kept(NamedTuple):
+    """What is known of one file in a folder of whole private pages."""
+
+    stamp: Any
+    uid: str
+    names: frozenset[str]
+
+
+#: Folder of whole private pages -> file name -> what is known, for each open store.
+_KEPT: weakref.WeakKeyDictionary[Any, dict[Path, dict[str, _Kept]]] = weakref.WeakKeyDictionary()
+#: The machine's memory of which pages are where, as hashes: a location on a disk that is not
+#: connected cannot be asked. Beside the move records.
+_MEMORY_AREA = "storage_moves"
+
+
+def name_key(name: str) -> str:
+    """How a page's name or uid is remembered: no text of a private page is kept."""
+    folded = unicodedata.normalize("NFC", name).strip().casefold()
+    return hashlib.sha256(folded.encode("utf-8")).hexdigest()
+
+
+def _memory(store: StorageFacade) -> dict[str, Any]:
+    """``places``: location -> the keys of the uids and names there; ``moved``: uid key -> when."""
+    area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
+    name = f"places-{store_key(store)}.json"
+    if not area.present(name):
+        return {"places": {}, "moved": {}}
+    try:
+        found = json.loads(area.read(name))
+        return {"places": dict(found["places"]), "moved": dict(found["moved"])}
+    except (ValueError, KeyError, TypeError):
+        log.warning("the list of pages in private stores is damaged; the next run makes a new one")
+        return {"places": {}, "moved": {}}
+
+
+def _kept_in(store: StorageFacade, folder: Path) -> dict[str, _Kept]:
+    """The pages in *folder*. Only files that changed since the last question are read."""
+    known = _KEPT.setdefault(as_store(store), {})
+    before = known.get(folder, {})
+
+    def look(name: str, stamp: Any) -> _Kept:
+        if name in before and before[name].stamp == stamp:
+            return before[name]
+        data = pages.read(name) or b""
+        meta, _body = parse_frontmatter(data.decode("utf-8", "replace"))
+        aliases = meta.get("aliases") if isinstance(meta, dict) else None
+        said = [meta.get("name") if isinstance(meta, dict) else None]
+        said.extend(aliases if isinstance(aliases, list) else ())
+        return _Kept(stamp, page_uid(data), frozenset(str(each) for each in said if each))
+
+    with internal_listing():
+        pages = dir_view(folder).pages
+        stamps: Mapping[str, Any] | None = pages.stamps()
+        if stamps is None:  # a link among them, or no folder on disk
+            stamps = {meta.key.name: meta.version for meta in pages.list(hidden=True)}
+        known[folder] = {name: look(name, stamp) for name, stamp in stamps.items()}
+    return known[folder]
+
+
+def _away(store: StorageFacade, config: dict[str, Any] | None) -> dict[str, dict[str, list[str]]]:
+    """The locations with pages of which the folder is gone, and what was in it."""
+    home = _knowledge_path(store)
+    adapters = available_adapters(config)
+    return {
+        name: kept
+        for name, kept in _memory(store)["places"].items()
+        if kept["uids"]
+        and name in adapters
+        and not probe(adapters[name].resolve_root(home) / WHOLE_PAGES_DIR).is_dir
+    }
+
+
+def remember_private_pages(
+    store: StorageFacade, config: dict[str, Any] | None, *, moved: Iterable[str] = ()
+) -> None:
+    """Note which pages are in the private stores now. *moved* are the uids of those that
+    just left the wiki. A location that is not there keeps what was noted before."""
+    memory = _memory(store)
+    before = json.dumps(memory, sort_keys=True)
+    for location, folder in whole_page_folders(config, _knowledge_path(store)):
+        if probe(folder).is_dir:
+            kept = _kept_in(store, folder).values()
+            memory["places"][location] = {
+                "uids": sorted({name_key(each.uid) for each in kept if each.uid}),
+                "names": sorted({name_key(name) for each in kept for name in each.names}),
+            }
+    memory["moved"].update({name_key(uid): now_iso() for uid in moved})
+    after = json.dumps(memory, sort_keys=True)
+    if after != before:
+        area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
+        area.put(f"places-{store_key(store)}.json", after.encode("utf-8"))
+
+
+def private_names_away(store: StorageFacade, config: dict[str, Any] | None) -> frozenset[str]:
+    """The :func:`name_key` of each page name in a private store that is not there now."""
+    return frozenset(key for kept in _away(store, config).values() for key in kept["names"])
 
 
 def private_page_with(
     store: StorageFacade, config: dict[str, Any] | None, uid: str
 ) -> Path | None:
     """The page with *uid* that a privacy rule sent whole to a private store, or ``None``.
+    For one in a store that is not there now: the folder it was in.
 
-    Asked for a yes or no, as the store: nothing of the page may leave the caller. Only
-    files that changed since the last question are read.
+    Asked for a yes or no, as the store: nothing of the page may leave the caller.
     """
     if not uid:
         return None
-    known = _PRIVATE_UIDS.setdefault(as_store(store), {})
-    for _name, folder in whole_page_folders(config, _knowledge_path(store)):
-        with internal_listing():
-            pages = dir_view(folder).pages
-            stamps: Mapping[str, Any] | None = pages.stamps()
-            if stamps is None:  # a link among them, or no folder on disk
-                stamps = {meta.key.name: meta.version for meta in pages.list(hidden=True)}
-            before = known.get(folder, {})
-            now = {
-                name: before[name]
-                if name in before and before[name][0] == stamp
-                else (stamp, page_uid(pages.read(name)))
-                for name, stamp in stamps.items()
-            }
-        known[folder] = now
-        for name, (_stamp, found) in now.items():
-            if found == uid:
+    home = _knowledge_path(store)
+    for _name, folder in whole_page_folders(config, home):
+        for name, kept in _kept_in(store, folder).items():
+            if kept.uid == uid:
                 return folder / name
+    for location, there in _away(store, config).items():
+        if name_key(uid) in there["uids"]:
+            return available_adapters(config)[location].resolve_root(home) / WHOLE_PAGES_DIR
     return None
+
+
+def may_mean_page_moved_since(
+    store: StorageFacade, config: dict[str, Any] | None, when: str, text: str
+) -> bool:
+    """Whether *text* may be about a page that left the wiki after *when* (an ISO time).
+
+    For work that was sent out while the page was public (athenaeum#4486): it names the
+    page, or an address, which a contact record may tie to the page. Says yes when the page's
+    store is not there and so cannot be asked.
+    """
+    since = parse_ts(when)
+    moved = {
+        key
+        for key, at in _memory(store)["moved"].items()
+        if since is None or (parse_ts(at) or since) >= since
+    }
+    if not moved:
+        return False
+    if "@" in text or any(moved & set(kept["uids"]) for kept in _away(store, config).values()):
+        return True
+    folded = unicodedata.normalize("NFC", text).casefold()
+    return any(
+        unicodedata.normalize("NFC", said).casefold() in folded
+        for _name, folder in whole_page_folders(config, _knowledge_path(store))
+        for kept in _kept_in(store, folder).values()
+        if name_key(kept.uid) in moved
+        for said in (kept.uid, *kept.names)
+    )
 
 
 def private_page_matches(
@@ -337,9 +471,7 @@ def place_of_new_page(
     if not uid:
         return None  # nothing could read such a page in a private store, so none is moved
     rule = page_rule_for(meta, config)
-    root, folders = whole_page_destination(store, config, rule)
-    if not folders:
-        return None
+    root, _folders = whole_page_destination(store, config, rule)
     if private_page_with(store, config, uid) is not None:
         raise PrivatePageExists("the page is in a private store, so no public page is started")
     return None if rule is None or root is None else WholePagePlace(rule.store, root)

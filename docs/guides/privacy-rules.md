@@ -269,8 +269,11 @@ What happens to a page:
 - A question in the queue that quotes the page moves to `whole-pages/_questions.md`, word for
   word. It is not asked any more, and an answer you had written into it is not applied. A
   question that asks about several pairs of pages moves as one. A quote is six words in a row,
-  or the whole text of a page or field that is shorter, next to the page's name. A shorter
-  quote, or a text of one word, is not found: such a question stays.
+  or the whole text of a page or field that is shorter, in a question that also has the page's
+  title, an alias, its uid or its file name. A shorter quote, a text of one word, or a quote in
+  a question that does not name the page is not found: **such a question stays in the public
+  queue.** The report names a queue file that still quotes the page when the file as a whole
+  names it. Read the queue once after a move.
 
 The run's log has counts only and names the file with the full report: the pages, the links and
 the records that still quote a page. The file is on this machine, outside the store.
@@ -296,7 +299,8 @@ A later note about a page that has moved does not change the page, and does not 
 one: the note stays in `raw/`. A note with the page's `uid` in its frontmatter is recognised
 without a model call. Any other is recognised by the name or alias the model reads in it, so it
 is compiled again: up to three times, after which it is left until you change it, or, in batch
-mode, on every run, with the model calls that takes. A note that calls the page's subject by a
+mode, on every run, with the model calls that takes. A note sent out in a batch before the page
+moved is asked about again when it may be about that page. A note that calls the page's subject by a
 name the page does not have can start a new public page. A merge or a correction that would
 start a public copy is refused.
 
@@ -305,6 +309,12 @@ made in the private location. Once it is there, the command records a new alias 
 `athenaeum.yaml` only.
 
 When you remove a rule, its pages stay where they are and can still be read.
+
+If the location is on a disk that is not connected, this machine still knows which pages are
+there, and a note for one of them waits in `raw/`. So does a new page that belongs there. The
+list is made at the end of each run and holds no names, only hashes. When you have deleted the
+folder `whole-pages/` for good, make an empty one, or those notes wait for ever. Another
+machine that never had the location has no such list.
 
 If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.
 Until then the page can be in both places.

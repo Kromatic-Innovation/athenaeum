@@ -101,6 +101,12 @@ def holding(folder: Path, value: str = MARKER) -> set[str]:
     }
 
 
+def records(cache: Path) -> list[Path]:
+    """The reports and the open records, without the list of what is in a private store."""
+    found = (cache / "storage_moves").iterdir()
+    return [path for path in found if not path.name.startswith("places-")]
+
+
 def git(root: Path, *args: str) -> str:
     done = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
@@ -304,12 +310,14 @@ def test_a_stopped_move_ends_with_one_copy(
     assert report.unfinished == [] and report.left == []
     assert holding(root) == {f"{MOVED}/{PERSON_PAGE}"}
     assert holding(cache) == set()
-    kept = [p.name for p in (cache / "storage_moves").iterdir()]
+    kept = [p.name for p in records(cache)]
     assert len(kept) == 1 and kept[0].startswith(storage_move.REPORT_PREFIX)
     assert [link.source for link in report.links] == [COMPANY_PAGE]
 
 
-def test_a_page_written_during_the_move_goes_as_it_is_now(root: Path, cache: Path) -> None:
+def test_a_page_written_during_the_move_goes_as_it_is_now(
+    root: Path, cache: Path, caplog: Any
+) -> None:
     path = root / "wiki" / PERSON_PAGE
 
     def on_step(label: str) -> None:
@@ -321,6 +329,7 @@ def test_a_page_written_during_the_move_goes_as_it_is_now(root: Path, cache: Pat
     assert holding(root) == {f"{MOVED}/{PERSON_PAGE}"}
     assert "Written later." in (root / MOVED / PERSON_PAGE).read_text(encoding="utf-8")
     assert holding(cache) == set()
+    assert not any("quill" in each.getMessage().lower() for each in caplog.records)
 
 
 FLAGGED = "Her mobile is +1 415 555 0134 and her mail is ada.quill@home.example.com."
@@ -603,7 +612,7 @@ def test_two_runs_move_once_and_leave_one_copy(
     assert "access: personal" in text and SECRET in text
     assert holding(git_root) == {f"{MOVED}/{PERSON_PAGE}"}
     assert "earlier commits still hold them" in caplog.text
-    (kept,) = (cache / "storage_moves").iterdir()
+    (kept,) = records(cache)
     assert str(kept) in caplog.text
     full = json.loads(kept.read_text(encoding="utf-8"))
     assert [p["name"] for p in full["moved"]] == [PERSON_PAGE] and full["earlier_commits"] is True
@@ -805,15 +814,16 @@ def test_a_search_index_in_another_folder_is_cleaned_too(root: Path, tmp_path: P
 
 
 @pytest.mark.parametrize(
-    ("body", "said"),
+    ("who", "body", "said"),
     [
-        ("She resigned Friday.", "she resigned FRIDAY"),
-        ("Le café près du château était fermé.", "le café près du château était fermé"),
+        ("Ada Quill", "She resigned Friday.", "she resigned FRIDAY"),
+        ("ADA QUILL", "Le café du château était fermé.", "le café du château était fermé"),
+        (f"Q. {MARKER}", SECRET, SECRET),
     ],
-    ids=["short", "accents"],
+    ids=["short", "accents", "by-alias"],
 )
 def test_a_quote_is_found_in_a_question_and_in_a_json_row(
-    root: Path, body: str, said: str
+    root: Path, who: str, body: str, said: str
 ) -> None:
     (root / "wiki" / PERSON_PAGE).write_text(labelled(body=body), encoding="utf-8")
     block = (
@@ -821,11 +831,11 @@ def test_a_quote_is_found_in_a_question_and_in_a_json_row(
         "**Description**: {}\n"
     )
     text = "\n---\n\n".join(
-        [block.format("Ada Quill", said), block.format("Ada Quill", "Is she still there?")]
+        [block.format(who, said), block.format(who, "Is she still there?")]
     )
     with opened(root) as store:
         store.queue.put("_pending_questions.md", f"# Pending Questions\n\n{text}".encode())
-    row = json.dumps({"text": f"Ada Quill\n{said}"})  # escapes what is not ASCII
+    row = json.dumps({"text": f"{who}\n{said}"})  # escapes what is not ASCII
     (root / "wiki" / "_drops.jsonl").write_text(row + "\n", encoding="utf-8")
     report = move(root)
     assert report.questions == 1 and report.quoted_in == ["_drops.jsonl"]

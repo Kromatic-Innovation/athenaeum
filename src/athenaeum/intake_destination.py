@@ -48,8 +48,10 @@ from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
     available_adapters,
+    name_key,
     page_rule_for,
     page_write_root_for_store,
+    private_names_away,
     resolve_adapter_for_class,
     store_opaque_filenames,
     vault_route_for_page_type,
@@ -88,6 +90,9 @@ class Destination:
     #: Every folder that holds only pages a privacy rule sent to a private store
     #: (athenaeum#4486): a name held in one is held, wherever this page would go.
     whole_pages: tuple[Path, ...] = ()
+    #: The names of the pages in such a folder that is not there now, a disk that is not
+    #: connected (:func:`athenaeum.storage.name_key`).
+    away: frozenset[str] = frozenset()
 
 
 def _store_word(adapter_name: str) -> str:
@@ -198,7 +203,8 @@ def destination_for_new_entity(
     else:
         dest = destination_for_entity(kind, config, store, decision, tags=tuple(entity.tags))
     entity.opaque_filename = dest.opaque_filenames
-    return replace(dest, whole_pages=folders) if folders else dest
+    away = private_names_away(store, config)
+    return replace(dest, whole_pages=folders, away=away) if folders or away else dest
 
 
 def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) -> bool:
@@ -215,6 +221,9 @@ def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) ->
     must not start a second, public page.
     """
     if dest.vault is not None and PageLocator(dest.root, reader=reader).locate_name(name):
+        return True
+    if name_key(name) in dest.away:
+        log.warning("a page with the name of a new page is in a private store that is not there")
         return True
     for folder in dest.whole_pages:
         if PageLocator(folder, reader=reader).locate_name(name) is not None:

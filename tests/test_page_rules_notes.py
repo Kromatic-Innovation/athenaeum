@@ -327,3 +327,98 @@ def test_no_private_name_is_noted_for_a_later_comparison(root: Path) -> None:
         )
         librarian._record_uncompared(ctx, entities)
     assert set(saved) == {"cccc0009"}
+
+
+# -- a private store that is not there ----------------------------------------------------------
+
+
+@pytest.fixture()
+def away(root: Path) -> Path:
+    """The store of the moved page is on a disk that was taken away. Opening the knowledge
+    folder makes an empty folder at its path again."""
+    disk = root.parent / "disk"
+    disk.mkdir()
+    over = {"vault": {**VAULT_ADAPTER["vault"], "surface_root": str(disk)}}
+    cfg = config(LABEL_RULE, adapters=over)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert len(move(root).moved) == 1
+    disk.rename(root.parent / "unplugged")
+    return disk
+
+
+def test_while_the_store_is_away_a_note_starts_no_public_page(
+    root: Path, cache: Path, away: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+
+    note(root, 0, labelled("internal", body=LATER))
+    note(root, 1, page("cccc0005", "person", "Pat Public", "Nothing private."))
+    compile_store(root, Counting({}), monkeypatch)
+    assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+    assert (root / "wiki" / "cccc0005-pat-public.md").is_file()  # another page is made
+    assert not (root / "wiki" / PERSON_PAGE).exists()
+    assert not (away / "whole-pages").exists()
+    with opened(root) as store:
+        cfg = load_config(root)
+        reader = store.content_reader()
+        for name in ("ada quill", f"Q. {rules.MARKER}"):  # as the model names it, or an alias
+            made = WikiEntity(uid="n1", type="person", name=name, access="internal")
+            dest = destination_for_new_entity(made, cfg, store)
+            assert dest.root == root / "wiki" and vault_page_exists(dest, name, reader=reader)
+        with pytest.raises(storage.ReadOnlySurfaceError, match="is not there"):
+            private = WikiEntity(uid="n2", type="person", name="Bo Reed", access="personal")
+            destination_for_new_entity(private, cfg, store)
+    report = move(root)
+    assert report.left == [] and report.moved == []
+    away.rmdir()
+    (root.parent / "unplugged").rename(away)
+    with opened(root) as store:
+        found = storage.private_page_with(store, load_config(root), PERSON_UID)
+        assert found == away / "whole-pages" / PERSON_PAGE
+    assert rules.holding(cache) == set()  # what is remembered holds no text of the page
+
+
+def test_a_new_page_of_the_wiki_waits_while_its_store_is_away(root: Path, away: Path) -> None:
+    text = labelled(body=LATER).replace(PERSON_UID, "cccc0006")
+    (root / "wiki" / "cccc0006-new.md").write_text(text, encoding="utf-8")
+    report = move(root)
+    assert report.moved == [] and "is not there" in report.left[0].reason
+    assert (root / "wiki" / "cccc0006-new.md").read_text(encoding="utf-8") == text
+    (away / "whole-pages").mkdir()  # the owner says that the pages are gone for good
+    assert len(move(root).moved) == 1
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["names-the-page", "about-another"])
+def test_a_waiting_question_about_a_page_that_moved_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader: Any, named: bool
+) -> None:
+    """The batch asked which pages a note is about, and said that Acme is known already."""
+    from tests import test_batch_deadline_4159 as late
+    from tests import test_batch_mode as mode
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    mode._patch_uids(monkeypatch)
+    said = f"Acme Corp pays {LATER}.\n" if named else f"The WidgetZ gadget is {LATER}.\n"
+    root = mode._seed_root(tmp_path, "m", [said], with_acme=True)
+    acme = root / "wiki" / "acme1234-acme-corp.md"
+    text = acme.read_text(encoding="utf-8").replace("access: internal", "access: personal")
+    acme.write_text(text, encoding="utf-8")
+    client = mode._FakeClient(mode._scripted_responder, allow_sync=False, never_end=True)
+    sent = late._apply(root, client, TokenUsage(), content_reader, deadline=time.monotonic())
+    assert len(sent.in_flight_refs) == 1
+    storage.close_facade(mode._store_over(root))
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config(LABEL_RULE)), encoding="utf-8")
+    client.batches._never_end = False
+    with opened(root) as store:
+        cfg = load_config(root)
+        assert len(move_ruled_pages(cfg, store).moved) == 1
+        out = collect_pending_batches(
+            wiki_index(root / "wiki", reader=content_reader), store, client,
+            mode.FALLBACK_TYPES, mode.FALLBACK_TAGS, mode.FALLBACK_ACCESS,
+            usage=TokenUsage(), config=cfg, max_api_calls=100, sleep=lambda s: None,
+        )  # fmt: skip
+    if named:
+        assert out.kept_refs == sent.in_flight_refs and out.collected_refs == []
+        assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+    else:
+        assert out.kept_refs == [] and _raws(root) == []
