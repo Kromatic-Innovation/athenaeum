@@ -68,6 +68,8 @@ ASKED = "asked:"
 STATE_BESIDE = "beside"
 #: Not private after all. The pointer still stands on the page (athenaeum#4001).
 STATE_PUT_BACK = "put-back"
+#: In front of the name of a frontmatter field whose whole value a card holds (``rule_field``).
+WHOLE_FIELD = "field:"
 #: How often a model may fail to answer about a value before the owner is asked.
 MAX_TRIES = 3
 _BODY_LEAD = (

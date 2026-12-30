@@ -88,8 +88,8 @@ on the page stays, unless it lies inside something that leaves.
 A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
 it, for example in a run without a model. Nothing is lost: the pointer's record holds the
-exact text, and `include_sensitive=true` shows it. This version does not put such text
-back on the page.
+exact text, `include_sensitive=true` shows it, and when you answer that it is
+[not private](#when-nobody-is-sure) it goes back.
 
 A matched email address or phone number is filed on the person's contact record when a
 setting keeps that field off the page and it is clear whose it is. In every other case
@@ -169,9 +169,9 @@ the page, the rule and the kind of value, never the value; `read_entity` with
 
 - `private`: the value stays off this page and nobody asks again, also when an allowlist entry
   covers it.
-- `not private`: the value may stand on this page. This is written down, and a note that
-  brings the value in again keeps it. The pointer that is on the page now stays; this version
-  does not put the value back. The answer is for this page only.
+- `not private`: the value goes back on this page, exactly where its pointer stands, and a
+  note that brings the value in again keeps it. The answer is for this page only: on another
+  page the same value stays behind its pointer until you answer for that page.
 
 Without an answer the value stays private, for good. No model is asked about it any more.
 Only a person can answer: an agent, triage and a client over HTTP cannot. Use `athenaeum
@@ -183,6 +183,30 @@ about one value on one page become one.
 When no model answered, you are not asked yet. Later runs ask a model again. Only replies that
 could not be used count, not failed calls or limits, and after three of them the question goes
 to you. `athenaeum privacy holds` says how many values wait for a model and how many for you.
+
+### Putting a value back
+
+A value has one private record, however many pages point to it. When the value is back on the
+last page that had the pointer, the record is removed. It stays while another page, or a
+question or merge that waits, still has the pointer. A person's contact record that has the
+same value is never changed: it is that person's own entry, and an address can be a company's
+public contact and somebody's own at once.
+
+The page and the record are written together. If the machine stops in between, the next write
+to the store finishes it, so the value is never lost. When the page was edited or renamed
+since, the value still goes where the pointer is. When the text was merged into another page,
+your answer went along and the value goes back there. If the page or the pointer is gone,
+there is no place to put the value: you are told, and the value stays in its private record.
+It goes back when the page returns. The record of a deleted page stays for now.
+
+When you wrote the value on the page yourself, only the record is removed.
+
+A value that a model finds harmless on a later try, as after an outage, does not go back by
+itself. `athenaeum privacy put-back` lists how many wait, by page and rule, and changes nothing.
+`athenaeum privacy put-back <uid>` or `--all` puts them back, after you typed `yes` at a
+terminal. It never touches a value nobody has decided about.
+
+A field that held a number comes back as text.
 
 ### Frontmatter fields
 
@@ -207,7 +231,7 @@ rule for it. Without one, or for a second page, the question is about the value 
   stays open. A file that is there is never changed. In a store with an `access:` block this
   needs the `manage-policy` right.
 - `reject`: no rule. This value stays private.
-- `not private`: no rule, and the value may stand on this page, as above.
+- `not private`: no rule, and the value goes back on this page, as above.
 
 To take a rule back, delete its file.
 

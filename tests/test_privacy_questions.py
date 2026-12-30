@@ -324,7 +324,7 @@ def test_private_is_recorded_and_not_asked_again(
 
 
 @TRANSPORTS
-def test_not_private_is_recorded_and_handed_over(
+def test_not_private_is_recorded_and_puts_the_value_back(
     root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     model = merged(EMAIL, "Ada Quill")
@@ -332,11 +332,9 @@ def test_not_private_is_recorded_and_handed_over(
     compile_store(root, model, monkeypatch, batch=batch)
     (asked,) = questions(root)
     done = answer(root, asked, "not private")
-    assert done.applied and "not back on the page yet" in done.message
-    assert EMAIL not in text_of(root, PERSON_PAGE)  # putting it back is athenaeum#4001
+    assert done.applied and EMAIL in text_of(root, PERSON_PAGE)  # test_privacy_put_back.py
     with opened(root) as store:
-        (back,) = awaiting_put_back(store, load_config(root))
-    assert back.page == PERSON_UID and back.record_id in text_of(root, PERSON_PAGE)
+        assert list(awaiting_put_back(store, load_config(root))) == []
     note(root, 1, "Ada Quill moved again.\n")
     compile_store(root, model, monkeypatch, batch=batch)
     assert EMAIL in text_of(root, PERSON_PAGE) and len(model.asked) == 1

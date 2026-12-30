@@ -84,6 +84,7 @@ from athenaeum.storage import (
     UNNAMED_PAGE,
     UNREADABLE,
     WAITING,
+    WHOLE_FIELD,
     AccessDenied,
     Cards,
     Checked,
@@ -166,7 +167,7 @@ class UndecidedText(Exception):
 
 
 #: Stands for the detector of a value that is a whole frontmatter field, before its name.
-FIELD = "field:"
+FIELD = WHOLE_FIELD
 
 
 @dataclass(frozen=True)

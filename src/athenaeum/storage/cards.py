@@ -23,7 +23,7 @@ from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.privacy_rules import PrivacyRule, active_rules, default_rule, detect
 from athenaeum.storage.attribution_files import mark_cards
-from athenaeum.storage.backend import ConflictError
+from athenaeum.storage.backend import ConflictError, Key
 from athenaeum.storage.config_file import require_usable_config_file
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.place import (
@@ -54,6 +54,7 @@ from athenaeum.storage.withheld import (
 
 if TYPE_CHECKING:
     from athenaeum.storage.facade import StorageFacade
+    from athenaeum.storage.txn import Transaction
 
 __all__ = ["Cards", "every_cards"]
 
@@ -94,6 +95,15 @@ def _put_for(card: Card, page: str, state: str) -> Card:
     return replace(card, state=STATE_MATCHED) if state == STATE_MATCHED else card
 
 
+def _with_statuses_of(raw: bytes, card: Card) -> str:
+    """The text *raw* of a card with the pages and statuses of *card*."""
+    meta, body = parse_frontmatter(raw.decode("utf-8"))
+    meta |= {"pages": list(card.pages), "state": card.state, "on": dict(card.on)}
+    if not card.on:
+        del meta["on"]
+    return render_frontmatter(meta) + "\n" + body.lstrip("\n")
+
+
 class Cards:
     """The cards of one rule for values that belong in *field*, which says their location.
 
@@ -129,6 +139,10 @@ class Cards:
 
     def _name(self, record_id: str) -> str:
         return f"{self._folder}/{record_id}.md"
+
+    def name_of(self, record_id: str) -> str:
+        """The object of :attr:`location` that is the card *record_id*."""
+        return self._name(record_id)
 
     def _read(self, record_id: str) -> Card | None:
         if not RECORD_ID_RE.match(record_id):
@@ -292,16 +306,28 @@ class Cards:
         if card is None:
             return False
         changed = card.with_statuses(statuses)
-        if changed == card:
-            return True
-        name = self._name(record_id)
-        raw = dir_view(self._dest.root).pages.read(name)
-        meta, body = parse_frontmatter((raw or b"").decode("utf-8"))
-        meta |= {"pages": list(changed.pages), "state": changed.state, "on": dict(changed.on)}
-        if not changed.on:
-            del meta["on"]
-        put_record(self._dest, name, render_frontmatter(meta) + "\n" + body.lstrip("\n"))
+        if changed != card:
+            name = self._name(record_id)
+            raw = dir_view(self._dest.root).pages.read(name)
+            put_record(self._dest, name, _with_statuses_of(raw or b"", changed))
         return True
+
+    def let_go(self, txn: Transaction, record_id: str, page: str, *, keep: bool) -> None:
+        """Stage in *txn* that *page* is off the card, and unless *keep* that the card goes.
+
+        The contact record a card may name stays as it is.
+        """
+        backend = self._store._locations[self.location].backend
+        key = Key("pages", self._name(record_id))
+        found, raw = backend.stat(key), backend.read(key)
+        card = card_from(raw.decode("utf-8"), self._rule.name)
+        if found is None or card is None:
+            raise ConflictError(f"{key} changed")
+        if not keep:
+            txn.delete(self.location, key, expect=found.version)
+            return
+        changed = _with_statuses_of(raw, card.with_statuses({page: None}))
+        txn.put(self.location, key, changed.encode("utf-8"), expect=found.version)
 
     def _written_so(self, value: str, page: str, rule_field: str, state: str) -> Card:
         return self.put(value, page=page, rule_field=rule_field, state=state, exact=True)

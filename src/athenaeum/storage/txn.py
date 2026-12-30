@@ -517,6 +517,10 @@ class Transaction:
             )
         )
 
+    def staged(self, step: int) -> bytes | None:
+        """The bytes the staged *step* writes, as the screen left them."""
+        return self._pending.steps[step].data
+
     def put_vault(
         self,
         location: str,

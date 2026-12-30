@@ -198,10 +198,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   early does not skip it (athenaeum#4002).
 - A value the librarian is not sure about raises one question in the decision queue for each
   page it was on, without the value in it. `private` keeps it off the page and is not asked
-  again; `not private` is recorded, and the value may stand on that page (putting it back is
-  athenaeum#4001). Without an answer it stays private. While no model has answered, a model
+  again; `not private` puts it back where its pointer stands. Without an answer it stays private. While no model has answered, a model
   is asked again on later runs and you are not; `athenaeum privacy holds` counts both. See
   [When nobody is sure](docs/guides/privacy-rules.md#when-nobody-is-sure) (athenaeum#4000).
+- A value you call not private goes back on its page, and its private record is removed in the
+  same step, unless another page still points to it. This includes text that earlier versions
+  took off a page while nobody could decide about it. What a model cleared only later waits
+  for you: `athenaeum privacy put-back` counts such values, and puts them back when you name
+  the pages or give `--all`. See
+  [Putting a value back](docs/guides/privacy-rules.md#putting-a-value-back) (athenaeum#4001).
 - Frontmatter fields a note brings along are checked against the privacy rules too. One that
   is private, or not clear, is withheld whole. When a setting names a private location for
   such values, the first question about a field offers a rule that keeps it private on every

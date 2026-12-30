@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Puts a withheld value back where its pointer stands on a page (athenaeum#4001).
+
+The page gets the value and its card is let go in one transaction
+(:mod:`athenaeum.storage.txn`): the page first, the card after it. A process that is killed in
+between leaves a journal, and whoever takes the ``txn`` lease next finishes it, so there is
+one copy again and never none.
+
+This module decides nothing. Who calls it has the owner's word that the value may stand on
+this page, and the check of every page write (:mod:`athenaeum.storage.hold_net`) asks for
+that word again: a value nobody cleared does not get past it.
+
+A card goes only when no other page has a status on it and no page, card or list of questions
+in any location has its pointer. What another object than the card holds, such as a contact
+record, is never changed.
+
+Layering: the storage seam (tier 3).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import TYPE_CHECKING, Any
+
+from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.storage import backend as _backend
+from athenaeum.storage.backend import BackendError, Key, LeaseLostError
+from athenaeum.storage.hold_net import READ_ERRORS, HeldPublicWrite
+from athenaeum.storage.markers import POINTER_PREFIX, POINTER_RE, field_text
+from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
+from athenaeum.storage.txn import TXN_LEASE, StepHook, TransactionConflict
+from athenaeum.storage.withheld import WHOLE_FIELD, Card
+
+if TYPE_CHECKING:
+    from athenaeum.storage.cards import Cards
+    from athenaeum.storage.facade import StorageFacade
+
+__all__ = ["BACK", "BUSY", "HELD_AGAIN", "NO_POINTER", "NO_VALUE", "put_value_back"]
+
+log = logging.getLogger(__name__)
+
+#: What became of it. The value is on the page and the page is off the card.
+BACK = "back"
+#: The page has no pointer to the card, nor the value. Nothing was changed.
+NO_POINTER = "no-pointer"
+#: The card or what it leads to cannot be read. Nothing was changed.
+NO_VALUE = "no-value"
+#: The check of page writes, or a rule of a sensitivity class, keeps the value off the page.
+HELD_AGAIN = "held"
+#: The page changed meanwhile, or the write failed. The next try starts anew.
+BUSY = "busy"
+_TRIES = 3
+
+
+def _as_it_was(value: str) -> Any:
+    """A whole field from its text (:func:`~athenaeum.storage.markers.field_text`)."""
+    if value.startswith("["):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+def _restored(text: str, card: Card, value: str) -> str | None:
+    """*text*, a page, with *value* for each pointer to *card*; ``None`` when it has none."""
+    meta, body = parse_frontmatter(text)
+    head = text[: len(text) - len(body)]
+    if not isinstance(meta, dict) or not text.endswith(body):
+        meta, head, body = {}, "", text
+    found = False
+
+    def in_text(part: str) -> str:
+        def sub(match: Any) -> str:
+            nonlocal found
+            if match.group(2) != card.record_id:
+                return str(match.group(0))
+            found = True
+            return value
+
+        return POINTER_RE.sub(sub, part)
+
+    def in_field(part: Any) -> Any:
+        nonlocal found
+        if isinstance(part, dict):
+            return {name: in_field(one) for name, one in part.items()}
+        if isinstance(part, list):
+            out: list[Any] = []
+            for one in part:
+                back = in_field(one)
+                # A list whose items were added to this one goes back as its items.
+                out += back if isinstance(back, list) and not isinstance(one, list) else [back]
+            return out
+        if not isinstance(part, str):
+            return part
+        match = POINTER_RE.fullmatch(part.strip())
+        if match and match.group(2) == card.record_id and card.rule_field.startswith(WHOLE_FIELD):
+            found = True
+            return _as_it_was(value)
+        return in_text(part)
+
+    if card.record_id in head:
+        restored = in_field(meta)
+        if found:
+            gap = head[len(head.rstrip("\n")) + 1 :]
+            head = render_frontmatter(restored) + gap
+    body = in_text(body)
+    return head + body if found else None
+
+
+def _is_there(text: str, card: Card, value: str) -> bool:
+    """Whether *text*, a page without the pointer, has the value: somebody wrote it there."""
+    if not card.rule_field.startswith(WHOLE_FIELD):
+        return bool(value.strip()) and value in text
+    meta, _ = parse_frontmatter(text)
+    name = card.rule_field.removeprefix(WHOLE_FIELD)
+    return isinstance(meta, dict) and name in meta and field_text(meta[name]) == value
+
+
+def _pointed_to(store: StorageFacade, card: Card, *, but: set[tuple[str, str]]) -> bool:
+    """Whether any object of any location, except those in *but*, has the pointer to *card*.
+
+    Also when that cannot be told: then the card stays. A list of answered questions does not
+    count, because no text goes from it to a page.
+    """
+    wanted = f"[{POINTER_PREFIX}:{card.rule}:{card.record_id}".encode()
+    try:
+        for location, at in store._locations.items():
+            for namespace in ("pages", "queue") if location == DEFAULT_ADAPTER_NAME else ("pages",):
+                if at.layout is not None and namespace not in at.layout:
+                    continue
+                for meta in _backend.list_all(at.backend, namespace, ""):
+                    if (location, meta.key.name) in but or meta.key.name.endswith("_archive.md"):
+                        continue
+                    if wanted in at.backend.read(meta.key):
+                        return True
+    except READ_ERRORS as exc:
+        log.warning("privacy: a record is kept; a page cannot be read (%s)", type(exc).__name__)
+        return True
+    return False
+
+
+def put_value_back(
+    store: StorageFacade,
+    cards: Cards,
+    record_id: str,
+    *,
+    page: str,
+    name: str,
+    location: str,
+    on_step: StepHook | None = None,
+) -> str:
+    """Put the value of the card *record_id* back on *page*, the page *name* of *location*.
+
+    When somebody has written the value on the page in the pointer's place already, only the
+    card is let go. *on_step* is that of a transaction, for tests.
+    """
+    for attempt in range(_TRIES):
+        try:
+            done = _try(store, cards, record_id, page, name, location, on_step, again=attempt > 0)
+        except HeldPublicWrite:
+            return HELD_AGAIN
+        except (TransactionConflict, LeaseLostError, BackendError, OSError) as exc:
+            log.info("privacy: putting a value back is tried again (%s)", type(exc).__name__)
+            _finish_what_was_begun(store)
+            on_step = None
+            continue
+        return done
+    return BUSY
+
+
+def _finish_what_was_begun(store: StorageFacade) -> None:
+    """A lease taken anew replays the journal a failed commit left."""
+    try:
+        store.lease(TXN_LEASE).release()
+    except (BackendError, OSError) as exc:
+        log.warning("privacy: an unfinished write waits for the next one (%s)", type(exc).__name__)
+
+
+def _try(
+    store: StorageFacade,
+    cards: Cards,
+    record_id: str,
+    page: str,
+    name: str,
+    location: str,
+    on_step: StepHook | None,
+    *,
+    again: bool,
+) -> str:
+    card = cards.card(record_id)
+    if again and (card is None or card.status(page) is None):
+        return BACK  # the journal of the first try was finished
+    value = None if card is None else cards.value_of(record_id)
+    if card is None or value is None:
+        return NO_VALUE
+    found = store.pages.meta(name, location=location)
+    if found is None:
+        return NO_POINTER
+    text = store.pages.read(name, location=location).decode("utf-8")
+    new = _restored(text, card, value)
+    if new is None and not _is_there(text, card, value):
+        return NO_POINTER
+    with_others = set(card.statuses) - {page}
+    own = (cards.location, cards.name_of(record_id))
+    txn = store.transaction(on_step=on_step)
+    if new is not None:
+        data = new.encode("utf-8")
+        step = txn.put(location, Key("pages", name), data, expect=found.version)
+        if txn.staged(step) != data:
+            return HELD_AGAIN  # a sensitivity class would take the value off again
+    keep = bool(with_others) or _pointed_to(store, card, but={(location, name), own})
+    cards.let_go(txn, record_id, page, keep=keep)
+    txn.commit()
+    return BACK

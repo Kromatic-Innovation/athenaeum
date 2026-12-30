@@ -1,0 +1,492 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A value the owner calls not private goes back where its pointer stands (athenaeum#4001).
+Every person, organisation and address here is invented."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import privacy_questions
+from athenaeum.cli import main
+from athenaeum.privacy_questions import awaiting_put_back, open_counts, put_back
+from athenaeum.privacy_rules import active_rules
+from athenaeum.storage import Cards, load_config, restore_value, stored_key, txn
+from tests.privacy_support import (
+    COMPANY_PAGE,
+    MAPPED,
+    PERSON_PAGE,
+    Model,
+    compile_store,
+    files_holding,
+    note,
+    opened,
+    page,
+    seed,
+    text_of,
+)
+from tests.test_privacy_questions import (
+    EMAIL,
+    HISTORY,
+    NUMBER,
+    PAGE,
+    STREET,
+    TRANSPORTS,
+    UID,
+    UNMAPPED,
+    VALUES,
+    answer,
+    merged,
+    moss,
+    questions,
+    with_field,
+)
+
+pytestmark = pytest.mark.usefixtures("no_wait")
+FERN = "bbbb0002-fern.md"
+
+
+@pytest.fixture
+def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", "0")
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return seed(tmp_path / "k", MAPPED)
+
+
+def cards_of(root: Path) -> list[Path]:
+    return sorted(root.rglob("sensitivity/contact-details/*.md"))
+
+
+def copies(root: Path, value: str) -> set[str]:
+    """The objects with *value*: not the notes it came from, nor what an undo is made from."""
+    return {
+        name
+        for name in files_holding(root, value)
+        if not name.startswith(("raw/", ".git/")) and "/.athenaeum" not in f"/{name}"
+    }
+
+
+def asked_about(root: Path, monkeypatch: pytest.MonkeyPatch, value: str = EMAIL) -> Any:
+    """A page with a pointer to *value*, and its question."""
+    moss(root, value)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    return asked
+
+
+# --- the value goes back, once, and the card goes ---
+
+
+@TRANSPORTS
+@VALUES
+def test_a_value_goes_back_exactly_where_its_pointer_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, value: str
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    moss(root, value)
+    model = Model({})
+    compile_store(root, model, monkeypatch, batch=batch)
+    withheld = text_of(root, PAGE)
+    pointer = withheld[withheld.index("[sensitive:") : withheld.index("resolve]") + 8]
+    (asked,) = questions(root)
+    done = answer(root, asked, "not private")
+    assert done.applied and "back on the page" in done.message and value not in done.message
+    assert text_of(root, PAGE) == withheld.replace(pointer, value)
+    assert copies(root, value) == {f"wiki/{PAGE}"} and cards_of(root) == []
+    with opened(root) as store:
+        assert list(awaiting_put_back(store, load_config(root))) == []
+    # The same note again: the value stays, and nobody is asked.
+    moss(root, value, 1)
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert value in text_of(root, PAGE) and "[sensitive:" not in text_of(root, PAGE)
+    assert len(model.asked) == 1 and not [q for q in questions(root) if not q.answered]
+
+
+@pytest.mark.parametrize("config", [UNMAPPED, HISTORY], ids=["unmapped", "history"])
+def test_it_works_in_a_store_without_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]
+) -> None:
+    root = seed(tmp_path / "k", config)
+    asked = asked_about(root, monkeypatch)
+    assert answer(root, asked, "not private").applied
+    assert copies(root, EMAIL) == {f"wiki/{PAGE}"}
+
+
+@TRANSPORTS
+def test_a_value_a_merge_brought_goes_back(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    model = merged(EMAIL, "Ada Quill")
+    note(root, 0, "Ada Quill moved.\n")
+    compile_store(root, model, monkeypatch, batch=batch)
+    (asked,) = questions(root)
+    assert answer(root, asked, "not private").applied
+    assert text_of(root, PERSON_PAGE).count(EMAIL) == 1 and cards_of(root) == []
+
+
+def test_an_address_withheld_by_an_earlier_version_comes_back(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card of athenaeum#3999 has one state for all its pages and no question."""
+    asked_about(root, monkeypatch, STREET)
+    (card,) = cards_of(root)
+    text = card.read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines() if not line.startswith(("on:", f"  {UID}: "))]
+    card.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    assert "state: unsure" in text and "asked:" not in card.read_text(encoding="utf-8")
+    (root / "wiki" / "_pending_questions.md").unlink()
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert answer(root, asked, "not private").applied
+    assert STREET in text_of(root, PAGE) and copies(root, STREET) == {f"wiki/{PAGE}"}
+
+
+# --- a frontmatter field ---
+
+
+@pytest.mark.parametrize("value", [NUMBER, ["ext. 4", NUMBER]], ids=["text", "list"])
+def test_a_field_goes_back_as_it_was(
+    root: Path, monkeypatch: pytest.MonkeyPatch, value: Any
+) -> None:
+    from athenaeum.models import parse_frontmatter
+
+    with_field(root, value)
+    compile_store(root, Model({}), monkeypatch)
+    before, body = parse_frontmatter(text_of(root, PAGE))
+    (asked,) = questions(root)
+    assert answer(root, asked, "not private").applied
+    after, same = parse_frontmatter(text_of(root, PAGE))
+    assert after == {**before, "door_line": value} and same == body and cards_of(root) == []
+
+
+def test_the_items_of_a_list_go_back_among_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.models import parse_frontmatter
+
+    upsert = {"company": {"sections": ["Notes"], "union_keys": ["door_line"]}}
+    there = page(UID, "company", "Moss").replace("---\n\n", "door_line:\n- ext. 1\n---\n\n", 1)
+    config = {**MAPPED, "librarian": {"structured_upsert": upsert}}
+    root = seed(tmp_path / "u", config, pages={PAGE: there})
+    with_field(root, ["ext. 4", NUMBER], body="## Notes\n\n- A line.")
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert answer(root, asked, "not private").applied
+    assert parse_frontmatter(text_of(root, PAGE))[0]["door_line"] == ["ext. 1", "ext. 4", NUMBER]
+
+
+# --- several pages ---
+
+
+def test_the_same_value_stays_withheld_on_another_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moss(root, EMAIL)
+    moss(root, EMAIL, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    first, second = sorted(questions(root), key=lambda q: "Fern" in q.question)
+    (card,) = cards_of(root)  # stored once, and both pages read it
+    assert card.stem in text_of(root, PAGE) and card.stem in text_of(root, FERN)
+    assert answer(root, first, "not private").applied
+    assert EMAIL in text_of(root, PAGE) and EMAIL not in text_of(root, FERN)
+    assert cards_of(root) == [card] and card.stem in text_of(root, FERN)
+    assert answer(root, second, "not private").applied
+    assert EMAIL in text_of(root, FERN) and cards_of(root) == []
+
+
+def test_a_card_stays_while_other_text_has_its_pointer(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page nobody asked about, or a question whose text may go to a page later."""
+    asked = asked_about(root, monkeypatch)
+    pointer = text_of(root, PAGE).partition("Write to ")[2].partition(" on week")[0]
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(f"# Pending merges\n\n{pointer}\n", encoding="utf-8")
+    assert answer(root, asked, "not private").applied
+    assert EMAIL in text_of(root, PAGE) and len(cards_of(root)) == 1
+
+
+def test_a_contact_record_that_has_the_value_is_left_as_it_is(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is somebody's own entry; the owner spoke about the other page only."""
+    model = merged(EMAIL, "Ada Quill")
+    model.verdicts[EMAIL] = "match"
+    note(root, 0, "Ada Quill moved.\n")
+    compile_store(root, model, monkeypatch)
+    records = {f: (root / f).read_bytes() for f in copies(root, EMAIL)}
+    assert len(records) == 1 and "sensitivity" not in next(iter(records))
+    moss(root, EMAIL, 1)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert answer(root, asked, "not private").applied
+    assert EMAIL in text_of(root, PAGE) and EMAIL not in text_of(root, PERSON_PAGE)
+    assert {f: (root / f).read_bytes() for f in records} == records
+    assert len(cards_of(root)) == 1
+
+
+# --- what happened to the page meanwhile ---
+
+
+def _renamed(root: Path) -> str:
+    (root / "wiki" / PAGE).rename(root / "wiki" / f"{UID}-moss-and-sons.md")
+    return f"{UID}-moss-and-sons.md"
+
+
+def _edited(root: Path) -> str:
+    path = root / "wiki" / PAGE
+    path.write_text(path.read_text(encoding="utf-8") + "\nA new line.\n", encoding="utf-8")
+    return PAGE
+
+
+@pytest.mark.parametrize("change", [_renamed, _edited])
+def test_a_changed_page_gets_the_value(
+    root: Path, monkeypatch: pytest.MonkeyPatch, change: Callable[[Path], str]
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    name = change(root)
+    before = text_of(root, name)
+    assert answer(root, asked, "not private").applied
+    assert EMAIL in text_of(root, name) and cards_of(root) == []
+    assert len(text_of(root, name).splitlines()) == len(before.splitlines())
+
+
+@pytest.mark.parametrize("gone", ["page", "pointer"])
+def test_a_value_with_no_place_to_go_stays_in_its_record(
+    root: Path, monkeypatch: pytest.MonkeyPatch, gone: str
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    path = root / "wiki" / PAGE
+    before = path.read_text(encoding="utf-8")
+    if gone == "page":
+        path.unlink()
+    else:
+        path.write_text(page(UID, "company", "Moss"), encoding="utf-8")
+    done = answer(root, asked, "not private")
+    assert done.applied and "pointer is on no page" in done.message
+    assert len(cards_of(root)) == 1 and copies(root, EMAIL) == {
+        str(cards_of(root)[0].relative_to(root))
+    }
+    # The page comes back, as from an undo: so does the value.
+    path.write_text(before, encoding="utf-8")
+    compile_store(root, Model({}), monkeypatch)
+    assert EMAIL in text_of(root, PAGE) and cards_of(root) == []
+
+
+def test_a_value_somebody_wrote_there_already_only_lets_the_record_go(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    text = page(UID, "company", "Moss", f"Reach them at {EMAIL}.")
+    (root / "wiki" / PAGE).write_text(text, encoding="utf-8")
+    assert answer(root, asked, "not private").applied
+    assert text_of(root, PAGE) == text and cards_of(root) == []
+
+
+@pytest.mark.parametrize("carried", [True, False], ids=["with-the-answer", "without"])
+def test_a_pointer_that_moved_to_another_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, carried: bool
+) -> None:
+    """After a merge the answer is about the page that is left. Text that was moved by hand
+    has no answer there, so that page has a question of its own."""
+    from athenaeum.storage.clears import carry_clears
+
+    asked = asked_about(root, monkeypatch)
+    with monkeypatch.context() as busy:
+        busy.setattr(privacy_questions, "put_value_back", lambda *a, **k: restore_value.BUSY)
+        assert answer(root, asked, "not private").applied
+    old = root / "wiki" / PAGE
+    text = old.read_text(encoding="utf-8").partition("Write to")[2]
+    old.unlink()
+    other = root / "wiki" / COMPANY_PAGE
+    other.write_text(other.read_text(encoding="utf-8") + "\nWrite to" + text)
+    if carried:
+        with opened(root) as store:
+            carry_clears(store, [UID], "aaaa0002")
+    compile_store(root, Model({}), monkeypatch)
+    assert (EMAIL in text_of(root, COMPANY_PAGE)) is carried
+    assert (cards_of(root) == []) is carried
+    assert len([q for q in questions(root) if not q.answered]) == (0 if carried else 1)
+
+
+# --- a process that is killed, a page that changes, a write that fails ---
+
+
+class _Killed(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["one-page", "two-pages"])
+@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1"])
+def test_a_kill_leaves_one_copy_after_the_store_is_opened_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch, at: str, shared: bool
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    if shared:
+        moss(root, EMAIL, 1, "bbbb0002", "Fern")
+        compile_store(root, Model({}), monkeypatch)
+    real = privacy_questions.put_value_back
+
+    def killed(label: str) -> None:
+        if label == at:
+            raise _Killed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            privacy_questions, "put_value_back", lambda *a, **k: real(*a, **k, on_step=killed)
+        )
+        with pytest.raises(_Killed):
+            answer(root, asked, "not private")
+    with opened(root) as store:
+        store.lease(txn.TXN_LEASE).release()  # as whoever writes next
+        (root / "wiki" / "_index.md").exists()
+    pages = [text_of(root, PAGE)] + ([text_of(root, FERN)] if shared else [])
+    assert EMAIL in pages[0] and all(EMAIL not in text for text in pages[1:])
+    assert len(cards_of(root)) == int(shared)
+    compile_store(root, Model({}), monkeypatch)  # nothing is done a second time
+    assert text_of(root, PAGE).count(EMAIL) == 1
+    with opened(root) as store:
+        assert open_counts(store, load_config(root))["put_back"] == 0
+
+
+def test_a_page_that_changes_at_the_last_moment_loses_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    real, left = restore_value._pointed_to, [1]
+
+    def edited_first(*args: Any, **kwargs: Any) -> bool:
+        if left[0]:
+            left[0] -= 1
+            _edited(root)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(restore_value, "_pointed_to", edited_first)
+    assert "back on the page" in answer(root, asked, "not private").message
+    assert "A new line." in text_of(root, PAGE) and EMAIL in text_of(root, PAGE)
+    assert cards_of(root) == []
+
+
+def test_what_could_not_be_written_goes_back_in_the_next_run(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    asked = asked_about(root, monkeypatch)
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(txn.Transaction, "commit", failing)
+        done = answer(root, asked, "not private")
+    assert done.applied and "the next run" in done.message
+    assert EMAIL not in text_of(root, PAGE) and len(cards_of(root)) == 1
+    compile_store(root, Model({}), monkeypatch)
+    assert EMAIL in text_of(root, PAGE) and cards_of(root) == []
+    assert EMAIL not in caplog.text
+
+
+# --- only a person's word ---
+
+
+def cleared_by_a_model(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An outage, and then a model that finds the value may stay."""
+    moss(root, EMAIL)
+    model = Model({EMAIL: "clear"})
+    model.answer = lambda items: "?"
+    compile_store(root, model, monkeypatch)
+    model.answer = None
+    for _ in range(2):
+        compile_store(root, model, monkeypatch)
+    assert EMAIL not in text_of(root, PAGE) and questions(root) == []
+
+
+def _privacy(root: Path, *args: str) -> int:
+    return main(["privacy", "put-back", "--path", str(root), *args])
+
+
+def test_what_a_model_cleared_waits_for_the_command(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cleared_by_a_model(root, monkeypatch)
+    capsys.readouterr()
+    assert _privacy(root, "--json") == 0
+    (row,) = json.loads(capsys.readouterr().out)["waiting"]
+    assert row == {
+        "page": UID, "rule": "contact-details", "said_by": "a model", "values": 1
+    }  # fmt: skip
+    # Nobody at a terminal: nothing happens.
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    assert _privacy(root, "--all") == 2 and EMAIL not in text_of(root, PAGE)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *a: "no")
+    assert _privacy(root, "--all") == 1 and EMAIL not in text_of(root, PAGE)
+    monkeypatch.setattr("builtins.input", lambda *a: "yes")
+    assert _privacy(root, "nosuch") == 1 and EMAIL not in text_of(root, PAGE)
+    assert _privacy(root, UID) == 0
+    assert EMAIL in text_of(root, PAGE) and cards_of(root) == []
+    assert EMAIL not in capsys.readouterr().out
+
+
+def test_the_command_leaves_an_undecided_value_alone(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked_about(root, monkeypatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *a: "yes")
+    assert _privacy(root, "--all") == 0 and EMAIL not in text_of(root, PAGE)
+    assert "No value waits" in capsys.readouterr().out
+
+
+def test_a_value_the_owner_took_back_does_not_go_back(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.clears import (
+        BY_OPERATOR,
+        OUTCOME_REVOKED,
+        Clear,
+        append_clears,
+        rule_revision,
+    )
+
+    asked = asked_about(root, monkeypatch)
+    with monkeypatch.context() as busy:
+        busy.setattr(privacy_questions, "put_value_back", lambda *a, **k: restore_value.BUSY)
+        assert answer(root, asked, "not private").applied
+    with opened(root) as store:
+        config = load_config(root)
+        rule = next(iter(active_rules(config)))
+        key = stored_key(store, config).of(EMAIL)
+        rev = rule_revision(rule)
+        row = Clear(UID, rule.name, rev, key, by=BY_OPERATOR, outcome=OUTCOME_REVOKED)
+        append_clears(store, [row])
+        assert put_back(store, config) == {}
+    assert EMAIL not in text_of(root, PAGE)
+
+
+def test_text_that_holds_another_pointer_goes_back_with_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The value of a card can have a pointer to another card in it."""
+    asked = asked_about(root, monkeypatch)
+    text = text_of(root, PAGE)
+    pointer = text.partition("Write to ")[2].partition(" on week")[0]
+    with opened(root) as store:
+        config = load_config(root)
+        rule = next(iter(active_rules(config)))
+        cards = Cards(store, config, rule, stored_key(store, config), field=None)
+        whole = cards.put(
+            f"Write to {pointer}", page=UID, rule_field="contact_details", state="matched"
+        )
+    (root / "wiki" / PAGE).write_text(
+        text.replace(f"Write to {pointer}", whole.pointer), encoding="utf-8"
+    )
+    done = answer(root, asked, "not private")
+    assert done.applied and EMAIL not in text_of(root, PAGE)
+    assert len(cards_of(root)) == 2  # its place is inside other withheld text

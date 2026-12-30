@@ -33,6 +33,13 @@ __all__ = [
     "BY_LIBRARIAN",
     "BY_NAME_FIELD",
     "BY_OPERATOR",
+    "WHOLE_FIELD",
+    "BACK",
+    "BUSY",
+    "HELD_AGAIN",
+    "NO_POINTER",
+    "NO_VALUE",
+    "put_value_back",
     "Cards",
     "Clear",
     "Clears",
@@ -600,6 +607,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "STATE_MATCHED",
             "STATE_PUT_BACK",
             "WAITING",
+            "WHOLE_FIELD",
             "STATE_UNSURE",
             "named_location",
             "discard_setting",
@@ -619,6 +627,18 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "every_cards",
         ),
         ("athenaeum.storage.cards", ""),
+    ),
+    # athenaeum#4001: a value goes back on its page.
+    **dict.fromkeys(
+        (
+            "BACK",
+            "BUSY",
+            "HELD_AGAIN",
+            "NO_POINTER",
+            "NO_VALUE",
+            "put_value_back",
+        ),
+        ("athenaeum.storage.restore_value", ""),
     ),
     **dict.fromkeys(
         (

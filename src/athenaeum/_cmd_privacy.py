@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum privacy {settle,holds}`` (athenaeum#4002).
+"""``athenaeum privacy {settle,holds,put-back}`` (athenaeum#4002, athenaeum#4001).
 
 Presentation for :mod:`athenaeum.privacy_settle`. Neither command prints a value.
 """
@@ -10,6 +10,7 @@ import argparse
 import functools
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -50,6 +51,16 @@ def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
     _add_common(settle)
     _add_lock_args(settle)
 
+    back = sub.add_parser(
+        "put-back",
+        help="Put withheld values back on their pages: those you said are not private, and "
+        "those a model cleared after they had left. Without a page it only counts them.",
+    )
+    back.add_argument("page", nargs="*", help="The uid or file name of a page.")
+    back.add_argument("--all", action="store_true", help="Every page that has one.")
+    _add_common(back)
+    _add_lock_args(back)
+
     holds = sub.add_parser(
         "holds",
         help="The page writes held on this machine because a value was not decided, by page "
@@ -84,7 +95,9 @@ def cmd_privacy(args: argparse.Namespace) -> int:
             print("error: name one page, or give --all", file=sys.stderr)
             return 2
         return _count(args) if args.dry_run else _settle(args)
-    print("usage: athenaeum privacy {settle,holds} [...]", file=sys.stderr)
+    if target == "put-back":
+        return _put_back(args)
+    print("usage: athenaeum privacy {settle,holds,put-back} [...]", file=sys.stderr)
     return 2
 
 
@@ -103,7 +116,7 @@ def _cmd_holds(args: argparse.Namespace) -> int:
     print(
         f"Withheld values nobody has decided about: {counts['waiting']} wait for a model's "
         f"answer, {counts['asked']} for yours (athenaeum decisions list). "
-        f"{counts['put_back']} may go back on their page."
+        f"{counts['put_back']} may go back on their page (athenaeum privacy put-back)."
     )
     if not groups:
         print("No page write was held.")
@@ -119,6 +132,93 @@ def _cmd_holds(args: argparse.Namespace) -> int:
         "another setting. This list is not cleared by itself."
     )
     return 0
+
+
+def _put_back(args: argparse.Namespace) -> int:
+    """``put-back``. Exit codes: 0 counted, or all of them are back; 1 not permitted, no such
+    page, or some are not back; 2 no person at a terminal, or a page and ``--all``."""
+    from athenaeum import privacy_questions
+    from athenaeum.access import acts, context
+    from athenaeum.storage import BACK, facade_for, load_config
+
+    if args.page and args.all:
+        print("error: name pages, or give --all", file=sys.stderr)
+        return 2
+    acting = bool(args.page or args.all)
+    if acting and not sys.stdin.isatty():
+        print("error: this takes a person's word, so it needs a terminal on stdin", file=sys.stderr)
+        return 2
+    root = _resolve_knowledge_root(args)
+    config = load_config(root)
+    store = facade_for(root, config)
+    waiting = list(privacy_questions.awaiting_put_back(store, config))
+    if args.page:
+        refs = {ref.removesuffix(".md") for ref in args.page}
+        waiting = [one for one in waiting if _names_page(one.page, refs)]
+        if not waiting:
+            print("error: no value waits to go back on such a page", file=sys.stderr)
+            return 1
+    groups = Counter((one.shown, one.rule, one.said) for one in waiting)
+    rows: list[dict[str, object]] = [
+        {"page": page, "rule": rule, "said_by": "you" if said else "a model", "values": count}
+        for (page, rule, said), count in sorted(groups.items())
+    ]
+    if not acting:
+        if args.json:
+            print(json.dumps({"waiting": rows, "applied": False}, indent=2))
+            return 0
+        _print_waiting(rows)
+        return 0
+    if not waiting:
+        print("No value waits to go back.")
+        return 0
+    _print_waiting(rows)
+    print("They become readable for everybody who can read these pages.")
+    print("Type yes to put them back: ", end="", flush=True)
+    try:
+        typed = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        typed = ""
+    if typed != "yes":
+        print("error: nothing was put back", file=sys.stderr)
+        return 1
+    verdict = acts.authorize(
+        "privacy put-back", context.cli(), config=config, store=store
+    )
+    if not verdict.allowed:
+        print(f"error: {verdict.message}", file=sys.stderr)
+        return 1
+    lock = _acquire_or_exit(store, args, config)
+    if isinstance(lock, int):
+        return lock
+    try:
+        done = privacy_questions.put_back_said(store, config, waiting)
+    finally:
+        if lock is not None:
+            lock.release()
+    counts = Counter(done.values())
+    if args.json:
+        print(json.dumps({"outcomes": dict(counts), "applied": True}))
+    for outcome, count in sorted(counts.items()):
+        if not args.json:
+            print(f"{count}: {privacy_questions.WHAT_HAPPENED[outcome]}")
+    return 0 if counts[BACK] == len(waiting) else 1
+
+
+def _names_page(page: str, refs: set[str]) -> bool:
+    bare = page.removeprefix("name:")
+    return any(ref == bare or ref.startswith(f"{bare}-") for ref in refs)
+
+
+def _print_waiting(rows: list[dict[str, object]]) -> None:
+    if not rows:
+        print("No value waits to go back.")
+        return
+    for row in rows:
+        print(
+            f"{row['page']}  rule={row['rule']} values={row['values']} "
+            f"said not private by {row['said_by']}"
+        )
 
 
 def _no_such_page() -> int:

@@ -12,8 +12,10 @@ the pages of a run are written:
 
 It works from the cards and the pointers alone, so a run that stopped in between is caught up
 by the next one, and it raises nothing twice. :func:`settle_question` applies the owner's
-answer. ``not private`` is recorded and the value may stand on that page from then on; taking
-the pointer off the page is athenaeum#4001, which starts from :func:`awaiting_put_back`.
+answer. ``not private`` is recorded, and :func:`put_back` puts the value back where its
+pointer stands (athenaeum#4001). What cannot go back now is tried again on each run. Only a
+person's word puts anything back: what a model cleared later waits for
+``athenaeum privacy put-back``.
 
 No question, log line or error has a value in it.
 
@@ -27,7 +29,8 @@ import functools
 import hashlib
 import logging
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,8 +61,13 @@ from athenaeum.privacy_decide import (
 from athenaeum.privacy_rules import CLEAR, MATCH, PrivacyRuleError, active_rules, detect
 from athenaeum.storage import (
     ASKED,
+    BACK,
+    BUSY,
     BY_LIBRARIAN,
     BY_OPERATOR,
+    HELD_AGAIN,
+    NO_POINTER,
+    NO_VALUE,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
     READ_ERRORS,
@@ -71,6 +79,7 @@ from athenaeum.storage import (
     Card,
     Cards,
     Clear,
+    Clears,
     ConflictError,
     NotFoundError,
     StorageFacade,
@@ -84,6 +93,8 @@ from athenaeum.storage import (
     load_config,
     named_location,
     pointer_pattern,
+    put_value_back,
+    read_clears,
     rule_revision,
     shown_page,
     stored_key,
@@ -92,8 +103,11 @@ from athenaeum.storage import (
 __all__ = [
     "JOINED",
     "PutBack",
+    "WHAT_HAPPENED",
     "awaiting_put_back",
     "open_counts",
+    "put_back",
+    "put_back_said",
     "review",
     "settled_before",
     "settle_question",
@@ -114,13 +128,17 @@ JOINED = "settled by another question about the same value on the same page"
 class PutBack:
     """A value that may stand on *page* again, where the pointer to its card still is.
 
-    The value itself is only in the card: ``Cards.value_of(record_id)``.
+    The value itself is only in the card: ``Cards.value_of(record_id)``. *said*: a person has
+    said so, and not only a model.
     """
 
     rule: str
     location: str
     record_id: str
     page: str
+    said: bool = False
+    #: *page* as a list may show it: not with the value in it.
+    shown: str = UNNAMED_PAGE
 
 
 @dataclass(frozen=True)
@@ -131,6 +149,8 @@ class _Page:
     title: str
     page_type: str | None
     body: str
+    location: str = ""
+    name: str = ""
 
 
 class _Pointers:
@@ -158,7 +178,7 @@ class _Pointers:
         stem = name.rpartition("/")[2].removesuffix(".md")
         ref = clear_page_ref(meta.get("uid"), stem)
         title = str(meta.get("name") or "")
-        return _Page(ref, title, resolve_page_type(meta) or None, body), text
+        return _Page(ref, title, resolve_page_type(meta) or None, body, location, name), text
 
     @functools.cached_property
     def _all(self) -> dict[str, dict[str, _Page]]:
@@ -166,9 +186,24 @@ class _Pointers:
         for location, name in self._names:
             read = self._read(location, name)
             if read is not None:
-                for pointer in pointer_pattern().finditer(read[1]):
+                # A long pointer in the frontmatter is folded over two lines.
+                for pointer in pointer_pattern().finditer(" ".join(read[1].split())):
                     found.setdefault(pointer.group(2), {})[read[0].ref] = read[0]
         return found
+
+    def page(self, ref: str) -> _Page | None:
+        """The page *ref*, with the pointer or not."""
+        for location, name in self._names:
+            file_stem = name.rpartition("/")[2].removesuffix(".md")
+            if file_stem.startswith(ref.removeprefix("name:")):
+                read = self._read(location, name)
+                if read is not None and read[0].ref == ref:
+                    return read[0]
+        for location, name in self._names:  # a file of another name than its uid
+            read = self._read(location, name)
+            if read is not None and read[0].ref == ref:
+                return read[0]
+        return None
 
     def carriers(self, record_id: str, expected: Iterable[str]) -> dict[str, _Page]:
         """The pages with the pointer to *record_id*: *expected* if they have it, else all."""
@@ -366,8 +401,8 @@ def _raise_question(
             f"it in, on every page type. Its file is `{_rule_file(field)}`. This value stays "
             "private.\n"
             "Answer `reject`: no rule is added. This value stays private.\n"
-            "Answer `not private`: no rule is added, and the value may stand on this page. "
-            "That is written down now; the value itself is not back on the page yet.\n"
+            "Answer `not private`: no rule is added, and the value goes back where its "
+            "pointer stands on this page.\n"
             "Without an answer no rule is added and the value stays private.",
             entity=f"withheld field, {page}",
             source=f"{source}:{field}",
@@ -383,8 +418,7 @@ def _raise_question(
         "and no model could tell for sure. A pointer stands in its place. Read the page with "
         "include_sensitive=true to see the value.\n"
         "Answer `private`: the value stays off this page, and nobody asks again.\n"
-        "Answer `not private`: the value may stand on this page. That is written down now; "
-        "the value itself is not back on the page yet.\n"
+        "Answer `not private`: the value goes back where its pointer stands on this page.\n"
         "Without an answer the value stays private.",
         entity=f"withheld value, {page}",
         source=source,
@@ -455,6 +489,7 @@ def review(store: StorageFacade, config: dict[str, Any] | None) -> int:
 def _review(store: StorageFacade, config: dict[str, Any] | None, key: ValueKey) -> int:
     replaced: set[str] = set()
     fresh = waiting_since_now()
+    put_back(store, config)
     found = list(_open_values(store, config, key, replaced))
     waiting = [
         one
@@ -572,6 +607,27 @@ def _settle(
         found = [_Open(cards, card, _Page(page, "", None, ""), asked, value) for page in gone]
     if not found:
         return "held", "the private record of the value cannot be read"
+    _say(store, config, every, key, found, private=private)
+    for one in found:
+        one.advance(STATE_MATCHED if private else STATE_PUT_BACK)
+    if private:
+        return "applied", "the value stays off the page"
+    done = put_back(store, config, {(one.card.record_id, one.page.ref) for one in found})
+    words = [WHAT_HAPPENED[outcome] for outcome in dict.fromkeys(done.values())]
+    return "applied", "; ".join(words or [WHAT_HAPPENED[BUSY]])
+
+
+def _say(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    every: Iterable[Cards],
+    key: ValueKey,
+    found: Iterable[_Open],
+    *,
+    private: bool,
+) -> None:
+    """Write down what the owner says of the values *found*, each for its page."""
+    every = list(every)
     rules = {rule.name: rule for rule in active_rules(config)}
     rows: dict[tuple[str, str, str], Clear] = {}
     for one in found:
@@ -592,14 +648,6 @@ def _settle(
             )
             rows[row.slot] = row
     append_clears(store, rows.values())
-    for one in found:
-        one.advance(STATE_MATCHED if private else STATE_PUT_BACK)
-    if private:
-        return "applied", "the value stays off the page"
-    return "applied", (
-        "written down: the value may stand on this page. It is not back on the page yet; "
-        "until then its pointer stays and the value is private"
-    )
 
 
 def _rule_name(field: str) -> str:
@@ -665,16 +713,141 @@ def _matched_under(every: Iterable[Cards], key: ValueKey, one: _Open) -> set[str
 def awaiting_put_back(
     store: StorageFacade, config: dict[str, Any] | None
 ) -> Iterator[PutBack]:
-    """The values that may stand on their page again and are still behind a pointer.
-
-    What the owner called not private, and what a model cleared after the value had left the
-    page. For athenaeum#4001: when the value is back, take the page off the card with
-    ``Cards.set_statuses(record_id, {page: None})``.
-    """
+    """The values that may stand on their page again and are still behind a pointer."""
+    key = stored_key(store, config)
+    clears = None if key is None else read_clears(store)
     for cards, card in _every_card(store, config):
         for page, status in card.statuses.items():
             if status == STATE_PUT_BACK:
-                yield PutBack(cards.rule, cards.location, card.record_id, page)
+                value = None if key is None else cards.value_of(card.record_id)
+                said = value is not None and _owner_let(clears, cards.rule, page, key, value)
+                shown = UNNAMED_PAGE if value is None else shown_page(page, [value])
+                yield PutBack(cards.rule, cards.location, card.record_id, page, said, shown)
+
+
+def _owner_let(
+    clears: Clears | None, rule: str, page: str, key: ValueKey | None, value: str
+) -> bool:
+    """Whether a person said that *value* may stand on *page*. No word of a model counts."""
+    if clears is None or key is None:
+        return False
+    row = clears.last(page, rule, key.of(value))
+    return row is not None and (row.by, row.outcome) == (BY_OPERATOR, OUTCOME_CLEAR)
+
+
+#: What the owner is told about a value that was to go back.
+WHAT_HAPPENED = {
+    BACK: "the value is back on the page",
+    NO_POINTER: (
+        "written down, but its pointer is on no page any more, so there is no place to put it "
+        "back; the value stays in its private record"
+    ),
+    NO_VALUE: "written down, but the private record of the value cannot be read now",
+    HELD_AGAIN: (
+        "written down, but another rule or setting still keeps the value off the page"
+    ),
+    BUSY: (
+        "written down, but the page could not be changed now; the next run puts the value back"
+    ),
+}
+
+
+def put_back(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    only: Collection[tuple[str, str]] | None = None,
+) -> dict[tuple[str, str], str]:
+    """Put back what a person said may stand on its page: ``{(record id, page): outcome}``.
+
+    *only* these, else every one. A pointer that went to another page with a merge or a split
+    is followed when the answer went there too. When the answer did not, the other page gets a
+    question of its own.
+    """
+    key = stored_key(store, config)
+    if key is None:
+        return {}
+    clears = read_clears(store)
+    pointers = _Pointers(store, config)
+    done: dict[tuple[str, str], str] = {}
+    for cards in every_cards(store, config, key):
+        for card in cards:
+            wanted = [
+                page
+                for page, status in card.statuses.items()
+                if status == STATE_PUT_BACK and (only is None or (card.record_id, page) in only)
+            ]
+            value = cards.value_of(card.record_id) if wanted else None
+            for ref in wanted:
+                if value is None:
+                    done[card.record_id, ref] = NO_VALUE
+                elif _owner_let(clears, cards.rule, ref, key, value):
+                    let_on = functools.partial(_owner_let, clears, cards.rule, key=key, value=value)
+                    done[card.record_id, ref] = _put_back_one(
+                        store, cards, card, ref, pointers, let_on
+                    )
+    counts = Counter(done.values())
+    if counts:
+        told = ", ".join(f"{n} {outcome}" for outcome, n in sorted(counts.items()))
+        log.info("privacy: values to put back on their page: %s", told)
+    return done
+
+
+def _put_back_one(
+    store: StorageFacade,
+    cards: Cards,
+    card: Card,
+    ref: str,
+    pointers: _Pointers,
+    let_on: Callable[[str], bool],
+) -> str:
+    carried = pointers.carriers(card.record_id, [ref])
+    targets = [carried[ref]] if ref in carried else []
+    if not targets and carried:
+        moved: dict[str, str | None] = {ref: None}
+        for new, page in carried.items():
+            if card.status(new) is None:
+                moved[new] = STATE_PUT_BACK if let_on(new) else STATE_UNSURE
+            if let_on(new) and card.status(new) in (None, STATE_PUT_BACK):
+                targets.append(page)
+        cards.set_statuses(card.record_id, moved)
+        if not targets:
+            return NO_POINTER
+    elif not targets:
+        there = pointers.page(ref)
+        targets = [] if there is None else [there]
+    outcomes = [
+        put_value_back(
+            store,
+            cards,
+            card.record_id,
+            page=page.ref,
+            name=page.name,
+            location=page.location,
+        )
+        for page in targets
+    ]
+    return next((o for o in outcomes if o != BACK), BACK) if outcomes else NO_POINTER
+
+
+def put_back_said(
+    store: StorageFacade, config: dict[str, Any] | None, waiting: Collection[PutBack]
+) -> dict[tuple[str, str], str]:
+    """Put back *waiting* because the owner says so now, also what only a model cleared."""
+    key = stored_key(store, config)
+    if key is None:
+        return {}
+    wanted = {(one.record_id, one.page) for one in waiting}
+    every = list(every_cards(store, config, key))
+    found = [
+        _Open(cards, card, _Page(page, "", None, ""), status, value)
+        for cards in every
+        for card in cards
+        for page, status in card.statuses.items()
+        if status == STATE_PUT_BACK and (card.record_id, page) in wanted
+        if (value := cards.value_of(card.record_id)) is not None
+    ]
+    _say(store, config, every, key, found, private=False)
+    return put_back(store, config, wanted)
 
 
 def open_counts(store: StorageFacade, config: dict[str, Any] | None) -> Mapping[str, int]:
