@@ -168,10 +168,10 @@ stay, the page is not written at all. Nothing is taken out or changed: the page 
 it had, and what it was to be written from stays where it is.
 
 - A note stays in `raw/`. If athenaeum keeps a note out of git until it is processed
-  (`librarian.hold_unscreened_raw`), a held one stays out. The run that held it exits `1` when the note was taken in as it
-  is, and `0` when the librarian had written the page from it. Later runs leave it alone, ask
-  no model about it and exit `0`, until something changes that decides about it: the note, the
-  allowlist, a "not PII" verdict, a recorded decision about its page, a privacy rule or
+  (`librarian.hold_unscreened_raw`), a held one stays out. The run that held it exits `1` when
+  the note was taken in as it is, and `0` when the librarian had written the page from it.
+  Later runs leave it alone, ask no model about it and exit `0`, until something changes that
+  decides about it: the note, the allowlist, a "not PII" verdict, a recorded decision about its page, a privacy rule or
   another setting, or the version of athenaeum. The next run after that tries it again.
 - An auto-memory page works the same way, on the nightly runs.
 - When the model could not be asked, or its reply could not be read, that is no answer: the
@@ -179,10 +179,11 @@ it had, and what it was to be written from stays where it is.
   it waits for one.
 - When a detector failed, or a recorded decision or the key could not be read, the note is
   tried again without a change too, for as long as that lasts. The time between two tries
-  grows to a day; an auto-memory page is tried on each nightly run. `athenaeum privacy holds`
-  then also names the note itself.
+  grows to 20 hours, so a nightly run finds it due; an auto-memory page is tried on each
+  nightly run. `athenaeum privacy holds` then also names the note itself, but an auto-memory
+  page not when its name may have a flagged value in it.
 - When the librarian decided and the decision could not be written down, it is asked twice
-  more, and after that once a day. The log and `athenaeum privacy holds`
+  more, and after that once every 20 hours or more. The log and `athenaeum privacy holds`
   (`decision-not-recorded`) say so.
 - When another page of the same note was written, that page gets the note again on each
   try. So a try that failed for one of these reasons is made three times at most; then the

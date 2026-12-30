@@ -361,7 +361,7 @@ def record_machine_failure(
     """Record that the machine refused a write while *raw* compiled.
 
     Nothing is counted toward the limit; the note waits as after a batch request error,
-    longer each time and one day at most. A try that had already written some of the
+    longer each time and less than a day. A try that had already written some of the
     note's pages does count: the next one merges the note into them again, so it must
     not go on for ever. Returns what :func:`record_stuck_failure` does.
     """
@@ -1206,7 +1206,7 @@ def note_privacy_hold(
 def wait_for_privacy(
     ctx: Any, ledger: dict[str, dict[str, Any]], raw: Any, *, written: bool
 ) -> None:
-    """Let *raw* wait as after a batch request error: longer each time, one day at most.
+    """Let *raw* wait as after a batch request error: longer each time, less than a day.
 
     That is never counted as a failure, unless another page of the note was *written*. That
     page gets the note again on each try, so the note has as many as any that fails.

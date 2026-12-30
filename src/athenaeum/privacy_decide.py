@@ -295,11 +295,11 @@ def remember_held(
     if decider is None:
         return digest is not None and memory.remember(subject, digest, found, answered=True)
     if decider.failed:
-        memory.report(subject, UNREADABLE, counted=True)
+        memory.report(subject, UNREADABLE, found, counted=True)
     elif decider.unread:
-        memory.report(subject, DECISIONS, counted=False)
+        memory.report(subject, DECISIONS, found, counted=False)
     elif decider.unwritten:
-        memory.report(subject, NOT_RECORDED, counted=False)
+        memory.report(subject, NOT_RECORDED, found, counted=False)
     if digest is None or decider.missed == NO_REPLY or decider.unread:
         return False
     if decider.unwritten and written:
