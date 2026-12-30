@@ -509,7 +509,7 @@ _UNREADABLE = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
 #: only whole.
 _QUOTE_WORDS = 6
 #: Frontmatter whose value says nothing about the page that a question about it would not.
-_NOT_QUOTED = frozenset({"uid", "type", "name"})
+_NOT_QUOTED = frozenset({"uid", "type", "name", "aliases"})
 _CHANGED = "it changed while it was moved"
 #: Another version under the page's uid is in the private store.
 _OTHER_VERSION = "{store!r} already holds another version of it ({name})"
