@@ -350,7 +350,7 @@ def scan_undeclared_fields(
         counts: dict[str, int] = {}
         types: dict[str, set[str]] = {}
         try:
-            records = pii.iter_contact_records(root)
+            paths = pii.iter_contact_records(root)
         except (storage.AccessDenied, storage.BackendKeyError):
             raise
         except local.LocalRefusal:
@@ -365,7 +365,7 @@ def scan_undeclared_fields(
                 raise
             unread.append(f"{name} (a folder that could not be listed)")
             continue
-        for path in records:
+        for path in paths:
             try:
                 meta = _record_meta(path)
                 if not meta and unread is not None:
