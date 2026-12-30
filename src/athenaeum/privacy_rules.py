@@ -2,9 +2,11 @@
 """Privacy rules: what a kind of information is, and the one place it goes (athenaeum#3998).
 
 A rule has a name, a description for the librarian, optional detectors and exactly
-one destination (``to``). This module parses and validates the rules, returns the
-ones in effect (:func:`active_rules`) and says which of their detectors match a text
-(:func:`detect`). A detector only flags: nothing here moves or removes a value.
+one destination (``to``). A rule with ``select`` is a **page rule** (athenaeum#4486): it
+picks whole pages by label or type and sends them to one store. This module parses and
+validates the rules, returns the ones in effect (:func:`active_rules`) and says which of
+their detectors match a text (:func:`detect`). A detector only flags: nothing here moves
+or removes a value.
 
 It is pure apart from reading the shipped rule's description from the package. The
 checks that need storage locations take them as arguments
@@ -44,6 +46,8 @@ __all__ = [
     "DEFAULT_RULE_NAME",
     "Hit",
     "MATCH",
+    "PageRule",
+    "PageRules",
     "PrivacyRule",
     "PrivacyRuleError",
     "UNSURE",
@@ -51,6 +55,7 @@ __all__ = [
     "awake_rules",
     "default_place",
     "detect",
+    "page_rules",
     "parse_rules",
     "sleeping_detectors",
 ]
@@ -90,6 +95,12 @@ _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
 _DESTINATION_KEYS = ("field", "page_type", "store")
 _BLOCK_KEYS = ("rules", "labels", "rule_files")
+_SELECT_KEYS = ("label", "page_type")
+
+#: The frontmatter key a page's label is read from, unless ``privacy.labels.key`` names one.
+DEFAULT_LABEL_KEY = "access"
+#: Compiled auto-memory: a page type with no uid that is built again from its notes.
+_REBUILT_PAGE_TYPE = "auto-memory"
 
 #: The release that refuses a sensitivity-class route (two minor releases after
 #: privacy rules arrive).
@@ -141,6 +152,56 @@ class PrivacyRule:
         )
 
 
+def label_key(value: Any) -> str:
+    """How two labels are compared: as text, without surrounding space or case."""
+    return "" if value is None else str(value).strip().casefold()
+
+
+@dataclass(frozen=True)
+class PageRule:
+    """One page rule: exactly one of ``label`` and ``page_type`` is set.
+
+    A page it selects is kept whole in the location ``store``.
+    """
+
+    name: str
+    store: str
+    label: str | None = None
+    page_type: str | None = None
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class PageRules:
+    """The page rules of a configuration, and the frontmatter key that holds a label.
+
+    The label only selects a rule. It says nothing about who may read a page, and
+    nothing here writes it.
+    """
+
+    rules: tuple[PageRule, ...] = ()
+    key: str = DEFAULT_LABEL_KEY
+
+    def __bool__(self) -> bool:
+        return bool(self.rules)
+
+    def rule_for(self, meta: Mapping[str, Any] | None) -> PageRule | None:
+        """The one rule that places the page with the frontmatter *meta*, or ``None``.
+
+        A label rule comes before a type rule: the label is on that page, the type is
+        general. Two rules for one label or one type name the same store, so which of them
+        answers makes no difference.
+        """
+        if not self.rules or not isinstance(meta, Mapping):
+            return None
+        raw = meta.get(self.key)
+        labels = {label_key(v) for v in (raw if isinstance(raw, list) else [raw])} - {""}
+        page_type = str(meta.get("type") or "").strip()
+        by_label = (r for r in self.rules if r.label is not None and label_key(r.label) in labels)
+        by_type = (r for r in self.rules if page_type and r.page_type == page_type)
+        return next(by_label, None) or next(by_type, None)
+
+
 @dataclass(frozen=True)
 class Hit:
     """A detector of a rule matched. ``span`` is ``None`` when the detector failed.
@@ -171,11 +232,26 @@ def _block(config: dict[str, Any] | None) -> dict[str, Any]:
     return block
 
 
-def _unsupported(where: str) -> PrivacyRuleError:
-    return PrivacyRuleError(
-        f"{where} uses 'select' / 'to: {{store: ...}}' / 'privacy.labels', which moves whole "
-        "pages. This version does not support it yet. Remove it; nothing was moved."
-    )
+def _label_key_of(block: dict[str, Any]) -> str:
+    """``privacy.labels.key``: the frontmatter key a page's label is read from."""
+    labels = block.get("labels")
+    if labels is None:
+        return DEFAULT_LABEL_KEY
+    if not isinstance(labels, dict):
+        raise PrivacyRuleError(f"privacy.labels must be a mapping, got {type(labels).__name__}.")
+    unknown = sorted(str(k) for k in labels if k != "key")
+    if unknown:
+        raise PrivacyRuleError(
+            f"privacy.labels has {unknown}. It takes 'key' only: this version does not support "
+            "an order of labels yet. Remove the rest; nothing was moved."
+        )
+    key = _text(labels.get("key"))
+    if key is None:
+        raise PrivacyRuleError(
+            "privacy.labels needs a key: the frontmatter key that holds a page's label, for "
+            "example 'key: access'."
+        )
+    return key
 
 
 def _text(value: Any) -> str | None:
@@ -203,7 +279,10 @@ def _destination(where: str, raw: Any) -> tuple[str | None, str | None, str | No
         )
     named = [k for k in _DESTINATION_KEYS if k in raw]
     if named == ["store"]:
-        raise _unsupported(where)
+        raise PrivacyRuleError(
+            f"{where} sends matches to a store. Only a rule that selects whole pages does: add "
+            "'select: {label: <label>}' or 'select: {page_type: <type>}'."
+        )
     if len(named) > 1:
         raise PrivacyRuleError(
             f"{where} names {len(named)} destinations ({', '.join(named)}). One piece of "
@@ -228,7 +307,40 @@ def _destination(where: str, raw: Any) -> tuple[str | None, str | None, str | No
     return field, page_type, location
 
 
-def _parse_rule(index: int, raw: Any, filename: str | None) -> PrivacyRule:
+def _parse_page_rule(where: str, name: str, raw: dict[str, Any]) -> PageRule:
+    """A rule with ``select``: which whole pages, and the one store that keeps them."""
+    if name == DEFAULT_RULE_NAME:
+        raise PrivacyRuleError(
+            f"{where}: '{name}' is the name of the shipped rule for values. Choose another name."
+        )
+    select = raw["select"]
+    named = [k for k in _SELECT_KEYS if isinstance(select, dict) and _text(select.get(k))]
+    if len(named) != 1 or len(select) != 1:
+        raise PrivacyRuleError(
+            f"{where} must select by exactly one of label or page_type, written as text: "
+            "'select: {label: personal}'."
+        )
+    to = raw.get("to")
+    store = _text(to.get("store")) if isinstance(to, dict) and set(to) == {"store"} else None
+    if store is None or raw.get("detectors"):
+        raise PrivacyRuleError(
+            f"{where} selects whole pages, so it takes 'to: {{store: <location>}}' and no "
+            "detectors."
+        )
+    chosen = _text(select[named[0]])
+    if named == ["page_type"] and chosen in ("*", _REBUILT_PAGE_TYPE):
+        raise PrivacyRuleError(
+            f"{where} selects page type '{chosen}'. "
+            + (
+                "Name one type."
+                if chosen == "*"
+                else "Those pages are built again from their notes, so they cannot be moved."
+            )
+        )
+    return PageRule(name=name, store=store, source=where, **{named[0]: chosen})
+
+
+def _parse_rule(index: int, raw: Any, filename: str | None) -> PrivacyRule | PageRule:
     where = filename or f"privacy.rules[{index}]"
     if not isinstance(raw, dict):
         raise PrivacyRuleError(f"{where} must be a mapping, got {type(raw).__name__}.")
@@ -249,7 +361,7 @@ def _parse_rule(index: int, raw: Any, filename: str | None) -> PrivacyRule:
             "detectors, select and to."
         )
     if "select" in raw:
-        raise _unsupported(where)
+        return _parse_page_rule(where, name, raw)
     field, page_type, location = _destination(where, raw.get("to"))
     if field in _PAGE_ONLY_FIELDS:
         raise PrivacyRuleError(
@@ -290,15 +402,37 @@ def _parse_rule(index: int, raw: Any, filename: str | None) -> PrivacyRule:
 
 
 def parse_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
-    """The rules the configuration writes, validated; empty when it writes none.
+    """The rules for values the configuration writes, validated; empty when it writes none.
+
+    The rules that select whole pages are checked too, and given by :func:`page_rules`.
 
     Raises:
         PrivacyRuleError: a rule is malformed, two rules share a name, or the block
-            uses a part (whole-page rules, labels) this version does not support.
+            uses a part this version does not support.
     """
+    return tuple(rule for rule in _parse_all(_block(config)) if isinstance(rule, PrivacyRule))
+
+
+def page_rules(config: dict[str, Any] | None) -> PageRules:
+    """The rules that select whole pages (athenaeum#4486). Raises as :func:`parse_rules`."""
     block = _block(config)
-    if "labels" in block:
-        raise _unsupported("The privacy block")
+    found = tuple(rule for rule in _parse_all(block) if isinstance(rule, PageRule))
+    first: dict[tuple[str | None, str | None], PageRule] = {}
+    for rule in found:
+        chosen = (None if rule.label is None else label_key(rule.label), rule.page_type)
+        earlier = first.setdefault(chosen, rule)
+        if earlier.store != rule.store:
+            what = f"label '{rule.label}'" if rule.label else f"page type '{rule.page_type}'"
+            raise PrivacyRuleError(
+                f"{earlier.source} sends pages with {what} to '{earlier.store}', but "
+                f"{rule.source} sends them to '{rule.store}'. A page has one place. Remove one "
+                "of the two, or point both at one location."
+            )
+    return PageRules(found, _label_key_of(block))
+
+
+def _parse_all(block: dict[str, Any]) -> tuple[PrivacyRule | PageRule, ...]:
+    _label_key_of(block)
     raw = block.get("rules")
     if raw is None:
         return ()
@@ -306,7 +440,7 @@ def parse_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
         raise PrivacyRuleError(f"privacy.rules must be a list, got {type(raw).__name__}.")
     files = block.get("rule_files")
     files = files if isinstance(files, dict) else {}
-    rules: dict[str, PrivacyRule] = {}
+    rules: dict[str, PrivacyRule | PageRule] = {}
     seen_at: dict[str, str] = {}
     for index, item in enumerate(raw):
         filename = files.get(str(index))
@@ -433,28 +567,37 @@ def _is_private(adapter: Any) -> bool:
     return bool(adapter.sensitive) and not adapter.corpus_policy.in_corpus
 
 
-def _not_private(rule: PrivacyRule, location: str, adapters: Mapping[str, Any]) -> PrivacyRuleError:
+def _not_private(
+    rule: PrivacyRule | PageRule, location: str, adapters: Mapping[str, Any]
+) -> PrivacyRuleError:
     problem = (
         "which is searchable"
         if adapters[location].corpus_policy.in_corpus
         else "which is not marked sensitive: true"
     )
     return PrivacyRuleError(
-        f"{rule.source} sends matches to location '{location}', {problem}. Choose a location "
+        f"{rule.source} sends {_what(rule)} to location '{location}', {problem}. Choose a location "
         f"marked sensitive: true. Private locations: {_private_locations(adapters)}."
     )
 
 
+def _what(rule: PrivacyRule | PageRule) -> str:
+    return "pages" if isinstance(rule, PageRule) else "matches"
+
+
 def _unknown_location(
-    rule: PrivacyRule, location: str, adapters: Mapping[str, Any]
+    rule: PrivacyRule | PageRule, location: str, adapters: Mapping[str, Any]
 ) -> PrivacyRuleError:
+    verb = "sends pages to" if isinstance(rule, PageRule) else "names"
     return PrivacyRuleError(
-        f"{rule.source} names unknown location '{location}'. Known locations: "
+        f"{rule.source} {verb} unknown location '{location}'. Known locations: "
         f"{', '.join(sorted(adapters))}."
     )
 
 
-def _check_private(rule: PrivacyRule, location: str, adapters: Mapping[str, Any]) -> None:
+def _check_private(
+    rule: PrivacyRule | PageRule, location: str, adapters: Mapping[str, Any]
+) -> None:
     if location not in adapters:
         raise _unknown_location(rule, location, adapters)
     if not _is_private(adapters[location]):
@@ -466,6 +609,12 @@ def check_locations(rules: Sequence[PrivacyRule], adapters: Mapping[str, Any]) -
     for rule in rules:
         if rule.location is not None:
             _check_private(rule, rule.location, adapters)
+
+
+def check_page_stores(rules: PageRules, adapters: Mapping[str, Any]) -> None:
+    """Every store a page rule names is a known, private location."""
+    for rule in rules.rules:
+        _check_private(rule, rule.store, adapters)
 
 
 def _check_has_place(rule: PrivacyRule, table: Any, adapters: Mapping[str, Any]) -> None:

@@ -1903,7 +1903,17 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     root = Path(contacts_root)
     if not _is_directory(root):
         return []
-    return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
+    return sorted(
+        root / meta.key.name
+        for meta in dir_view(root).pages.list(hidden=True)
+        if not _in_whole_pages(meta.key.name)
+    )
+
+
+def _in_whole_pages(name: str) -> bool:
+    """Whether *name*, below a private location, is a page a privacy rule sent there whole
+    (athenaeum#4486). It has the uid of its person and is no contact record."""
+    return name.split("/", 1)[0] == storage.WHOLE_PAGES_DIR
 
 
 def contact_record_stamps(
@@ -1913,7 +1923,10 @@ def contact_record_stamps(
     root = Path(contacts_root)
     if not _is_directory(root):
         return None
-    return dir_view(root).pages.stamps(unreadable)
+    stamps = dir_view(root).pages.stamps(unreadable)
+    if stamps is None:
+        return None
+    return {name: stamp for name, stamp in stamps.items() if not _in_whole_pages(name)}
 
 
 def _log_collision_summary(
@@ -5302,10 +5315,29 @@ def _entity_read_from_indexes(
     page_path = entity_index.get_by_uid(uid)
     if page_path is None:
         return None
+    return _joined_read(
+        uid,
+        page_path,
+        contact_records.get(str(uid).strip()) if str(uid).strip() else None,
+        include_excluded=include_excluded,
+        wanted_classes=wanted_classes,
+        surface_class=surface_class,
+        config=config,
+    )
 
+
+def _joined_read(
+    uid: str,
+    page_path: Path,
+    record_path: Path | None,
+    *,
+    include_excluded: bool,
+    wanted_classes: frozenset[str] | None,
+    surface_class: str,
+    config: dict[str, Any] | None,
+) -> EntityRead:
+    """The read of the page at *page_path* joined to the contact record at *record_path*."""
     frontmatter, body = parse_frontmatter(_read_page_text(page_path))
-
-    record_path = contact_records.get(str(uid).strip()) if str(uid).strip() else None
     if record_path is None:
         record_meta: dict[str, Any] = {}
     elif include_excluded:
@@ -6128,7 +6160,16 @@ def read_entity(
         config=config,
     )
     if read is None:
-        return _vault_page_read(uid, store, include_excluded, config, find_vault_record)
+        return _vault_page_read(
+            uid,
+            store,
+            include_excluded,
+            config,
+            find_vault_record,
+            record_path=record_path,
+            surface_class=surface_class,
+            wanted_classes=frozenset(usage_classes) if usage_classes is not None else None,
+        )
     if contacts_withheld:
         return replace(
             read,
@@ -6171,8 +6212,16 @@ def vault_page_path(
     the type. With no such rule nothing is scanned. *find_record* finds
     the file in one vault; by default every file there is parsed. A caller with a cache
     dir passes :func:`athenaeum.contact_index_cache.record_for_uid` (athenaeum#4295).
+
+    A page a privacy rule sent whole to a vault is looked for first, in the folder that
+    holds only such pages (athenaeum#4486): there it is a page whatever its type is.
     """
     knowledge_path = store.directory()
+    for _vault, folder in storage.whole_page_folders(config, knowledge_path):
+        with internal_listing():
+            path = (find_record or resolve_contact_record_for_uid)(folder, uid)
+        if path is not None:
+            return path
     for vault, root in vault_page_roots(config, knowledge_path).items():
         with internal_listing():  # whether a file there carries the uid, not a value
             path = (find_record or resolve_contact_record_for_uid)(root, uid)
@@ -6217,6 +6266,10 @@ def _vault_page_read(
     include_excluded: bool,
     config: dict[str, Any] | None,
     find_record: RecordFinder | None = None,
+    *,
+    record_path: Path | None = None,
+    surface_class: str = "",
+    wanted_classes: frozenset[str] | None = None,
 ) -> EntityRead | None:
     """The read of a whole page held in a vault (athenaeum#3174).
 
@@ -6225,11 +6278,32 @@ def _vault_page_read(
     found". With *include_excluded* the page's frontmatter and body are
     returned; without it the result says the page exists and is withheld, and
     carries no field value, no body and not the page's file name.
+
+    *record_path* is the entity's contact record. Its values are returned only when it is
+    in the page's own vault, the one the caller was checked for; elsewhere the read says
+    that they exist. A do-not-email mark on the page or the record is always reported: a
+    page that moved to a vault must not read as "no mark" (athenaeum#4486).
     """
     page_path = vault_page_path(store, config, uid, find_record=find_record)
     if page_path is None:
         return None
+    if record_path is not None and include_excluded:
+        vault = storage.vault_of_page(store, config, page_path)
+        return _joined_read(
+            uid,
+            page_path,
+            record_path,
+            include_excluded=vault == storage.vault_of_page(store, config, record_path),
+            wanted_classes=wanted_classes,
+            surface_class=surface_class,
+            config=config,
+        )
     if not include_excluded:
+        with internal_listing():  # only whether a mark is there leaves
+            marked = do_not_email_state(
+                read_bounce_record(record_path) if record_path is not None else None,
+                parse_frontmatter(_read_page_text(page_path))[0],
+            ).marked
         return EntityRead(
             uid=uid,
             page_path=page_path.parent,
@@ -6239,6 +6313,7 @@ def _vault_page_read(
             redactions=(),
             contact_included=False,
             contact_record_path=None,
+            do_not_email=DoNotEmailState(marked=marked),
             withheld=True,
         )
     frontmatter, body = parse_frontmatter(_read_page_text(page_path))
@@ -6251,6 +6326,7 @@ def _vault_page_read(
         redactions=(),
         contact_included=True,
         contact_record_path=page_path,
+        do_not_email=do_not_email_state(None, frontmatter),
     )
 
 

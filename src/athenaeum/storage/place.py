@@ -41,12 +41,14 @@ The write helpers go through the directory view of the destination's root:
 
 from __future__ import annotations
 
+import hashlib
 import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from athenaeum.config_core import StorageConfigError
+from athenaeum.privacy_rules import PageRule
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import probe
 from athenaeum.storage.routing import (
@@ -55,6 +57,8 @@ from athenaeum.storage.routing import (
     resolve_adapter_for_class,
     rule_target_names,
     vault_for_path,
+    whole_page_folders,
+    whole_page_write_root,
 )
 from athenaeum.storage.wiki_dir import dir_view
 
@@ -72,8 +76,11 @@ __all__ = [
     "records_root_for_read",
     "remove_record",
     "remove_record_entry",
+    "require_whole_page_place",
+    "store_key",
     "value_class_destination",
     "vault_of_page",
+    "whole_page_destination",
 ]
 
 #: What only this module holds: the constructor of :class:`Destination` refuses without it.
@@ -215,6 +222,35 @@ def location_root(
         StorageConfigError: *location* is not a configured location.
     """
     return _adapter_root(location, config, knowledge_root)
+
+
+def require_whole_page_place(
+    store: StorageFacade | None, config: dict[str, Any] | None, *, location: str
+) -> None:
+    """Refuse when no whole page may be written to *location* now (athenaeum#4486).
+
+    Raises as :func:`athenaeum.storage.whole_page_write_root` does.
+    """
+    whole_page_write_root(location, config, _knowledge_path(store))
+
+
+def whole_page_destination(
+    store: StorageFacade | None, config: dict[str, Any] | None, rule: PageRule | None
+) -> tuple[Path | None, tuple[Path, ...]]:
+    """``(folder a new page goes to, every folder of whole private pages)`` (athenaeum#4486).
+
+    The first is that of the page *rule* that selects the page, ``None`` without one. It
+    raises as :func:`athenaeum.storage.whole_page_write_root` does.
+    """
+    home = _knowledge_path(store)
+    root = None if rule is None else whole_page_write_root(rule.store, config, home)
+    return root, tuple(folder for _name, folder in whole_page_folders(config, home))
+
+
+def store_key(store: StorageFacade | None) -> str:
+    """A name for the knowledge folder of *store*, for a machine-local record about it."""
+    home = probe(_knowledge_path(store)).resolved
+    return hashlib.sha256(str(home).encode("utf-8")).hexdigest()[:32]
 
 
 def records_root_for_read(

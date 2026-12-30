@@ -25,7 +25,10 @@ Three guarantees, each a seam of its own:
 * **Undo** (:func:`undo_move`) resets both repositories to the restore points,
   and refuses when either repository has moved on since the apply.
 
-Every target-surface rule lives in :func:`validate_move_target`: the one place
+A second mover shares this module: :func:`move_ruled_pages` moves the pages a privacy rule
+keeps in a private store (athenaeum#4486), one storage transaction for each.
+
+Every target-surface rule of ``move-type`` lives in :func:`validate_move_target`: the one place
 to add a further refusal (for example a read-only surface).
 
 This module does not touch the search index: the caller (the CLI) reindexes
@@ -38,35 +41,53 @@ Layering: L4 domain module. Imports :mod:`athenaeum.storage`,
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import re
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum.config_core import resolve_cache_dir
+from athenaeum.answers import split_question_blocks
+from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
+from athenaeum.pending_merges import split_merge_blocks
+from athenaeum.privacy_rules import page_rules
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    BackendError,
     BackendKeyError,
     ConflictError,
     HistoryError,
+    Key,
+    NotFoundError,
     PageLocator,
     ReadOnlySurfaceError,
+    Ref,
     Repository,
     StorageAdapter,
+    UndoError,
     available_adapters,
+    compile_wiki,
     dir_view,
+    find_undo,
     local,
     open_store,
+    page_uid,
     read_file,
+    read_undo,
     repository,
     resolve_locator_surfaces,
     routed_storage_mapping,
+    whole_page_name,
 )
-from athenaeum.store_links import LinkViolation, scan_links_after_move
+from athenaeum.store_links import LinkViolation, extract_link_refs, scan_links_after_move
+from athenaeum.wiki_index import rebuild_index
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -447,3 +468,613 @@ def undo_move(
             history.restore(info["before"])
     except HistoryError as exc:
         raise MoveRefused(f"restoring a repository failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Pages a privacy rule keeps in a private store (athenaeum#4486)
+# ---------------------------------------------------------------------------
+#
+# ``move-type`` moves one type between two shared stores and undoes it with both
+# repositories. A page rule moves single pages into a location that is private, may have no
+# repository, and whose old copies must go too. So each page is one storage transaction,
+# recorded before it starts: a stopped run is finished by the next one from what it finds
+# on disk, never from what the record hoped for.
+
+#: The open record of one page under :data:`MOVE_RECORD_DIR_NAME`. It is there from before
+#: the page is moved until nothing of it is left outside the private store.
+_OPEN_PREFIX = "page-"
+#: Where questions that quote a moved page are kept, beside the page.
+SET_ASIDE_NAME = "_questions.md"
+#: The queue files, whose items may quote a page.
+_QUEUES = (
+    "_pending_questions.md",
+    "_pending_questions_archive.md",
+    "_pending_merges.md",
+    "_pending_merges_archive.md",
+)
+#: The folders of the wiki with copies of pages a write check refused.
+_PARKED_DIRS = (
+    "_type_rejected",
+    "_field_constraint_rejected",
+    "_store_link_rejected",
+)
+#: What a page's move may fail with; the other pages go on.
+_MOVE_ERRORS = (OSError, ValueError, BackendError, StorageConfigError, ReadOnlySurfaceError)
+#: What reading one page may fail with; the other pages are still read.
+_UNREADABLE = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
+#: So many words in a row, also on a page, are a quote of it.
+_QUOTE_WORDS = 6
+
+
+@dataclass(frozen=True)
+class RuledPage:
+    """A page of the wiki that a privacy rule keeps in the location *target*."""
+
+    uid: str
+    name: str
+    title: str
+    rule: str
+    target: str
+
+
+@dataclass(frozen=True)
+class LeftPage:
+    """A page that stays where it is although a rule selects it, or may, and why."""
+
+    name: str
+    uid: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class LinkToMoved:
+    """A link on the page *source*, which stays, to the page with uid *target_uid*."""
+
+    source: str
+    source_uid: str
+    target_uid: str
+    kind: str
+    ref: str
+
+
+@dataclass(frozen=True)
+class RuledPlan:
+    pages: tuple[RuledPage, ...] = ()
+    left: tuple[LeftPage, ...] = ()
+    links: tuple[LinkToMoved, ...] = ()
+
+
+@dataclass
+class RuledReport:
+    """What a move did. ``unfinished`` says what still holds a moved page's text because a
+    step failed; the next run does those steps again."""
+
+    moved: list[RuledPage] = field(default_factory=list)
+    left: list[LeftPage] = field(default_factory=list)
+    links: list[LinkToMoved] = field(default_factory=list)
+    #: Moves an earlier run had started, and this one finished.
+    finished: int = 0
+    #: Queue items that quoted a moved page, now kept beside it.
+    questions: int = 0
+    #: Ledgers that still quote a moved page. They are records and are not rewritten.
+    quoted_in: list[str] = field(default_factory=list)
+    unfinished: list[str] = field(default_factory=list)
+    #: The wiki's repository has commits that hold a moved page.
+    earlier_commits: bool = False
+    #: The run's time was up: the pages not reached are for the next run.
+    stopped: bool = False
+
+    @property
+    def silent(self) -> bool:
+        return not (self.moved or self.left or self.finished or self.unfinished)
+
+    def counts(self) -> dict[str, int]:
+        """Counts only: for a log or a summary, which must not name a private page."""
+        return {
+            "moved": len(self.moved),
+            "finished": self.finished,
+            "left": len(self.left),
+            "links": len(self.links),
+            "questions": self.questions,
+            "unfinished": len(self.unfinished),
+        }
+
+
+def _page_names(store: StorageFacade, location: str, folder: str = "") -> list[str]:
+    """The names of the pages in *folder* of *location*, not those below it."""
+    names = (listed.meta.key.name for listed in store.pages.list(folder, location=location))
+    here = (name for name in names if "/" not in name[len(folder) :] and name.endswith(".md"))
+    return sorted(name for name in here if not name[len(folder) :].startswith(("_", ".")))
+
+
+def _split(data: bytes) -> tuple[dict[str, Any], str]:
+    meta, body = parse_frontmatter(data.decode("utf-8"))
+    return (meta if isinstance(meta, dict) else {}), body
+
+
+def _held_in(store: StorageFacade, location: str) -> dict[str, str]:
+    """uid -> file name of the whole pages already in the private *location*."""
+    found: dict[str, str] = {}
+    folder = whole_page_name("")
+    for name in _page_names(store, location, folder):
+        file = name[len(folder) :]
+        with contextlib.suppress(UnicodeDecodeError):
+            uid = str(_split(_read_page(store, name, location) or b"")[0].get("uid") or "").strip()
+            found.setdefault(uid or file, file)
+    return found
+
+
+def plan_ruled_pages(config: dict[str, Any] | None, store: StorageFacade) -> RuledPlan:
+    """The wiki pages the privacy rules of *config* move, those they leave, and the links to
+    the pages that move. Read-only; reads nothing when no rule selects pages.
+
+    Only pages of the default wiki move. A page in another searchable store may be other
+    people's too, so it is only reported.
+    """
+    rules = page_rules(config)
+    if not rules:
+        return RuledPlan()
+    pages: list[RuledPage] = []
+    left: list[LeftPage] = []
+    refused: dict[str, str | None] = {}
+    held: dict[str, dict[str, str]] = {}
+    seen: set[str] = set()
+    for name in _page_names(store, DEFAULT_ADAPTER_NAME):
+        try:
+            data = _read_page(store, name, DEFAULT_ADAPTER_NAME)
+            meta, _body = _split(data or b"")
+        except _UNREADABLE:
+            left.append(LeftPage(name, "", "it cannot be read, so no rule can be asked"))
+            continue
+        if data is None:
+            continue
+        if not meta and data.startswith(b"---"):
+            left.append(LeftPage(name, "", "its frontmatter cannot be read"))
+            continue
+        rule = rules.rule_for(meta)
+        if rule is None:
+            continue
+        uid = str(meta.get("uid") or "").strip()
+        if not uid:
+            left.append(LeftPage(name, "", "it has no uid, so it could not be read there"))
+            continue
+        if rule.store not in refused:
+            try:
+                storage.require_whole_page_place(store, config, location=rule.store)
+                held[rule.store] = _held_in(store, rule.store)
+                refused[rule.store] = None
+            except (*_MOVE_ERRORS, local.LocalRefusal) as exc:
+                refused[rule.store] = f"{rule.store!r} cannot take it: {exc}"
+        reason = refused[rule.store]
+        if reason is None and uid in seen:
+            reason = "another page with its uid moves"
+        if reason is None:
+            there = held[rule.store]
+            twin = there.get(uid) or (name if name in there.values() else None)
+            if twin is not None and _read_page(store, whole_page_name(twin), rule.store) != data:
+                reason = f"{rule.store!r} already holds another version of it ({twin})"
+        if reason is not None:
+            left.append(LeftPage(name, uid, reason))
+            continue
+        seen.add(uid)
+        title = str(meta.get("name") or "").strip()
+        pages.append(RuledPage(uid, name, title, rule.name, rule.store))
+    adapters = available_adapters(config)
+    for location in store.locations():
+        policy = adapters[location].corpus_policy if location in adapters else None
+        if location == DEFAULT_ADAPTER_NAME or policy is None or not policy.in_corpus:
+            continue
+        with contextlib.suppress(*_UNREADABLE):
+            names = [found.meta.key.name for found in store.pages.list("", location=location)]
+            for name in (n for n in names if n.endswith(".md")):
+                with contextlib.suppress(*_UNREADABLE):
+                    meta, _body = _split(_read_page(store, name, location) or b"")
+                    if rules.rule_for(meta) is not None:
+                        uid = str(meta.get("uid") or "").strip()
+                        why = f"it is in {location!r}; only wiki/ pages move"
+                        left.append(LeftPage(name, uid, why))
+    return RuledPlan(tuple(pages), tuple(left), _links_to(store, pages))
+
+
+def _links_to(store: StorageFacade, pages: Sequence[RuledPage]) -> tuple[LinkToMoved, ...]:
+    """The links to *pages* on the wiki pages that stay, by uid, file name, title or alias."""
+    if not pages:
+        return ()
+    going = {page.name for page in pages}
+    by_ref: dict[str, str] = {}
+    for page in pages:
+        meta, _body = _split(_read_page(store, page.name, DEFAULT_ADAPTER_NAME) or b"")
+        aliases = meta.get("aliases")
+        for ref in (
+            page.uid,
+            page.name,
+            page.name.removesuffix(".md"),
+            page.title,
+            *(aliases if isinstance(aliases, list) else ()),
+        ):
+            if ref:
+                by_ref.setdefault(str(ref).strip().casefold(), page.uid)
+    found: list[LinkToMoved] = []
+    for name in _page_names(store, DEFAULT_ADAPTER_NAME):
+        if name in going:
+            continue
+        try:
+            meta, body = _split(_read_page(store, name, DEFAULT_ADAPTER_NAME) or b"")
+        except _UNREADABLE:
+            continue
+        for kind, ref in extract_link_refs(meta, body):
+            target = by_ref.get(ref.casefold())
+            if target is not None:
+                source_uid = str(meta.get("uid") or "")
+                found.append(LinkToMoved(name, source_uid, target, kind, ref))
+    return tuple(found)
+
+
+def _read_page(store: StorageFacade, name: str, location: str) -> bytes | None:
+    try:
+        return store.pages.read(name, location=location)
+    except (FileNotFoundError, NotFoundError):
+        return None
+
+
+def _hash(data: bytes | None) -> str | None:
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
+@dataclass(frozen=True)
+class _Open:
+    """One open record: a page whose move was started. Holds no text of it."""
+
+    page: RuledPage
+    sha256: str
+
+    @property
+    def key(self) -> str:
+        name = hashlib.sha256(f"{self.page.target}\0{self.page.name}".encode()).hexdigest()
+        return f"{_OPEN_PREFIX}{name[:32]}.json"
+
+
+class _RuledMover:
+    """Moves the pages of one plan, and finishes the moves an earlier run left open."""
+
+    def __init__(
+        self,
+        config: dict[str, Any] | None,
+        store: StorageFacade,
+        cache_dir: Path | None,
+        on_step: Callable[[str], None] | None,
+    ) -> None:
+        self.config, self.store, self.on_step = config, store, on_step
+        self.cache = resolve_cache_dir(cache_dir)
+        self.records = local.area(MOVE_RECORD_DIR_NAME, cache_dir=cache_dir)
+        self.report = RuledReport()
+        #: What is in the private store alone by now and still has to be cleaned up after.
+        self.arrived: list[_Open] = []
+
+    # -- records ------------------------------------------------------------------
+
+    def open_records(self) -> list[_Open]:
+        home = storage.store_key(self.store)
+        found = []
+        for name in sorted(self.records.list()):
+            if not name.startswith(_OPEN_PREFIX) or not name.endswith(".json"):
+                continue
+            try:
+                raw = json.loads(self.records.read(name))
+                if raw.pop("store") != home:
+                    continue  # another knowledge folder that shares this cache
+                found.append(_Open(sha256=raw.pop("sha256"), page=RuledPage(**raw)))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self.report.unfinished.append(f"the move record {name} cannot be read")
+        return found
+
+    def _record(self, move: _Open) -> None:
+        raw = {**asdict(move.page), "sha256": move.sha256, "store": storage.store_key(self.store)}
+        self.records.put(move.key, (json.dumps(raw, sort_keys=True) + "\n").encode("utf-8"))
+
+    def _close(self, move: _Open) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            self.records.delete(move.key)
+
+    # -- one page -----------------------------------------------------------------
+
+    def move(
+        self, page: RuledPage, *, replacing: str | None = None, again: bool = True
+    ) -> bool:
+        """Move *page*; whether it is in the private store alone now.
+
+        *replacing* is the version of an older copy this mover itself left in the private
+        store, which the page as it is now takes the place of.
+        """
+        meta = self.store.pages.meta(page.name, location=DEFAULT_ADAPTER_NAME)
+        data = _read_page(self.store, page.name, DEFAULT_ADAPTER_NAME)
+        if meta is None or data is None:
+            return False
+        move = _Open(page, hashlib.sha256(data).hexdigest())
+        self._record(move)
+        target = whole_page_name(page.name)
+        twin = replacing is None and _read_page(self.store, target, page.target) == data
+        try:
+            with self.store.transaction(on_step=self.on_step) as txn:
+                if not twin:
+                    txn.put(page.target, Key("pages", target), data, expect=replacing)
+                txn.delete(DEFAULT_ADAPTER_NAME, Key("pages", page.name), expect=meta.version)
+        except ConflictError:
+            pass  # another writer was there: what is on disk decides below
+        return self.settle(move, again=again)
+
+    def settle(self, move: _Open, *, again: bool = True) -> bool:
+        """Bring *move* to one copy, from what is on disk now; whether it is the private one.
+
+        A stopped or disturbed transaction can leave the page in both places, or, when
+        another file took its name in the private store, in neither.
+        """
+        page = move.page
+        target = whole_page_name(page.name)
+        here = _read_page(self.store, page.name, DEFAULT_ADAPTER_NAME)
+        meta = self.store.pages.meta(target, location=page.target)
+        there = _read_page(self.store, target, page.target)
+        if here is None:
+            if _hash(there) == move.sha256 or (
+                there is not None and page_uid(there) == page.uid  # edited there since
+            ):
+                self.store.forget_undo(self.store.pages.ref(page.name), pages=[there])
+                self.store.forget_undo(
+                    self.store.pages.ref(page.name, location=DEFAULT_ADAPTER_NAME)
+                )
+                self.arrived.append(move)
+                return True
+            return self._bring_back(move, free=there is None)
+        if _hash(there) == move.sha256 and meta is not None:
+            # Ours, and the page is still in the wiki: as it was, or written again since.
+            if again:
+                same = _hash(here) == move.sha256
+                return self.move(page, replacing=None if same else meta.version, again=False)
+        else:
+            self._close(move)  # no copy of this mover is there: a later run plans the page
+        self.report.left.append(LeftPage(page.name, page.uid, "it changed while it was moved"))
+        return False
+
+    def _bring_back(self, move: _Open, *, free: bool) -> bool:
+        """The page is in neither place: put back the copy the delete filed."""
+        page = move.page
+        refs = [
+            self.store.pages.ref(page.name, location=DEFAULT_ADAPTER_NAME),
+            self.store.pages.ref(page.name),
+        ]
+        for undo_id in (i for ref in refs for i in find_undo(ref, cache_dir=self.cache)):
+            data = read_undo(undo_id, cache_dir=self.cache)
+            if _hash(data) != move.sha256:
+                continue
+            if free:
+                name, location = whole_page_name(page.name), page.target
+            else:
+                name, location = page.name, DEFAULT_ADAPTER_NAME
+            self.store.pages.put(name, data, expect=None, location=location)
+            if free:
+                return self.settle(move)
+            self._close(move)
+            reason = f"{page.target!r} already holds another page under its name"
+            self.report.left.append(LeftPage(page.name, page.uid, reason))
+            return False
+        self.report.unfinished.append(
+            f"the page with uid {page.uid} is in neither place and no copy of it was found; "
+            f"look for {page.name} in the history of the wiki"
+        )
+        return False
+
+    # -- what else holds the page ---------------------------------------------------
+
+    def clean_up(self) -> None:
+        """Take the arrived pages out of everything outside the private store, then close
+        their records. A step that fails is reported, and its records stay open."""
+        if not self.arrived:
+            return
+        failed = False
+        for what, step in (
+            ("copies of refused pages", self._drop_parked),
+            ("the queue of questions", self._set_questions_aside),
+            ("wiki/_index.md", self._rebuild_index_page),
+            ("the search index", self._drop_from_search),
+        ):
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - one step must not keep back the others
+                failed = True
+                self.report.unfinished.append(f"{what} ({type(exc).__name__}: {exc})")
+        if not failed:
+            for move in self.arrived:
+                self._close(move)
+
+    def _texts(self) -> dict[str, _Quotes]:
+        out = {}
+        for move in self.arrived:
+            data = _read_page(self.store, whole_page_name(move.page.name), move.page.target)
+            if data is not None:
+                out[move.page.name] = _Quotes(move.page, _split(data)[1])
+        return out
+
+    def _drop_parked(self) -> None:
+        parked = self.store.quarantine
+        uids = {move.page.uid for move in self.arrived}
+        for listed in parked.list("", location=DEFAULT_ADAPTER_NAME):
+            name = listed.meta.key.name
+            if name.split("/", 1)[0] not in _PARKED_DIRS:
+                continue
+            ref = parked.ref(name, location=DEFAULT_ADAPTER_NAME)
+            if page_uid(self.store.read(ref)) in uids:
+                self.store.delete(ref)
+                self.store.forget_undo(ref)
+
+    def _set_questions_aside(self) -> None:
+        """Move the queue items that quote an arrived page beside it, and note the ledgers
+        that do. An item is kept word for word, so its answer is not lost."""
+        quotes = self._texts()
+        queues = self.store.queue
+        present = [
+            name
+            for name in _QUEUES
+            if queues.meta(name, location=DEFAULT_ADAPTER_NAME) is not None
+        ]
+        for queue in present:
+            meta = queues.meta(queue, location=DEFAULT_ADAPTER_NAME)
+            text = queues.read(queue, location=DEFAULT_ADAPTER_NAME).decode("utf-8")
+            split = split_merge_blocks if "merges" in queue else split_question_blocks
+            taken: dict[str, list[str]] = {}
+            rest = text
+            for block in split(text):
+                page = next((q.page for q in quotes.values() if q.in_text(block)), None)
+                if page is not None and (shorter := _without(rest, block)) is not None:
+                    rest = shorter
+                    taken.setdefault(page.target, []).append(block.strip())
+            if meta is None or not taken:
+                continue
+            for target, blocks in taken.items():
+                self._keep_blocks(target, blocks)
+            queues.put(
+                queue, rest.encode("utf-8"), expect=meta.version, location=DEFAULT_ADAPTER_NAME
+            )
+            self.report.questions += sum(map(len, taken.values()))
+        for queue in present:  # also after a stopped run: an old copy may quote it
+            ref = queues.ref(queue, location=DEFAULT_ADAPTER_NAME)
+            self._forget_quoting_copies(ref, quotes.values())
+        found = set()
+        for space in (queues, self.store.ledgers, self.store.quarantine, self.store.state):
+            for listed in space.list("", location=DEFAULT_ADAPTER_NAME):
+                name = listed.meta.key.name
+                with contextlib.suppress(UnicodeDecodeError, FileNotFoundError, NotFoundError):
+                    ref = space.ref(name, location=DEFAULT_ADAPTER_NAME)
+                    text = self.store.read(ref).decode("utf-8")
+                    if any(quote.in_text(text) for quote in quotes.values()):
+                        found.add(name)
+        self.report.quoted_in = sorted(found)
+
+    def _forget_quoting_copies(self, ref: Ref, quotes: Iterable[_Quotes]) -> None:
+        texts = [
+            read_undo(undo_id, cache_dir=self.cache).decode("utf-8", "replace")
+            for undo_id in find_undo(ref, cache_dir=self.cache)
+        ]
+        if any(quote.in_text(text) for quote in quotes for text in texts):
+            self.store.forget_undo(ref)
+
+    def _keep_blocks(self, target: str, blocks: Sequence[str]) -> None:
+        name = whole_page_name(SET_ASIDE_NAME)
+        meta = self.store.pages.meta(name, location=target)
+        old = _read_page(self.store, name, target)
+        text = (
+            "# Questions about pages in this folder\n" if old is None else old.decode("utf-8")
+        )
+        for block in blocks:
+            if block not in text:
+                text = f"{text.rstrip()}\n\n---\n\n{block}\n"
+        self.store.pages.put(
+            name,
+            text.encode("utf-8"),
+            expect=None if meta is None else meta.version,
+            location=target,
+        )
+        # Private text: no copy of an older version belongs in the machine's undo folder.
+        self.store.forget_undo(self.store.pages.ref(name, location=target))
+
+    def _rebuild_index_page(self) -> None:
+        from athenaeum.registry import prune_body_email_index
+
+        index = self.store.state.ref("_index.md", location=DEFAULT_ADAPTER_NAME)
+        if self.store.stat(index) is not None:
+            rebuild_index(self.store, config=self.config)
+            self.store.forget_undo(index)
+        _found, wiki, _home = compile_wiki(self.store, None)
+        prune_body_email_index(wiki, [move.page.name for move in self.arrived])
+
+    def _drop_from_search(self) -> None:
+        from athenaeum.search import index_is_of_another_wiki, remove_pages_derived_data
+
+        if not index_is_of_another_wiki(self.store, self.cache):
+            remove_pages_derived_data(self.cache, [move.page.name for move in self.arrived])
+
+
+class _Quotes:
+    """Whether a text names a page and holds several words in a row from it."""
+
+    def __init__(self, page: RuledPage, body: str) -> None:
+        self.page = page
+        self._runs = _word_runs(body)
+        names = (page.uid, page.name.removesuffix(".md"), page.title)
+        self._names = [name.casefold() for name in names if name]
+
+    def in_text(self, text: str) -> bool:
+        folded = text.casefold()
+        return any(name in folded for name in self._names) and not self._runs.isdisjoint(
+            _word_runs(text)
+        )
+
+
+def _word_runs(text: str) -> frozenset[tuple[str, ...]]:
+    words = re.findall(r"\w+", text.casefold())
+    last = max(len(words) - _QUOTE_WORDS + 1, 1)
+    return frozenset(tuple(words[i : i + _QUOTE_WORDS]) for i in range(last) if words)
+
+
+def _without(text: str, block: str) -> str | None:
+    """*text* without *block* and one divider; ``None`` when *block* is not in it as given."""
+    block = block.strip()
+    at = text.find(block)
+    if at < 0:
+        return None
+    before, after = text[:at].rstrip(), text[at + len(block) :].lstrip()
+    if before.endswith("\n---"):
+        before = before[: -len("---")].rstrip()
+    elif after.startswith("---\n"):
+        after = after[len("---\n") :].lstrip()
+    return f"{before}\n\n{after}" if after else f"{before}\n"
+
+
+def move_ruled_pages(
+    config: dict[str, Any] | None,
+    store: StorageFacade,
+    *,
+    cache_dir: Path | None = None,
+    stop: Callable[[], bool] | None = None,
+    on_step: Callable[[str], None] | None = None,
+) -> RuledReport:
+    """Move every page a privacy rule keeps in a private store there, whole.
+
+    First finishes what an earlier, stopped run left open. The caller holds the run lock.
+    With no page rule and no open record nothing is read or written. A page's bytes are not
+    changed, so its label is not either. *stop* is asked before each page; *on_step* is the
+    transaction's hook, for a test that stands in for a crash.
+    """
+    mover = _RuledMover(config, store, cache_dir, on_step)
+    report = mover.report
+    if not page_rules(config) and not mover.open_records():
+        return report
+    # Taking the lease afresh replays a transaction that a killed run left half done.
+    store.lease("txn").release()
+    for move in mover.open_records():
+        try:
+            report.finished += int(mover.settle(move))
+        except (*_MOVE_ERRORS, UndoError) as exc:
+            report.unfinished.append(f"the move of the page with uid {move.page.uid}: {exc}")
+    plan = plan_ruled_pages(config, store)
+    settled = {(page.name, page.uid) for page in report.left}
+    report.left.extend(p for p in plan.left if (p.name, p.uid) not in settled)
+    for page in plan.pages:
+        if stop is not None and stop():
+            report.stopped = True
+            break
+        try:
+            if mover.move(page):
+                report.moved.append(page)
+                storage.note_vault_page(page.target)
+        except (*_MOVE_ERRORS, UndoError) as exc:
+            report.unfinished.append(f"the move of the page with uid {page.uid}: {exc}")
+    uids = {page.uid for page in report.moved}
+    report.links = [link for link in plan.links if link.target_uid in uids]
+    if report.moved or report.finished:
+        repo = store.repository(DEFAULT_ADAPTER_NAME)
+        _found, wiki, _home = compile_wiki(store, None)
+        report.earlier_commits = repo is not None and any(
+            repo.first_commit(wiki / move.page.name) for move in mover.arrived
+        )
+    mover.clean_up()
+    return report

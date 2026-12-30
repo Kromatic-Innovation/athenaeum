@@ -454,7 +454,7 @@ def _apply_tier3_results(
             if vault_page_exists(
                 _dest, _e.name, reader=content_reader_for(knowledge_root, _page_config)
             ):
-                log.warning("  Refused (page already in vault %s)", _dest.vault)
+                log.warning("  Refused (page already in a private store)")
                 result.retain_raw = True
                 _create_vaults.append(None)
                 _create_roots[-1] = None

@@ -3132,7 +3132,7 @@ def process_batch_run(
                         _e.name,
                         reader=content_reader_for(wiki_dir.parent, resolved_config),
                     ):
-                        log.warning("  Refused (page already in vault %s)", _dest.vault)
+                        log.warning("  Refused (page already in a private store)")
                         _link_refused = True
                         _create_roots[-1] = None
                         _create_vaults.append(None)

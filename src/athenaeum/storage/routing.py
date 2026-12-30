@@ -1451,8 +1451,9 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     """
     refuse_removed_routing_keys(config)
     rules = privacy_rules.parse_rules(config)
+    pages = privacy_rules.page_rules(config)
     raw = resolve_storage_routes(config)
-    if not raw and not rules:
+    if not raw and not rules and not pages:
         # No rules, but the other settings can still disagree with each other.
         build_placement_table((), config)
         return ()
@@ -1513,8 +1514,8 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
                 "location; a page type's field rules share one target"
             )
     # Last, so every older refusal keeps its message: two settings placing one thing apart.
-    if rules:
-        routes = _with_privacy_routes(routes, rules, config, adapters)
+    if rules or pages:
+        routes = _with_privacy_routes(routes, rules, pages, config, adapters)
     else:
         build_placement_table(routes, config)
     return routes
@@ -1541,15 +1542,19 @@ class _PrivacyRuleConflict(privacy_rules.PrivacyRuleError, PlacementConflictErro
 def _with_privacy_routes(
     routes: tuple[StorageRoute, ...],
     rules: tuple[privacy_rules.PrivacyRule, ...],
+    pages: privacy_rules.PageRules,
     config: dict[str, Any] | None,
     adapters: Mapping[str, StorageAdapter],
 ) -> tuple[StorageRoute, ...]:
-    """*routes* plus one all-types field route for each privacy rule with an ``in:``.
+    """*routes* plus one all-types field route for each privacy rule with an ``in:``,
+    and one whole-page route for each rule that selects a page type.
 
     Adding them here, not to the table alone, shows them to every reader of the
-    routes. A rule without ``in:`` places nothing of its own.
+    routes. A rule without ``in:`` places nothing of its own. A rule that selects a label
+    is no route: a route is keyed by page type (:func:`page_rule_for`).
     """
     privacy_rules.check_locations(rules, adapters)
+    privacy_rules.check_page_stores(pages, adapters)
     added = tuple(
         StorageRoute(
             to=(rule.location,),
@@ -1559,6 +1564,10 @@ def _with_privacy_routes(
         )
         for rule in rules
         if rule.location is not None
+    ) + tuple(
+        StorageRoute(to=(rule.store,), page_type=rule.page_type, fields=None, setting=rule.source)
+        for rule in pages.rules
+        if rule.page_type is not None
     )
     every = routes + added
     try:
@@ -2192,9 +2201,67 @@ def vault_route_for_page_type(page_type: str | None, config: dict[str, Any] | No
     return None
 
 
+#: The folder of a private location that holds the pages a privacy rule sent there whole
+#: (athenaeum#4486). Apart from the contact records at the top of the location: a page and
+#: the record of the same person have one uid, and often one file name.
+WHOLE_PAGES_DIR = "whole-pages"
+
+
+def page_rule_for(
+    meta: Mapping[str, Any] | None, config: dict[str, Any] | None
+) -> privacy_rules.PageRule | None:
+    """The privacy rule that keeps the page with frontmatter *meta* in a private store."""
+    return privacy_rules.page_rules(config).rule_for(meta)
+
+
+def whole_page_name(filename: str) -> str:
+    """The ``pages`` name of the page file *filename* in a location that keeps it whole."""
+    return f"{WHOLE_PAGES_DIR}/{filename}"
+
+
+def whole_page_write_root(location: str, config: dict[str, Any] | None, home: Path) -> Path:
+    """The folder of *location* a page rule's pages are written to.
+
+    Raises :class:`ReadOnlySurfaceError`, which every caller answers by keeping what it has,
+    when the location may not be written, is inside a folder that is read as public, or is
+    a folder elsewhere that is not there now (a disk that is not connected): making it
+    would put the page in a place that disappears under the disk.
+    """
+    adapter = available_adapters(config)[location]
+    root = _write_root_for_adapter(adapter, "whole page", config, home, vault_ok=True)
+    if any(_is_within(root, home / public) for public in ("wiki", "raw")):
+        raise ReadOnlySurfaceError(
+            f"location {location!r} is inside wiki/ or raw/, so a page kept there is not private"
+        )
+    if not local.probe(root).is_dir and not _is_within(root, home):
+        raise ReadOnlySurfaceError(f"location {location!r} is not there: {root} does not exist")
+    return root / WHOLE_PAGES_DIR
+
+
+def whole_page_folders(
+    config: dict[str, Any] | None, knowledge_root: Path
+) -> list[tuple[str, Path]]:
+    """``(location, folder)`` of every folder that holds only whole private pages.
+
+    A private location counts once it has the folder, whether or not a rule still names it,
+    so a page stays readable when its rule is changed or removed.
+    """
+    named = {rule.store for rule in privacy_rules.page_rules(config).rules}
+    return [
+        (name, folder)
+        for name, adapter in available_adapters(config).items()
+        if is_sensitive(name, config) and not adapter.corpus_policy.in_corpus
+        for folder in [adapter.resolve_root(knowledge_root) / WHOLE_PAGES_DIR]
+        if name in named or local.probe(folder).is_dir
+    ]
+
+
 def vault_page_roots(config: dict[str, Any] | None, knowledge_root: Path) -> dict[str, Path]:
-    """Vault name -> root for every vault a whole page type is routed to (athenaeum#3174)."""
-    roots: dict[str, Path] = {}
+    """Vault name -> root for every vault that holds whole pages: one a page type is routed
+    to (athenaeum#3174) or one with pages a privacy rule sent there (athenaeum#4486)."""
+    roots: dict[str, Path] = {
+        name: folder.parent for name, folder in whole_page_folders(config, knowledge_root)
+    }
     for route in configured_routes(config):
         if route.page_type is None or route.fields is not None or route.discard:
             continue

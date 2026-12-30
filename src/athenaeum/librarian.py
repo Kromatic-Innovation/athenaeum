@@ -6430,6 +6430,70 @@ def _time_needed_after_entity(ctx: RunContext) -> float | None:
     return needed
 
 
+def _run_page_move_phase(ctx: RunContext) -> None:
+    """Move the pages a privacy rule selects to their private store (athenaeum#4486).
+
+    With no such rule nothing is read. The log and the summary have counts only: a name
+    of a page that is private now belongs in neither. A failure never stops the run; the
+    next one finishes what is open.
+    """
+    from athenaeum.privacy_rules import page_rules
+    from athenaeum.storage_move import move_ruled_pages, plan_ruled_pages
+
+    wiki = run_wiki(ctx)
+    if wiki.location not in (None, _storage.DEFAULT_ADAPTER_NAME):
+        return  # a run over another wiki: the rules move pages of the default one
+    see = "`athenaeum storage move-private` names them"
+    try:
+        if ctx.dry_run:
+            if page_rules(ctx.config):
+                plan = plan_ruled_pages(ctx.config, wiki.store)
+                log.info(
+                    "dry run: privacy rules would move %d page(s) to a private store and "
+                    "leave %d in place; %s",
+                    len(plan.pages),
+                    len(plan.left),
+                    see,
+                )
+            return
+        from athenaeum.store_decisions import open_store_scope
+
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            report = move_ruled_pages(
+                ctx.config, wiki.store, cache_dir=ctx.cache_dir, stop=ctx.deadline_exceeded
+            )
+    except Exception as exc:  # noqa: BLE001 - reported; the next run tries again
+        log.error("page move: stopped (%s); the next run goes on", type(exc).__name__)
+        ctx.run_profile.append(("page-move", 0.0, {"reason": "failed"}))
+        return
+    if report.silent and not report.stopped:
+        return
+    ctx.run_profile.append(
+        ("page-move", 0.0, {"reason": "stopped" if report.stopped else "completed"}
+         | report.counts())
+    )
+    if report.moved or report.finished:
+        log.info(
+            "page move: %d page(s) moved whole to a private store; %d link(s) to them stay "
+            "on other pages%s",
+            len(report.moved) + report.finished,
+            len(report.links),
+            "; earlier commits still hold them" if report.earlier_commits else "",
+        )
+    if report.left:
+        log.warning(
+            "page move: %d page(s) a privacy rule selects stay in place; %s",
+            len(report.left),
+            see,
+        )
+    if report.unfinished:
+        log.warning(
+            "page move: %d step(s) are not finished, so text of a moved page may still be "
+            "outside its private store; the next run tries again",
+            len(report.unfinished),
+        )
+
+
 def _run_name_collision_phase(ctx: RunContext) -> None:
     """Issue athenaeum#1170 AC2: the nightly deterministic name-collision scan.
 
@@ -11924,6 +11988,11 @@ def _run_pipeline(
     # writer's output unchanged, and it reads the suspects THIS run's writers
     # just parked. See `_run_attribution_shadow_phase`'s own docstring.
     _timed_phase(ctx, "attribution_shadow", _run_attribution_shadow_phase)
+
+    # Phase: pages a privacy rule keeps in a private store (athenaeum#4486). After
+    # every writer, so a page this run gave the label goes too, and before finalize,
+    # whose commit and push then carry the pages as they are now.
+    _timed_phase(ctx, "page_move", _run_page_move_phase)
 
     # Phase: finalize (spend summary + ledger, post-run push, page-size
     # guardrail, pending-merge revalidation advisor, summary emit, drain

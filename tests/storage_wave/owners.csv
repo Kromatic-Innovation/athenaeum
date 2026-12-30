@@ -690,6 +690,7 @@ wb12-page-recompile,tests/test_page_recompile_shared_content.py
 wb12-page-recompile,tests/test_page_recompile_tick_4159.py
 wb12-page-recompile,tests/test_page_recompile_undo.py
 wb13-page-structure,tests/test_page_relations.py
+wb21-storage-ops,tests/test_page_rules.py
 wb06-answers,tests/test_page_size_gate.py
 wa2-models,tests/test_parse_response_routing.py
 wb04-pending-merges,tests/test_pending_merges_audit_on_touch.py

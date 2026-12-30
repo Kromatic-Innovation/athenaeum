@@ -70,6 +70,10 @@ def _rule(name: str = "health", **over: Any) -> dict[str, Any]:
     return {k: v for k, v in rule.items() if v is not ...}
 
 
+def _page_rule(name: str = "own-pages", **over: Any) -> dict[str, Any]:
+    return {"name": name, "select": {"label": "personal"}, "to": {"store": "vault"}, **over}
+
+
 def _cfg(*rules: Any, **top: Any) -> dict[str, Any]:
     storage = {"history": "none", "adapters": ADAPTERS, **top.pop("storage", {})}
     return {"storage": storage, "privacy": {"rules": list(rules)}, **top}
@@ -182,8 +186,28 @@ GRAMMAR = [
         "has destination 'vault'. A destination is one of: field, page_type.",
         id="M8",
     ),
-    pytest.param([_rule(select={"label": "personal"})], "does not support it yet", id="M9-select"),
-    pytest.param([_rule(to={"store": "vault"})], "does not support it yet", id="M9-store"),
+    pytest.param([_rule(to={"store": "vault"})], "rule that selects whole pages", id="store"),
+    pytest.param(
+        [_page_rule(select={"label": "a", "page_type": "b"})], "exactly one of label", id="M16-two"
+    ),
+    pytest.param([_page_rule(select="personal")], "exactly one of label", id="M16-text"),
+    pytest.param([_page_rule(select={"label": ["a"]})], "exactly one of label", id="M16-list"),
+    pytest.param([_page_rule(select={})], "exactly one of label", id="M16-empty"),
+    pytest.param([_page_rule(detectors=["email"])], "and no detectors", id="M17-detectors"),
+    pytest.param([_page_rule(to={"field": "notes"})], "to: {store: <location>}", id="M17-field"),
+    pytest.param(
+        [_page_rule(name="contact-details")], "the name of the shipped rule", id="page-shipped"
+    ),
+    pytest.param(
+        [_page_rule(select={"page_type": "auto-memory"})], "built again", id="page-rebuilt"
+    ),
+    pytest.param([_page_rule(select={"page_type": "*"})], "Name one type", id="page-any-type"),
+    pytest.param([_page_rule("health"), _rule()], "Two privacy rules are named", id="M3-page"),
+    pytest.param(
+        [_page_rule(), _page_rule("b", select={"label": "PERSONAL"}, to={"store": "vault2"})],
+        "A page has one place",
+        id="page-two-stores",
+    ),
     pytest.param(
         [_rule(detectors=["emial"])],
         "names detector 'emial', which is not registered. Known detectors: email, phone, "
@@ -205,11 +229,53 @@ def test_a_bad_rule_is_refused_by_load_config(
     assert isinstance(caught.value, StorageConfigError)
 
 
-def test_labels_are_refused_until_whole_page_rules_exist(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("labels", "message"),
+    [
+        ({"key": "access", "order": ["open"]}, "does not support an order of labels yet"),
+        ({"key": ""}, "needs a key"),
+        ({}, "needs a key"),
+        (["access"], "must be a mapping"),
+    ],
+)
+def test_a_labels_block_names_a_key_and_nothing_else(
+    tmp_path: Path, labels: Any, message: str
+) -> None:
     cfg = _cfg()
-    cfg["privacy"]["labels"] = {"order": ["open"]}
-    with pytest.raises(PrivacyRuleError, match="does not support it yet"):
+    cfg["privacy"]["labels"] = labels
+    with pytest.raises(PrivacyRuleError, match=message):
         _load(tmp_path, cfg)
+
+
+@pytest.mark.parametrize(
+    ("store", "message"),
+    [
+        ("gone", "sends pages to unknown location 'gone'"),
+        ("team-wiki", "'team-wiki', which is searchable"),
+        ("archive", "'archive', which is not marked sensitive: true"),
+    ],
+)
+def test_a_page_rule_needs_a_private_store(store: str, message: str) -> None:
+    with pytest.raises(PrivacyRuleError, match=message):
+        configured_routes(_cfg(_page_rule(to={"store": store})))
+
+
+def test_a_page_rule_is_no_rule_for_values() -> None:
+    """The librarian is never asked about one, and nothing is flagged for it."""
+    cfg = _cfg(_page_rule(), _rule())
+    assert [rule.name for rule in parse_rules(cfg)] == ["health"]
+    assert [rule.name for rule in active_rules(cfg)] == ["contact-details", "health"]
+    assert [rule.name for rule in privacy_rules.page_rules(cfg).rules] == ["own-pages"]
+
+
+def test_a_type_rule_is_a_whole_page_route_and_a_label_rule_is_none() -> None:
+    by_type = _page_rule("staff", select={"page_type": "staff-file"})
+    routes = configured_routes(_cfg(by_type, _page_rule()))
+    assert [(r.page_type, r.fields, r.to) for r in routes] == [("staff-file", None, ("vault",))]
+    clash = _cfg(by_type)
+    clash["storage"]["routes"] = [{"page_type": "staff-file", "to": "vault2"}]
+    with pytest.raises(PlacementConflictError, match="One piece of information has one place"):
+        configured_routes(clash)
 
 
 def test_a_misspelt_block_key_is_not_silently_ignored(tmp_path: Path) -> None:

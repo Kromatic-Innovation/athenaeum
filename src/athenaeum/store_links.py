@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -49,6 +49,8 @@ from athenaeum.storage import (
     resolve_locator_surfaces,
     surface_visibility,
     vault_page_roots,
+    vault_route_for_page_type,
+    whole_page_folders,
 )
 from athenaeum.store_boundary import (
     StoreBoundaryLinkError,
@@ -154,6 +156,17 @@ def _page_uid(path: Path) -> str:
         return ""
     meta, _ = parse_frontmatter(text)
     return str(meta.get("uid") or "") if isinstance(meta, dict) else ""
+
+
+def _is_page_of(vault: str, path: Path, config: dict[str, Any] | None) -> bool:
+    """Whether the file *path* at the top of *vault* is a whole page, and not the contact
+    record of a public page. What cannot be read counts as one, so a link to it is judged."""
+    text = _page_text(path)
+    if text is None:
+        return True
+    meta, _ = parse_frontmatter(text)
+    kind = str(meta.get("type") or "") if isinstance(meta, dict) else ""
+    return vault_route_for_page_type(kind, config) == vault
 
 
 def _page_present(open_view: Callable[[], storage.DirView], name: str) -> bool:
@@ -310,6 +323,10 @@ def _vault_link_violations(
     body: str,
     vault_roots: Mapping[str, Path],
     reader: ContentReader,
+    *,
+    whole: Iterable[tuple[str, Path]],
+    config: dict[str, Any] | None,
+    skip: Collection[tuple[str, str]],
 ) -> list[LinkViolation]:
     """Links from a page outside every vault to a page inside one (athenaeum#3174).
 
@@ -318,14 +335,22 @@ def _vault_link_violations(
     REFUSE such a link rather than render the uid without a title: even a bare
     uid tells every reader of the main store that a withheld record exists and
     which one. A page inside a vault may link anywhere.
+
+    *whole* names the folders that hold only whole pages; at the top of a vault a file may
+    also be the contact record of a public page. *skip* holds the links the page has
+    already: a page that linked to another before that one moved to a vault can still be
+    written (athenaeum#4486).
     """
     resolved = _resolved(page_path)
     if any(_resolved(root) in resolved.parents for root in vault_roots.values()):
         return []
     found: list[LinkViolation] = []
-    refs = extract_link_refs(meta, body)
-    for name, root in vault_roots.items():
-        if not refs or not local.probe(root).is_dir:
+    refs = [ref for ref in extract_link_refs(meta, body) if ref not in skip]
+    if not refs:
+        return []
+    tops = [(name, root, False) for name, root in vault_roots.items()]
+    for name, root, only_pages in [*tops, *((name, path, True) for name, path in whole)]:
+        if not local.probe(root).is_dir:
             continue
         # A vault is walked as a folder: the lookup needs its pages, not its store.
         index = PageLocator(root, reader=reader).index()
@@ -343,7 +368,7 @@ def _vault_link_violations(
                     ),
                     None,
                 )
-            if target is None:
+            if target is None or not (only_pages or _is_page_of(name, target, config)):
                 continue
             found.append(
                 LinkViolation(
@@ -397,6 +422,7 @@ def admit_page_write(
     config: Mapping[str, Any] | None = None,
     source: str = "unknown",
     location: str | None = None,
+    text_from: Iterable[str] = (),
 ) -> bool:
     """The ONE call every page-writing path makes before it writes (athenaeum#2619).
 
@@ -404,7 +430,9 @@ def admit_page_write(
     by :func:`guard_entity_store_links`) and the caller must skip it -- and, if
     the write came from a raw intake file, retain that raw rather than delete
     it. Reads the page's current bytes itself, so only links the write ADDS are
-    judged. Cheap when it cannot matter: no extra surface configured, or a page
+    judged. *text_from* is the text of the other pages this write takes text from (a merge,
+    a split): a link one of them had into a vault is not a new one. Cheap when it cannot
+    matter: no extra surface configured, or a page
     on a rank-0 surface, returns before any index is built.
     """
     wiki_dir = store.directory("wiki", location=location)
@@ -418,12 +446,21 @@ def admit_page_write(
     vault_roots = vault_page_roots(cfg, knowledge_root)
     if vault_roots:
         _vmeta, _vbody = parse_frontmatter(content)
+        _had: set[tuple[str, str]] = set()
+        for _old in (_page_text(page_path) or "", *text_from):
+            _old_meta, _old_body = parse_frontmatter(_old)
+            _had.update(
+                extract_link_refs(_old_meta if isinstance(_old_meta, dict) else {}, _old_body)
+            )
         vault_violations = _vault_link_violations(
             page_path,
             _vmeta if isinstance(_vmeta, dict) else {},
             _vbody,
             vault_roots,
             content_reader_for(knowledge_root, cfg),
+            whole=whole_page_folders(cfg, knowledge_root),
+            config=cfg,
+            skip=_had,
         )
         if vault_violations:
             _refuse_write(

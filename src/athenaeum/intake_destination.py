@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,7 +39,7 @@ from athenaeum.intake_decision import (
     StoreInfo,
     decide,
 )
-from athenaeum.models import ContentReader
+from athenaeum.models import ContentReader, parse_frontmatter
 from athenaeum.relevance_policy import RelevancePolicy
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
@@ -48,10 +48,12 @@ from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
     available_adapters,
+    page_rule_for,
     page_write_root_for_store,
     resolve_adapter_for_class,
     store_opaque_filenames,
     vault_route_for_page_type,
+    whole_page_destination,
 )
 
 if TYPE_CHECKING:
@@ -83,6 +85,9 @@ class Destination:
     #: rule sends to a vault (athenaeum#3174): outside the main index and name
     #: lookup, so callers scope lookups to it and keep it out of the main index.
     vault: str | None = None
+    #: Every folder that holds only pages a privacy rule sent to a private store
+    #: (athenaeum#4486): a name held in one is held, wherever this page would go.
+    whole_pages: tuple[Path, ...] = ()
 
 
 def _store_word(adapter_name: str) -> str:
@@ -174,18 +179,26 @@ def destination_for_new_entity(
     (athenaeum#3126): the store's ``opaque_filenames`` choice is set on
     ``entity.opaque_filename`` here, where the destination is resolved, so a
     caller cannot resolve a root and forget the flag. *entity_type* overrides
-    ``entity.type`` when the caller routes by a different type. Raises exactly
+    ``entity.type`` when the caller routes by a different type. A privacy rule that
+    selects the page by its label or type decides before anything else. Raises exactly
     what :func:`destination_for_entity` raises, before touching *entity*.
     """
-    dest = destination_for_entity(
-        entity_type if entity_type is not None else entity.type,
-        config,
-        store,
-        decision,
-        tags=tuple(entity.tags),
-    )
+    kind = entity_type if entity_type is not None else entity.type
+    # What the page will say, so that its label is read as an existing page's is.
+    rendered, _ = parse_frontmatter(entity.render())
+    rule = page_rule_for({**(rendered or {}), "type": kind}, config)
+    root, folders = whole_page_destination(store, config, rule)
+    if rule is not None and root is not None:
+        dest = Destination(
+            root,
+            rule.store,
+            opaque_filenames=store_opaque_filenames(rule.store, config),
+            vault=rule.store,
+        )
+    else:
+        dest = destination_for_entity(kind, config, store, decision, tags=tuple(entity.tags))
     entity.opaque_filename = dest.opaque_filenames
-    return dest
+    return replace(dest, whole_pages=folders) if folders else dest
 
 
 def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) -> bool:
@@ -196,8 +209,12 @@ def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) ->
     that matches a page in the main store or in another vault is not a match,
     and a vault page's name never matches a lookup in the main store. ``False``
     for a destination that is not a vault.
+
+    A page a privacy rule moved to a private store was in the main store before, so its
+    name is looked for whatever the destination is (athenaeum#4486): the next note about it
+    must not start a second, public page.
     """
-    return (
-        dest.vault is not None
-        and PageLocator(dest.root, reader=reader).locate_name(name) is not None
+    folders = dict.fromkeys([*([dest.root] if dest.vault is not None else []), *dest.whole_pages])
+    return any(
+        PageLocator(folder, reader=reader).locate_name(name) is not None for folder in folders
     )

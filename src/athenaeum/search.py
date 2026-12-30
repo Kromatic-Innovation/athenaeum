@@ -68,7 +68,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
@@ -1542,7 +1542,12 @@ def surface_of(indexed_name: str) -> str:
 
 
 def _prune_manifest_surface(manifest_path: Path, surface: str) -> None:
-    """Drop one surface's entries from a manifest sidecar, keeping the rest verbatim.
+    """:func:`_prune_manifest` for the entries of one surface."""
+    _prune_manifest(manifest_path, lambda name: surface_of(name) == surface)
+
+
+def _prune_manifest(manifest_path: Path, gone: Callable[[str], bool]) -> None:
+    """Drop the entries *gone* names from a manifest sidecar, keeping the rest verbatim.
 
     Without this, a removed surface that is still mounted would be skipped by
     the next incremental build (hash unchanged -> not "added") and stay absent
@@ -1563,7 +1568,7 @@ def _prune_manifest_surface(manifest_path: Path, surface: str) -> None:
             section = manifest.get(key)
             if isinstance(section, dict):
                 manifest[key] = {
-                    k: v for k, v in section.items() if surface_of(str(k)) != surface
+                    k: v for k, v in section.items() if not gone(str(k))
                 }
         try:
             state.put(manifest, expect=found.version, sort_keys=False)
@@ -1571,8 +1576,8 @@ def _prune_manifest_surface(manifest_path: Path, surface: str) -> None:
             continue
         return
     raise local.VersionConflict(
-        f"manifest {manifest_path} kept changing; gave up pruning surface "
-        f"{surface!r} after {_MANIFEST_ATTEMPTS} attempts"
+        f"manifest {manifest_path} kept changing; gave up pruning it "
+        f"after {_MANIFEST_ATTEMPTS} attempts"
     )
 
 
@@ -2016,6 +2021,29 @@ class FTS5Backend:
                     conn.close()
             _prune_manifest_surface(cache_dir / _FTS5_MANIFEST, surface)
             return int(removed)
+
+    def remove_pages(self, cache_dir: Path, names: Collection[str]) -> int:
+        """Delete the rows of the wiki pages *names*, and their text from the file.
+
+        For pages that became private (athenaeum#4486). A deleted row's text stays in the
+        file until its space is used again, so the index is merged and rewritten.
+        """
+        with _fts5_build_lock(cache_dir, _FTS5_LOCK_WAIT_SEC):
+            removed = 0
+            if _index_present(cache_dir):
+                conn = _index_conn(cache_dir, read_only=False)
+                try:
+                    for name in names:
+                        removed += conn.execute(
+                            "DELETE FROM wiki WHERE filename = ?", (name,)
+                        ).rowcount
+                    conn.execute("INSERT INTO wiki(wiki) VALUES('optimize')")
+                    conn.commit()
+                    conn.execute("VACUUM")
+                finally:
+                    conn.close()
+            _prune_manifest(cache_dir / _FTS5_MANIFEST, frozenset(names).__contains__)
+            return removed
 
     def build_index(
         self,
@@ -5102,6 +5130,26 @@ def remove_surface_derived_data(cache_dir: str | Path, surface: str) -> dict[str
             else 0
         ),
     }
+
+
+def remove_pages_derived_data(cache_dir: str | Path, names: Collection[str]) -> int:
+    """Remove the search rows and the embeddings of the wiki pages *names*.
+
+    For pages that became private (athenaeum#4486). Costs no embedding. An install whose
+    vector index exists and cannot be opened raises, as :func:`remove_surface_derived_data`
+    does: the embeddings are then still there.
+    """
+    cache = Path(cache_dir)
+    removed = FTS5Backend().remove_pages(cache, names)
+    if _vector_dir_present(cache):
+        with _vector_write_lock(cache):
+            collection = VectorBackend()._open_collection(cache)
+            if collection is None:
+                raise RuntimeError(f"the vector index at {cache / _VECTOR_DIR} cannot be opened")
+            collection.delete(ids=sorted(names))
+            _write_generation(cache / _VECTOR_DIR)
+            _prune_manifest(cache / _VECTOR_MANIFEST, frozenset(names).__contains__)
+    return removed
 
 
 # ---------------------------------------------------------------------------
