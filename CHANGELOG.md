@@ -165,6 +165,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `wiki/_privacy_clears.jsonl` records the values the librarian decided may stay on a
   page, by a keyed hash and never the value. `athenaeum doctor` names the rules that do
   not act because a sensitivity class routes the same values (athenaeum#3999).
+- Values taken off a page that are in `excluded/` only because no setting names a place for
+  them stay out of every commit athenaeum makes, like the attribution files beside them.
+  `athenaeum doctor` counts them (athenaeum#3999).
 - When a run files contact values, a contact record that is not text is passed over with a
   warning instead of stopping the run. Reads that say whether somebody may be contacted
   still stop at such a file (athenaeum#3999).

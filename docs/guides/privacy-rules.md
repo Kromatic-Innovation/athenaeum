@@ -103,6 +103,13 @@ no field of its own. It goes where the store keeps its contact details, the loca
 goes where that rule's fields are. A value that none of these gives a private place goes
 to the built-in `excluded` location.
 
+Nobody chose the built-in `excluded` location, so withheld values that are there only for
+want of a place stay on this machine: no commit athenaeum makes includes them, and
+`excluded/.gitignore` lists them for commits you make by hand. The pointers are committed, so
+on another machine they do not resolve. Back the folder up, or name a private location for
+the values; a location you name, `excluded` included, is committed like any other folder of
+the store. `athenaeum doctor` counts them in its `attribution_files` row.
+
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older
 pointers to it stop resolving and stay that way. If a note brings the value in again, it is
