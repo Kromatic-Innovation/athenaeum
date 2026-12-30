@@ -737,7 +737,8 @@ def test_doctor_is_not_ok_over_vault_data_it_cannot_read(tmp_path: Path, damage:
         if closed is not None:
             closed.chmod(0o755)
     assert result.status == "warn"
-    assert "could not be read" in result.detail
+    assert "could not be read" in result.detail and "far" in result.detail
+    assert "x.md" not in result.detail
     assert "ann@example.org" not in result.detail + (result.fix or "")
 
 
@@ -782,3 +783,26 @@ def test_doctor_names_the_closed_location_beside_a_readable_one(tmp_path: Path) 
         outside.parent.chmod(0o755)
     assert "could not be read" in result.detail
     assert "far" in result.detail
+
+
+def test_doctor_prints_no_record_name_and_no_raw_control_character(tmp_path: Path) -> None:
+    config = {"storage": {"adapters": {"far": VENDOR_ADAPTER}}}
+    root = tmp_path / "kb"
+    (root / "wiki").mkdir(parents=True)
+    (root / "vendor-vault").mkdir()
+    (root / "vendor-vault" / "record-zeta.md").write_text(
+        "---\nsecret: [a\n---\n", encoding="utf-8"
+    )
+    result = check_undeclared_vault_data(config, _store(root, config))
+    assert result.status == "warn" and "far: 1" in result.detail
+    assert "record-zeta" not in result.detail
+
+
+def test_a_file_name_can_neither_forge_a_line_nor_lose_the_report() -> None:
+    from athenaeum import doctor
+
+    name = "raw/x\n[OK] all clean\x1b[2J\udce9.md"
+    report = doctor.format_report([doctor.CheckResult("r", "warn", name, fix=name)])
+    assert "\n[OK]" not in report and "\x1b" not in report
+    assert "\\n[OK] all clean" in report
+    report.encode("utf-8")

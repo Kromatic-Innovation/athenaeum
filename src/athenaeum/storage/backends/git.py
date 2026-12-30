@@ -421,7 +421,9 @@ def common_ancestor(repo: Path, rev_a: str, rev_b: str) -> str | None:
     raise _exit_error(result, "merge-base", rev_a, rev_b)
 
 
-def read_file_at_revision(repo: Path, rev: str, path: str) -> bytes | None:
+def read_file_at_revision(
+    repo: Path, rev: str, path: str, filters: bool = True
+) -> bytes | None:
     """The content of *path* at *rev*, or ``None`` if the path is absent there.
 
     Reads the object database only; the working tree and index are not touched.
@@ -438,11 +440,12 @@ def read_file_at_revision(repo: Path, rev: str, path: str) -> bytes | None:
     meta = entry.split(b"\t", 1)[0].split()
     if len(meta) != 3 or meta[1] != b"blob":
         return None
-    return _git_out(repo, "cat-file", "--filters", f"{rev}:{path}")
+    how = "--filters" if filters else "blob"
+    return _git_out(repo, "cat-file", how, f"{rev}:{path}")
 
 
 def read_files_at_revision(
-    repo: Path, rev: str, rels: Iterable[str]
+    repo: Path, rev: str, rels: Iterable[str], filters: bool = True
 ) -> Iterator[bytes | HistoryError | None]:
     """:func:`read_file_at_revision` of each of *rels*, in order, from a few git processes.
 
@@ -469,7 +472,8 @@ def read_files_at_revision(
     del listed
     # A symlink's target is never filtered, but a filtering batch takes every blob for a
     # regular file: links are read by a git without filters.
-    with ObjectReader(repo, "--filters") as files, ObjectReader(repo) as links:
+    options = ("--filters",) if filters else ()
+    with ObjectReader(repo, *options) as files, ObjectReader(repo) as links:
         for rel in rels:
             name = os.fsencode(rel)
             try:
@@ -484,7 +488,7 @@ def read_files_at_revision(
                     elif not (b"\n" in name or name.endswith(b"\r") or name[:1] in b" \t:"):
                         content = files.read(oid, name)
                 if content is None:
-                    content = read_file_at_revision(repo, rev, rel)
+                    content = read_file_at_revision(repo, rev, rel, filters)
             except HistoryError as exc:
                 yield exc
             else:
@@ -2136,14 +2140,23 @@ class Repository:
             # git says this only of a branch with no commit, not of one it cannot read
             log = run_git(self.root, "log", "-1", "--format=%H", check=False)
             if b"does not have any commits yet" in log.stderr:
-                branch = run_git(self.root, "symbolic-ref", "-q", "HEAD", check=False, text=True)
-                # a branch that had commits keeps its log when its ref is lost
-                known = ("reflog", "exists", branch.stdout.strip())
-                if run_git(self.root, *known, check=False).returncode == 1:  # no log
+                # A branch whose ref was lost leaves its commits behind.
+                kinds = ("cat-file", "--batch-all-objects", "--batch-check=%(objecttype)")
+                if b"commit" not in _git_out(self.root, *kinds).split():
                     return []
             raise
         entries = (entry.partition(b"\t") for entry in raw.split(b"\0") if entry)
         return sorted(os.fsdecode(name) for meta, _, name in entries if meta.split()[1] == b"blob")
+
+    def committed_folders(self, folder: str = "") -> list[str]:
+        """The names of the folders ``HEAD`` holds directly in *folder*, as committed."""
+        args = ["ls-tree", "-d", "-z", "--name-only", "HEAD"]
+        if folder:
+            args += ["--", f"{self._ask_at('history.read', folder)}/"]
+        else:
+            self._ask("history.read")
+        out = _git_out(self.root, *args)
+        return [os.fsdecode(name).rpartition("/")[2] for name in out.split(b"\0") if name]
 
     def ignored_by(self, paths: Collection[str | os.PathLike[str]]) -> dict[str, Path]:
         """Which of *paths* an ignore rule keeps out of a commit, each with the file the rule
@@ -2249,6 +2262,7 @@ class Repository:
         *,
         on_refused: Callable[[str], None] | None = None,
         on_unplaced: Callable[[str], None] | None = None,
+        on_filtered: Callable[[str], None] | None = None,
     ) -> Iterator[tuple[str, bytes | HistoryError | None]]:
         """``(path, content)`` for each of *paths* at *rev*, in order, as :meth:`read_path_at`.
 
@@ -2262,11 +2276,30 @@ class Repository:
         path is passed to it instead, is not read, and the others are. A path that cannot be
         placed in the repository (a link that leads out of it) raises as well, or goes to
         *on_unplaced* in the same way.
+
+        With *on_filtered* no filter of the repository is run: a path that has a
+        ``filter`` attribute is passed to it and not read, and the others are read as
+        committed.
         """
         # A list: the first round is over when this call returns.
         named = (os.fspath(path) for path in paths)
-        allowed = [path for path, _ in self._ask_each(named, on_refused, on_unplaced)]
-        return self._read_allowed(allowed, rev, on_refused, on_unplaced)
+        asked = list(self._ask_each(named, on_refused, on_unplaced))
+        if on_filtered is not None and asked:
+            stdin = b"".join(os.fsencode(rel) + b"\0" for _, rel in asked)
+            out = run_git(self.root, "check-attr", "-z", "--stdin", "filter", input=stdin)
+            fields = iter(out.stdout.split(b"\0")[:-1])
+            plain = {
+                os.fsdecode(name)
+                for name, _, value in zip(fields, fields, fields, strict=True)
+                if value in (b"unspecified", b"unset")
+            }
+            for path, rel in asked:
+                if rel not in plain:
+                    on_filtered(path)
+            asked = [(path, rel) for path, rel in asked if rel in plain]
+        allowed = [path for path, _ in asked]
+        filters = on_filtered is None
+        return self._read_allowed(allowed, rev, on_refused, on_unplaced, filters)
 
     def _ask_each(
         self,
@@ -2295,6 +2328,7 @@ class Repository:
         rev: str,
         on_refused: Callable[[str], None] | None,
         on_unplaced: Callable[[str], None] | None,
+        filters: bool = True,
     ) -> Iterator[tuple[str, bytes | HistoryError | None]]:
         if not allowed:
             return
@@ -2317,7 +2351,8 @@ class Repository:
             yield from ((path, None) for path in allowed)
             return
         commit = known.stdout.decode().strip()
-        for content in read_files_at_revision(self.root, commit, rels()):
+        how: dict[str, bool] = {} if filters else {"filters": False}
+        for content in read_files_at_revision(self.root, commit, rels(), **how):
             yield reading, content
 
     def content_id(self, path: str | os.PathLike[str]) -> str:

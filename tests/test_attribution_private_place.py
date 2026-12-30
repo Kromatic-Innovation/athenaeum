@@ -1005,3 +1005,52 @@ def test_the_start_of_a_run_takes_the_lines_out_once_a_place_is_chosen(tmp_path:
     assert not ignore.exists()
     _snapshot(root)
     assert "excluded/_attribution/_key" in _committed_paths(root)
+
+
+def test_doctor_counts_an_ignored_contact_record_in_a_chosen_place(tmp_path: Path) -> None:
+    """athenaeum#4507: the records are private files athenaeum writes there too."""
+    root = _knowledge(tmp_path, MAPPED)
+    (root / "excluded").mkdir(exist_ok=True)
+    (root / "excluded" / "u1.md").write_text("---\nuid: u1\ntype: person\n---\n")
+    (root / ".gitignore").write_text("excluded/*.md\n", encoding="utf-8")
+    row = _row(root)
+    assert row.status == "warn" and "git ignores 1 private file(s)" in row.detail
+    assert "u1.md" not in row.detail + row.fix
+    assert "outside any git repository" in row.fix
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["inside-another", "its-own"])
+def test_doctor_asks_only_a_repository_athenaeum_commits_to(tmp_path: Path, own: bool) -> None:
+    dotfiles = tmp_path / "dotfiles"
+    vault = dotfiles if own else dotfiles / "private"
+    vault.mkdir(parents=True)
+    _git(tmp_path, "init", "-q", str(dotfiles))
+    (dotfiles / ".gitignore").write_text("*\n", encoding="utf-8")
+    (vault / "u1.md").write_text("---\nuid: u1\ntype: person\n---\n")
+    (vault / "_attribution").mkdir()
+    (vault / "_attribution" / "_key").write_text("ab" * 32 + "\n")
+    config = (
+        "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        f"      surface_root: {vault}\n      sensitive: true\n      corpus_policy: "
+        "{embedded: false, recallable: false, merge_eligible: false}\n"
+        "  mapping:\n    pii: vault\n"
+    )
+    row = _row(_knowledge(tmp_path / "kb", config))
+    assert ("git ignores" in row.detail) is own
+
+
+def test_doctor_says_nothing_of_a_git_it_cannot_use_that_is_not_athenaeums(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "other" / "private"
+    (vault / "_attribution").mkdir(parents=True)
+    (vault / "_attribution" / "_key").write_text("ab" * 32 + "\n")
+    (tmp_path / "other" / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+    config = (
+        "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        f"      surface_root: {vault}\n      sensitive: true\n      corpus_policy: "
+        "{embedded: false, recallable: false, merge_eligible: false}\n"
+        "  mapping:\n    pii: vault\n"
+    )
+    row = _row(_knowledge(tmp_path / "kb", config))
+    assert "git could not read" not in row.detail

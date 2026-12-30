@@ -215,8 +215,9 @@ def test_doctor_reports_leftovers_for_a_multi_target_config(tmp_path: Path) -> N
     assert result.status == "fail"
     # The config problem is named, with the fix; so is the leftover copy.
     assert "storage.routes[0]" in result.detail and "keep 'vault_a'" in result.detail
-    assert f"{UID}.md" in result.detail and "vault_b" in result.detail
-    assert "alex@example.org" not in result.detail
+    assert "1 leftover copy(ies) on 'vault_b'" in result.detail
+    assert "diff -rq" in (result.fix or "")
+    assert f"{UID}.md" not in result.detail and "alex@example.org" not in result.detail
     assert "to: [vault_a]" in (result.fix or "")
 
 
@@ -249,14 +250,15 @@ def test_multi_target_divergence_finds_owner_keyed_records(tmp_path: Path) -> No
     # Another class: not this route's concern.
     _write_record(tmp_path, "vault_b", foreign, "---\nsensitivity_class: other-class\n---\nv\n")
     both = doctor.check_multi_target_divergence(cfg, _detached(tmp_path))
-    assert both.status == "fail" and owned in both.detail and foreign not in both.detail
+    assert both.status == "fail" and "1 leftover copy(ies) on 'vault_b'" in both.detail
+    assert owned not in both.detail
     assert "only on" not in both.detail
 
     (tmp_path / "vault_a" / owned).unlink()
     result = doctor.check_multi_target_divergence(cfg, _detached(tmp_path))
     assert result.status == "fail"
-    assert owned in result.detail and "only on 'vault_b'" in result.detail
-    assert foreign not in result.detail
+    assert "1 record(s) only on 'vault_b'" in result.detail
+    assert owned not in result.detail and foreign not in result.detail
 
 
 def test_doctor_is_ok_without_a_multi_destination_rule(tmp_path: Path) -> None:
@@ -296,7 +298,7 @@ def test_the_whole_doctor_runs_on_a_multi_destination_config(
     )
     by_name = {r.name: r for r in results}
     assert by_name["multi_target_divergence"].status == "fail"
-    assert f"{UID}.md" in by_name["multi_target_divergence"].detail
+    assert "leftover copy(ies)" in by_name["multi_target_divergence"].detail
     assert len(by_name) == len(results)
 
 
@@ -410,6 +412,6 @@ def test_doctor_counts_records_it_cannot_read(tmp_path: Path) -> None:
     (root / "vault_b" / "binary.md").write_bytes(b"\xff\xfe")
     _write_record(root, "vault_b", "broken.md", "---\nemails: [alex@example.org\n---\n")
     result = doctor.check_multi_target_divergence(cfg, _detached(root))
-    assert "2 record(s) could not be read" in result.detail
-    assert "binary.md" in result.detail and "broken.md" in result.detail
+    assert "2 record(s) could not be read" in result.detail and "vault_b: 2" in result.detail
+    assert "binary.md" not in result.detail and "broken.md" not in result.detail
     assert "alex@example.org" not in result.detail

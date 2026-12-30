@@ -371,13 +371,13 @@ def scan_undeclared_fields(
                 if not meta and unread is not None:
                     data = storage.dir_view(path.parent).pages.read(path.name) or b""
                     if has_unreadable_frontmatter(data.decode("utf-8")):
-                        unread.append(f"{name}/{path.relative_to(root)}")
+                        unread.append(name)
             except (storage.AccessDenied, storage.BackendKeyError):
                 raise
             except (local.LocalRefusal, OSError, UnicodeDecodeError) as exc:
                 if unread is None or (isinstance(exc, PermissionError) and not exc.errno):
                     raise
-                unread.append(f"{name}/{path.relative_to(root)}")
+                unread.append(name)
                 continue
             page_type = str(meta.get("type") or "")
             if page_type in whole.get(name, set()):

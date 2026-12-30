@@ -610,7 +610,9 @@ def _to_be_committed(
     name the settings chose a place for."""
     found: dict[Path, list[Path]] = {}
     if not fallback and not in_memory(root):
-        found[root] = [root / name for name in _names(root)]
+        # the contact records themselves are in the place the settings chose too
+        records = [root / m.key.name for m in dir_view(root).pages.list(hidden=True)]
+        found[root] = [*(root / name for name in _names(root)), *records]
     folders = [EXCLUDED.resolve_root(store.directory())]
     folders += [
         adapter.resolve_root(store.directory())
@@ -638,14 +640,18 @@ def _skipped(
     folders git could not be asked about."""
     counts: dict[Path, int] = {}
     unasked: list[Path] = []
+    mine = store.directory()
     for folder, files in _to_be_committed(store, config, root, fallback).items():
         try:
             # A location may be a link into another repository: ask where it leads.
             there = local.probe(folder).resolved
+            # athenaeum commits into the store's repository, or the location's own.
+            holder = next((p for p in (there, *there.parents) if has_repository(p)), None)
+            if holder is None or not (is_within_path(mine, holder) or _one_place(holder, there)):
+                continue
             repo = repository(there)
-            if repo is None:
-                if any(has_repository(each) for each in (there, *there.parents)):
-                    unasked.append(folder)
+            if repo is None or not _one_place(repo.root, holder):
+                unasked.append(folder)
                 continue
             inside = [there / file.relative_to(folder) for file in files]
             for source in repo.ignored_by(inside).values():
@@ -655,6 +661,10 @@ def _skipped(
         except (HistoryError, OSError, ValueError):
             unasked.append(folder)
     return tuple(sorted(counts.items())), unasked
+
+
+def _one_place(one: Path, other: Path) -> bool:
+    return is_within_path(one, other) and is_within_path(other, one)
 
 
 def _cards(root: Path, listed: Iterable[str]) -> list[str]:

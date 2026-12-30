@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,6 +115,8 @@ REFUSED_CLASS = "history not readable by this caller: run as the owner"
 UNREAD_CLASS = "could not be read"
 UNLISTED_CLASS = "could not be listed"
 UNPLACED_CLASS = "cannot be placed in the repository"
+FILTERED_CLASS = "is filtered by the parent repository"
+PARENT_GIT_CLASS = "is a .git in a parent folder that git cannot use"
 REACH_TEXT = (
     "Anything else that commits or copies the knowledge directory can capture a raw "
     "file before it is screened, and a value already committed stays in history."
@@ -660,16 +663,54 @@ def hold_messages(
     return messages
 
 
-def _committed_spelling(repo: Any, base: Path, here: Path) -> str:
-    """The folder *here* as the commit under *base* spells it, ``/``-terminated; ``""``
-    when it holds nothing there (a case-insensitive file system accepts other spellings).
+def _spellings(repo: Any, rel: str) -> list[str]:
+    """Every committed spelling of the repository-relative folder *rel*; else *rel*.
+
+    A file system that ignores case accepts other spellings than the committed ones,
+    and git does not. One level is listed at a time, and ``HEAD`` may hold two
+    spellings of one folder, so each that is the same folder on disk is kept.
     """
-    depth = len(here.relative_to(base).parts)
+    built = [""]
+    for part in rel.split("/"):
+        alike = unicodedata.normalize("NFC", part).casefold()
+        matches: list[str] = []
+        for folder in built:
+            try:
+                names = repo.committed_folders(folder)
+            except (HistoryError, ValueError, PermissionError):
+                return [rel]  # listing the raw root reports what failed
+            here = repo.root / folder / part
+            for name in names:
+                if name == part or (
+                    unicodedata.normalize("NFC", name).casefold() == alike
+                    and is_within_path(repo.root / folder / name, here)
+                ):
+                    matches.append(f"{folder}/{name}" if folder else name)
+        if not matches:
+            return [rel]
+        built = matches
+    return built
+
+
+def _unusable_parent(knowledge_dir: Path, here: Path) -> list[tuple[str, list[str]]]:
+    """The row for a parent's ``.git`` that git cannot use, when that is what failed."""
+    if has_repository(knowledge_dir):
+        return []
+    holder = next((p for p in here.parents if has_repository(p)), None)
+    return [] if holder is None else [(str(holder), [PARENT_GIT_CLASS])]
+
+
+def _linked_root(repo: Any, under: str, prefix: str) -> list[tuple[str, list[str]]]:
+    """The row for a raw root that leads out of the repository: nothing once git no
+    longer holds it."""
     try:
-        names = {"/".join(rel.split("/")[:depth]) for rel in repo.committed_files()}
-    except (HistoryError, ValueError, PermissionError):
-        return ""  # listing each raw root reports what failed
-    return next((f"{n}/" for n in sorted(names) if is_within_path(base / n, here)), "")
+        held = repo.committed_files()
+    except (HistoryError, PermissionError):
+        return [(prefix, [UNLISTED_CLASS])]
+    root = under + prefix
+    if any(path == root or path.startswith(f"{root}/") for path in held):
+        return [(prefix, [UNPLACED_CLASS])]
+    return []
 
 
 def committed_raw_with_values(
@@ -704,23 +745,25 @@ def committed_raw_with_values(
     except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
         raise  # a refusal is reported by the caller
     except (HistoryError, OSError):
-        return unlisted
+        return _unusable_parent(knowledge_dir, here) or unlisted
     if repo is None:
-        return unlisted
+        return _unusable_parent(knowledge_dir, here) or unlisted
     base = next((p for p in (here, *here.parents) if is_within_path(repo.root, p)), None)
     # With a .git of its own, a repository found above means git cannot use that one.
     if base is None or (base != here and has_repository(knowledge_dir)):
         return unlisted
     under = "" if base == here else f"{here.relative_to(base).as_posix()}/"
-    if under:
-        under = _committed_spelling(repo, base, here) or under
     found: list[tuple[str, list[str]]] = []
-    committed: list[str] = []
+    #: path in the repository, as committed -> path under the knowledge directory
+    committed: dict[str, str] = {}
     for prefix in prefixes:
         try:
-            listed = repo.committed_files(under + prefix)
-            committed.extend(rel[len(under) :] for rel in listed)
-        except (HistoryError, ValueError):
+            for there in _spellings(repo, under + prefix):
+                for path in repo.committed_files(there):
+                    committed[path] = prefix + path[len(there) :]
+        except ValueError:  # the raw root leads out of the repository
+            found.extend(_linked_root(repo, under, prefix))
+        except HistoryError:
             found.append((prefix, [UNLISTED_CLASS]))
         except PermissionError:  # storage's AccessDenied
             # Fail closed: history that cannot be read is reported, never read as clean.
@@ -729,26 +772,31 @@ def committed_raw_with_values(
             raise
         except OSError:
             found.append((prefix, [UNLISTED_CLASS]))
-    in_scope = [rel for rel in sorted(committed) if raw_hold.in_scope(rel, excluded, prefixes)]
+    names = {
+        path: rel
+        for path, rel in sorted(committed.items(), key=lambda item: item[1])
+        if raw_hold.in_scope(rel, excluded, prefixes)
+    }
     rows: list[tuple[str, list[str]]] = []
     looked: set[str] = set()
 
-    def refused(rel: str) -> None:
-        rel = rel[len(under) :]
-        looked.add(rel)
-        rows.append((rel, [REFUSED_CLASS]))
+    def passed_over(why: str) -> Callable[[str], None]:
+        def note(path: str) -> None:
+            looked.add(names[path])
+            rows.append((names[path], [why]))
 
-    def unplaced(rel: str) -> None:
-        rel = rel[len(under) :]
-        looked.add(rel)
-        rows.append((rel, [UNPLACED_CLASS]))
+        return note
 
     try:
-        asked = [under + rel for rel in in_scope]
         for path, raw in repo.read_paths_at(
-            asked, "HEAD", on_refused=refused, on_unplaced=unplaced
+            list(names),
+            "HEAD",
+            on_refused=passed_over(REFUSED_CLASS),
+            on_unplaced=passed_over(UNPLACED_CLASS),
+            # A parent repository is not the store's: its filters are not run.
+            on_filtered=passed_over(FILTERED_CLASS) if base != here else None,
         ):
-            rel = path[len(under) :]
+            rel = names[path]
             # Every path here was listed at HEAD, so no content means it was not read.
             if raw is None or isinstance(raw, HistoryError):
                 rows.append((rel, [UNREAD_CLASS]))
@@ -762,8 +810,8 @@ def committed_raw_with_values(
             looked.add(rel)
     except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
         raise
-    except OSError:  # git could not be started part way
-        rows.extend((rel, [UNREAD_CLASS]) for rel in in_scope if rel not in looked)
+    except (HistoryError, OSError):  # git could not be asked, or not started part way
+        rows.extend((rel, [UNREAD_CLASS]) for rel in names.values() if rel not in looked)
     return found + sorted(rows)
 
 

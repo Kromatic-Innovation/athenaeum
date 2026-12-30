@@ -1096,9 +1096,10 @@ def test_the_row_reports_a_refused_file_and_still_reads_the_others(
 def test_the_row_is_empty_in_a_repository_with_no_commit(open_test_store, tmp_path: Path) -> None:
     cfg = _cfg(tmp_path / "vault", hold=False)
     kb = _kb(tmp_path, cfg)
+    shutil.rmtree(kb / ".git")
+    _git(kb, "init", "-q")
     _put_raw(kb, f"Mail {ROUTED}.\n")
-    _git(kb, "add", "-A")
-    _git(kb, "update-ref", "-d", "HEAD")
+    _git(kb, "add", "-f", "-A")
     assert raw_screening.committed_raw_with_values(cfg, open_test_store(kb)) == []
 
 
@@ -1371,7 +1372,9 @@ def test_doctor_is_ok_where_there_is_nothing_committed_to_read(
     _put_raw(kb, f"Mail {ROUTED}.\n", "staged.md")
     _git(kb, "add", "-f", "-A", "--", "raw")
     assert doctor.check_raw_values_in_history(cfg, open_test_store(kb)).status == "ok"
-    _git(kb, "update-ref", "-d", "HEAD")
+    shutil.rmtree(kb / ".git")
+    _git(kb, "init", "-q")
+    _git(kb, "add", "-f", "-A", "--", "raw")
     assert doctor.check_raw_values_in_history(cfg, open_test_store(kb)).status == "ok"
 
 
@@ -1457,7 +1460,9 @@ def test_doctor_is_not_ok_when_git_cannot_use_the_parent_repository(
     store = open_test_store(kb)
     (tmp_path / ".git" / "HEAD").write_text("nonsense\n", encoding="utf-8")
     result = doctor.check_raw_values_in_history(cfg, store)
-    assert result.status == "warn" and "could not list" in result.detail
+    assert result.status == "warn"
+    assert f"{tmp_path.resolve()} is a parent folder with a .git" in result.detail
+    assert "git fsck" not in result.fix
 
 
 def test_doctor_reads_a_parent_repository_from_a_path_in_another_case(
@@ -1488,3 +1493,191 @@ def test_doctor_runs_no_git_where_no_folder_holds_a_repository(
     store = open_test_store(kb)
     _no_git(kb, monkeypatch)
     assert doctor.check_raw_values_in_history(cfg, store).status == "ok"
+
+
+def _ref_lost_with_no_reflog(kb: Path, tmp_path: Path) -> Path:
+    _git(kb, "config", "core.logAllRefUpdates", "false")
+    shutil.rmtree(kb / ".git" / "logs", ignore_errors=True)
+    (kb / ".git" / _git(kb, "symbolic-ref", "HEAD").strip()).unlink()
+    return kb
+
+
+def _ref_lost_in_a_worktree_of_a_bare_clone(kb: Path, tmp_path: Path) -> Path:
+    bare, tree = tmp_path / "bare.git", tmp_path / "tree"
+    _git(tmp_path, "clone", "-q", "--bare", str(kb), str(bare))
+    _git(bare, "worktree", "add", "-q", str(tree), "-b", "w")
+    (bare / "refs" / "heads" / "w").unlink()
+    return tree
+
+
+@pytest.mark.parametrize(
+    "lose", [_ref_lost_with_no_reflog, _ref_lost_in_a_worktree_of_a_bare_clone]
+)
+def test_doctor_is_not_ok_over_a_lost_ref_that_left_no_log(
+    open_test_store, tmp_path: Path, lose
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, f"Mail {ROUTED}.\n")
+    _git(kb, "add", "-f", "-A")
+    _git(kb, "commit", "-qm", "raw")
+    root = lose(kb, tmp_path)
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(root))
+    assert result.status == "warn" and "could not list" in result.detail
+
+
+@pytest.mark.parametrize("parent", [False, True], ids=["own", "parent"])
+def test_doctor_reads_a_raw_folder_committed_in_another_case(
+    open_test_store, tmp_path: Path, parent: bool
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, f"Mail {ROUTED}.\n")
+    if not (kb / "RAW").exists():
+        pytest.skip("this file system tells the two spellings apart")
+    (kb / "raw").rename(kb / "t")
+    (kb / "t").rename(kb / "Raw")
+    top = tmp_path if parent else kb
+    shutil.rmtree(kb / ".git")
+    _git(top, "init", "-q")
+    disable_git_background_work(top)
+    _git(top, "add", "-f", "-A", "--", "kb" if parent else ".")
+    _git(top, "commit", "-qm", "all")
+    (kb / "Raw").rename(kb / "t")
+    (kb / "t").rename(kb / "raw")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert f"hold a routed or discarded value: {RAW_REL} (" in result.detail
+
+
+@pytest.mark.parametrize("holder", ["bare", "empty-file-pointer"])
+def test_doctor_names_a_parent_git_it_cannot_use(
+    open_test_store, tmp_path: Path, holder: str
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    shutil.rmtree(kb / ".git")
+    if holder == "bare":
+        _git(tmp_path, "init", "-q", "--bare", str(tmp_path / ".git"))
+    else:
+        (tmp_path / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert "is a parent folder with a .git" in result.detail and "git fsck" not in result.fix
+
+
+def test_the_advice_for_a_raw_link_that_leads_out_ends_the_warning(
+    open_test_store, tmp_path: Path
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    elsewhere = tmp_path / "elsewhere"
+    (kb / "raw").rename(elsewhere)
+    (kb / "raw").symlink_to(elsewhere, target_is_directory=True)
+    _git(kb, "rm", "-rq", "--cached", "--ignore-unmatch", "raw")
+    _git(kb, "add", "-f", "raw")
+    _git(kb, "commit", "-qm", "link")
+    store = open_test_store(kb)
+    result = doctor.check_raw_values_in_history(cfg, store)
+    assert result.status == "warn" and "git rm --cached" in result.fix
+    assert "git fsck" not in result.fix
+    _git(kb, "rm", "-q", "--cached", "raw")
+    (kb / ".gitignore").write_text("/raw\n", encoding="utf-8")
+    _git(kb, "add", "-f", ".gitignore")
+    _git(kb, "commit", "-qm", "out")
+    assert doctor.check_raw_values_in_history(cfg, store).status == "ok"
+
+
+def test_doctor_does_not_run_the_filters_of_a_parent_repository(
+    open_test_store, tmp_path: Path
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _inside_a_parent_repository(tmp_path)
+    mark = tmp_path / "ran"
+    (tmp_path / ".gitattributes").write_text("*.md filter=x\n", encoding="utf-8")
+    _git(tmp_path, "config", "filter.x.smudge", f"touch '{mark}'; cat")
+    _git(tmp_path, "config", "core.fsmonitor", f"touch '{mark}'; false")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert "doctor does not run its filters" in result.detail and RAW_REL in result.detail
+    assert not mark.exists()
+
+
+def test_doctor_fetches_nothing_into_a_partial_clone(tmp_path: Path) -> None:
+    """A missing object is not read; the whole doctor writes no pack."""
+    from athenaeum import doctor
+    from athenaeum.storage import facade_for
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    origin = _kb(tmp_path, cfg)
+    _put_raw(origin, f"Mail {ROUTED}.\n")
+    _git(origin, "add", "-f", "-A")
+    _git(origin, "commit", "-qm", "raw")
+    _git(origin, "config", "uploadpack.allowFilter", "true")
+    _git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    clone = tmp_path / "clone"
+    partial = ["--no-checkout", "--filter=blob:none", f"file://{origin}"]
+    _git(tmp_path, "clone", "-q", *partial, str(clone))
+    _git(clone, "read-tree", "HEAD")
+    (clone / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    before = _git(clone, "count-objects", "-v")
+    results = doctor.run_checks(
+        facade_for(clone, cfg),
+        cache_dir=tmp_path / "cache",
+        claude_config_dir=tmp_path / "claude",
+        home=tmp_path / "home",
+        fetch=lambda url, timeout: b"{}",
+    )
+    row = next(r for r in results if r.name == "raw_values_in_history")
+    assert row.status == "warn" and "could not" in row.detail
+    assert _git(clone, "count-objects", "-v") == before
+
+
+def test_doctor_reads_both_spellings_head_holds_of_one_folder(
+    open_test_store, tmp_path: Path
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    _put_raw(kb, "clean\n")
+    if not (kb / "RAW").exists():
+        pytest.skip("this file system tells the two spellings apart")
+    _git(kb, "add", "-f", "-A")
+    (tmp_path / "held.md").write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
+    blob = _git(kb, "hash-object", "-w", str(tmp_path / "held.md")).strip()
+    other = "Raw" + RAW_REL[len("raw") :]
+    _git(kb, "update-index", "--add", "--cacheinfo", f"100644,{blob},{other}")
+    _git(kb, "commit", "-qm", "two spellings")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert f"hold a routed or discarded value: {RAW_REL} (" in result.detail
+
+
+def test_doctor_warns_over_a_raw_link_when_head_cannot_be_read(
+    open_test_store, tmp_path: Path
+) -> None:
+    from athenaeum import doctor
+
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    elsewhere = tmp_path / "elsewhere"
+    (kb / "raw").rename(elsewhere)
+    (kb / "raw").symlink_to(elsewhere, target_is_directory=True)
+    _git(kb, "rm", "-rq", "--cached", "--ignore-unmatch", "raw")
+    _git(kb, "add", "-f", "raw")
+    _git(kb, "commit", "-qm", "link")
+    store = open_test_store(kb)
+    head = _git(kb, "rev-parse", "HEAD").strip()
+    (kb / ".git" / "objects" / head[:2] / head[2:]).unlink()
+    result = doctor.check_raw_values_in_history(cfg, store)
+    assert result.status == "warn" and "could not list" in result.detail

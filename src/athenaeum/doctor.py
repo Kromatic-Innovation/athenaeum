@@ -94,6 +94,7 @@ from athenaeum.storage import (
     has_repository,
     is_vault_record_name,
     local,
+    offline_git,
     rules_configured,
 )
 
@@ -120,6 +121,21 @@ class CheckResult:
     #: The command or doc that fixes this check. Always set when
     #: ``status == "fail"`` (AC2); unset ("") otherwise.
     fix: str = ""
+
+    def __post_init__(self) -> None:
+        # Every row can name a file, and a file name can hold anything.
+        lines = self.name == "class_value_routing"  # prints YAML over several lines
+        for field_name in ("detail", "fix"):
+            object.__setattr__(self, field_name, _printable(getattr(self, field_name), lines))
+
+
+def _printable(text: str, lines: bool = False) -> str:
+    """*text* with every character that does not print written as an escape, so a file
+    name can neither start a line of its own nor stop the report from being written."""
+    return "".join(
+        c if c.isprintable() or (lines and c == "\n") else c.encode("unicode_escape").decode()
+        for c in text
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2560,7 +2576,7 @@ def check_undeclared_vault_data(
         return CheckResult("undeclared_vault_data", "skip", f"storage config invalid: {exc}")
     missed = (
         f"{len(unread)} record(s) or folder(s) outside the corpus could not be read, so their "
-        f"fields were not checked: {_some(unread)}"
+        f"fields were not checked, in: {_counted(unread)}"
     )
     read_fix = "let this user read them, or repair their frontmatter, then run doctor again"
     if not report["undeclared"]:
@@ -2617,6 +2633,7 @@ def _unusable_repository(root: Path) -> str:
     return ""
 
 
+@offline_git()
 def check_storage_history(
     config: dict,
     store: StorageFacade,
@@ -2843,6 +2860,11 @@ def _some(names: list[str]) -> str:
     return "; ".join(names[:_UNREAD_NAMED]) + (f"; and {more} more" if more > 0 else "")
 
 
+def _counted(places: list[str]) -> str:
+    """How many of *places* each distinct one is, without naming a record."""
+    return "; ".join(f"{place}: {count}" for place, count in sorted(Counter(places).items()))
+
+
 def check_multi_target_divergence(
     config: dict,
     store: StorageFacade,
@@ -2852,9 +2874,9 @@ def check_multi_target_divergence(
     A route has one destination (athenaeum#3526); a config listing several is refused
     at load. This check still reads such a config, for one release, so the copies it
     left can be found: reads used the first destination, and a record on any later one
-    is a leftover. Each is listed by path (never a value); one the first destination
-    lacks, or a value of a named field it lacks, is marked ``only on`` that location,
-    because removing that copy would lose it. Read-only.
+    is a leftover. They are counted, never named or quoted; one the first destination
+    lacks, or a value of a named field it lacks, is counted as ``only on`` that location,
+    because removing that copy would lose it. The fix lists them locally. Read-only.
     """
     knowledge_dir = store.directory()
     from athenaeum.storage import (
@@ -2872,7 +2894,8 @@ def check_multi_target_divergence(
             "multi_target_divergence", "ok", "no rule names more than one destination"
         )
     problems: list[str] = []
-    unread: set[str] = set()
+    unread: set[tuple[str, str]] = set()
+    listing: list[str] = []
     for route in routes:
         kept = route.to[0]
         problems.append(
@@ -2895,30 +2918,40 @@ def check_multi_target_divergence(
                 missed.add("(a folder that could not be listed)")
                 return {}
             finally:
-                unread.update(f"{location}: {rel}" for rel in missed)
+                unread.update((location, rel) for rel in missed)
 
         try:
             primary = records_of(kept)
             for name in dict.fromkeys(n for n in route.to[1:] if n != kept):
+                # counts only; the fix gives the command that lists them
+                left: Counter[str] = Counter()
                 for rel, meta in records_of(name).items():
                     if rel not in primary:
-                        problems.append(f"{rel} is only on {name!r}, not on {kept!r}")
+                        left[f"record(s) only on {name!r}, not on {kept!r}"] += 1
                         continue
                     lacking = [
                         f for f in route.fields or () if _held(meta, f) - _held(primary[rel], f)
                     ]
                     for field in lacking:
-                        problems.append(
-                            f"{rel} has value(s) of {field!r} only on {name!r}, not on {kept!r}"
-                        )
+                        left[
+                            f"record(s) with value(s) of {field!r} only on {name!r}, "
+                            f"not on {kept!r}"
+                        ] += 1
                     if not lacking:
-                        problems.append(f"{rel} is a leftover copy on {name!r}")
+                        left[f"leftover copy(ies) on {name!r}"] += 1
+                if left:
+                    problems.extend(f"{count} {what}" for what, count in sorted(left.items()))
+                    one, other = (
+                        shlex.quote(str(target_root(each, config, knowledge_dir)))
+                        for each in (kept, name)
+                    )
+                    listing.append(f"`diff -rq {one} {other}`")
         except StorageConfigError as exc:
             problems.append(f"{route.rule_name}: {exc}")
     if unread:
         problems.append(
             f"{len(unread)} record(s) could not be read, so this list may be short: "
-            + _some(sorted(unread))
+            + _counted([location for location, _ in unread])
         )
     kept_names = ", ".join(f"`to: [{r.to[0]}]`" for r in routes)
     return CheckResult(
@@ -2926,10 +2959,12 @@ def check_multi_target_divergence(
         "fail",
         "; ".join(problems),
         fix=f"set one destination per rule ({kept_names}), copy anything marked 'only on' into "
-        "it first, then delete the leftover copies on the other destinations",
+        "it first, then delete the leftover copies on the other destinations"
+        + ("; to list them on this machine: " + ", ".join(listing) if listing else ""),
     )
 
 
+@offline_git()
 def check_raw_values_in_history(
     config: dict,
     store: StorageFacade,
@@ -2942,6 +2977,8 @@ def check_raw_values_in_history(
     commit held and a later one removed is not listed. Read-only.
     """
     from athenaeum.raw_screening import (
+        FILTERED_CLASS,
+        PARENT_GIT_CLASS,
         REFUSED_CLASS,
         UNLISTED_CLASS,
         UNPLACED_CLASS,
@@ -2964,14 +3001,24 @@ def check_raw_values_in_history(
     unread: list[str] = []
     unlisted: list[str] = []
     closed: list[str] = []
+    if found[0][1] == [PARENT_GIT_CLASS]:
+        return CheckResult(
+            "raw_values_in_history",
+            "warn",
+            f"{found[0][0]} is a parent folder with a .git that git cannot use, so any history "
+            "there was not looked at",
+            fix="if that .git is not a repository you use, remove or rename it; else repair it, "
+            "or give the knowledge folder a repository of its own (`git init` there)",
+        )
     refused = broken = linked = False
-    for path, classes in found:
-        # a file name need not be UTF-8, and the report has to print
-        shown = path.encode("utf-8", "replace").decode("utf-8")
+    filtered: list[str] = []
+    for shown, classes in found:
         refused = refused or REFUSED_CLASS in classes
         broken = broken or classes in ([UNREAD_CLASS], [UNLISTED_CLASS])
         linked = linked or classes == [UNPLACED_CLASS]
-        if classes == [REFUSED_CLASS, UNLISTED_CLASS]:
+        if classes == [FILTERED_CLASS]:
+            filtered.append(shown)
+        elif classes == [REFUSED_CLASS, UNLISTED_CLASS]:
             closed.append(shown)
         elif classes == [UNLISTED_CLASS]:
             unlisted.append(shown)
@@ -3004,8 +3051,18 @@ def check_raw_values_in_history(
         )
     if broken:
         fixes.append(
-            "check that git runs and reads this repository (`git fsck`; a partial clone may "
-            "need its remote), then run `athenaeum doctor` again"
+            "check that git runs and reads this repository (`git fsck`; doctor does not "
+            "fetch what a partial clone lacks), and where the current branch has no commit "
+            "but others do, restore it or commit on it; then run `athenaeum doctor` again"
+        )
+    if filtered:
+        problems.append(
+            f"{len(filtered)} committed raw file(s) were not read, because the parent "
+            f"repository filters them and doctor does not run its filters: {_some(filtered)}"
+        )
+        fixes.append(
+            "to have them read, give the knowledge folder a repository of its own "
+            "(`git init` there)"
         )
     if linked:
         fixes.append(
@@ -3020,6 +3077,7 @@ def check_raw_values_in_history(
     )
 
 
+@offline_git()
 def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
     """WARN when private attribution files are uncommitted, misplaced or in git history,
     FAIL when their key cannot be used.
@@ -3058,7 +3116,15 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
             f"git could not read the repository at {folder}, so what it tracks and what "
             "its commits hold was not fully checked"
         )
-        fixes.append("check that git runs and reads that repository (`git fsck`)")
+        holder = next((p for p in (folder, *folder.parents) if has_repository(p)), folder)
+        if holder != folder:
+            fixes.append(
+                f"{holder} is a parent folder with a .git that git cannot use: if it is not a "
+                "repository you use, remove or rename that .git; otherwise repair it, or give "
+                f"{folder} a repository of its own"
+            )
+        else:
+            fixes.append("check that git runs and reads that repository (`git fsck`)")
     for folder in found.shallow:
         problems.append(
             f"the repository at {folder} is a shallow clone, so older commits were not looked at"
@@ -3143,7 +3209,9 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
         )
         fixes.append(
             f"if they should be committed, take the lines that match them out of {source}; "
-            "athenaeum takes out only lines it wrote"
+            "athenaeum takes out only lines it wrote. If you leave them out on purpose, keep "
+            "them in a folder outside any git repository instead (the location the settings "
+            "name for them), which ends this warning"
         )
     if found.kept_keys:
         problems.append(
@@ -3694,6 +3762,7 @@ def refresh_kept_figures(
         return False
 
 
+@offline_git()
 def run_checks(
     store: StorageFacade,
     *,

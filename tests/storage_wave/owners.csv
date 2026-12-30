@@ -1027,7 +1027,7 @@ wb05-mcp-memory,tests/test_uid_lookup_reads.py
 wb05-mcp-memory,tests/test_uid_lookup_reparse.py
 wx-shared,tests/test_uid_width_guard.py
 wb03-pii-attribution,tests/test_unbound_store_write_surfaces.py
-wb21-storage-ops,tests/test_undeclared_vault_data.py
+wb26-ops-health,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py
 wl1-wl3-librarian,tests/test_undo_history_none_writers_3790.py
