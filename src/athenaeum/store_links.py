@@ -161,10 +161,11 @@ def _public_page_has(
     store: storage.StorageFacade,
     uid: str,
     index: EntityIndex | None,
+    wiki: PageLocator,
     reader: ContentReader,
     location: str | None,
 ) -> bool:
-    """Whether a page of the wiki at *location* carries *uid*."""
+    """Whether a page of the wiki at *location*, which *wiki* looks through, carries *uid*."""
     from athenaeum.entity_index_cache import page_by_uid_filename
 
     if not uid:
@@ -173,8 +174,7 @@ def _public_page_has(
         return True
     if page_by_uid_filename(store, uid, reader=reader, location=location) is not None:
         return True
-    wiki_dir = store.directory("wiki", location=location)
-    return index is None and PageLocator(wiki_dir, reader=reader).locate_uid(uid) is not None
+    return index is None and wiki.locate_uid(uid) is not None
 
 
 def _starts_public_copy(
@@ -500,7 +500,9 @@ def admit_page_write(
             _reader,
             whole=_whole,
             skip=_had,
-            has_public_page=lambda uid: _public_page_has(store, uid, index, _reader, location),
+            has_public_page=lambda uid: _public_page_has(
+                store, uid, index, PageLocator(wiki_dir, reader=_reader), _reader, location
+            ),
         )
         if vault_violations:
             _refuse_write(
