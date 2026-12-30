@@ -774,3 +774,26 @@ def test_a_batch_collected_after_the_page_became_looser(
     [card] = _cards(root)
     assert "NEVERSTORED" not in card.value
     assert _page(root, "zq000001").count(card.pointer) == 1
+
+
+@pytest.mark.parametrize("private", ["vault", "excluded"])
+def test_a_card_is_committed_like_any_card_of_its_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private: str
+) -> None:
+    labels = {**LABELS, "private_part": {"store": private}}
+    storage_block = {k: v for k, v in CONFIG["storage"].items() if k != "history"}
+    config = {"storage": storage_block, "privacy": {"labels": labels}}
+    root = _root(tmp_path, [_note("zq000001", "confidential")], config)
+
+    _compile(root, monkeypatch, False)
+
+    [card] = sorted(root.rglob("stricter-note/*.md"))
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout
+    if private == "excluded":  # nobody cleared it for commits: held, and listed as ignored
+        assert "stricter-note" not in tracked
+        ignored = subprocess.run(["git", "check-ignore", "-q", str(card)], cwd=root)
+        assert ignored.returncode == 0
+    else:
+        assert card.relative_to(root).as_posix() in tracked

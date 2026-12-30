@@ -317,5 +317,11 @@ def keep_note_card(
         value=text,
     )
     if card != old:
+        home = store.directory()
+        if location == EXCLUDED.name and not chosen_by(
+            STRICTER_NOTE, config, dest.root, home
+        ):
+            require_usable_config_file(home)
+            mark_cards(dest.root, STRICTER_NOTE)  # out of a commit made by hand
         put_record(dest, name, card.render(text))
     return card.pointer
