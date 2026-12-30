@@ -366,7 +366,7 @@ def _asked(status: str) -> bool:
 def _ask_again(
     store: StorageFacade, config: dict[str, Any] | None, key: ValueKey, found: Iterable[_Open]
 ) -> None:
-    """Ask a model about the values none has answered about yet, in one call for a page."""
+    """Ask a model about the values none has answered about yet, page by page."""
     by_page: dict[str, list[_Open]] = {}
     for one in found:
         by_page.setdefault(one.page.ref, []).append(one)
@@ -380,10 +380,10 @@ def _ask_again(
         answers, missed = decide_again(
             withheld, body, page_name=page.title, page_type=page.page_type
         )
-        if missed == NO_REPLY:
-            return  # nobody can be asked now; the next run tries again
         for one in ones:
             answer = answers.get(one.card.record_id)
+            if answer is None and missed == NO_REPLY:
+                continue
             if answer == CLEAR:
                 rule = one.cards.rule
                 row = Clear(ref, rule, revisions[rule], key.of(one.value), by=BY_LIBRARIAN)
@@ -393,6 +393,8 @@ def _ask_again(
                 one.advance(STATE_MATCHED)
             else:
                 one.advance(f"{WAITING}1" if answer is None else STATE_UNSURE)
+        if missed == NO_REPLY:
+            return  # nobody can be asked now; the next run tries again
 
 
 def _with_values(body: str, ones: Iterable[_Open]) -> tuple[str, list[Withheld]]:
@@ -409,7 +411,13 @@ def _with_values(body: str, ones: Iterable[_Open]) -> tuple[str, list[Withheld]]
         out.append(text)
         length += len(text)
     return "".join(out), [
-        Withheld(one.card.record_id, one.value, one.cards.rule, tuple(spans[pointer]))
+        Withheld(
+            one.card.record_id,
+            one.value,
+            one.cards.rule,
+            tuple(spans[pointer]),
+            _field_of(one.card),
+        )
         for pointer, one in by_pointer.items()
         if pointer in spans
     ]
@@ -1242,11 +1250,14 @@ def values_asked_about(
     """
     asked = f"{ASKED}{fingerprint}"
     found: dict[str, None] = {}
-    for cards, card in _every_card(store, config):
-        if asked in card.statuses.values() and (allowed is None or allowed(cards.location)):
-            value = store.vault.read(cards.rule, card.record_id)
-            if value is not None:
-                found[value] = None
+    try:
+        for cards, card in _every_card(store, config):
+            if asked in card.statuses.values() and (allowed is None or allowed(cards.location)):
+                value = store.vault.read(cards.rule, card.record_id)
+                if value is not None:
+                    found[value] = None
+    except AccessDenied:
+        return []  # this caller may not read the records at all
     return list(found)
 
 

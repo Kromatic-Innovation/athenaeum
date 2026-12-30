@@ -129,7 +129,7 @@ import base64
 import contextlib
 import json
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -422,6 +422,7 @@ def enumerate_entities(
     known_classes: Collection[str] | None = None,
     include_split: bool = False,
     location: str | None = None,
+    shown_as: Callable[[Any], Any] | None = None,
 ) -> EnumerationResult:
     """Return every ``entity_type`` page matching *predicates*, paginated.
 
@@ -577,6 +578,8 @@ def enumerate_entities(
         meta, _body = parse_frontmatter(text)
         if not meta:
             continue
+        if shown_as is not None:
+            meta = shown_as(meta)
         if resolve_page_type(meta) != entity_type:
             # Defensive: a stale index entry (schema-version mismatch window,
             # concurrent edit) should never leak a wrong-typed hit.

@@ -65,7 +65,8 @@ description and the page, and decides:
   place, and a pointer stands where it stood:
   `[sensitive:contact-details:<id> — value withheld; read this page with
   include_sensitive=true to resolve]`. `read_entity` with `include_sensitive=true`
-  shows the value to a caller who may read that place.
+  shows the value to a caller who may read that place. A caller who may not gets
+  `[sensitive:contact-details — value withheld]`, the same text for every value.
 - **clear**: the page shows that the value is not what the rule describes. It stays on
   the page.
 - **unsure**: everything else. The value leaves the page as a match does, with a pointer,
@@ -113,6 +114,20 @@ that stay here in its `attribution_files` row. The same row warns when git ignor
 location you named, because of an edited `.gitignore` block or a line of your own: it gives a
 count and the ignore file, and athenaeum does not remove lines it did not write.
 
+One value has one pointer, on every page that names it. Equal pointers would tell a reader
+that two values are equal, so the MCP server shows them only to callers who may read the
+value. Everybody else gets the fixed text, before a page is sorted, filtered or cut. A
+rule can keep its values in more than one place; a caller then needs read access to each
+of them to see its pointers.
+
+The search engines hold the fixed text in place of each pointer: the full-text index, the
+optional vector index and the keyword search. No search finds a page by a pointer's id,
+the owner's included. The text that a hook adds to a turn comes from the index, so it
+shows the fixed text as well. An index made by an older version still holds the ids until
+it is next built: run `athenaeum reindex` once after the upgrade. That build reads every
+page once and writes again only the pages with a pointer; a store without pointers
+rewrites nothing.
+
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older
 pointers to it stop resolving and stay that way. If a note brings the value in again, it is
@@ -148,9 +163,21 @@ when a note brings it in again. If the file is damaged, no
 clear in it counts until it is repaired, so values are held back, not published.
 
 The librarian makes one model call for a compiled text that has flagged values without a
-decision, and none for any other. That is one call for a page. When a merge raises a
+decision, and none for any other. That is one call for a page.
+
+A value stays only when the page shows that it may. For each value the model would leave on
+the page it has to copy the words that show it, at most two pieces. athenaeum looks for them
+on the page: words that are not there, or that are only the value and the name of its field,
+count for nothing. Then one second call for the page, about all these values together, reads
+the rule, each value, the name of its field, the words, and the sentences and heading around the
+value, but not the page. It is asked whether anything there says the value is private after
+all, and whether the words show that it is not. Only a yes with nothing against it leaves the
+value on the page. Any other answer makes it unsure, so you get a question. When the second
+call fails or a limit is reached before it, the value is private too and a later run asks again.
+
+When a merge raises a
 question for you instead, the question text goes through the same step, and so does the
-page text the model returned with it, with at most one call each. A sentence that was
+page text the model returned with it, each in the same way. A sentence that was
 clear and lost a private value inside it is asked about once more. One call covers at
 most 40 values, about 8,000 characters of values and about 12,000 characters of the
 page: its start and the text around each value. A value that does not fit is unsure this
@@ -205,7 +232,12 @@ The command:
 `current` stands for the question as it is now. The command prints it, with the number of values,
 and with `--include-sensitive` the values too.
 
-If the command is stopped halfway, the question stays open and the value private. Answer again.
+If the command is stopped halfway, the question stays open and the value private, until a new
+note brings it in. Answer again.
+
+Over the network, only a caller who may read the private location of the rule is told of these
+questions. For anybody else, that there is one, or how many values it is about, would tell
+whether two values are equal.
 
 `athenaeum attribution` does not list these values. It answers another question: whose an
 address is, not whether it is private.

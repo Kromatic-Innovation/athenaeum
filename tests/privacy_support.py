@@ -110,14 +110,23 @@ class Model:
         self.reply: str | None = None
         self.asked: list[list[dict[str, Any]]] = []
         self.requests: list[dict[str, Any]] = []
+        #: The second looks at what was cleared: the values of each, and the requests.
+        self.checked: list[list[dict[str, Any]]] = []
+        self.check_requests: list[dict[str, Any]] = []
+        #: Answers a second look instead of "yes" to everything.
+        self.confirm: Callable[[list[dict[str, Any]]], str] = confirmed
         self.client = _FakeClient(self.respond)
 
     def respond(self, params: dict[str, Any]) -> str:
-        from athenaeum.privacy_decide import PRIVACY_DECIDE_SYSTEM
+        from athenaeum.privacy_decide import PRIVACY_CONFIRM_SYSTEM, PRIVACY_DECIDE_SYSTEM
 
         user = params["messages"][0]["content"]
         if params.get("system") == PRIVACY_DECIDE_SYSTEM:
-            return self._decide(params, user)
+            return with_reasons(self._decide(params, user), user)
+        if params.get("system") == PRIVACY_CONFIRM_SYSTEM:
+            self.checked.append(checks(user))
+            self.check_requests.append(params)
+            return self.confirm(self.checked[-1])
         if "## Existing page content" in user:
             if self.reply is not None:
                 return self.reply
@@ -159,6 +168,54 @@ def flagged(user: str) -> list[dict[str, Any]]:
     block = re.search(r"<flagged_values>\n(.*?)\n</flagged_values>", user, re.S)
     assert block is not None
     return [json.loads(line) for line in block.group(1).splitlines()]
+
+
+def checks(user: str) -> list[dict[str, Any]]:
+    """The cleared values a second look lists."""
+    block = re.search(r"<checks>\n(.*?)\n</checks>", user, re.S)
+    assert block is not None
+    return [json.loads(line) for line in block.group(1).splitlines()]
+
+
+def confirmed(items: list[dict[str, Any]], *, shown: str = "yes", against: str = "") -> str:
+    """The reply of a second look that says the same of every value."""
+    return json.dumps(
+        {"checks": [{"id": i["id"], "against": against, "shown": shown} for i in items]}
+    )
+
+
+def with_reasons(answer: Any, user: str) -> Any:
+    """*answer*, where each clear without a "because" quotes the line its value is in.
+
+    So a test that is about something else need not write a reason. Not a reply that is no
+    JSON object with decisions.
+    """
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a key given twice")
+        return dict(pairs)
+
+    try:
+        reply = json.loads(answer, object_pairs_hook=once)
+        cleared = [d for d in reply["decisions"] if d["decision"] == "clear"]
+    except (TypeError, ValueError, KeyError):
+        return answer
+    block = re.search(r"<page_text>\n(.*)\n</page_text>", user, re.S)
+    assert block is not None
+    lines = [line[:600].rsplit(" ", 1)[0] for line in block.group(1).splitlines()]
+    values = {i["id"]: i["value"] for i in flagged(user)}
+
+    def telling(line: str) -> int:
+        for value in values.values():
+            line = line.replace(value, " ")
+        return len(re.findall(r"[^\W_]+", line))
+
+    for entry in cleared:
+        value = values.get(entry.get("id"), "")
+        own = [line for line in lines if value and value in line and telling(line) > 3]
+        entry.setdefault("because", [own[0] if own else max(lines, key=telling)])
+    return json.dumps(reply)
 
 
 def compile_store(

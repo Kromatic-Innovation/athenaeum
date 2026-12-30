@@ -115,12 +115,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   private place and leaves a pointer that `include_sensitive=true` resolves. A value it
   cannot decide about does not stay on the page, and this now includes street addresses,
   also where the pattern matched ordinary text; the pointer's record holds the exact text.
-  Text with such values costs one more model call the first time, counted against the run's
-  spend limits; `models.privacy` sets the model. The text of a question a merge raises for
+  Text with such values costs one more model call the first time, and a second, smaller one
+  when it would leave a value on the page: the librarian has to quote the words that show the
+  value may stay, and they are checked (athenaeum#4000). Both count against the run's spend limits; `models.privacy` sets the model. The text of a question a merge raises for
   you goes through the same step. A value whose field a `storage.routes` entry stores nowhere
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
+- A caller of the MCP server who may not read a withheld value now gets the fixed text
+  `[sensitive:<rule> — value withheld]` where the page holds a pointer, in every tool's
+  answer. One value has one pointer on every page, so two equal pointers would tell such a
+  caller that two values are equal. This covers a server with `serve.sensitive_reads: off`
+  (the `remote` profile) and a caller without read access to the place that keeps the
+  values. The full-text index, the vector index and the keyword search hold the fixed text
+  for every pointer, so no search finds a page by a pointer's id, the owner's included,
+  and the text a hook adds to a turn shows the fixed text. Run `athenaeum reindex` once
+  after the upgrade: until then an older index still holds the ids. That build writes
+  again only the pages with a pointer. Files, and the pages the owner reads on the command
+  line and the local server, are as before (athenaeum#4510).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
   indexed, the ones marked `never` included. Compiled pages are indexed as

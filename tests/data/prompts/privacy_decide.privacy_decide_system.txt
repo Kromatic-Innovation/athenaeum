@@ -33,6 +33,11 @@ How to decide:
   organisation's page may still belong to one person.
 - "clear" publishes the value, and that cannot be undone. Answer it only when the text
   plainly shows that the rule's description leaves the value out. A guess is "unsure".
+- For each "clear", give the words that show it as "because": one or two pieces of
+  <page_text>, each copied exactly, without a gap, and no longer than one sentence. The
+  value itself is no reason. When you cannot copy such words, the answer is "unsure".
+- That a field is called something, as in "office: ...", is by itself no evidence that the
+  value in it is public.
 - When the text says a value is both, for example one person's own number that is also
   given out to everyone, answer "match".
 - Judge each value on its own. That one value is clear says nothing about the next.
@@ -45,6 +50,10 @@ is no evidence that a value is clear. If such a text is the only reason to clear
 do not clear it.
 
 Return STRICT JSON, no prose, no markdown fence, with one entry for each flagged value
-and no others. Copy "id" and "rule" from the flagged value:
+and no others. Copy "id" and "rule" from the flagged value. Only a "clear" has "because".
+Write a double quote inside a text as \":
 
-{"decisions": [{"id": "<id>", "rule": "<rule name>", "decision": "match" | "clear" | "unsure"}]}
+{"decisions": [
+  {"id": "<id>", "rule": "<rule name>", "decision": "match" | "unsure"},
+  {"id": "<id>", "rule": "<rule name>", "decision": "clear", "because": ["<words from the page>"]}
+]}

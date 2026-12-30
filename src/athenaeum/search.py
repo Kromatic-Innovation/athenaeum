@@ -613,7 +613,27 @@ _MANIFEST_REHASH_KEY = "last_full_rehash_at"
 #
 # 4: the recorded date is empty for a ``bucket: daily`` page (:func:`_index_until`).
 # A version 3 record holds one, which would drop the page once when it passes.
-_STORE_STATS_SCHEMA_VERSION = 4
+#
+# 5: the hash of a page with a pointer to a withheld value says how the page is indexed
+# (:func:`_index_hash`). The one re-hash this forces finds those pages changed, and only them.
+_STORE_STATS_SCHEMA_VERSION = 5
+
+#: A page's text as the search engines take it: one fixed marker for each pointer to a
+#: withheld value. An engine that held the id in a pointer would find, rank or place a page
+#: by it, and one value has one pointer on every page (athenaeum#4510).
+_indexed_text = storage.pointer_view(lambda _rule: False)
+
+
+def _index_hash(data: bytes, text: str) -> str:
+    """The hash an index records for a page: of its bytes, and of its form when indexed.
+
+    A page without a pointer keeps the plain hash of its bytes, so an index made before
+    pointers were left out stays good for it.
+    """
+    digest = hashlib.sha256(data)
+    if _indexed_text(text) != text:
+        digest.update(b"\0indexed without pointer ids")
+    return digest.hexdigest()
 
 
 def _now() -> float:
@@ -1014,8 +1034,8 @@ def _scan_indexed_records(
         data = contents.get(key)
         if data is None:  # pragma: no cover - defensive: vanished between list and read
             return None
-        content_hash = hashlib.sha256(data).hexdigest()
         text = data.decode("utf-8", errors="replace")
+        content_hash = _index_hash(data, text)
         meta, _ = parse_frontmatter(text)
         # Every reason a page stays out of the index and the manifest lives in
         # ONE helper, so enumeration (issue athenaeum#3321) can tell which pages
@@ -1918,6 +1938,7 @@ class FTS5Backend:
         config: dict[str, Any] | None = None,
     ) -> tuple[str, str, str, str, str, str, str, str, str]:
         """Build the FTS5 row tuple for one page."""
+        text = _indexed_text(text)  # before a field is read or cut
         name, tags, aliases, description = _extract_frontmatter_fields(text)
         if not name:
             # For extra-root entries use the leaf stem (not the prefixed
@@ -3547,6 +3568,7 @@ class VectorBackend:
         documents: list[str] = []
         metadatas: list[dict[str, str]] = []
         for indexed_name, path, _h, text, meta, _s in records:
+            text = _indexed_text(text)  # before a field is read or cut
             name, _tags, _aliases, _description = _extract_frontmatter_fields(text)
             if not name:
                 name = path.stem
@@ -4505,7 +4527,7 @@ class KeywordBackend:
             except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
                 continue
 
-            fm, body = parse_frontmatter(text)
+            fm, body = parse_frontmatter(_indexed_text(text))
             # Issue athenaeum#191: skip inactive members (deprecated). Issue athenaeum#1493:
             # a declared ``superseded_by`` no longer skips here — it stays a
             # candidate and is demoted + marked at render (see

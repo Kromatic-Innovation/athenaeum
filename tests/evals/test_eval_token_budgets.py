@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from athenaeum.privacy_rules import CLEAR
 from tests.evals import test_comparator_conflict_eval as comparator
 from tests.evals import test_merge_escalate_quote_eval as quote
 from tests.evals import test_privacy_decide_eval as privacy
@@ -41,10 +42,12 @@ _SHARED_TOKENS = 197_596 + 12_000
 #: One read per case, input and output together. An estimate, taken high: no paid
 #: run of the triage page reader exists yet.
 _TRIAGE_TOKENS = 4_000
-#: One question per page, input and output together. An estimate, taken at about twice
-#: what the text suggests: the prompt and a page are about 3,500 characters, and one long
-#: page has more.
-_PRIVACY_TOKENS = 1_500
+#: One question per page, input and output together. Run 52817984742 used 94,007 for 90
+#: questions, at about 3.6 characters a token; the requests are now 4,100 characters on
+#: average, and a clear comes with its reason.
+_PRIVACY_TOKENS = 1_300
+#: The second look at what a page's first call cleared: requests of about 3,500 characters.
+_PRIVACY_SECOND_TOKENS = 1_100
 
 #: Files that count against ``EVAL_TOKEN_CEILING``.
 SHARED_FILES = {
@@ -98,6 +101,18 @@ def _quote() -> int:
     return (repeated * quote.TRIALS + 2 * conflicts) * _QUOTE_TOKENS
 
 
+def _privacy() -> float:
+    cases = privacy.load_cases()
+    cleared = sum(
+        any(label == CLEAR for labels in case["values"].values() for label in labels.values())
+        for case in cases
+    )
+    # A third more second looks than pages with a value to clear: a first call may go wrong.
+    return privacy.TRIALS * (
+        len(cases) * _PRIVACY_TOKENS + 4 / 3 * cleared * _PRIVACY_SECOND_TOKENS
+    )
+
+
 def test_each_module_stays_under_its_ceiling_with_room() -> None:
     screened = (len(screen.SAME_ENTITY_PAIRS) + len(screen.DISTINCT_PAIRS)) * TRIALS_PER_PAIR
     budgets = {
@@ -106,7 +121,7 @@ def test_each_module_stays_under_its_ceiling_with_room() -> None:
         "escalation quotes": (_quote(), quote.QUOTE_TOKEN_CEILING),
         "shared session": (_SHARED_TOKENS, EVAL_TOKEN_CEILING),
         "privacy decisions": (
-            len(privacy.load_cases()) * privacy.TRIALS * _PRIVACY_TOKENS,
+            _privacy(),
             privacy.PRIVACY_TOKEN_CEILING,
         ),
         "triage page reader": (len(triage.CASES) * _TRIAGE_TOKENS, triage.TRIAGE_TOKEN_CEILING),

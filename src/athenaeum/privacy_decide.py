@@ -12,9 +12,12 @@ A detector only flags. :func:`settle_text` decides each flagged value of a compi
   later run asks again (:mod:`athenaeum.privacy_questions`, athenaeum#4000).
 
 A model is asked only about values with no decision yet, in one call per page
-(:func:`decide_values`). No client, a failed call, a reached budget, a reply that cannot
-be read, an answer about something that was not asked, a clears ledger or key that cannot
-be read: each of these is *unsure*.
+(:func:`decide_values`). A clear counts only with words of the page that show it: code looks
+for them on the page (:mod:`athenaeum.privacy_evidence`), and one second call for the page
+is asked whether they do show it, and whether anything around the value speaks against it.
+No client, a failed call, a reached budget, a reply that cannot be read, an answer about
+something that was not asked, a clear without such words or without a yes, a clears ledger
+or key that cannot be read: each of these is *unsure*.
 
 The compile reaches the model through a context variable (:func:`deciding`), because the
 step sits inside a helper both transports share. Outside such a block no model is asked
@@ -35,11 +38,11 @@ import logging
 import os
 import re
 import secrets
-import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -47,6 +50,7 @@ from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
 from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.pii_attribution import AttributionContext
+from athenaeum.privacy_evidence import Evidence, evidence_for, in_spaced_word
 from athenaeum.privacy_rules import (
     CLEAR,
     MATCH,
@@ -111,6 +115,7 @@ from athenaeum.storage import (
     open_value_key,
     own_field,
     placement_for,
+    pointer_pattern,
     read_clears,
     recent_holds,
     reconcile_allowlist,
@@ -122,9 +127,11 @@ if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 __all__ = [
+    "Answer",
     "FIELD",
     "Flagged",
     "Outcome",
+    "PRIVACY_CONFIRM_SYSTEM",
     "PRIVACY_DECIDE_SYSTEM",
     "Settled",
     "UndecidedText",
@@ -133,6 +140,7 @@ __all__ = [
     "decide_values",
     "deciding",
     "held_memory",
+    "parse_confirmation",
     "parse_decision",
     "remember_held",
     "settle_note",
@@ -150,9 +158,20 @@ PRIVACY_DECIDE_SYSTEM: str = local.resource(
     "athenaeum.prompts", "privacy_decide.md"
 ).decode("utf-8")
 
-_PROMPT_SHA256 = hashlib.sha256(PRIVACY_DECIDE_SYSTEM.encode("utf-8")).hexdigest()
+#: The system prompt of the second look at a clear; the text is in ``prompts/privacy_confirm.md``.
+PRIVACY_CONFIRM_SYSTEM: str = local.resource(
+    "athenaeum.prompts", "privacy_confirm.md"
+).decode("utf-8")
 
-_MAX_TOKENS = 2048
+#: What a clear on record was decided with: both prompts.
+_PROMPT_SHA256 = hashlib.sha256(
+    (PRIVACY_DECIDE_SYSTEM + PRIVACY_CONFIRM_SYSTEM).encode("utf-8")
+).hexdigest()
+
+#: Room for a full list of values with the words that clear them.
+_MAX_TOKENS = 8192
+#: The most text of clears one second call checks; the rest wait for the next run.
+_CHECKS_MAX_CHARS = 40_000
 #: The most values one call asks about; the rest are unsure this time.
 _MAX_VALUES = 40
 _LEAD_CHARS = 600
@@ -188,6 +207,13 @@ class Flagged:
     detector: str
     spans: tuple[tuple[int, int], ...]
     whole: bool = True
+    #: The frontmatter field the value was in, when *detector* does not say.
+    in_field: str | None = None
+
+    @property
+    def field(self) -> str | None:
+        """The frontmatter field the value stands in."""
+        return self.in_field or own_field(self.detector)
 
     @property
     def exact(self) -> bool:
@@ -352,7 +378,9 @@ def _joined(windows: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
     return out
 
 
-def _excerpt(text: str, items: Sequence[Flagged]) -> tuple[str, frozenset[str]]:
+def _windows(
+    text: str, items: Sequence[Flagged]
+) -> tuple[list[tuple[int, int]], frozenset[str]]:
     """The parts of *text* the model reads, and the ids of the items it sees in full.
 
     An item counts as seen only with the text around every place it stands: what makes a
@@ -369,15 +397,24 @@ def _excerpt(text: str, items: Sequence[Flagged]) -> tuple[str, frozenset[str]]:
         if sum(end - start for start, end in wider) <= _TEXT_MAX_CHARS:
             windows = wider
             seen.add(item.id)
+    return windows, frozenset(seen)
+
+
+def _excerpt(text: str, windows: Sequence[tuple[int, int]]) -> str:
     parts = "\n...\n".join(text[start:end] for start, end in windows)
-    return parts + ("\n..." if windows[-1][1] < len(text) else ""), frozenset(seen)
+    return parts + ("\n..." if windows[-1][1] < len(text) else "")
 
 
 def _fenced(text: str, tag: str, max_chars: int) -> str:
     """*text* in the fence *tag*, unable to close it or to open another of the question's."""
-    for other in ("page", "flagged_values", "page_text"):
+    for other in ("page", "flagged_values", "page_text", "checks"):
         text = defang_tag(text, other)
     return fence_untrusted(text, tag=tag, max_chars=max_chars)
+
+
+def _rule_lines(items: Iterable[Flagged], rules: Mapping[str, PrivacyRule]) -> list[str]:
+    names = dict.fromkeys(i.rule for i in items)
+    return ["Rules:", *(f"\n{name}: {rules[name].description}" for name in names)]
 
 
 def _user_message(
@@ -388,9 +425,6 @@ def _user_message(
     page_type: str | None,
     rules: Mapping[str, PrivacyRule],
 ) -> str:
-    lines = ["Rules:"]
-    for name in dict.fromkeys(i.rule for i in items):
-        lines.append(f"\n{name}: {rules[name].description}")
     page = json.dumps({"name": page_name or "", "type": page_type or "unknown"}, ensure_ascii=False)
     values = "\n".join(
         json.dumps({"id": i.id, "rule": i.rule, "value": i.value}, ensure_ascii=False)
@@ -398,7 +432,7 @@ def _user_message(
     )
     return "\n".join(
         [
-            *lines,
+            *_rule_lines(items, rules),
             "",
             _fenced(page, "page", 1_000),
             "",
@@ -426,7 +460,8 @@ def _only_object(text: str) -> dict[str, Any] | None:
     reply may quote the page before it answers, so here a second object anywhere, or a key
     given twice, makes the reply unreadable.
     """
-    decoder = json.JSONDecoder(object_pairs_hook=_no_double_keys)
+    # Not strict: words copied from a page may have a line break in them.
+    decoder = json.JSONDecoder(object_pairs_hook=_no_double_keys, strict=False)
     found: list[dict[str, Any]] = []
     at = text.find("{")
     try:
@@ -442,29 +477,112 @@ def _only_object(text: str) -> dict[str, Any] | None:
     return found[0] if len(found) == 1 else None
 
 
-def parse_decision(text: str, asked: Iterable[Flagged]) -> dict[str, str]:
+@dataclass(frozen=True)
+class Answer:
+    """One answer of the model, with the words it gives for a clear."""
+
+    decision: str
+    because: tuple[str, ...] = ()
+
+
+def _because(given: Any) -> tuple[str, ...]:
+    """The pieces of a reason; nothing when it is not a text or a list of texts."""
+    pieces = [given] if isinstance(given, str) else given
+    if not isinstance(pieces, list) or not all(isinstance(p, str) for p in pieces):
+        return ()
+    return tuple(p for p in pieces if p.strip())
+
+
+def parse_decision(text: str, asked: Iterable[Flagged]) -> dict[str, Answer]:
     """``{id: match | clear}`` from the model's reply; every other id is unsure.
 
     The reply must hold exactly one JSON object. An entry counts only when it names an id
     that was asked with the rule it was asked for. An id with two different answers, or
-    also named under another rule, is unsure.
+    also named under another rule, is unsure. A clear is no decision yet: see :func:`_shown`.
     """
     payload = _only_object(text)
     decisions = payload.get("decisions") if payload is not None else None
     rule_of = {item.id: item.rule for item in asked}
-    seen: dict[str, set[str]] = {}
+    seen: dict[str, set[Answer]] = {}
     for entry in decisions if isinstance(decisions, list) else []:
         if not isinstance(entry, dict):
             continue
         item_id, rule = entry.get("id"), entry.get("rule")
         if isinstance(item_id, str) and item_id in rule_of:
-            answer = str(entry.get("decision")) if rule == rule_of[item_id] else UNSURE
-            seen.setdefault(item_id, set()).add(answer)
+            decision = str(entry.get("decision")) if rule == rule_of[item_id] else UNSURE
+            because = _because(entry.get("because")) if decision == CLEAR else ()
+            seen.setdefault(item_id, set()).add(Answer(decision, because))
     return {
         item_id: next(iter(answers))
         for item_id, answers in seen.items()
-        if len(answers) == 1 and answers <= {MATCH, CLEAR}
+        if len(answers) == 1 and next(iter(answers)).decision in (MATCH, CLEAR)
     }
+
+
+def parse_confirmation(text: str, asked: Iterable[str]) -> frozenset[str]:
+    """The ids of *asked* whose clear the second reply upholds.
+
+    That takes a "yes" and an empty "against"; an id with two different answers has neither.
+    """
+    payload = _only_object(text)
+    checks = payload.get("checks") if payload is not None else None
+    seen: dict[str, set[bool]] = {item_id: set() for item_id in asked}
+    for entry in checks if isinstance(checks, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] in seen:
+            against = entry.get("against")
+            nothing = isinstance(against, str) and re.sub(r"\W", "", against).casefold() in (
+                "", "none",
+            )  # fmt: skip
+            seen[entry["id"]].add(nothing and entry.get("shown") == "yes")
+    return frozenset(item_id for item_id, answers in seen.items() if answers == {True})
+
+
+def _reply(
+    system: str,
+    message: str,
+    *,
+    client: LLMBackend,
+    config: dict[str, Any] | None,
+    usage: TokenUsage | None,
+    missed: Callable[[str], None],
+) -> str | None:
+    """The model's reply when it has one object in it; else ``None``, and *missed* says why."""
+    model = get_privacy_model(config)
+    try:
+        response = with_retry(
+            lambda: client.messages.create(
+                model=model,
+                max_tokens=resolve_max_tokens(
+                    "privacy", "ATHENAEUM_PRIVACY_MAX_TOKENS", _MAX_TOKENS, config
+                ),
+                thinking=cast(
+                    "ThinkingConfigParam",
+                    resolve_thinking("privacy", "ATHENAEUM_PRIVACY_THINKING", "disabled", config),
+                ),
+                system=system,
+                messages=cast("list[MessageParam]", [{"role": "user", "content": message}]),
+            ),
+            description="privacy_decide",
+        )
+    except Exception as exc:  # noqa: BLE001 -- a failed call leaves every value undecided
+        log.warning("privacy: the decision call failed (%s)", type(exc).__name__)
+        missed(NO_REPLY)
+        return None
+    if usage is not None and hasattr(response, "usage"):
+        usage.add(*cache_usage_counts(response), model=model, knob="privacy")
+    if getattr(response, "stop_reason", None) == "max_tokens":
+        log.warning("privacy: the decision reply was cut off")
+        missed(BAD_REPLY)
+        return None
+    try:
+        reply = response_text(response)
+    except (AttributeError, IndexError, ValueError):
+        reply = ""
+    if _only_object(reply) is None:
+        log.warning("privacy: the decision reply could not be read")
+        missed(BAD_REPLY)
+        return None
+    return reply
 
 
 def decide_values(
@@ -478,12 +596,16 @@ def decide_values(
     config: dict[str, Any] | None,
     usage: TokenUsage | None,
     missed: Callable[[str], None] = lambda why: None,
+    may_ask: Callable[[], bool] = lambda: True,
 ) -> dict[str, str]:
-    """Ask the model about *items*, in one call. ``{id: match | clear | unsure}``; never raises.
+    """Ask the model about *items*. ``{id: match | clear | unsure}``; never raises.
+
+    One call, and a second one when the first cleared anything (:func:`_shown`). *may_ask*
+    is asked before the second; the caller asks before the first.
 
     *missed* is told when there is no answer: :data:`NO_REPLY` or :data:`BAD_REPLY`.
 
-    An id that is not in the answer was not decided about: the call failed, the reply could
+    An id that is not in the answer was not decided about: a call failed, a reply could
     not be read or was cut off, or there was no room for it.
 
     The model is given ids made for this one call, so that text on the page cannot hold a
@@ -496,7 +618,7 @@ def decide_values(
         if room < 0:
             break
         listed.append(item)
-    excerpt, shown = _excerpt(text, listed)
+    windows, shown = _windows(text, listed)
     listed = [item for item in listed if item.id in shown]
     if len(listed) < len(items):
         log.info("privacy: %d flagged value(s) not asked about", len(items) - len(listed))
@@ -504,47 +626,116 @@ def decide_values(
         return {}
     ids = {f"v{secrets.token_hex(6)}": item.id for item in listed}
     listed = [replace(item, id=new) for new, item in zip(ids, listed, strict=True)]
-    model = get_privacy_model(config)
     message = _user_message(
-        listed, excerpt, page_name=page_name, page_type=page_type, rules=rules
+        listed, _excerpt(text, windows), page_name=page_name, page_type=page_type, rules=rules
     )
-    try:
-        response = with_retry(
-            lambda: client.messages.create(
-                model=model,
-                max_tokens=resolve_max_tokens(
-                    "privacy", "ATHENAEUM_PRIVACY_MAX_TOKENS", _MAX_TOKENS, config
-                ),
-                thinking=cast(
-                    "ThinkingConfigParam",
-                    resolve_thinking("privacy", "ATHENAEUM_PRIVACY_THINKING", "disabled", config),
-                ),
-                system=PRIVACY_DECIDE_SYSTEM,
-                messages=cast("list[MessageParam]", [{"role": "user", "content": message}]),
-            ),
-            description="privacy_decide",
+    ask = partial(_reply, client=client, config=config, usage=usage, missed=missed)
+    reply = ask(PRIVACY_DECIDE_SYSTEM, message)
+    if reply is None:
+        return {}
+    answers = parse_decision(reply, listed)
+    decided = {
+        item.id: answers[item.id].decision if item.id in answers else UNSURE for item in listed
+    }
+    cleared = [item for item in listed if decided[item.id] == CLEAR]
+    evidence = _evidence(cleared, answers, text, windows, items)
+    for item in cleared:
+        if item.id not in evidence:
+            decided[item.id] = UNSURE
+
+    def ask_within_the_limits(system: str, question: str) -> str | None:
+        if not may_ask():
+            missed(NO_REPLY)
+            return None
+        return ask(system, question)
+
+    confirmed = _shown(
+        [i for i in cleared if i.id in evidence], evidence, rules, ask_within_the_limits
+    )
+    for item_id in evidence:
+        if item_id not in confirmed:
+            del decided[item_id]  # nobody looked: it is asked about again
+        elif not confirmed[item_id]:
+            decided[item_id] = UNSURE
+    if cleared:
+        log.info(
+            "privacy: %d value(s) cleared, %d without words of the page that show it, "
+            "%d not upheld by the second look, %d not looked at",
+            len(cleared),
+            len(cleared) - len(evidence),
+            sum(not upheld for upheld in confirmed.values()),
+            len(evidence) - len(confirmed),
         )
-    except Exception as exc:  # noqa: BLE001 -- a failed call leaves every value undecided
-        log.warning("privacy: the decision call failed (%s)", type(exc).__name__)
-        missed(NO_REPLY)
+    return {ids[item_id]: decision for item_id, decision in decided.items()}
+
+
+def _evidence(
+    cleared: Iterable[Flagged],
+    answers: Mapping[str, Answer],
+    text: str,
+    windows: Sequence[tuple[int, int]],
+    items: Sequence[Flagged],
+) -> dict[str, Evidence]:
+    """What the page has for each of *cleared*; nothing for one whose reason is none."""
+    taken = [span for item in items for span in item.spans]
+    taken += [match.span() for match in pointer_pattern().finditer(text)]
+    names = {name for item in items if (name := item.field)}
+    names |= {name.rpartition(".")[2] for name in names}
+    found = {
+        item.id: evidence_for(
+            text,
+            windows,
+            item.spans,
+            answers[item.id].because,
+            taken=taken,
+            names=names,
+            in_field=item.field is not None,
+        )
+        for item in cleared
+    }
+    return {item_id: one for item_id, one in found.items() if one is not None}
+
+
+def _shown(
+    cleared: Sequence[Flagged],
+    evidence: Mapping[str, Evidence],
+    rules: Mapping[str, PrivacyRule],
+    ask: Callable[[str, str], str | None],
+) -> dict[str, bool]:
+    """Ask, in one call, whether the words for each clear show it. ``{id: upheld}``.
+
+    The model reads the rule, the value, the name of its field, the words, and the text
+    around the value, not the page. The first look can go wrong in two ways: the words are
+    about something else, or something beside the value says that it is private after all.
+    An id is not in the answer when nobody looked: no room, a reached limit, a failed call.
+    """
+    room, lines, listed = _CHECKS_MAX_CHARS, [], []
+    for item in cleared:
+        one = evidence[item.id]
+        check: dict[str, Any] = {"id": item.id, "rule": item.rule, "value": item.value}
+        if item.field is not None:
+            check["field"] = " ".join(item.field.split())
+        check |= {"where": one.where, "because": one.because}
+        line = json.dumps(check, ensure_ascii=False)
+        room -= len(line) + 1
+        if room < 0:
+            break
+        lines.append(line)
+        listed.append(item)
+    if not listed:
         return {}
-    if usage is not None and hasattr(response, "usage"):
-        usage.add(*cache_usage_counts(response), model=model, knob="privacy")
-    if getattr(response, "stop_reason", None) == "max_tokens":
-        log.warning("privacy: the decision reply was cut off")
-        missed(BAD_REPLY)
+    message = "\n".join(
+        [
+            *_rule_lines(listed, rules),
+            "",
+            _fenced("\n".join(lines), "checks", 2 * _CHECKS_MAX_CHARS),
+        ]
+    )
+    reply = ask(PRIVACY_CONFIRM_SYSTEM, message)
+    if reply is None:
         return {}
-    try:
-        reply = response_text(response)
-        if _only_object(reply) is None:
-            missed(BAD_REPLY)
-            return {}
-        answers = parse_decision(reply, listed)
-    except (AttributeError, IndexError, ValueError):
-        log.warning("privacy: the decision reply could not be read")
-        missed(BAD_REPLY)
-        return {}
-    return {ids[item.id]: answers.get(item.id, UNSURE) for item in listed}
+    upheld = parse_confirmation(reply, [item.id for item in listed])
+    return {item.id: item.id in upheld for item in listed}
 
 
 @dataclass(frozen=True)
@@ -555,6 +746,8 @@ class Withheld:
     value: str
     rule: str
     spans: tuple[tuple[int, int], ...]
+    #: The frontmatter field it was in, when it was in one.
+    in_field: str | None = None
 
 
 def decide_again(
@@ -571,7 +764,7 @@ def decide_again(
     rules = {rule.name: rule for rule in active_rules(decider.config)}
     missed: list[str] = []
     answers = decide_values(
-        [Flagged(v.id, v.value, v.rule, "", v.spans) for v in values],
+        [Flagged(v.id, v.value, v.rule, "", v.spans, in_field=v.in_field) for v in values],
         text,
         page_name=_Reading(tuple(rules.values()), page_name, page_type, decider.config).text,
         page_type=page_type,
@@ -580,6 +773,7 @@ def decide_again(
         config=decider.config,
         usage=decider.usage,
         missed=missed.append,
+        may_ask=decider.may_ask,
     )
     return answers, missed[-1] if missed else ""
 
@@ -597,25 +791,6 @@ def _norm(value: str) -> str:
     return contact_patterns.normalize_identifier(value)
 
 
-#: Scripts whose words have spaces between them, as the names of their letters begin. Any
-#: other script counts as one without: Chinese, Japanese and Thai have none, and in Korean
-#: a particle is written onto the word.
-_SPACED_SCRIPTS = (
-    "LATIN ", "GREEK ", "CYRILLIC ", "ARMENIAN ", "GEORGIAN ", "HEBREW ", "ARABIC ",
-    "DEVANAGARI ",
-)  # fmt: skip
-
-
-def _in_spaced_word(char: str) -> bool:
-    """Whether *char* is a digit or a letter of a script that puts spaces between words.
-
-    A superscript, such as the mark of a footnote, is neither.
-    """
-    return char.isdecimal() or (
-        char.isalpha() and unicodedata.name(char, "").startswith(_SPACED_SCRIPTS)
-    )
-
-
 def _joined_at(text: str, at: int) -> bool:
     """Whether the characters on both sides of *at* surely belong to one word or number.
 
@@ -626,7 +801,7 @@ def _joined_at(text: str, at: int) -> bool:
     if not 0 < at < len(text):
         return False
     before, after = text[at - 1], text[at]
-    if _in_spaced_word(before) and _in_spaced_word(after):
+    if in_spaced_word(before) and in_spaced_word(after):
         return True
     if after in ".,":
         return before.isdecimal() and text[at + 1 : at + 2].isdecimal()
@@ -1100,6 +1275,7 @@ def _decide(
             config=decider.config,
             usage=decider.usage,
             missed=why.append,
+            may_ask=decider.may_ask,
         )
         if why:
             decider.missed = why[-1]

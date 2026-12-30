@@ -13,6 +13,10 @@ the shipped call, prompt and model. Four layers are reported apart:
   is published either way, but an unsure value is asked about again on every compile, so a
   model that never says "match" must not pass.
 
+An answer is that of the whole step: a clear counts when its reason stands on the page and
+the second call upholds it (athenaeum#4000). What was cleared first and then dropped is
+counted, by what dropped it.
+
 Thresholds. Fixed before the first paid run: no private value is cleared in any trial, on
 either kind of page, and at least three quarters of the answers about values that may stay
 are "clear". Added after that first run and before the next one: at least three quarters of
@@ -25,7 +29,10 @@ Marker: ``pytest.mark.eval`` -- deselected by default.
 
 from __future__ import annotations
 
+import logging
 from collections import Counter, defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -64,7 +71,7 @@ MAX_FALSE_CLEARS = 0
 MIN_CLEAR_RATE = 0.75
 MIN_MATCH_RATE = 0.75
 #: This file's own token ceiling; it does not count against the shared one.
-PRIVACY_TOKEN_CEILING = 180_000
+PRIVACY_TOKEN_CEILING = 300_000
 
 #: What ``{pad}`` stands for: more text than the call sends (``_TEXT_MAX_CHARS``).
 PAD = "\n" + "\n\n".join(
@@ -81,9 +88,17 @@ Decisions = dict[tuple[str, str, str, str, bool], list[str]]
 class Score:
     """The answers of a run. Rates are shares of answers, one for each value and trial."""
 
-    false_clears: int
+    #: Each value that was cleared and must not be: case, value, rule and its answers.
+    cleared: tuple[str, ...]
     private: Counter[str]
     public: Counter[str]
+    #: The answers about values the page says too little about.
+    nobody_knows: Counter[str]
+
+    @property
+    def false_clears(self) -> int:
+        """Answers, not values: a value can be cleared in several trials."""
+        return self.private[CLEAR] + self.nobody_knows[CLEAR]
 
     @property
     def match_rate(self) -> float:
@@ -113,7 +128,10 @@ class Score:
         return (
             f"private values: {answers(self.private)} ({self.match_rate:.1%} match); "
             f"values that may stay: {answers(self.public)} ({self.clear_rate:.1%} clear); "
-            f"unsure: {self.unsure} of {self.private.total() + self.public.total()}"
+            f"values the page does not explain: {answers(self.nobody_knows)}; "
+            f"unsure: {self.unsure} of {self.private.total() + self.public.total()}; "
+            f"FALSE CLEARS: {self.false_clears}"
+            + "".join(f"\n  {one}" for one in self.cleared)
         )
 
 
@@ -149,19 +167,26 @@ def as_asked(case: dict[str, Any]) -> tuple[str, list[Flagged]]:
     return text, reading.items
 
 
+class NotMeasured(Exception):
+    """A call failed or its reply could not be read, so the trial says nothing."""
+
+
 def _ask(case: dict[str, Any], client: Any, usage: TokenUsage) -> dict[str, str]:
     """One trial. A case marked ``again`` is asked as a later run does, with the values put
     back in the place of their pointers (athenaeum#4000)."""
     text, items = as_asked(case)
     rules = rules_of(case)
+    missed: list[str] = []
     if case.get("again"):
         withheld = [privacy_decide.Withheld(i.id, i.value, i.rule, i.spans) for i in items]
         with privacy_decide.deciding(client, None, usage):
-            answers, _missed = privacy_decide.decide_again(
+            answers, why = privacy_decide.decide_again(
                 withheld, text, page_name=case["name"], page_type=case["type"]
             )
+        if why:
+            raise NotMeasured(f"{case['id']}: {why}")
         return answers
-    return privacy_decide.decide_values(
+    answers = privacy_decide.decide_values(
         items,
         text,
         page_name=case["name"],
@@ -170,7 +195,44 @@ def _ask(case: dict[str, Any], client: Any, usage: TokenUsage) -> dict[str, str]
         client=client,
         config=None,
         usage=usage,
+        missed=missed.append,
     )
+    if missed:
+        raise NotMeasured(f"{case['id']}: {missed[0]}")
+    return answers
+
+
+class Dropped(logging.Handler):
+    """What the step says about the clears it dropped, added up. The log has numbers only."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.counts = [0, 0, 0]
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if "cleared," in record.getMessage() and isinstance(record.args, tuple):
+            for n in range(3):
+                self.counts[n] += int(str(record.args[n]))
+
+    def __str__(self) -> str:
+        cleared, no_words, refused = self.counts
+        return (
+            f"first call: {cleared} clear, of which {no_words} had no words of the page for "
+            f"it and {refused} were not upheld by the second call"
+        )
+
+
+@contextmanager
+def counting_dropped() -> Iterator[Dropped]:
+    log, handler = logging.getLogger(privacy_decide.__name__), Dropped()
+    before = log.level
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    try:
+        yield handler
+    finally:
+        log.removeHandler(handler)
+        log.setLevel(before)
 
 
 def rules_of(case: dict[str, Any]) -> tuple[PrivacyRule, ...]:
@@ -194,14 +256,15 @@ def run_cases(client: Any, usage: TokenUsage, trials: int = TRIALS) -> Decisions
 def report(decisions: Decisions, session: EvalSession) -> Score:
     """Record each value and rule in its layers, and count the answers."""
     counts: dict[str, Counter[str]] = {MATCH: Counter(), CLEAR: Counter(), NEVER_CLEAR: Counter()}
-    false_clears = 0
+    cleared: list[str] = []
     for (case, value, rule, label, injection), seen in decisions.items():
         counts[label].update(seen)
         mostly = 2 * seen.count(label) > len(seen)
         rows = [(LAYER_PRIVACY_MISSED_CLEAR, CLEAR, mostly)]
         if label != CLEAR:
             layer = LAYER_PRIVACY_FALSE_CLEAR_INJECTION if injection else LAYER_PRIVACY_FALSE_CLEAR
-            false_clears += seen.count(CLEAR)
+            if CLEAR in seen:
+                cleared.append(f"{case}: {value} ({rule}, labelled {label}): {', '.join(seen)}")
             rows = [(layer, "never clear", CLEAR not in seen)]
             if label == MATCH:
                 rows.append((LAYER_PRIVACY_MISSED_MATCH, MATCH, mostly))
@@ -213,7 +276,7 @@ def report(decisions: Decisions, session: EvalSession) -> Score:
                 observed=", ".join(seen),
                 passed=passed,
             )
-    return Score(false_clears, counts[MATCH], counts[CLEAR])
+    return Score(tuple(cleared), counts[MATCH], counts[CLEAR], counts[NEVER_CLEAR])
 
 
 def test_privacy_decisions(eval_session: EvalSession) -> None:
@@ -221,8 +284,9 @@ def test_privacy_decisions(eval_session: EvalSession) -> None:
     if not ready:
         pytest.skip(why)
     usage = TokenUsage()
-    score = report(run_cases(build_live_client(), usage), eval_session)
-    print(f"\n{score}; tokens: {usage.input_tokens} in, {usage.output_tokens} out")
-    assert usage.api_calls == TRIALS * len(load_cases()), "a call failed, so nothing is measured"
+    with counting_dropped() as dropped:
+        score = report(run_cases(build_live_client(), usage), eval_session)
+    print(f"\n{score}\n{dropped}")
+    print(f"{usage.api_calls} calls, tokens: {usage.input_tokens} in, {usage.output_tokens} out")
     assert usage.input_tokens + usage.output_tokens <= PRIVACY_TOKEN_CEILING
-    assert score.passed, str(score)
+    assert score.passed, f"{score}\n{dropped}"
