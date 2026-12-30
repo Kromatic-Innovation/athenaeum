@@ -399,8 +399,12 @@ Memory files under `raw/auto-memory/` are different, because what they say goes 
 have no `uid` and that no rule moves:
 
 - A memory file that a rule picks, by its label or its type, is compiled into no page. It stays
-  in `raw/`, is not committed, and `athenaeum doctor` counts it. `recall` on this machine can
-  still find the file itself, as it finds every memory file.
+  in `raw/`, is not committed, and `athenaeum doctor` counts it. `recall` still finds the file
+  itself for someone who may read the private location, and for nobody else. The same goes for a
+  note that waits in `raw/`; one without a label is found by everybody who may use `recall`.
+- The label must be at the top level of the file: `access:` inside `metadata:` is not seen.
+- A rule for `page_type: reference`, `project`, `user` or `feedback` also keeps every memory file
+  of that kind out of `wiki/`.
 - Every other memory file, also one without a label, is compiled and committed as without the
   rule.
 - **A memory page that was written before you added the rule stays public.** It loses the text
@@ -417,7 +421,8 @@ shown only to a caller who may read the location.
 made in the private location. Once it is there, the command records a new alias in
 `athenaeum.yaml` only.
 
-When you remove a rule, its pages stay where they are and can still be read.
+When you remove a rule, its pages stay where they are and can still be read. The notes and
+memory files that waited in `raw/` are compiled and committed at the next run.
 
 If the location is on a disk that is not connected, this machine still knows which pages are
 there, and a note for one of them waits in `raw/`. So does a new page that belongs there, also

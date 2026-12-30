@@ -695,7 +695,7 @@ wb13-page-structure,tests/test_page_relations.py
 wl1-wl3-librarian,tests/test_page_rules.py
 wb10-merge-dedupe,tests/test_page_rules_memory.py
 wb04-pending-merges,tests/test_page_rules_notes.py
-wb04-pending-merges,tests/test_page_rules_served.py
+wb02-pii,tests/test_page_rules_served.py
 wb06-answers,tests/test_page_size_gate.py
 wa2-models,tests/test_parse_response_routing.py
 wb04-pending-merges,tests/test_pending_merges_audit_on_touch.py

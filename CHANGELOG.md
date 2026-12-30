@@ -196,8 +196,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
     is such a rule. It is deleted once it is compiled, as every note is, and can then be
     brought back only within `librarian.undo_window_days`.
   - A memory file under `raw/auto-memory/` that a rule picks is compiled into no page, stays in
-    `raw/` and is not committed; `athenaeum doctor` counts it. Every other memory file is treated
-    as without the rule.
+    `raw/` and is not committed; `athenaeum doctor` counts it, and the committed list of memory
+    groups does not name it. Every other memory file is treated as without the rule.
+  - `recall` and `enumerate_entities` show a raw file that a rule picks only to a caller who may
+    read the private location the rule names.
   - A page that is private as a whole keeps the email addresses and phone numbers in its text.
   - `read_entity` shows a moved page to a caller who may read its location, and joins the
     contact record under the record's own right to read, as for a public page. Anyone else gets

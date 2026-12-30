@@ -690,13 +690,16 @@ def memory_kind(name: str, meta: dict[str, Any] | None) -> str | None:
 
 
 def memory_is_picked(
-    config: dict[str, Any] | None, kind: str | None, meta: dict[str, Any] | None
+    config: dict[str, Any] | None, name: str, meta: dict[str, Any] | None, text: str
 ) -> bool:
     """Whether a privacy rule for whole pages picks a memory file (athenaeum#4486).
 
     What memory files say is compiled into public pages that no rule moves, so such a file
     is compiled into none and stays in ``raw/``, out of commits."""
-    return kind is not None and storage.label_rules(config).picks_memory(meta, kind)
+    rules = storage.label_rules(config)
+    return bool(
+        rules and memory_kind(name, meta) and storage.raw_file_rules(rules, name, text)
+    )
 
 
 def count_picked_memories(knowledge_dir: Path, config: dict[str, Any] | None) -> int:
@@ -713,9 +716,9 @@ def count_picked_memories(knowledge_dir: Path, config: dict[str, Any] | None) ->
                     data = view.files.read(each.key.name)
                 except _READ_ERRORS:
                     continue
-                meta, _body = parse_frontmatter((data or b"").decode("utf-8", "replace"))
-                kind = memory_kind(each.key.name.rpartition("/")[2], meta)
-                found += memory_is_picked(config, kind, meta)
+                said = (data or b"").decode("utf-8", "replace")
+                name = each.key.name.rpartition("/")[2]
+                found += memory_is_picked(config, name, parse_frontmatter(said)[0], said)
     return found
 
 
@@ -925,7 +928,7 @@ def discover_auto_memory_files(
                         drop_reason,
                     )
                     continue
-                if memory_is_picked(resolved_config, memory_type, meta):
+                if memory_is_picked(resolved_config, fpath.name, meta, text):
                     picked += 1
                     continue
                 name = str(meta.get("name", "")) if meta else ""

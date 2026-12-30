@@ -6085,10 +6085,9 @@ def vault_page_path(
     caller who may not read the vault finds none there, as for a uid that no page has.
     """
     knowledge_path = store.directory()
-    for _vault, folder in storage.whole_page_folders(config, knowledge_path):
-        try:  # as the caller, before the uid is looked at: the answer is that for any uid
-            storage.dir_view(folder).files.read(f"{storage.WHOLE_PAGES_DIR}.md")
-        except AccessDenied:
+    for vault, folder in storage.whole_page_folders(config, knowledge_path):
+        # Asked before the uid is looked at: the answer is the same for any uid.
+        if store.read_refusal(vault) is not None:
             continue
         with internal_listing():
             path = (find_record or resolve_contact_record_for_uid)(folder, uid)

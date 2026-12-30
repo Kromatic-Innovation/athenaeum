@@ -213,6 +213,7 @@ from athenaeum.intake_waiting import (
 from athenaeum.logconf import run_id_var
 from athenaeum.memory_passes import (
     compile_auto_memory,
+    forget_picked_memories,
     run_owner_memory_bridge,
     run_reresolve_pass,
     run_retire,
@@ -9816,6 +9817,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         reader=ctx.content_reader(),
     )
     if not auto_memory_files:
+        if not ctx.dry_run:
+            forget_picked_memories(run_knowledge_store(ctx), ctx.config)
         if ctx.out_run_stats is not None and not ctx.dry_run:
             ctx.out_run_stats["auto_memory_compiled"] = {}
         return None

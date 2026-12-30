@@ -219,13 +219,6 @@ class PageRules:
         labelled = any(label_key(v) for v in (raw if isinstance(raw, list) else [raw]))
         return not labelled or any(r.label is not None for r in self.rules_for(meta))
 
-    def picks_memory(self, meta: Mapping[str, Any] | None, kind: str | None) -> bool:
-        """Whether a rule picks a memory file: by its label, or by a type it says, which can
-        also be its *kind* (``feedback``, ``user``, ...)."""
-        nested = (meta or {}).get("metadata")
-        said = nested.get("type") if isinstance(nested, Mapping) else nested
-        return any(self.rules_for(each) for each in (meta, {"type": kind}, {"type": said}))
-
     def rules_for(self, meta: Mapping[str, Any] | None) -> tuple[PageRule, ...]:
         """Every rule that selects the page, the one that places it first."""
         if not self.rules or not isinstance(meta, Mapping):

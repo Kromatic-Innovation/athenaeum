@@ -52,13 +52,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+import yaml
+
 from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import (
     resolve_non_intake_sources,
     resolve_raw_file_max_bytes,
 )
-from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.privacy_rules import PageRules, page_rules
+from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter, render_frontmatter
+from athenaeum.privacy_rules import PageRule, PageRules, page_rules
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.markers import (  # the facade reads these names from here
@@ -299,6 +301,37 @@ def needs_processing(
         return True
     declared = str(meta.get("type") or "").strip()
     return not declared or declared in whole
+
+
+def _said(text: str, key: str) -> list[dict[str, Any]]:
+    """The frontmatter of *text*; for one YAML cannot read, what its lines say of *key* and of
+    ``type``, so a mistake in another line does not hide a label."""
+    if not has_unreadable_frontmatter(text):
+        return [parse_frontmatter(text)[0] or {}]
+    head = re.split(r"^---[ \t]*$", text.lstrip("\ufeff \t\r\n")[3:], maxsplit=1, flags=re.M)[0]
+    found: list[dict[str, Any]] = []
+    for indent, name, value in re.findall(r"^([ \t]*)([^\s:#]+)[ \t]*:[ \t]*(.*)$", head, re.M):
+        if (name.strip("\"'") == key and not indent) or name.strip("\"'") == "type":
+            try:
+                found.append({name.strip("\"'"): yaml.safe_load(value)})
+            except yaml.YAMLError:
+                found.append({name.strip("\"'"): value.strip()})
+    return found
+
+
+def raw_file_rules(rules: PageRules, name: str, text: str) -> tuple[PageRule, ...]:
+    """The page rules that pick the raw file *name* with *text*, by its label at the top level
+    or by a type it says: its own, the one in ``metadata``, or for a memory file the kind its
+    name starts with (athenaeum#4486)."""
+    if not rules:
+        return ()
+    metas = _said(text, rules.key)
+    kinds: list[Any] = [name.partition("_")[0]] if "_" in name else []
+    for meta in metas:
+        nested = meta.get("metadata")
+        kinds.append(nested.get("type") if isinstance(nested, Mapping) else nested)
+    said = (*metas, *({"type": kind} for kind in kinds if isinstance(kind, str)))
+    return tuple(dict.fromkeys(rule for meta in said for rule in rules.rules_for(meta)))
 
 
 #: File names auto-memory discovery never reads.

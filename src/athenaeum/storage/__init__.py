@@ -161,6 +161,7 @@ __all__ = [
     "resolve_excluded_fields",
     "rule_target_names",
     "label_rules",
+    "raw_file_rules",
     "rules_configured",
     "hold_requested",
     "hold_active",
@@ -531,6 +532,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "AUTO_MEMORY_SKIP_NAMES": ("athenaeum.storage.screen", "AUTO_MEMORY_SKIP_NAMES"),
     "out_of_scope_sources": ("athenaeum.storage.screen", "out_of_scope_sources"),
     "Classifier": ("athenaeum.storage.screen", "Classifier"),
+    "raw_file_rules": ("athenaeum.storage.screen", "raw_file_rules"),
     "ScreeningError": ("athenaeum.storage.screen", "ScreeningError"),
     "Span": ("athenaeum.storage.screen", "Span"),
     # athenaeum#3775: the legacy routed-value writer's collision probe.

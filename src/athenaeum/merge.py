@@ -102,7 +102,6 @@ from athenaeum.intake import (
     RAW_FILE_RE,
     discover_auto_memory_files,
     memory_is_picked,
-    memory_kind,
 )
 from athenaeum.intake_settings import (
     resolve_ephemeral_scopes,
@@ -956,7 +955,7 @@ def merge_cluster_row(
                 )
                 continue
             meta, _ = parse_frontmatter(text)
-            if memory_is_picked(config, memory_kind(resolved.name, meta), meta):
+            if memory_is_picked(config, resolved.name, meta, text):
                 continue  # athenaeum#4486: discovery leaves it in raw/, and says so
             scope_guess = resolved.parent.name
             origin_session_id = meta.get("originSessionId") if meta else None

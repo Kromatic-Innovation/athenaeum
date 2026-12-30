@@ -487,10 +487,11 @@ def screen_raw_intake(
             log.warning("raw screening: %s is not UTF-8 text; it stays unscreened", rel)
             return False
         meta, _body = parse_frontmatter(text)
-        kind = memory_kind(rel.rpartition("/")[2], meta) if in_scope_folder(rel) else None
+        name = rel.rpartition("/")[2]
+        kind = memory_kind(name, meta) if in_scope_folder(rel) else None
         # athenaeum#4486: no rule moves the page of a memory file, so only its own label or
         # type counts, and one no rule picks is treated as without page rules.
-        picked = memory_is_picked(config, kind, meta)
+        picked = kind is not None and memory_is_picked(config, name, meta, text)
         if _needs_processing(meta, *((whole, labels) if kind is None else (routed, PageRules()))):
             report.needs_processing.append(rel)
             if again:

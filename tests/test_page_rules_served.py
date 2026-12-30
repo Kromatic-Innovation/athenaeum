@@ -10,6 +10,8 @@ import asyncio
 import json
 import re
 import shutil
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -17,8 +19,9 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import storage
+from athenaeum import pii, storage
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+from athenaeum.storage import load_config
 from tests.test_access_serve_policy import PRINCIPALS
 from tests.test_mcp_oauth_resource_server import ISSUER
 from tests.test_page_rules import (
@@ -173,6 +176,98 @@ def test_every_tool_answers_as_if_the_page_were_not_there(
     assert sum(one.startswith("False") for _t, _g, one, _o in replies) > len(replies) // 2
 
 
+#: Raw files a rule for the label ``personal`` picks, by name below ``raw/``.
+PICKED = {
+    "auto-memory/scope/feedback_picked.md": "name: Kettle one\ntype: feedback\naccess: personal",
+    # YAML cannot read the second line; the label is there all the same.
+    "auto-memory/scope/feedback_broken.md": "name: Kettle two\nnote: a: b\naccess: personal",
+    "claude-session/20260101T000000Z-aaaaaaaa.md": "access: personal",
+    "claude-session/20260101T000001Z-bbbbbbbb.md": (
+        "uid: wait0001\ntype: person\nname: Wanda Waiting\naccess: personal"
+    ),
+}
+OPEN = {
+    "auto-memory/scope/feedback_open.md": "name: Kettle three\ntype: feedback",
+    "auto-memory/scope/feedback_label.md": "name: Kettle four\ntype: feedback\naccess: internal",
+    "claude-session/20260101T000002Z-cccccccc.md": "source: x",
+}
+
+
+def _mark(name: str) -> str:
+    """The word that only the raw file *name* says."""
+    return "zz" + "".join(c for c in Path(name).stem if c.isalpha()).lower()
+
+
+def _raw(root: Path, files: dict[str, str]) -> None:
+    for name, meta in files.items():
+        path = root / "raw" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = f"---\n{meta}\ndescription: about the kettle\n---\n\nzzkettle {_mark(name)}.\n"
+        path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("backend", ["keyword", "fts5"])
+def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issuer: Any, backend: str
+) -> None:
+    """To anybody else every reply is the one of a store without the file."""
+    replies: dict[str, dict[str, list[str]]] = {}
+    for name, files in (("with", {**OPEN, **PICKED}), ("without", OPEN)):
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / name / "cache"))
+        root = _served(tmp_path / name, "others-named")
+        cfg = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+        cfg["search_backend"] = backend
+        cfg["access"]["grants"].append({"to": "person:other", "rights": ["read"], "on": "own"})
+        (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        reader = {"rights": ["read"], "members": [{"iss": ISSUER, "sub": OTHER_SUBJECT}]}
+        declared = {"version": 1, "store_id": "st_q7m2xk4vwz5e", "roles": {"reader": reader}}
+        (root / "private" / "_store").mkdir()
+        (root / "private" / "_store" / "access.yaml").write_text(yaml.safe_dump(declared), "utf-8")
+        _raw(root, files)
+        if backend != "keyword":
+            # In a process of its own: a store opened here would be asked for its rights too.
+            command = [sys.executable, "-m", "athenaeum.cli", "reindex", "--path", str(root)]
+            subprocess.run([*command, "--cache-dir", str(root.parent / "cache")], check=True)
+        got: dict[str, list[str]] = {}
+
+        def calls(server: Any, got: dict[str, list[str]] = got) -> str:
+            app = server.http_app(path="/mcp")
+
+            async def go() -> None:
+                async with app.router.lifespan_context(app):
+                    for subject in (ALLOWED_SUBJECT, SERVICE_SUBJECT, OTHER_SUBJECT):
+                        async with _mcp_client(app, issuer.mint(sub=subject)) as client:
+                            for tool, given in _raw_questions():
+                                reply = await client.call_tool(tool, given, raise_on_error=False)
+                                got.setdefault(subject, []).append(_same(_text(reply), THERE))
+
+            asyncio.run(go())
+            return ""
+
+        key = {"jwks_http_client": issuer.http_client()}
+        with monkeypatch.context() as patched:
+            _serve_and_call(patched, root, calls, "--transport", "http", **key)
+        replies[name] = got
+    for subject in (ALLOWED_SUBJECT, SERVICE_SUBJECT):
+        assert replies["with"][subject] == replies["without"][subject]
+    shut, open_ = ("".join(replies["with"][who]) for who in (ALLOWED_SUBJECT, OTHER_SUBJECT))
+    assert not [name for name in PICKED if _mark(name) in shut or Path(name).stem in shut]
+    assert '"Wanda Waiting"' not in shut
+    if backend == "fts5":  # the other engine searches the wiki, and here finds names only
+        assert not [name for name in OPEN if _mark(name) not in shut]
+        assert not [name for name in PICKED if _mark(name) not in open_]
+        assert '"Wanda Waiting"' in open_
+
+
+def _raw_questions() -> Iterator[tuple[str, dict[str, Any]]]:
+    for query in ("zzkettle", "about the kettle", "Kettle one", "Wanda Waiting", "wait0001"):
+        for limit in (1, 10):
+            yield "recall", {"query": query, "top_k": limit}
+    yield "recall", {"query": "zzkettle", "type": "person", "top_k": 10}
+    yield "enumerate_entities", {"entity_type": "person"}
+    yield "read_entity", {"uid": "wait0001", "entity_class": "person"}
+
+
 @pytest.mark.parametrize("policy", ["none", "main", "main-and-vault"])
 @pytest.mark.parametrize("rule", [False, True], ids=["no-rule", "rule"])
 def test_the_owner_on_this_machine_goes_by_the_policy_too(
@@ -241,3 +336,11 @@ def test_the_owner_on_this_machine_goes_by_the_policy_too(
     else:
         assert json.loads(approved)["ok"] is True
         assert MARKER in read
+
+
+def test_a_file_in_place_of_the_folder_of_whole_pages_is_no_page(root: Path, cache: Path) -> None:
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config(LABEL_RULE)), encoding="utf-8")
+    (root / MOVED).parent.mkdir(parents=True, exist_ok=True)
+    (root / MOVED).write_text("no folder\n", encoding="utf-8")
+    with opened(root) as store:
+        assert pii.vault_page_path(store, load_config(root), "cccc0012") is None

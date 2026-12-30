@@ -104,6 +104,8 @@ def test_a_memory_file_no_rule_picks_is_treated_as_without_page_rules(
 PICKED = {
     "label": (LABEL_RULE, "type: feedback\naccess: personal"),
     "label-metadata": (LABEL_RULE, "metadata:\n  type: feedback\naccess: personal"),
+    # A line YAML cannot read does not hide the label.
+    "label-broken-yaml": (LABEL_RULE, "type: feedback\nnote: a: b\naccess: personal"),
     "type": ({**TYPE_RULE, "select": {"page_type": "feedback"}}, KINDS["type"]),
     "metadata-type": ({**TYPE_RULE, "select": {"page_type": "feedback"}}, KINDS["metadata"]),
 }
@@ -125,6 +127,41 @@ def test_a_memory_file_a_rule_picks_is_in_no_page_and_no_commit(
     with opened(root) as store:
         told = check_held_notes(store, load_config(root), root / "wiki")
     assert told.status == "warn" and "2 memory file(s) that a privacy rule picks" in told.detail
+
+
+REPORT = "raw/_librarian-clusters.jsonl"
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("all_picked", [False, True], ids=["one-of-two", "both"])
+@pytest.mark.parametrize("before", [False, True], ids=["rule-first", "report-first"])
+def test_the_committed_report_names_no_picked_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: bool, all_picked: bool, batch: bool
+) -> None:
+    """The report of the clusters is committed, and a file name can say what a note is about."""
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    private = "type: feedback\naccess: personal"
+    other = private if all_picked else KINDS["type"]
+    root = _store(tmp_path / "k", _config(*(() if before else (LABEL_RULE,))), other, private)
+    folder = root / "raw" / "auto-memory" / "scope"
+    kept = folder / "feedback_zzgarden.md"
+    (folder / "feedback_1.md").rename(kept)
+    kept.write_text(kept.read_text(encoding="utf-8") + "zzonlyhere\n", encoding="utf-8")
+    if before:
+        assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+        assert "zzgarden" in (root / REPORT).read_text(encoding="utf-8")
+        _set(root, _config(LABEL_RULE))
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+    if before or not all_picked:
+        assert "zzgarden" not in (root / REPORT).read_text(encoding="utf-8")
+        assert "zzgarden" not in git(root, "show", f"HEAD:{REPORT}")
+    if not all_picked:  # the page is made again without it
+        (made,) = _memory_pages(root)
+        text = made.read_text(encoding="utf-8")
+        assert SAID in text and "zzonlyhere" not in text and "zzgarden" not in text
+    if not before:
+        assert holding(root, "zzgarden") == set()
+        assert "zzgarden" not in git(root, "log", "--all", "--name-only")
 
 
 def test_one_of_two_like_memories_is_left_out(
@@ -157,3 +194,16 @@ def test_a_cluster_made_before_the_rule_brings_no_picked_memory_back(
         assert found == []
         assert merge_clusters_to_wiki(store, config=load_config(root)) == []
     assert _memory_pages(root) == [] and (root / "wiki" / COMPANY_PAGE).is_file()
+
+
+def test_what_waited_is_committed_when_the_rule_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = _store(tmp_path / "k", _config(LABEL_RULE), PICKED["label"][1])
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    assert not _committed(root, SAID)
+    _set(root, _config())
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    assert _committed(root, SAID, "raw") and len(_memory_pages(root)) == 1
+    assert not _committed(root, DISCARDED)
