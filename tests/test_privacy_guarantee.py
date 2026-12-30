@@ -13,6 +13,7 @@ A failure prints the seed and the text. ``PRIVACY_GUARANTEE_CASES`` and
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -98,7 +99,7 @@ STREETS = [
 #: Words and numbers that hold a flagged value and are not one.
 LONGER = [
     "gripefruit", "ungripe", "_gripe_", "gripe-like", "212 Harbour Roadway", "7215", "17215",
-    "1,7215", "7215.50", "7215, 7215", "v7215", "Maple Hallway",
+    "1,7215", "7215.50", "7215, 7215", "v7215", "7215²", "Maple Hallway",
 ]  # fmt: skip
 WORDS = [
     "Ring", "ask", "first", "Salary: 90k, ask", "earns 90k", "Maple Hall", "MAPLE HALL",
@@ -352,13 +353,20 @@ class Expected:
             return True
         if span.contact:
             return self._inside_a_longer(start, end, self.spans)
-        if any(a < edge < b for a, b in self.words for edge in (start, end)):
+        # Another value beside it, which may leave, does not make a longer word.
+        beside = {edge for s in self.spans for edge in (s.start, s.end)} | self.contact_edges
+        if any(a < e < b for a, b in self.words for e in {start, end} - beside):
             return True
         return any(
             o.detector == span.detector and o.start <= start and end <= o.end
             and o.end - o.start > end - start
             for o in self.spans
         )  # fmt: skip
+
+    @functools.cached_property
+    def contact_edges(self) -> set[int]:
+        contacts = (s for s in self.spans if s.contact)
+        return {edge for s in contacts for place in self._places(s) for edge in place}
 
     def _places(self, span: Span) -> list[tuple[int, int]]:
         own = self.text[span.start : span.end]
@@ -482,6 +490,9 @@ class Expected:
             else:
                 fate = "withheld"
             for start, end in self._places(span):
+                # A place that lost a value may hold another flagged text now: that one's.
+                if _norm(self.rest(start, end)) in said.keys() - {_norm(value)}:
+                    continue
                 left = frozenset(i for i in range(start, end) if not self.dropped[i])
                 if not left:
                     continue

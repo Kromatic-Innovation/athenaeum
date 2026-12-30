@@ -130,8 +130,17 @@ def is_class(name: str, config: dict[str, Any] | None) -> bool:
 
 
 def kept_by_class(name: str, config: dict[str, Any] | None) -> bool:
-    """Whether a sensitivity class called *name* says where records under that name are."""
-    return is_class(name, config) and bool(vault_read_targets(name, config))
+    """Whether a sensitivity class called *name* says where records under that name are.
+
+    Not when a privacy rule has the name too and no setting gives the class a place: then
+    the rule says it.
+    """
+    if not is_class(name, config):
+        return False
+    unplaced = ((), (EXCLUDED.name,))
+    return (
+        rule_named(name, config) is None or vault_read_targets(name, config) not in unplaced
+    )
 
 
 def discard_setting(
@@ -151,14 +160,26 @@ def discard_setting(
     return placed.rule if placed.discarded else None
 
 
+def _place_of_the_group(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
+    """The place of the fields a written rule stands for, for a value that has none of them.
+
+    Fields kept for every page type share one location.
+    """
+    if rule.uses_default_place:
+        return None
+    placed = (placement_for(config, field=name).location for name in rule.fields)
+    return next((name for name in placed if name is not None), None)
+
+
 def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] | None) -> str:
     """The private location that keeps a card of *rule* for a value that belongs in *field*.
 
     A sensitivity class of the same name keeps its own place. Otherwise it is where the
     rule's page type, or *field* on every page type, is placed. A value of the shipped
     rule with no field of its own goes to :func:`~athenaeum.privacy_rules.default_place`.
-    A value none of these gives a private place goes to the built-in ``excluded``
-    location. The page's type does not count, so that a value has one card on all pages.
+    For any other rule it goes where the rule's fields are. A value none of these gives a
+    private place goes to the built-in ``excluded`` location. The page's type does not
+    count, so that a value has one card on all pages.
 
     Raises:
         StorageConfigError: a class keeps its records in a location that is unknown or not
@@ -175,7 +196,7 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
     elif field is not None:
         name = placement_for(config, field=field).location
     else:
-        name = default_place(rule, config)
+        name = default_place(rule, config) or _place_of_the_group(rule, config)
     name = name or EXCLUDED.name
     adapter = available_adapters(config).get(name)
     if adapter is not None and adapter.sensitive and not adapter.corpus_policy.in_corpus:
