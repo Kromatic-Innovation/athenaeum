@@ -154,6 +154,8 @@ OPEN = "The desk is open to everybody"
          ["Private, all of it:"]),
         ("unindented-line", f"{OPEN}.\n\nPrivate:\n\n- Bo\nand Cy\n- {NUMBER}\n", ["Private:"]),
         ("no-list", f"{OPEN}.\n\nHer private number:\n\n{NUMBER}\n", ["Her private number:"]),
+        ("no-words-of-its-own", f"{OPEN}.\n\nWhat follows is private.\n\n{NUMBER}\n",
+         ["What follows is private."]),
         ("bold-line", f"{OPEN}.\n\n**Private numbers**\n\n{NUMBER}\n", ["**Private numbers**"]),
         ("table", f"{OPEN}.\n\nOf the owners:\n\n| Who | At home |\n|---|:--|\n| Bo | x |\n"
          f"| Cy | {NUMBER} |\n", ["Of the owners:", "| Who | At home |"]),

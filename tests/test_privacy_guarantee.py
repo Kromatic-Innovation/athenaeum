@@ -30,10 +30,11 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii_attribution, sensitivity, tiers
+from athenaeum import pii_attribution, privacy_decide, sensitivity, tiers
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding
+from athenaeum.privacy_evidence import Evidence
 from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE, active_rules, detect
 from athenaeum.storage import local
 from athenaeum.storage.facade import StorageFacade
@@ -44,6 +45,8 @@ from tests.privacy_support import (
     MAPPED,
     PERSON_PAGE,
     PERSON_UID,
+    checks,
+    confirmed,
     flagged,
     message,
     opened,
@@ -614,6 +617,8 @@ def check(case: Case, root: Path) -> None:
 
     def create(**params: Any) -> Any:
         user = params["messages"][0]["content"]
+        if params["system"] == privacy_decide.PRIVACY_CONFIRM_SYSTEM:
+            return message(confirmed(checks(user)))
         asked.append(user)
         rows = [
             {"id": i["id"], "rule": i["rule"], "decision": case.decision(i["value"], i["rule"])}
@@ -715,7 +720,13 @@ def check(case: Case, root: Path) -> None:
         _forget_described_stores()
 
 
-def test_nothing_private_stays_and_nothing_else_is_touched(tmp_path: Path) -> None:
+def test_nothing_private_stays_and_nothing_else_is_touched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a decision does to a text is under test here, not how a clear is come by: these
+    # texts have no words that could show anything (tests/test_privacy_evidence.py has some).
+    any_reason = Evidence(("",), ("",))
+    monkeypatch.setattr(privacy_decide, "evidence_for", lambda *args, **kwargs: any_reason)
     for number in range(SEED, SEED + CASES):
         case = make_case(number)
         try:

@@ -339,9 +339,17 @@ class _Lines:
         """The last line above *number* with something on it."""
         return next((n for n in range(number - 1, -1, -1) if not self._blank(n)), None)
 
-    def over(self, place: Place) -> tuple[list[Place], list[Place]]:
+    def _bare(self, number: int, taken: Sequence[Place]) -> bool:
+        """Whether the paragraph of line *number* has only values in it, and no word."""
+        last = number
+        while last + 1 < len(self._lines) and not self._blank(last + 1):
+            last += 1
+        first = self._places[self._top_of_text(number)][0]
+        return not _outside(_words(self._text, first, self._places[last][1]), taken)
+
+    def over(self, place: Place, taken: Sequence[Place]) -> tuple[list[Place], list[Place]]:
         """Whole lines above *place* that say what is under them, and the ends of the texts
-        that introduce it."""
+        that introduce it. *taken* are the places of all flagged values."""
         number = next(n for n, (_, end) in enumerate(self._places) if place[0] <= end)
         whole: list[Place] = []
         introducing: list[Place] = []
@@ -363,7 +371,8 @@ class _Lines:
             self._lines[before]
         ):
             line = self._lines[before]
-            if top != number or self._item(number) or self._introduces(line):
+            listed = top != number or self._item(number)
+            if listed or self._introduces(line) or self._bare(number, taken):
                 introducing.append(self._sentence(before))
         return sorted(whole), introducing
 
@@ -533,7 +542,7 @@ def evidence_for(
     where: dict[str, None] = {}
     for span in spans:
         if not in_field:
-            whole, introducing = lines.over(span)
+            whole, introducing = lines.over(span, taken)
             where |= {_cut(text, *line, (line[0], line[0])): None for line in whole}
             where |= {_around(text, sentences, end): None for end in introducing}
         where[_around(text, sentences, span)] = None
