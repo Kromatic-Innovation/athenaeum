@@ -335,7 +335,7 @@ page's label changes. A new page made from a note
 gets a label at least as strict as the note's. If the card or the pointer cannot
 be written, the note stays in `raw/` and is tried again later, each time after a
 longer wait, for as long as it takes: a private location that is away never gets
-a note set aside. A page whose label, or a note whose label, changes while the note is
+a note set aside. `athenaeum doctor` counts the notes waiting for it. A page whose label, or a note whose label, changes while the note is
 compiled is not written; the next run decides again.
 
 A note stricter than `unlabelled` is not committed in `raw/`. This does not

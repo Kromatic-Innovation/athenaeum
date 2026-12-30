@@ -7410,7 +7410,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     )
     record_batch_holds(ctx, outcome.privacy_held)
     record_unplaced(ctx, outcome.unplaced)
-    record_refused(ctx, outcome.refused)
+    record_refused(ctx, [r for r in outcome.refused if r not in outcome.unplaced])
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -7956,7 +7956,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     record_batch_holds(ctx, outcome.privacy_held)
                     record_unplaced(ctx, outcome.unplaced)
-                    record_refused(ctx, outcome.refused)
+                    record_refused(ctx, [r for r in outcome.refused if r not in outcome.unplaced])
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(

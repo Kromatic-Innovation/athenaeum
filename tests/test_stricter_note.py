@@ -18,7 +18,15 @@ import pytest
 import yaml
 
 from athenaeum import batch as batch_module
-from athenaeum import batch_state, compile_file, embedding, memory_passes, run_bookkeeping, storage
+from athenaeum import (
+    batch_state,
+    compile_file,
+    doctor,
+    embedding,
+    memory_passes,
+    run_bookkeeping,
+    storage,
+)
 from athenaeum.answer_ingest import _writeback_source
 from athenaeum.answers import PendingQuestion
 from athenaeum.batch import collect_pending_batches, process_batch_run
@@ -1470,6 +1478,9 @@ def test_a_note_is_tried_again_once_its_private_location_is_back(
     for _attempt in range(5):
         _run(root, monkeypatch, batch, respond)
     assert list((root / "raw").rglob("*.md")) and not _cards(root)
+    held = doctor.check_held_notes(_store(root), {**_NO_PAUSE}, root / "wiki")
+    assert held.status == "warn" and "1 note(s) stay in raw/" in held.detail
+    assert SENTINEL not in held.detail + held.fix
 
     (root / "vault").unlink()
     _run(root, monkeypatch, batch, respond)
@@ -1495,12 +1506,44 @@ def test_a_refused_new_page_is_not_asked_for_on_every_run(
     assert list((root / "raw").rglob("*.md"))
 
 
-def test_a_failed_batch_logs_its_status_and_request_id() -> None:
-    cause = RuntimeError(f"refused: {SENTINEL}")
-    cause.status_code, cause.request_id = 529, "req_011abc"  # type: ignore[attr-defined]
-    error = ValueError(f"batch failed: {SENTINEL}")
-    error.__cause__ = cause
+def test_a_failed_batch_logs_its_status_and_request_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Refused(RuntimeError):
+        status_code, request_id = 400, "req_011abc"
 
-    shown = str(batch_module._shown_error(error, CONFIG))
+    def submit(**_params: Any) -> Any:
+        raise Refused(f"invalid request: {SENTINEL}")
 
-    assert shown == "ValueError status_code=529 request_id=req_011abc"
+    client = _FakeClient(_classifying("Thornhollow"))
+    monkeypatch.setattr(client.messages.batches, "create", submit)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    root = _root(tmp_path, [_note("zq000001", "confidential")])
+
+    run(_store(root), batch_mode=True)
+
+    assert "status_code=400 request_id=req_011abc" in caplog.text
+    assert SENTINEL not in caplog.text
+
+
+@BOTH
+def test_a_note_with_several_refused_pages_counts_once_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    names = ["Harrowgate Looms", "Kestrelmoor", "Vantablue Mills"]
+    note = f"---\naccess: confidential\n---\n\n{', '.join(names)} discussed {SENTINEL}.\n"
+    root = _root(tmp_path, [note], _NO_PAUSE)
+    for module in (compile_file, batch_module):
+        monkeypatch.setattr(module, "guard_entity_write_type", lambda *a, **k: False)
+
+    def respond(_params: dict[str, Any]) -> str:
+        return json.dumps(
+            [
+                {"name": n, "entity_type": "company", "tags": [], "observations": "x"}
+                for n in names
+            ]
+        )
+
+    calls = [_run(root, monkeypatch, batch, respond) for _attempt in range(5)]
+
+    assert all(calls[:3]) and calls[3:] == [0, 0], calls

@@ -1636,7 +1636,11 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
     from athenaeum.run_settings import librarian_stuck_file_threshold
-    from athenaeum.stuck_ledger import load_stuck_ledger, machine_failures
+    from athenaeum.stuck_ledger import (
+        load_stuck_ledger,
+        machine_failures,
+        stuck_content_hash,
+    )
 
     parts, fixes = [], []
     # First: a folder that takes no write takes no list of failed notes either.
@@ -1650,6 +1654,13 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     )
     held = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
     refused = machine_failures(ledger, raws)
+    waiting = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == "NotPlacedError"
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
     if held:
         kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
         listed = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
@@ -1668,6 +1679,12 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"at {last.get('last_failed')} ({last.get('last_error_detail')}); they are "
             "tried again by themselves"
         )
+    if waiting:  # athenaeum#4490: never held, so said here or nowhere.
+        parts.append(
+            f"{len(waiting)} note(s) stay in raw/ because the private location did not take "
+            "them; they are tried again by themselves"
+        )
+        fixes.append("make the privacy.labels private_part location writable")
     if closed is not None or refused:
         fixes.append("free disk space, or make the folder writable")
     if not parts:

@@ -1296,14 +1296,17 @@ def _shown_error(exc: BaseException, config: Any) -> object:
     only: a batch error's message can repeat text of a stricter note (athenaeum#4490)."""
     if not labelled(config):
         return exc
-    parts = [type(exc).__name__]
-    for name in ("status_code", "request_id"):
-        for error in (exc, getattr(exc, "last_error", None), exc.__cause__):
+    found: dict[str, object] = {}
+    error: BaseException | None = exc
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        for name in ("status_code", "request_id"):
             value = getattr(error, name, None)
             if isinstance(value, int) or (isinstance(value, str) and value):
-                parts.append(f"{name}={value}")
-                break
-    return " ".join(parts)
+                found.setdefault(name, value)
+        error = getattr(error, "last_error", None) or error.__cause__
+    return " ".join([type(exc).__name__, *(f"{name}={value}" for name, value in found.items())])
 
 
 def _note_held(

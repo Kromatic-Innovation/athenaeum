@@ -321,7 +321,8 @@ def record_refused(ctx: Any, raws: list[Any]) -> None:
         if crossed is not None:
             surface_newly_stuck(ctx, raw, crossed)
 
-    _record_waiting(ctx, raws, None, count)
+    # Once a run for each note, however many of its pages were refused.
+    _record_waiting(ctx, list({raw.ref: raw for raw in raws}.values()), None, count)
 
 
 def _record_waiting(
