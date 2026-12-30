@@ -39,7 +39,7 @@ The neighbouring words listed are mostly English.
 from __future__ import annotations
 
 import re
-from collections.abc import Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 
 #: Reasons a mention does not count, as they are logged. Neither quotes the note.
 KNOWN_NAME = "inside another person's known name"
@@ -162,42 +162,60 @@ def _reads_as_name(word: str, mention: str, *, before: bool = False) -> bool:
     return bare not in NOT_NAME_WORDS and not (before and bare in _NOT_NAME_BEFORE)
 
 
-def _token(content: str, start: int, end: int) -> str:
-    """The run of address characters ``content[start:end]`` stands in."""
-    first, last = start, end
-    while first and _ADDRESS_CHAR.match(content[first - 1]):
-        first -= 1
-    while last < len(content) and _ADDRESS_CHAR.match(content[last]):
-        last += 1
-    return content[first:last].strip("'.:!?")
+class _Run:
+    """What one run of characters says, worked out once for all the mentions in it.
+
+    Mentions come in order, so one long unbroken run that repeats the name is
+    walked and read once, not once a mention.
+    """
+
+    def __init__(self, content: str, chars: re.Pattern[str], read: Callable[[str], bool]):
+        self._content, self._chars, self._read = content, chars, read
+        self._first, self._last, self._said = 0, -1, False
+
+    def __call__(self, start: int, end: int) -> bool:
+        if not (self._first <= start and end <= self._last):
+            first, last = start, end
+            while first and self._chars.match(self._content[first - 1]):
+                first -= 1
+            while last < len(self._content) and self._chars.match(self._content[last]):
+                last += 1
+            self._first, self._last = first, last
+            self._said = self._read(self._content[first:last])
+        return self._said
 
 
-def _is_plain_address(content: str, start: int, end: int) -> bool:
-    """Whether the mention is part of an address, handle or URL itself."""
-    token = _token(content, start, end)
+def _is_address(token: str) -> bool:
+    token = token.strip("'.:!?")
     return "@" in token or _URL.search(token) is not None
 
 
-def _in_longer_address(content: str, start: int, end: int, own: frozenset[str]) -> bool:
-    """Whether the mention is inside an address, URL or path naming more than it.
+def _is_address_or_path(token: str) -> bool:
+    token = token.strip("'.:!?")
+    return "/" in token or _EXTENSION.search(token) is not None or _is_address(token)
 
-    ``alex.other@example.com``, ``example.com/in/alex-other`` and
-    ``wiki/alex-other.md`` name someone else. A plain ``alex@example.com`` does not
-    say whose it is, and counts as the word on its own does.
-    """
-    token = _token(content, start, end)
-    path = "/" in token or _EXTENSION.search(token) is not None
-    if not (path or _is_plain_address(content, start, end)):
-        return False
-    left = start
-    while left and _SEGMENT.match(content[left - 1]):
-        left -= 1
-    right = end
-    while right < len(content) and _SEGMENT.match(content[right]):
-        right += 1
-    after = content[end:right].rstrip(".")
-    rest = content[left:start] + " " + _EXTENSION.sub("", after)
-    return any(w not in own for w in _words(re.sub(r"[._+-]", " ", rest)))
+
+class _Addresses:
+    """The addresses, handles, URLs and file paths the mentions of a note are in."""
+
+    def __init__(self, content: str, own: frozenset[str]):
+        def names_more(segment: str) -> bool:
+            parts = _EXTENSION.sub("", segment.rstrip("."))
+            return any(w not in own for w in _words(re.sub(r"[._+-]", " ", parts)))
+
+        #: Whether the mention is part of an address, handle or URL itself.
+        self.plain = _Run(content, _ADDRESS_CHAR, _is_address)
+        self._any = _Run(content, _ADDRESS_CHAR, _is_address_or_path)
+        self._more = _Run(content, _SEGMENT, names_more)
+
+    def longer(self, start: int, end: int) -> bool:
+        """Whether the mention is inside an address, URL or path naming more than it.
+
+        ``alex.other@example.com``, ``example.com/in/alex-other`` and
+        ``wiki/alex-other.md`` name someone else. A plain ``alex@example.com``
+        does not say whose it is, and counts as the word on its own does.
+        """
+        return self._any(start, end) and self._more(start, end)
 
 
 def _other(
@@ -250,6 +268,7 @@ def beside_name_word(
     end: int,
     own: frozenset[str] = frozenset(),
     firsts: frozenset[str] = frozenset(),
+    addresses: _Addresses | None = None,
 ) -> bool:
     """Whether ``content[start:end]`` has a neighbour that makes it a longer name.
 
@@ -257,7 +276,7 @@ def beside_name_word(
     names of indexed people.
     """
     mention = content[start:end]
-    if _in_longer_address(content, start, end, own):
+    if (addresses or _Addresses(content, own)).longer(start, end):
         return True
     decided = _after(content, start, end, own, firsts)
     if decided is not None:
@@ -302,15 +321,16 @@ def own_mentions(
     """
     kept: list[tuple[int, int]] = []
     reasons: set[str] = set()
+    addresses = _Addresses(content, own)
     for start, end in spans:
         if any(a <= start and end <= b for a, b in known):
             reasons.add(KNOWN_NAME)
-        elif beside_name_word(content, start, end, own, firsts):
+        elif beside_name_word(content, start, end, own, firsts, addresses):
             reasons.add(NAME_WORD)
         else:
             kept.append((start, end))
     if reasons:
-        kept = [span for span in kept if not _is_plain_address(content, *span)]
+        kept = [span for span in kept if not addresses.plain(*span)]
     return kept, sorted(reasons)
 
 

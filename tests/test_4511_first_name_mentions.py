@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import name_mentions
 from athenaeum.compile_file import process_one
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.name_mentions import PersonNames
@@ -613,3 +614,27 @@ def test_a_skip_past_the_read_limit_after_an_early_one(
     text = "Alex Other called. " + "x " * 2500 + late
     assert _matched(tmp_path / "wiki", text, content_reader) == []
     assert discard_counts().get("longer_name_past_read_limit", 0) == counted
+
+
+@pytest.mark.parametrize("unit", ["alex/", "alex."])
+def test_one_token_is_worked_out_once(monkeypatch: pytest.MonkeyPatch, unit: str) -> None:
+    """Characters examined grow with the note, not with its square."""
+    seen: list[int] = []
+    for name in ("_ADDRESS_CHAR", "_SEGMENT"):
+        real = getattr(name_mentions, name)
+
+        class Counting:
+            def match(self, *args: object, real=real) -> object:
+                seen.append(1)
+                return real.match(*args)
+
+            def __getattr__(self, attr: str, real=real) -> object:
+                return getattr(real, attr)
+
+        monkeypatch.setattr(name_mentions, name, Counting())
+    costs = []
+    for repeats in (100, 400):
+        seen.clear()
+        _counted(unit * repeats)
+        costs.append(len(seen))
+    assert costs[1] < 8 * max(costs[0], 1)

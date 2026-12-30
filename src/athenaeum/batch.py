@@ -888,6 +888,9 @@ class _FileState:
     # (the same ``build_person_hints`` the synchronous transport calls).
     # ``None`` on a state rebuilt from a resume handle; recomputed at parse time.
     hint_set: PersonHintSet | None = None
+    #: athenaeum#4513: the uids offered as hints at submit, read back from a
+    #: classify handle. ``None`` on a handle that did not record them.
+    hinted_at_submit: list[str] | None = None
 
 
 @dataclass
@@ -1804,6 +1807,7 @@ def process_batch_run(
         t2_records = _ref_records(
             t2_raw_by_cid, {r.custom_id: r.params.get("model") for r in t2_requests}
         )
+        hinted = {st.t2_id: sorted(st.hint_set.uids) for st in states if st.t2_id and st.hint_set}
         try:
             deadline_spill = True
             t2_outcome = execute_batch(
@@ -1821,6 +1825,7 @@ def process_batch_run(
                     knob="classify",
                     cache_dir=effective_cache_dir,
                     config=config,
+                    work={"hinted": hinted},
                 ),
             )
         except BatchExecutionError as exc:
@@ -1918,8 +1923,11 @@ def process_batch_run(
                 location=wiki_res.location,
             )
             # The match pass was re-run too, so a hinted person is taken out of
-            # it again, as at submit (athenaeum#4513).
-            st.matched = [m for m in st.matched if m[1] not in st.hint_set.uids]
+            # it again, as at submit (athenaeum#4513): only the people hinted
+            # then, so a page created since is matched.
+            offered = st.hinted_at_submit
+            offered = st.hint_set.uids if offered is None else offered
+            st.matched = [m for m in st.matched if m[1] not in offered]
         _hint_candidates = st.hint_set.candidates or None
         if st.classified is not None:
             # Issue athenaeum#1175: produced synchronously at assembly, already
@@ -3550,6 +3558,7 @@ def _states_for_classify_handle(
         raw._content = flag_self_resolving_claims(raw.content)
         st.matched = tier1_programmatic_match(raw, index, config=config)
         st.t2_id = custom_id
+        st.hinted_at_submit = ((handle.work or {}).get("hinted") or {}).get(custom_id)
         states.append(st)
     return states, dropped
 
