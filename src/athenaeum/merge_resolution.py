@@ -949,6 +949,28 @@ def _hold_refusal(
     }
 
 
+def _carry_to_merged_page(
+    store: storage.StorageFacade,
+    sources: list[str],
+    target_path: Path,
+    pm: PendingMerge,
+    *,
+    location: str | None,
+) -> None:
+    """Carry the cleared values of *sources* to the page a merge creates (athenaeum#3999)."""
+    refs = []
+    for source in sources:
+        try:
+            text = read_file_text(Path(source))
+        except READ_ERRORS:
+            continue
+        meta, _ = parse_frontmatter(text)
+        refs.append(storage.clear_page_ref(meta.get("uid"), Path(source).stem))
+    draft_meta, _ = parse_frontmatter(pm.draft_merged_body)
+    target = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
+    storage.carry_clears(store, refs, target, location=location)
+
+
 def _private_page_refusal(
     store: storage.StorageFacade, pm: PendingMerge, location: str | None
 ) -> dict | None:
@@ -972,28 +994,6 @@ def _private_page_refusal(
         "message": f"{why}. Nothing was merged; put the merged text there by hand",
         "resolved_block": None,
     }
-
-
-def _carry_to_merged_page(
-    store: storage.StorageFacade,
-    sources: list[str],
-    target_path: Path,
-    pm: PendingMerge,
-    *,
-    location: str | None,
-) -> None:
-    """Carry the cleared values of *sources* to the page a merge creates (athenaeum#3999)."""
-    refs = []
-    for source in sources:
-        try:
-            text = read_file_text(Path(source))
-        except READ_ERRORS:
-            continue
-        meta, _ = parse_frontmatter(text)
-        refs.append(storage.clear_page_ref(meta.get("uid"), Path(source).stem))
-    draft_meta, _ = parse_frontmatter(pm.draft_merged_body)
-    target = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
-    storage.carry_clears(store, refs, target, location=location)
 
 
 def _apply_fold_into_existing(

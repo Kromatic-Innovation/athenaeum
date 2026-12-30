@@ -111,6 +111,8 @@ STATUS_NOOP = "noop"
 STATUS_REFUSED = "refused"
 
 #: ``skipped`` entries recorded for a refused raw are ``structured-upsert-<reason>``.
+#: The page is in a private store, or belongs in one that cannot take it (athenaeum#4486).
+REASON_PRIVATE_STORE = "private-store"
 REASON_TYPE_MISMATCH = "type-mismatch"
 REASON_INELIGIBLE = "ineligible"
 REASON_UNRESOLVED_UID = "unresolved-uid"
@@ -118,8 +120,6 @@ REASON_UNAPPLIABLE = "unappliable"
 #: The page the uid names lives on a ``read_only`` surface (athenaeum#2621).
 REASON_READ_ONLY_SURFACE = "read-only-surface"
 REASON_STORE_BOUNDARY = "store-boundary"
-#: The page is in a private store, or belongs in one that cannot take it (athenaeum#4486).
-REASON_PRIVATE_STORE = "private-store"
 #: Issue athenaeum#2197: the raw's value for a declared single-valued field
 #: group's field differs from a different value the page already holds.
 #: Refused (never applied, never partially merged) so the existing page is
