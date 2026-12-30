@@ -955,7 +955,7 @@ def _label_refusal(
 ) -> dict | None:
     """Refuse to merge pages whose labels differ (athenaeum#4490). The question stays open."""
     pages = [Path(s) for s in sources]
-    if not labels_differ([target, *pages], label_rule(None, store.directory())):
+    if not labels_differ([target, *pages], label_rule(store.loaded_config())):
         return None
     return {
         "ok": False,

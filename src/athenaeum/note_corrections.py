@@ -1044,7 +1044,7 @@ def _plan_and_commit(
     if resolution.problems:
         raise NoteCorrectionError("; ".join(resolution.problems))
 
-    rule = label_rule(None, store.directory())
+    rule = label_rule(store.loaded_config())
     if rule is not None and any(
         not may_join(
             rule.of_meta(meta), rule.of_meta(_read_page_versioned(t)[0]), rule.order

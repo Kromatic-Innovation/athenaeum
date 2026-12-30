@@ -1871,6 +1871,7 @@ def process_batch_run(
             raw.content,
             wiki_res.store,
             cast("dict[str, Any] | None", config),
+            root=wiki_dir.parent,
             location=wiki_res.location,
         )
 

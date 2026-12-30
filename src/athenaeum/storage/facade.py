@@ -2689,6 +2689,12 @@ class StorageFacade:
             self._legacy = legacy_open_store(self._config, self._knowledge_root)
         return self._legacy
 
+    def loaded_config(self) -> dict[str, Any]:
+        """The configuration at this store's knowledge root, as a command loads it."""
+        from athenaeum.storage.loading import load_config
+
+        return load_config(Path(self._knowledge_root))
+
     # -- the folder of a location, for code that still needs a path ---------------
 
     def directory(

@@ -143,7 +143,7 @@ from athenaeum.storage import (
     read_file,
     require_writable_paths,
 )
-from athenaeum.stricter_note import label_rule, note_fits_unlabelled, takes_unlabelled
+from athenaeum.stricter_note import label_rule, note_fits_unlabelled, refuses_rewrite
 
 log = logging.getLogger(__name__)
 
@@ -1744,7 +1744,7 @@ def merge_clusters_to_wiki(
                 write_heartbeat.tick(entry.cluster_id or "held", error=1)
                 continue
             existing = wiki_view.root / entry.filename
-            if existing.exists() and not takes_unlabelled(existing, label_rule(resolved_config)):
+            if refuses_rewrite(existing, label_rule(resolved_config)):
                 # athenaeum#4490: a rewrite would give the page text its label does not
                 # take, and drop the label. Left as it is.
                 held += 1

@@ -320,7 +320,15 @@ def tier0_handle_upsert(
         existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
-    guard = guard_for(raw.ref, raw.path, raw.content, store, config, location=location)
+    guard = guard_for(
+        raw.ref,
+        raw.path,
+        raw.content,
+        store,
+        config,
+        root=root_arg(store, "knowledge_root"),
+        location=location,
+    )
     if guard is not None and not guard.accepts(read_text(existing_path)):
         guard.keep_off(existing_path, index=index)  # athenaeum#4490
         return entity, True
@@ -607,7 +615,15 @@ def tier0_bounce_verdict_mark(
         existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
-    guard = guard_for(raw.ref, raw.path, raw.content, store, config, location=location)
+    guard = guard_for(
+        raw.ref,
+        raw.path,
+        raw.content,
+        store,
+        config,
+        root=root_arg(store, "knowledge_root"),
+        location=location,
+    )
     if guard is not None and not guard.accepts(read_text(existing_path)):
         guard.keep_off(existing_path, index=index)  # athenaeum#4490
         return entity, True
@@ -791,7 +807,15 @@ def tier0_do_not_email_mark(
         existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
-    guard = guard_for(raw.ref, raw.path, raw.content, store, config, location=location)
+    guard = guard_for(
+        raw.ref,
+        raw.path,
+        raw.content,
+        store,
+        config,
+        root=root_arg(store, "knowledge_root"),
+        location=location,
+    )
     if guard is not None and not guard.accepts(read_text(existing_path)):
         # athenaeum#4490: the opt-out itself is recorded, so that nobody is written to;
         # the wording and the date of the note go with the note.

@@ -775,6 +775,7 @@ def process_one(
         raw.content,
         _wres.store,
         cast("dict[str, Any] | None", config),
+        root=knowledge_root,
         location=_wres.location,
     )
 

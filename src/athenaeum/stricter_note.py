@@ -35,16 +35,13 @@ from athenaeum.storage import (
     available_adapters,
     clear_page_ref,
     dir_view,
+    keep_note_card,
     load_config,
-    location_destination,
+    note_pointer,
     placeholder_spans,
-    put_record,
     read_file,
     refuse_read_only_write,
 )
-from athenaeum.storage.markers import pointer_text
-from athenaeum.storage.screen import VAULT_RECORD_DIR
-from athenaeum.storage.withheld import STATE_MATCHED, Card, card_from
 from athenaeum.store_links import admit_page_write
 
 __all__ = [
@@ -56,6 +53,7 @@ __all__ = [
     "label_rule",
     "labels_differ",
     "note_fits_unlabelled",
+    "refuses_rewrite",
     "takes_unlabelled",
 ]
 
@@ -95,6 +93,7 @@ class NoteGuard:
         label: str | None,
         store: StorageFacade,
         config: dict[str, Any],
+        root: Path,
         location: str | None = None,
     ) -> None:
         self.labels = labels
@@ -105,6 +104,7 @@ class NoteGuard:
         self._store = store
         self._config = config
         self._location = location
+        self._root = root
         #: Whether the note is stricter than text with no label, such as a question's.
         self.restricted = not may_join(self.label, labels.unlabelled, labels.order)
 
@@ -120,7 +120,7 @@ class NoteGuard:
         rules = [default_rule(), *active_rules(self._config)]
         for attempt in range(_ID_TRIES):
             record_id = self._record_id(attempt)
-            text = pointer_text(STRICTER_NOTE, record_id)
+            text = note_pointer(record_id)
             start = text.index(record_id)
             end = start + len(record_id)
             spans = (hit.span for hit in detect(rules, text))
@@ -141,25 +141,14 @@ class NoteGuard:
                     f"{self.ref}: privacy.labels.private_part names {self.labels.store!r}, "
                     "which is not a private location"
                 )
-            record_id = self._new_id()
-            dest = location_destination(self._store, self._config, location=self.labels.store)
-            name = f"{VAULT_RECORD_DIR}/{STRICTER_NOTE}/{record_id}.md"
-            raw = dir_view(dest.root).pages.read(name)
-            old = None if raw is None else card_from(raw.decode("utf-8"), STRICTER_NOTE)
-            pages = old.pages if old is not None else ()
-            if page and page not in pages:
-                pages = (*pages, page)
-            card = Card(
-                record_id=record_id,
-                rule=STRICTER_NOTE,
-                rule_field="note",
-                state=STATE_MATCHED,
-                pages=pages,
-                value=self._text,
+            return keep_note_card(
+                self._store,
+                self._config,
+                location=self.labels.store,
+                record_id=self._new_id(),
+                text=self._text,
+                page=page,
             )
-            if card != old:
-                put_record(dest, name, card.render(self._text))
-            return card.pointer
         except (OSError, ValueError, StorageConfigError) as exc:
             # The type only: a message can have text of the note in it.
             raise NotPlacedError(
@@ -186,7 +175,7 @@ class NoteGuard:
                 return
             new = text.rstrip("\n") + "\n\n" + pointer + "\n"
             refused = refuse_read_only_write(
-                path, self._store.directory(), self._config, op="stricter note"
+                path, self._root, self._config, op="stricter note"
             )
             if (
                 refused is not None
@@ -252,6 +241,7 @@ def guard_for(
     store: StorageFacade,
     config: dict[str, Any] | None,
     *,
+    root: Path,
     location: str | None = None,
 ) -> NoteGuard | None:
     """The guard of the note at *path*, or ``None`` when no label rule is configured.
@@ -259,7 +249,7 @@ def guard_for(
     The label is read from the file as it is now, before a compile changes the text it
     holds. *content* is kept when the file cannot be read, and then the label is not known.
     """
-    cfg = load_config(store.directory()) if config is None else config
+    cfg = load_config(root) if config is None else config
     labels = labels_of(cfg)
     if labels is None:
         return None
@@ -275,6 +265,7 @@ def guard_for(
         label=None if text is None else labels.of(text),
         store=store,
         config=cfg,
+        root=root,
         location=location,
     )
 
@@ -312,12 +303,15 @@ def label_rule(config: dict[str, Any] | None, root: Path | None = None) -> Label
     return labels_of(config)
 
 
-def _page(path: Path) -> str | None:
+def _page(path: Path) -> tuple[bool, str | None]:
+    """Whether there is a file at *path*, and its text; ``None`` when it cannot be read."""
     try:
         data = read_file(path)
-        return None if data is None else data.decode("utf-8")
+        if data is None:
+            return False, None
+        return True, data.decode("utf-8")
     except (OSError, UnicodeDecodeError):
-        return None
+        return True, None
 
 
 def takes_unlabelled(path: Path, labels: Labels | None) -> bool:
@@ -325,8 +319,13 @@ def takes_unlabelled(path: Path, labels: Labels | None) -> bool:
     page at *path*. A page that cannot be read takes none."""
     if labels is None:
         return True
-    text = _page(path)
+    text = _page(path)[1]
     return text is not None and labels.accepts_unlabelled(text)
+
+
+def refuses_rewrite(path: Path, labels: Labels | None) -> bool:
+    """Whether there is a page at *path* whose label a page with no label cannot replace."""
+    return _page(path)[0] and not takes_unlabelled(path, labels)
 
 
 def labels_differ(paths: Sequence[Path], labels: Labels | None) -> bool:
@@ -334,7 +333,7 @@ def labels_differ(paths: Sequence[Path], labels: Labels | None) -> bool:
     label. A path with no file is left out."""
     if labels is None:
         return False
-    texts = [_page(p) for p in paths if p.exists()]
+    texts = [text for found, text in map(_page, paths) if found]
     if len(texts) < 2:
         return False
     first = texts[0]
@@ -346,5 +345,5 @@ def note_fits_unlabelled(path: Path, labels: Labels | None) -> bool:
     compiled from a cluster. One that cannot be read may not."""
     if labels is None:
         return True
-    text = _page(path)
+    text = _page(path)[1]
     return text is not None and may_join(labels.of(text), labels.unlabelled, labels.order)

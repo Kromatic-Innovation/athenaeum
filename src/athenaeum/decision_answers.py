@@ -2152,7 +2152,7 @@ def _apply_short_name_escalated_answer(
         )
 
     if pq.recovered_observation and not takes_unlabelled(
-        page_path, label_rule(None, store.directory())
+        page_path, label_rule(store.loaded_config())
     ):
         return DecisionAnswerOutcome(
             path=answer.path,

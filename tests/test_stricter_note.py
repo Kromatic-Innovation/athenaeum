@@ -387,7 +387,9 @@ def test_an_opt_out_is_kept_and_its_wording_is_not(
 def test_a_question_about_a_stricter_note_does_not_repeat_it(tmp_path: Path) -> None:
     root = _root(tmp_path, [_note("zq000001", "confidential")])
     path = next((root / "raw").rglob("*.md"))
-    guard = guard_for("sessions/x.md", path, "", _store_over(root), load_config(root))
+    guard = guard_for(
+        "sessions/x.md", path, "", _store_over(root), load_config(root), root=root
+    )
     assert guard is not None
     question = EscalationItem(
         raw_ref="sessions/x.md",

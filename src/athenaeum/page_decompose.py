@@ -1201,7 +1201,7 @@ def apply_report(
             + "; ".join(invalid_pages)
         )
 
-    rule = label_rule(None, store.directory())
+    rule = label_rule(store.loaded_config())
     if rule is not None and source_path is not None:
         source_meta_now = _read_page(source_path)[0]
         for bullet, target_path in plans:

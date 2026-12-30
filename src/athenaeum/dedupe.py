@@ -2393,12 +2393,12 @@ def merge_duplicate_persons(
             try:
                 for path in (cpath, apath):
                     report.references_rewritten += run.settle(path)
-                rule_root = (
-                    store.directory()
-                    if store is not None
-                    else cpath.parent.parent
+                rule = (
+                    label_rule(None, cpath.parent.parent)
+                    if store is None
+                    else label_rule(store.loaded_config())
                 )
-                if labels_differ([cpath, apath], label_rule(None, rule_root)):  # athenaeum#4490
+                if labels_differ([cpath, apath], rule):  # athenaeum#4490
                     report.errors.append(
                         f"{pair.absorbed_uid}: the two pages have different labels "
                         "(privacy.labels), so they are not merged"
