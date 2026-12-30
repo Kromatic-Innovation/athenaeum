@@ -47,6 +47,7 @@ from athenaeum.config_core import resolve_cache_dir
 from athenaeum.models import RawFile
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import NameVectorCache
+from athenaeum.page_labels import held_back, labelled
 from athenaeum.provider import names_model_access_error
 from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
@@ -769,6 +770,21 @@ def _record_bound_violation(
     return None
 
 
+#: How long a stricter note that is over a bound waits before it is tried again.
+_STRICTER_RETRY = timedelta(days=7)
+
+
+def _must_stay_in_raw(config: Any, raw: Any) -> bool:
+    """Whether *raw* must not be moved out of ``raw/`` (athenaeum#4490). A file that
+    cannot be read counts as stricter under a label rule."""
+    if not labelled(config):
+        return False
+    try:
+        return held_back(config, raw.content)
+    except (OSError, ValueError):
+        return True
+
+
 def _quarantine_and_surface(
     ctx: Any, raw: Any, entry: dict[str, Any], *, bound: str, detail: str
 ) -> bool:
@@ -800,6 +816,17 @@ def _quarantine_and_surface(
     candidate entry) or ``False`` on failure (the caller leaves it in place,
     retry-eligible).
     """
+    if _must_stay_in_raw(ctx.config, raw):
+        # athenaeum#4490: quarantine moves a file under wiki/, where it is committed.
+        log.warning(
+            "%s is over a bound and stricter than text with no label: it stays in raw/ "
+            "and is tried again later",
+            raw.ref,
+        )
+        entry["escalated"] = False
+        base = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
+        entry["retry_after"] = (base + _STRICTER_RETRY).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return False
     try:
         wiki_res = run_wiki(ctx)
         raw_res = run_raw(ctx)

@@ -8,13 +8,15 @@ import logging
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import anthropic as anthropic_mod
 import pytest
 import yaml
 
-from athenaeum import batch_state, embedding, storage
+from athenaeum import batch_state, embedding, run_bookkeeping, storage
 from athenaeum.answer_ingest import _writeback_source
 from athenaeum.answers import PendingQuestion
 from athenaeum.batch import collect_pending_batches, process_batch_run
@@ -25,7 +27,7 @@ from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
 from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki
 from athenaeum.merge_resolution import _with_pointers
-from athenaeum.models import EscalationItem, TokenUsage, parse_frontmatter
+from athenaeum.models import EscalationItem, RawFile, TokenUsage, parse_frontmatter
 from athenaeum.page_labels import may_join
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
@@ -1008,3 +1010,33 @@ def test_a_failed_batch_does_not_log_what_the_model_said(
     run(_store_over(root), batch_mode=True)
 
     assert SENTINEL not in caplog.text
+
+
+@pytest.mark.parametrize("label,stays", [("confidential", True), ("open", False)])
+def test_a_stricter_note_over_a_bound_is_not_moved_under_the_wiki(
+    tmp_path: Path, label: str, stays: bool
+) -> None:
+    root = _root(tmp_path, [_note("zq000001", label)])
+    store = _store_over(root)
+    [path] = (root / "raw").rglob("*.md")
+    raw = RawFile(
+        path=path,
+        source=path.parent.name,
+        timestamp="20240410T120000Z",
+        uuid8="aabbccd0",
+        reader=content_reader_for(root)
+    )
+    ctx = SimpleNamespace(
+        config=load_config(root), now=None, quarantined_files=[], store=store, dry_run=False
+    )
+    candidates: dict[str, Any] = {}
+
+    with patch.object(run_bookkeeping, "_quarantine_file") as moved:
+        moved.return_value = {"id": "q", "quarantine_path": "x"}
+        with patch.object(run_bookkeeping, "run_wiki"), patch.object(run_bookkeeping, "run_raw"):
+            run_bookkeeping.handle_bound_violation(
+                ctx, candidates, raw, bound="bytes", detail="d", threshold=1,
+                max_attempts=None, retry_delays_days=None,
+            )
+
+    assert moved.called is not stays
