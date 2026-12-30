@@ -8810,7 +8810,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # toward the stuck-file threshold/backoff: every
                             # never-ingest file would otherwise inevitably
                             # cross it purely by being what it is.
-                            if privacy_decide.was_held():  # athenaeum#4002
+                            # athenaeum#4002: not when another page was refused for
+                            # another reason, which would then wait as well.
+                            if privacy_decide.was_held() and not getattr(
+                                result, "refused_otherwise", False
+                            ):
                                 note_privacy_hold(ctx, stuck_ledger, raw)
                             elif not getattr(result, "retain_raw_by_design", False):
                                 _crossed = record_stuck_failure(

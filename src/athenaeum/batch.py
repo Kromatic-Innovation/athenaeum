@@ -159,6 +159,7 @@ from athenaeum.storage import (
     dir_view,
     discarded_page_types,
     facade_for,
+    hold_counts,
     local,
     note_vault_page,
     off_page_fields,
@@ -1247,15 +1248,24 @@ class ExcludedIndexCache:
 
 
 def _remember_held(
-    raw: RawFile, store: storage.StorageFacade, config: dict[str, Any] | None
+    raw: RawFile,
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    failure: Exception | None = None,
 ) -> None:
     """When a page of *raw* was held for privacy, let the next run leave the note alone until
-    something that decides about it changes (athenaeum#4002)."""
-    if privacy_decide.was_held():
+    something that decides about it changes (athenaeum#4002).
+
+    Not when the note ended with a *failure* of another kind: the rest of it is tried again.
+    """
+    other = failure is not None and not isinstance(
+        failure, storage.HeldPublicWrite | privacy_decide.UndecidedText
+    )
+    if privacy_decide.was_held() and not other:
         privacy_decide.remember_held(
             privacy_decide.held_memory(store, config),
             subject=raw.ref,
-            content=storage.read_file(raw.path),
+            digest=raw.read_hash,
         )
 
 
@@ -1608,9 +1618,9 @@ def process_batch_run(
             if tier0_marks is not None:
                 try:
                     marked = tier0_marks(raw)
-                except Exception:  # one file's failure, as in the synchronous loop
+                except Exception as exc:  # one file's failure, as in the synchronous loop
                     log.exception("Failed to process %s", raw.ref)
-                    _remember_held(raw, facade_for(wiki_dir.parent, config), config)
+                    _remember_held(raw, facade_for(wiki_dir.parent, config), config, exc)
                     st.failed = True
                     continue
                 if marked is not None:
@@ -1702,9 +1712,9 @@ def process_batch_run(
                             ),
                         )
                     )
-        except Exception:
+        except Exception as exc:
             log.exception("Failed to process %s", raw.ref)
-            _remember_held(raw, facade_for(wiki_dir.parent, config), config)
+            _remember_held(raw, facade_for(wiki_dir.parent, config), config, exc)
             st.failed = True
             if st.t2_id is not None:
                 t2_raw_by_cid.pop(st.t2_id, None)  # no request was built for it
@@ -3090,6 +3100,8 @@ def process_batch_run(
             # athenaeum#2619: set when the store-boundary link guard refuses a
             # write; the raw is then retained, never deleted.
             _link_refused = False
+            # athenaeum#4002: set when one was refused for another reason than privacy.
+            _refused_otherwise = st.retain_raw
             _prevented_uids: list[str] = []
             _ro_refused = 0
             for _update_idx, (path, content) in enumerate(pending_updates):
@@ -3107,6 +3119,7 @@ def process_batch_run(
                     log.warning("  Refused (read-only surface): %s", _ro_refusal)
                     _ro_refused += 1
                     continue
+                _held = hold_counts()
                 if not admit_page_write(
                     store,
                     path,
@@ -3117,6 +3130,7 @@ def process_batch_run(
                     location=location,
                 ):
                     _link_refused = True
+                    _refused_otherwise |= hold_counts() == _held
                     continue
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
                 if _update_idx < len(updated_uids):
@@ -3151,7 +3165,7 @@ def process_batch_run(
                         reader=content_reader_for(wiki_dir.parent, resolved_config),
                     ):
                         log.warning("  Refused (page already in vault %s)", _dest.vault)
-                        _link_refused = True
+                        _link_refused = _refused_otherwise = True
                         _create_roots[-1] = None
                         _create_vaults.append(None)
                     else:
@@ -3197,6 +3211,7 @@ def process_batch_run(
                     log.warning("  Refused (read-only surface): %s", _ro_refusal)
                     _ro_refused += 1
                     continue
+                _held = hold_counts()
                 if not admit_page_write(
                     store,
                     _create_root / entity.filename,
@@ -3207,6 +3222,7 @@ def process_batch_run(
                     location=location,
                 ):
                     _link_refused = True
+                    _refused_otherwise |= hold_counts() == _held
                     continue
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
@@ -3255,7 +3271,8 @@ def process_batch_run(
                 result.read_only_refused += _ro_refused
                 log.warning("  Retained (not deleted): %s", st.raw.path)
             elif _link_refused:
-                _remember_held(st.raw, facade_for(wiki_dir.parent, config), config)
+                if not _refused_otherwise:
+                    _remember_held(st.raw, facade_for(wiki_dir.parent, config), config)
                 log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
@@ -3278,9 +3295,9 @@ def process_batch_run(
                 type(exc.last_error).__name__,
             )
             result.failed_refs.append(st.raw.ref)
-        except Exception:
+        except Exception as exc:
             log.exception("Failed to process %s", st.raw.ref)
-            _remember_held(st.raw, facade_for(wiki_dir.parent, config), config)
+            _remember_held(st.raw, facade_for(wiki_dir.parent, config), config, exc)
             result.failed_refs.append(st.raw.ref)
 
     # Intake order: files deferred at phase-2/finalize precede the tail
@@ -3395,22 +3412,27 @@ def _raw_file_from_record(
     path = Path(record.path)
     if dir_view(path.parent).files.stamp(path.name) is None:
         return None, "raw-missing"
-    if record.content_hash and batch_state.content_hash(path) != record.content_hash:
-        return None, "raw-mutated"
     from athenaeum.intake import RAW_FILE_RE
 
     source = record.ref.split("/", 1)[0] if "/" in record.ref else path.parent.name
     m = RAW_FILE_RE.match(path.name)
-    return (
-        RawFile(
-            path=path,
-            source=source,
-            timestamp=m.group(1) if m else "",
-            uuid8=m.group(2) if m else "",
-            reader=reader,
-        ),
-        None,
+    raw = RawFile(
+        path=path,
+        source=source,
+        timestamp=m.group(1) if m else "",
+        uuid8=m.group(2) if m else "",
+        reader=reader,
     )
+    if record.content_hash:
+        # The bytes compared are the ones used from here on, so an edit made after the
+        # comparison counts as an edit (athenaeum#4002).
+        try:
+            _ = raw.content
+        except (OSError, ValueError, BackendError, local.LocalRefusal):
+            return None, "raw-mutated"
+        if (raw.read_hash or "")[: len(record.content_hash)] != record.content_hash:
+            return None, "raw-mutated"
+    return raw, None
 
 
 def _log_discard(reason: str, ref: str, batch_id: str) -> None:

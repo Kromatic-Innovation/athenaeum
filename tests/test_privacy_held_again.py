@@ -11,17 +11,26 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import privacy_decide
+from athenaeum import privacy_decide, sensitivity
 from athenaeum.pii_attribution import build_attribution_context, value_key_for
 from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.pii_verdicts import record_not_pii
 from athenaeum.privacy_rules import active_rules
-from athenaeum.storage import content_reader_for, hold_rows, load_config, local
+from athenaeum.storage import content_reader_for, hold_net, hold_rows, load_config, local
 from athenaeum.storage.clears import Clear, append_clears, rule_revision
 from athenaeum.storage.runlock import RunLock
 from athenaeum.stuck_ledger import load_stuck_ledger, write_stuck_ledger
 from tests.conftest import _forget_described_stores
-from tests.privacy_support import MAPPED, Model, compile_store, note, opened, page, seed
+from tests.privacy_support import (
+    MAPPED,
+    Model,
+    compile_store,
+    note,
+    opened,
+    page,
+    seed,
+    text_of,
+)
 
 UID = "bbbb0001"
 PAGE = f"{UID}-moss.md"
@@ -272,13 +281,14 @@ def test_a_cache_inside_a_store_remembers_nothing_and_stops_nothing(
 ) -> None:
     """Machine-local files may not lie beside store content, so there is no record there."""
     from athenaeum.storage.held_memory import HeldMemory
-    from athenaeum.storage.hold_net import Held
+    from athenaeum.storage.hold_net import Checked, Held
 
     compile_store(root, Model({}), monkeypatch)
     with opened(root) as store:
         monkeypatch.setattr(store, "_cache_dir", root / "wiki" / "cache")
         memory = HeldMemory(store, load_config(root), "model")
-        memory.remember("note", b"text", ((UID, (Held("rule", "detector"),)),), answered=True)
+        found = [Checked(UID, (Held("rule", "detector"),), "state")]
+        memory.remember("note", "digest", found, answered=True)
     assert not (root / "wiki" / "cache").exists()
 
 
@@ -306,3 +316,256 @@ def test_a_held_note_does_not_count_as_work_that_waits(
         assert list(found.values()) == [HELD_PRIVACY]
         _allow(root)
         assert held_raw_refs(store, raws, stuck_threshold=3, config=config) == {}
+
+
+# --- what a hold was decided on, not what is there when it is written down ---
+
+
+def _fails_once(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[int]:
+    """Make the first call of *name* fail as a read of a network disk may."""
+    real, left = getattr(module, name), [1]
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        if left[0]:
+            left[0] -= 1
+            raise OSError(5, "Input/output error")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, flaky)
+    return left
+
+
+#: Every read and write between a value and the decision about it, in both steps.
+READS = pytest.mark.parametrize(
+    ("module", "name"),
+    [
+        (hold_net, "read_clears"),
+        (hold_net, "allowed_values"),
+        (hold_net, "card_location"),
+        (privacy_decide, "read_clears"),
+        (privacy_decide, "allowed_values"),
+        (privacy_decide, "append_clears"),
+    ],
+    ids=lambda x: x if isinstance(x, str) else x.__name__.rpartition(".")[2],
+)
+
+
+@TRANSPORTS
+@READS
+def test_one_failed_read_does_not_hold_a_cleared_value_for_good(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, module: Any, name: str
+) -> None:
+    left = _fails_once(monkeypatch, module, name)
+    model = Model({EMAIL: "clear"})
+    first = compile_store(root, model, monkeypatch, batch=batch)
+    assert left == [0] and first == 1 and not (root / "wiki" / PAGE).exists()
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    assert EMAIL in (root / "wiki" / PAGE).read_text(encoding="utf-8")
+
+
+@READS
+def test_one_failed_read_does_not_hold_a_memory_for_good(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: Any, name: str
+) -> None:
+    root = _memory_store(tmp_path, f"Write to {EMAIL} first.")
+    left = _fails_once(monkeypatch, module, name)
+    model = Model({EMAIL: "clear"})
+    compile_store(root, model, monkeypatch, retire=False)
+    assert left == [0] and not list((root / "wiki").glob("auto-*.md"))
+    compile_store(root, model, monkeypatch, retire=False)
+    (made,) = (root / "wiki").glob("auto-*.md")
+    assert EMAIL in made.read_text(encoding="utf-8")
+
+
+@TRANSPORTS
+def test_a_withheld_value_that_cannot_be_read_holds_only_while_that_lasts(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """The index names a record that is gone, so nobody knows whether the value was matched."""
+    _clear(root)
+    with opened(root) as store:
+        key = value_key_for(build_attribution_context(store, load_config(root)), EMAIL)
+    index = root / "vault" / "sensitivity" / "contact-details" / "_index.jsonl"
+    index.parent.mkdir(parents=True)
+    index.write_text(json.dumps({"key": key, "id": "ab" * 16}) + "\n", encoding="utf-8")
+    model = Model({})
+    for _ in range(2):
+        compile_store(root, model, monkeypatch, batch=batch)
+    assert not (root / "wiki" / PAGE).exists()
+    index.unlink()
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    assert (root / "wiki" / PAGE).exists() and model.asked == []
+
+
+def _memory_store(tmp_path: Path, body: str, config: dict[str, Any] = MAPPED) -> Path:
+    from tests.test_librarian_auto_memory import _write_am
+
+    config = {**config, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    root = seed(tmp_path / "k", config, pages={})
+    scope = root / "raw" / "auto-memory" / "-home-code"
+    _write_am(scope, "feedback_desk.md", name="desk", session="s-1", turn=1, body=body)
+    return root
+
+
+def test_the_report_says_that_the_withheld_values_could_not_be_read(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _fails_once(monkeypatch, hold_net, "card_location")
+    compile_store(root, Model({EMAIL: "clear"}), monkeypatch)
+    assert "the withheld values of rule contact-details cannot be used: OSError" in caplog.text
+    assert {row["rule"] for row in hold_rows()} >= {"unreadable", "contact-details"}
+    assert EMAIL not in caplog.text
+
+
+@TRANSPORTS
+def test_an_edit_while_the_model_is_asked_is_not_taken_for_the_held_text(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    model = Model({})
+
+    def edited_meanwhile(items: Any) -> str:
+        _edit(root)
+        return '{"decisions": []}'
+
+    model.answer = edited_meanwhile
+    assert compile_store(root, model, monkeypatch, batch=batch) == 1
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    text = (root / "wiki" / PAGE).read_text(encoding="utf-8")
+    assert "print by hand" in text and len(model.asked) == 1
+
+
+def test_a_memory_edited_while_the_model_is_asked_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _memory_store(tmp_path, f"Write to {EMAIL} first.")
+    (raw,) = root.rglob("feedback_desk.md")
+    model = Model({})
+
+    def edited_meanwhile(items: Any) -> str:
+        text = raw.read_text(encoding="utf-8")
+        raw.write_text(text.replace(f"Write to {EMAIL}", "Print by hand"), encoding="utf-8")
+        return '{"decisions": []}'
+
+    model.answer = edited_meanwhile
+    for _ in range(2):
+        compile_store(root, model, monkeypatch, retire=False)
+    (made,) = (root / "wiki").glob("auto-*.md")
+    assert "Print by hand" in made.read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def flaky_rule(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], list[bool]]:
+    """A store's settings with a rule whose detector fails while the switch is on."""
+    failing = [True]
+
+    class Flaky:
+        name = "flaky"
+
+        def detect(self, *, text: str, frontmatter: Any) -> list[Any]:
+            if failing[0]:
+                raise RuntimeError("for now")
+            return []
+
+    known = dict(sensitivity._REGISTERED_RECOGNIZERS)
+    monkeypatch.setattr(sensitivity, "_REGISTERED_RECOGNIZERS", known)
+    sensitivity.register_recognizer(Flaky())
+    rule = {
+        "name": "clients",
+        "description": "Terms of a client.",
+        "detectors": ["flaky"],
+        "to": {"field": "client_notes", "in": "vault"},
+    }
+    return {**MAPPED, "privacy": {"rules": [rule]}}, failing
+
+
+@TRANSPORTS
+def test_a_detector_that_works_again_releases_the_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, flaky_rule: Any
+) -> None:
+    config, failing = flaky_rule
+    root = seed(tmp_path / "k", config)
+    note(root, 0, page(UID, "company", "Moss", "They print by hand."))
+    model = Model({})
+    for _ in range(2):
+        compile_store(root, model, monkeypatch, batch=batch)
+    assert not (root / "wiki" / PAGE).exists()
+    (raw,) = (root / "raw" / "sessions").glob("*.md")
+    assert {row["page"] for row in hold_rows()} == {f"sessions/{raw.name}"}  # the owner's note
+    failing[0] = False
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    assert (root / "wiki" / PAGE).exists()
+
+
+def test_a_detector_that_works_again_releases_the_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flaky_rule: Any
+) -> None:
+    config, failing = flaky_rule
+    root = _memory_store(tmp_path, "Print by hand first.", config)
+    for _ in range(2):
+        compile_store(root, Model({}), monkeypatch, retire=False)
+    assert not list((root / "wiki").glob("auto-*.md"))
+    (named,) = {row["page"] for row in hold_rows()}
+    failing[0] = False
+    compile_store(root, Model({}), monkeypatch, retire=False)
+    (made,) = (root / "wiki").glob("auto-*.md")
+    assert made.name == named
+
+
+@TRANSPORTS
+def test_a_held_page_does_not_make_another_refused_page_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    from athenaeum import batch as batch_module
+    from athenaeum import compile_file, tiers
+    from tests.privacy_support import COMPANY_PAGE, PERSON_UID, two_page_model
+
+    root = seed(tmp_path / "k", MAPPED)
+    note(root, 0, "Ada Quill of Larkspur Press gave a personal address today.\n")
+    real_scrub = tiers._scrub_prose_compile_body
+    monkeypatch.setattr(
+        tiers,
+        "_scrub_prose_compile_body",
+        lambda body, **kw: (
+            body if kw["subject_uid"] == PERSON_UID else real_scrub(body, **kw)
+        ),
+    )
+    refusing = [True]
+    module = batch_module if batch else compile_file
+    real = module.admit_page_write
+
+    def refuse_company(store: Any, path: Path, *args: Any, **kwargs: Any) -> bool:
+        if refusing[0] and path.name == COMPANY_PAGE:
+            return False
+        return real(store, path, *args, **kwargs)
+
+    monkeypatch.setattr(module, "admit_page_write", refuse_company)
+    model = two_page_model()
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert hold_rows() and "General enquiries" not in text_of(root, COMPANY_PAGE)
+    refusing[0] = False
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert "General enquiries" in text_of(root, COMPANY_PAGE)
+
+
+@pytest.mark.parametrize("record", ["held", "holds", "clears", "verdicts", "cards"])
+def test_a_deeply_nested_row_is_a_damaged_row(
+    root: Path, monkeypatch: pytest.MonkeyPatch, record: str
+) -> None:
+    model = Model({EMAIL: "match"} if record == "cards" else {})
+    compile_store(root, model, monkeypatch)
+    note(root, 1, TEXT.replace("They", "We"))
+    path = {
+        "held": lambda: local.ledger("privacy_held").path,
+        "holds": lambda: local.ledger("privacy_holds").path,
+        "clears": lambda: root / "wiki" / "_privacy_clears.jsonl",
+        "verdicts": lambda: root / "wiki" / "_verdicts" / "2024-01.jsonl",
+        "cards": lambda: next(root.rglob("contact-details/_index.jsonl")),
+    }[record]()
+    path.parent.mkdir(exist_ok=True)
+    before = path.read_bytes() if path.exists() else b""
+    path.write_bytes(before + b"[" * 50_000 + b"\n")
+    compile_store(root, model, monkeypatch)  # raises nothing
+    path.write_bytes(before)  # the suite reads what a test leaves behind
+    hold_rows()
+    page_file = root / "wiki" / PAGE
+    assert not page_file.exists() or EMAIL not in page_file.read_text(encoding="utf-8")

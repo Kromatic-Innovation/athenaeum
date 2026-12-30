@@ -77,6 +77,7 @@ Out of scope (deliberate — later lanes):
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import logging
 import re
@@ -1719,6 +1720,7 @@ def merge_clusters_to_wiki(
         for entry in entries:
             starting()
             given = _settled_from(entry)
+            digest = hashlib.sha256(given).hexdigest()
             known = held_before.held(entry.filename, lambda: given) if held_before else None
             if known is not None:
                 # athenaeum#4002: nothing that decides about it has changed, so nobody is
@@ -1755,7 +1757,7 @@ def merge_clusters_to_wiki(
                 held += 1
                 held_members += [am.path for am in entry.resolved_members]
                 if held_before is not None:
-                    remember_held(held_before, subject=entry.filename, content=given)
+                    remember_held(held_before, subject=entry.filename, digest=digest)
                 log.warning("merge: cluster %s is held: %s", entry.cluster_id, exc)
                 write_heartbeat.tick(entry.cluster_id or "held", error=1)
                 continue

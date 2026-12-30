@@ -1184,14 +1184,15 @@ def note_privacy_hold(
     """Record that a page of *raw* was held for privacy. That is never counted as a failure.
 
     It is left alone until something that decides about it changes
-    (:func:`hold_out_privacy`). When nobody answered the question about its values, it
-    waits as after a batch request error: longer each time, one day at most.
+    (:func:`hold_out_privacy`). When nobody answered the question about its values, or
+    something the check needs could not be read, it waits as after a batch request error:
+    longer each time, one day at most.
     """
     store = _storage.facade_for(ctx.knowledge_root, ctx.config)
     kept = privacy_decide.remember_held(
         privacy_decide.held_memory(store, ctx.config),
         subject=raw.ref,
-        content=_storage.read_file(raw.path),
+        digest=raw.read_hash,
     )
     if kept:
         ledger.pop(raw.ref, None)
@@ -1208,7 +1209,7 @@ def note_privacy_hold(
         action="privacy decision",
         threshold=sys.maxsize,
         now=ctx.now,
-        error_detail="nobody could be asked about the values on its page",
+        error_detail="the values on its page could not be decided about this time",
     )
     ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
 

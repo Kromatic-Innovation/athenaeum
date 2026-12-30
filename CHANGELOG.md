@@ -190,7 +190,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   shown (athenaeum#4002).
 - A note or memory held for privacy is tried again as soon as something that decides about it
   changes, such as the allowlist or a decision about its page. Until then no model is asked
-  about it again (athenaeum#4002).
+  about it again. A hold for want of an answer, or because a detector or a recorded decision
+  could not be read, does not wait for a change (athenaeum#4002).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
   their rule stay out of every commit athenaeum makes, like the attribution files beside them.
   `athenaeum doctor` counts them (athenaeum#3999).
