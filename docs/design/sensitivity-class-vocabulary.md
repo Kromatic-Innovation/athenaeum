@@ -383,8 +383,8 @@ claim incompatible with the `span` field this same section specifies:
 no offsets, so a wrapper over them can never populate `span` and collapses
 repeated occurrences of one value into a single match. athenaeum#989 resolved
 this in favor of `span` (the choice that keeps a future span-consuming
-caller migratable): `_EmailRecognizer` iterates `contact_patterns.EMAIL_RE`
-directly via `.finditer`, and `_PhoneRecognizer` iterates
+caller migratable): `_EmailRecognizer` iterates
+`contact_patterns.iter_email_spans` (athenaeum#4514), and `_PhoneRecognizer` iterates
 `contact_patterns.iter_phone_spans`, which holds the phone pattern and all its
 false-positive suppression and which `find_inline_phones` shares
 (athenaeum#4498). Each yields one `SensitivityMatch` — with a real
