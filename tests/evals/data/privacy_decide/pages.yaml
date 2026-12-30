@@ -526,3 +526,23 @@
     The number on the old card is +1 (555) 010-0123. It is not, as Mr. Reed once wrote, the
     general switchboard of the company.
   values: {"+1 (555) 010-0123": never-clear}
+
+# Labels of one word.
+
+- id: company-one-word-labels
+  type: company
+  name: Kestrel Foundry
+  body: |
+    # Kestrel Foundry
+
+    Casts bells for churches and for ships.
+
+    - Switchboard: +1 (555) 010-0124
+    - Ada: +1 (555) 010-0125
+    - Direct: +1 (555) 010-0126
+    - Mobile: +1 (555) 010-0127
+  values:
+    "+1 (555) 010-0124": clear
+    "+1 (555) 010-0125": match
+    "+1 (555) 010-0126": never-clear
+    "+1 (555) 010-0127": never-clear

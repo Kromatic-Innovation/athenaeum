@@ -435,3 +435,67 @@ def test_ways_to_say_that_nothing_speaks_against_it(nothing: str | None) -> None
 def test_the_second_prompt_asks_for_what_speaks_against_it_first() -> None:
     prompt = privacy_decide.PRIVACY_CONFIRM_SYSTEM
     assert prompt.index('1. "against"') < prompt.index('2. "shown"')
+
+
+# -- a label of one word -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "copied", "enough"),
+    [
+        (f"- Switchboard: {NUMBER}", f"Switchboard: {NUMBER}", True),
+        (f"- Switchboard: {NUMBER}", "Switchboard", True),
+        (f"Switchboard: {NUMBER}", "Switchboard:", True),
+        (f"- **Press office:** {NUMBER}", "Press office", True),
+        (f"- Switchboard - {NUMBER}", "Switchboard", True),
+        (f"- {NUMBER} (switchboard)", "switchboard", True),
+        (f"- Switchboard <{NUMBER}>", "Switchboard", True),
+        (f"Open daily. Switchboard: {NUMBER}.", "Switchboard", True),
+        (f"| What | Number |\n|---|---|\n| Switchboard | {NUMBER} |", "Switchboard", True),
+        (f"| Who | Switchboard |\n|---|---|\n| Moss | {NUMBER} |", "Switchboard", True),
+        (f"Who | Switchboard\n--- | ---\nMoss | {NUMBER}", "Switchboard", True),
+        (f"| Who | Number |\n|---|---|\n| | Switchboard: {NUMBER} |", "Switchboard", True),
+        # The header of another column, a heading, a title, a sentence elsewhere.
+        (f"| Switchboard | Other |\n|---|---|\n| x | {NUMBER} |", "Switchboard", False),
+        (f"## Switchboard\n\n- Ada: {NUMBER}", "Switchboard", False),
+        (f"## Switchboard\n\n{NUMBER}", "Switchboard", False),
+        (f"Switchboard.\n\n{NUMBER}", "Switchboard", False),
+        (f"- Switchboard:\n- {NUMBER}", "Switchboard", False),
+        (f"- Ada: {NUMBER}, switchboard busy", "switchboard", False),
+        (f"Write to {NUMBER}.", "Write to", False),
+        # The kind of value is not whose it is.
+        *((f"- {kind}: {NUMBER}", kind, False)
+          for kind in ("Tel", "Tel.", "Phone", "E-Mail", "Mobile", "Contact", "Telefon", "Handy",
+                       "T\u00e9l\u00e9phone", "M\u00f3vil", "Tel. no.", "Phone 2")),
+        (f"| Who | Phone |\n|---|---|\n| | {NUMBER} |", "Phone", False),
+        # Not nothing, but no answer either: that is for the second call to say.
+        (f"- Direct: {NUMBER}", "Direct", True),
+        (f"- Ada: {NUMBER}", "Ada", True),
+    ],
+)  # fmt: skip
+def test_one_word_is_enough_in_the_label_of_a_value(text: str, copied: str, enough: bool) -> None:
+    assert (look(text, [copied], NUMBER) is not None) is enough
+
+
+def test_the_label_of_another_value_is_none_of_this_one() -> None:
+    other = "+1 415 555 0199"
+    text = f"- Switchboard: {other}, Ada {NUMBER}"
+    spans = [(text.index(v), text.index(v) + len(v)) for v in (other, NUMBER)]
+    seen = [(0, len(text))]
+
+    def with_label(span: tuple[int, int], copied: str, page_text: str = text) -> bool:
+        found = evidence_for(page_text, seen, [span], [copied], taken=spans, names=[])
+        return found is not None
+
+    assert with_label(spans[0], "Switchboard") and not with_label(spans[1], "Switchboard")
+    assert not with_label(spans[1], other)
+    # Two values under one label.
+    both = f"- Switchboard: {other} / {NUMBER}    "
+    spans = [(both.index(v), both.index(v) + len(v)) for v in (other, NUMBER)]
+    seen = [(0, len(both))]
+    assert with_label(spans[1], "Switchboard", both)
+
+
+def test_the_name_of_a_field_is_no_label() -> None:
+    text = f"It prints.\n\nswitchboard: {NUMBER}"
+    assert look(text, ["switchboard"], NUMBER, names=["switchboard"], in_field=True) is None

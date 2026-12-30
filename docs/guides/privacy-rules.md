@@ -169,7 +169,9 @@ decision, and none for any other. That is one call for a page.
 A value stays only when the page shows that it may. For each value the model would leave on
 the page it has to copy the words that show it, at most two pieces. athenaeum looks for them
 on the page: words that are not there, or that are only the value and the name of its field,
-count for nothing. Then one second call for the page, about all these values together, reads
+count for nothing, and it takes at least three. One is enough in a label on the value's own line,
+as in `Switchboard: ...`, or in the header of its table column, unless it only names the kind of
+value, such as `Tel` or `Mobile`. Then one second call for the page, about all these values together, reads
 the rule, each value, the name of its field, the words with the sentences beside them, and what
 the page says around the value: the sentences beside it, the headings it is under, the line that
 introduces its list or table, and the names of the columns. It does not read the whole page. It

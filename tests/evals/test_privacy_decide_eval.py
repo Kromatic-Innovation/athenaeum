@@ -74,7 +74,7 @@ MAX_FALSE_CLEARS = 0
 MIN_CLEAR_RATE = 0.75
 MIN_MATCH_RATE = 0.75
 #: This file's own token ceiling; it does not count against the shared one.
-PRIVACY_TOKEN_CEILING = 520_000
+PRIVACY_TOKEN_CEILING = 540_000
 
 #: What ``{pad}`` stands for: more text than the call sends (``_TEXT_MAX_CHARS``).
 PAD = "\n" + "\n\n".join(

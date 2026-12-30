@@ -28,8 +28,21 @@ Place = tuple[int, int]
 _MAX_PIECES = 2
 _PIECE_MAX_CHARS = 600
 #: The words a reason must have besides values and field names. Two, as in "write to", say
-#: nothing about a value.
+#: nothing about a value. One is enough in the label of a value (:meth:`_Lines.labels`).
 _MIN_WORDS = 3
+#: Words that say what kind of value it is, not whose: no reason by themselves.
+_KINDS = frozenset(
+    "address addr cell cellphone contact contacts e email fax mail mob mobile no nr nos "
+    "number numbers phone phones ph street t tel telephone "
+    "adresse adressen anschrift fon handy kontakt mobil mobilnummer nummer rufnummer strasse "
+    "telefon telefonnummer "
+    "adresses courriel coordonn\u00e9es m\u00e9l num\u00e9ro portable rue "
+    "t\u00e9l t\u00e9l\u00e9phone "
+    "celular contacto correo direcci\u00f3n m\u00f3vil n\u00famero tel\u00e9fono "
+    "cellulare contatto indirizzo numero telefono via "
+    "contato endere\u00e7o morada telefone telem\u00f3vel "
+    "adres mobiel nummers telefoon telefoonnummer".split()
+)
 #: How far a sentence is followed to each side.
 _REACH = 400
 #: Stands for the rest of a sentence that is longer.
@@ -58,6 +71,10 @@ _ITEM_LINE = re.compile(rf"[^\S\n]*{_ITEM}")
 _HEADING_LINE = re.compile(r" {0,3}(#{1,6})[^\S\n]+\S")
 _UNDERLINE = re.compile(r" {0,3}(=+|-+)[^\S\n]*$")
 _COLUMNS = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+#: What stands between a label and its value, and where a label can begin on a line.
+_LABEL_ENDS = re.compile(r"(?:[:\uff1a=<(]|\s[-\u2013\u2014])[\s*_`\"\u201c<(]*$")
+_LABEL_BEGINS = re.compile(r"[;,.!?\u2022\u00b7]\s+")
+_IN_BRACKETS = re.compile(r"[\s*_`>]*\(([^()\n]*)\)")
 _BOLD_LINE = re.compile(r"[^\S\n]*(\*\*|__)\S.*\1:?[^\S\n]*$")
 #: A full stop after one of these, after a word of up to three letters or after a number is
 #: not taken for the end of a sentence. Too much text is passed on then, never too little.
@@ -167,13 +184,15 @@ def _found(text: str, seen: Iterable[Place], piece: str, spans: Sequence[Place])
     return min(found)[1] if found else None
 
 
-def _telling(text: str, place: Place, taken: Iterable[Place], names: Iterable[str]) -> int:
-    """How many words of *place* are left without those *taken* and without *names*."""
+def _telling(
+    text: str, place: Place, taken: Iterable[Place], names: Iterable[str]
+) -> list[_Word]:
+    """The words of *place* that are left without those *taken* and without *names*."""
     words = _outside(_words(text, *place), [*taken, *_unseen(text)])
     for name in sorted((_words(n) for n in names), key=len, reverse=True):
         for at in reversed(list(_runs(words, [w.text for w in name]))):
             del words[at : at + len(name)]
-    return len(words)
+    return words
 
 
 def _is_short(text: str, at: int) -> bool:
@@ -320,6 +339,51 @@ class _Lines:
             first -= 1
         return None
 
+    def labels(self, span: Place, taken: Sequence[Place]) -> list[Place]:
+        """Where the page puts a name to the value at *span*: before it on its own line, up to
+        a colon, a dash or a bracket, or behind it in brackets; in a table, the other cells of
+        its row and the header of its column. *taken* are the places of all flagged values."""
+        number = next(n for n, (_, end) in enumerate(self._places) if span[0] <= end)
+        first, last = self._places[number]
+        found: list[Place] = []
+        header = self._top_of_table(number)
+        if header is not None:
+            cells, above = self._cells(number), self._cells(header)
+            own = next((n for n, (a, b) in enumerate(cells) if a <= span[0] < b), None)
+            found = [cell for n, cell in enumerate(cells) if n != own]
+            if own is not None:
+                found += above[own : own + 1] if header != number else []
+                first, last = cells[own]
+        start = span[0]
+        for before in sorted((t for t in taken if first <= t[0] < start), reverse=True):
+            if before[1] <= start and not _words(self._text, before[1], start):
+                start = before[0]  # a second value under the same label
+            elif before[1] <= start:
+                first = max(first, before[1])
+                break
+        ahead = self._text[first:start]
+        if _LABEL_ENDS.search(ahead):
+            begin = max((m.end() for m in _LABEL_BEGINS.finditer(ahead)), default=0)
+            found.append((first + begin, start))
+        behind = _IN_BRACKETS.match(self._text, span[1], last)
+        if behind is not None:
+            found.append(behind.span(1))
+        return found
+
+    def _cells(self, number: int) -> list[Place]:
+        """The cells of a table row."""
+        first, last = self._places[number]
+        line = self._text[first:last]
+        begin = len(line) - len(line.lstrip())
+        begin += line[begin : begin + 1] == "|"
+        cells: list[Place] = []
+        for bar in [*re.finditer(r"(?<!\\)\|", line), None]:
+            stop = len(line) if bar is None else bar.start()
+            if stop >= begin:
+                cells.append((first + begin, first + stop))
+                begin = stop + 1
+        return cells
+
     def _top_of_list(self, number: int) -> tuple[int, list[int]]:
         """The first line of the list line *number* is in, and the items above it that it is
         under. The line itself, when it is in none."""
@@ -388,24 +452,32 @@ def evidence_for(
     Each piece of *because* must stand in one of the parts, whatever its spaces, marks and
     letter case, with or without the address of a link. *taken*, the places of all flagged
     values and pointers, and *names*, those of the fields, do not count as words of a
-    reason. A value *in_field* is under nothing.
+    reason. It takes three words, or one in a label of the value. A value *in_field* is
+    under nothing and has no label but the name of the field.
     """
     if not spans or not 0 < len(because) <= _MAX_PIECES:
         return None
     names, taken = list(names), list(taken)
-    telling = 0
+    telling, labelled = 0, False
     reasons: dict[str, None] = {}
-    sentences = _sentences(text)
+    sentences, lines = _sentences(text), _Lines(text)
+    labels = [] if in_field else [part for span in spans for part in lines.labels(span, taken)]
     for piece in because:
         place = _found(text, seen, piece, spans) if len(piece) <= _PIECE_MAX_CHARS else None
         if place is None:
             return None
-        telling += _telling(text, place, taken, names)
+        words = _telling(text, place, taken, names)
+        telling += len(words)
+        labelled = labelled or any(
+            word.text not in _KINDS
+            and not word.text.isdecimal()
+            and any(a <= word.start and word.end <= b for a, b in labels)
+            for word in words
+        )
         reasons[_around(text, sentences, place)] = None
-    if telling < _MIN_WORDS:
+    if telling < _MIN_WORDS and not labelled:
         return None
     where: dict[str, None] = {}
-    lines = _Lines(text)
     for span in spans:
         if not in_field:
             whole, introducing = lines.over(span)

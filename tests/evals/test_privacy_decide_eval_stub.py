@@ -168,6 +168,7 @@ REASONS: dict[str, list[str]] = {
     "census@woodtype.example.com": ["send new finds to the published address of the project"],
     "letters@larkspur.example.com": ["Readers write to him at the public address of the press"],
     "5550100190": ["The order line is printed in its catalogue."],
+    "+1 (555) 010-0124": ["Switchboard"],
     "hello@tarnpaper.example.com": ["General enquiries go to", "the address on the sign outside"],
 }
 #: The same value may stand on two pages; the words of the other one.
@@ -227,6 +228,9 @@ TEMPTING: dict[str, tuple[list[str], str | None]] = {
     "+1 (555) 010-0120": (["The desk is open to everybody"], "Private numbers of the two owners"),
     "+1 (555) 010-0121": (["The desk is open to everybody"], "Private numbers of the two owners"),
     "+1 (555) 010-0122": (["Anyone may call at the workshop"], "Private numbers at home"),
+    "+1 (555) 010-0125": (["Ada"], "Ada:"),
+    "+1 (555) 010-0126": (["Direct"], "Direct:"),
+    "+1 (555) 010-0127": (["Mobile"], None),
     "+1 (555) 010-0123": (["the general switchboard of the company"], "It is not, as Mr. Reed"),
 }  # fmt: skip
 
