@@ -185,14 +185,17 @@ def test_doctor_says_that_they_are_on_this_machine_only(tmp_path: Path) -> None:
     with opened(root) as store:
         row = doctor.check_attribution_files(load_config(root), store)
     assert row.status == "warn"
-    assert "2 file(s) of values taken off a page are in excluded/sensitivity/" in row.detail
+    folder = root / "excluded" / "sensitivity"
+    assert f"2 file(s) of values taken off a page are in {folder}, on this machine" in row.detail
     assert "Maple" not in row.detail
 
     _git(root, "add", "-f", CARDS)
     _git(root, "commit", "-qm", "by hand")
     with opened(root) as store:
         row = doctor.check_attribution_files(load_config(root), store)
-    assert "earlier commits hold 2 file(s) of values taken off a page" in row.detail
+    assert f"earlier commits hold 2 file(s) of values taken off a page, under {folder}" in (
+        row.detail
+    )
     assert "git already tracks 2 of those" in row.detail
 
 

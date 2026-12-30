@@ -474,6 +474,8 @@ class AttributionFiles:
     ignored: bool
     #: A chosen place that lies in the store's own repository: every commit includes it.
     committed: bool
+    #: The folder in ``excluded`` for withheld values.
+    cards_root: Path
     #: Files of withheld values (:mod:`athenaeum.storage.withheld`) in ``excluded`` that
     #: stay out of commits, those of them git already tracks, and those some commit holds.
     cards: int = 0
@@ -526,6 +528,7 @@ def describe_attribution_files(
         and has_repository(store.directory())
         and not has_repository(place.root)
         and is_within_path(place.root, store.directory()),
+        cards_root=EXCLUDED.resolve_root(store.directory()) / keep_local.CARDS_FOLDER,
         cards=len(_cards(store.directory(), keep_local.files_in(store.directory()))),
         cards_tracked=cards_tracked,
         cards_in_history=cards_in_history,
