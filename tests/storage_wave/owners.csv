@@ -973,6 +973,7 @@ wx-shared,tests/test_store_sync_read.py
 wx-shared,tests/test_store_sync_write.py
 wb10-merge-dedupe,tests/test_stricter_note.py
 wa2-models,tests/test_stricter_note_page_rules.py
+wb12-page-recompile,tests/test_stricter_note_recompile.py
 wx-shared,tests/test_stricter_raw_served.py
 wb13-page-structure,tests/test_structured_upsert.py
 wb15-raw-recovery,tests/test_stuck_ledger_retired_entries.py
