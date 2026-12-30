@@ -216,8 +216,10 @@ def with_reasons(answer: Any, user: str) -> Any:
 
     for entry in cleared:
         value = values.get(entry.get("id"), "")
-        own = [line for line in lines if value and value in line and telling(line) > 3]
-        entry.setdefault("because", [own[0] if own else max(lines, key=telling)])
+        # Not "name: value", as a frontmatter field comes: the name of a field is no reason.
+        prose = [line for line in lines if not re.match(r"[\w.]+: ", line)] or lines
+        own = [line for line in prose if value and value in line and telling(line) > 3]
+        entry.setdefault("because", [own[0] if own else max(prose, key=telling)])
     return json.dumps(reply)
 
 
