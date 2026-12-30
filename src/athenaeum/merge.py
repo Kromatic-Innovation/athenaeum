@@ -98,7 +98,11 @@ from athenaeum.clusters import resolve_cluster_output_path
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.ephemeral import classify_ephemeral
 from athenaeum.footnote_markers import attach_markers, marker_label
-from athenaeum.intake import RAW_FILE_RE, discover_auto_memory_files
+from athenaeum.intake import (
+    RAW_FILE_RE,
+    discover_auto_memory_files,
+    memory_is_picked,
+)
 from athenaeum.intake_settings import (
     resolve_ephemeral_scopes,
     resolve_operational_markers,
@@ -951,6 +955,8 @@ def merge_cluster_row(
                 )
                 continue
             meta, _ = parse_frontmatter(text)
+            if memory_is_picked(config, resolved.name, meta, text):
+                continue  # athenaeum#4486: discovery leaves it in raw/, and says so
             scope_guess = resolved.parent.name
             origin_session_id = meta.get("originSessionId") if meta else None
             origin_turn_raw = meta.get("originTurn") if meta else None

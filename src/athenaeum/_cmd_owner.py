@@ -32,13 +32,13 @@ def apply_owner_set(
 ) -> int:
     """Run :func:`athenaeum.owner_page.set_owner` and print the outcome."""
     from athenaeum.owner_page import set_owner
-    from athenaeum.storage import facade_for
+    from athenaeum.storage import ReadOnlySurfaceError, facade_for
 
     root = store.directory()
     facade_for(root)  # the page and config writes run under an open store
     try:
         result = set_owner(store, name, aliases)
-    except ValueError as exc:
+    except (ValueError, ReadOnlySurfaceError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     for warning in result.warnings:

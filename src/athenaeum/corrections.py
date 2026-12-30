@@ -1885,6 +1885,25 @@ def _is_placeholder_name(meta: dict[str, Any]) -> bool:
     return False
 
 
+def _private_page_has_handle(
+    store: storage.StorageFacade, config: dict[str, Any] | None, key: str, value: str
+) -> bool:
+    """Whether a page a privacy rule moved to a private store carries the handle *key* with
+    *value* (athenaeum#4486). It is in no registry, so the handle looks unknown."""
+    wanted = value.strip().casefold()
+
+    def carries(data: bytes) -> bool:
+        try:
+            meta, _ = parse_frontmatter(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            return False
+        found = meta.get(key) if isinstance(meta, dict) else None
+        listed = found if isinstance(found, list) else [found]
+        return any(str(each).strip().casefold() == wanted for each in listed if each)
+
+    return storage.private_page_matches(store, config, carries)
+
+
 def _build_created_entity_meta(
     *,
     entity_type: str,
@@ -2507,6 +2526,15 @@ def _process_correction_record(
                 f"create violates schema for type {resolution.entity_type!r}: {exc}"
             )
 
+        try:
+            if storage.place_of_new_page(store, config, created_meta) is not None:
+                return _raised("a privacy rule keeps new pages of this type in a private store")
+            if _private_page_has_handle(
+                store, config, resolution.handle_key, resolution.handle_value
+            ):
+                return _raised("the page with this handle is in a private store")
+        except storage.ReadOnlySurfaceError as exc:
+            return _raised(str(exc))
         uid = str(created_meta["uid"])
         entity_name0 = str(created_meta["name"])
         entity_path = index.wiki_directory() / f"{uid}-{slugify(entity_name0)}.md"

@@ -3780,6 +3780,15 @@ class StorageFacade:
         keys = [m.key for m in _backend.list_all(backend, "raw", "")]
         return [key for key in keys if self._is_unadopted(key, ledger)]
 
+    def _raw_out_of_commits(self, location: str) -> list[Key]:
+        """:meth:`_unadopted_raw`, and what the store wrote and holds (athenaeum#4486)."""
+        held = self._unadopted_raw(location)
+        if not self._screening.active or location != DEFAULT_ADAPTER_NAME:
+            return held
+        known = self._screening.load().items()
+        names = [rel[4:] for rel, entry in known if entry.get("state") == _screen.STATE_HELD]
+        return list(dict.fromkeys([*held, *(Key("raw", name) for name in names)]))
+
     def _with_held(
         self,
         location: str,
@@ -3803,7 +3812,8 @@ class StorageFacade:
             and DEFAULT_ADAPTER_NAME in locations
             and self._screening.in_scope(ref.name)
         ):
-            self._screening.mark(ref.name, RawScreening.sha(data))
+            state = self._screening.written_state(ref.name, data)
+            self._screening.mark(ref.name, RawScreening.sha(data), state)
 
     def _adopt_raw(self, name: str | None) -> AdoptionReport:
         """Screen unadopted raw files in place, by compare-and-swap, and record them.
@@ -3854,7 +3864,8 @@ class StorageFacade:
                 continue
             from athenaeum.models import parse_frontmatter
 
-            if _screen.needs_processing(parse_frontmatter(text)[0], screening.whole):
+            said = parse_frontmatter(text)[0]
+            if _screen.needs_processing(said, screening.whole, screening.labels):
                 report.needs_processing.append(item)
                 continue
             ref = Ref("raw", item, None, home)
@@ -4041,7 +4052,7 @@ class StorageFacade:
             meta = parse_frontmatter(data.decode("utf-8"))[0]
         except UnicodeDecodeError as exc:
             raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
-        if _screen.needs_processing(meta, screening.whole):
+        if _screen.needs_processing(meta, screening.whole, screening.labels):
             raise ScreeningError(
                 f"raw:{name} cannot be screened without being processed; it stays unadopted"
             )
@@ -4841,7 +4852,7 @@ class _HistoryAccess:
             caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "history")
-            held = self._facade._unadopted_raw(self._location)
+            held = self._facade._raw_out_of_commits(self._location)
             if held and name == "commit":
                 keys, rest = (args[0], args[1:]) if args else (kwargs.pop("keys"), ())
                 kept = [k for k in keys if k not in set(held)]
@@ -4876,7 +4887,7 @@ class _SyncAccess:
             caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "sync")
-            held = self._facade._unadopted_raw(self._location)
+            held = self._facade._raw_out_of_commits(self._location)
             if held and name == "push":
                 args, kwargs = self._facade._with_held(self._location, held, 0, args, kwargs)
             return getattr(inner, name)(*args, **kwargs)

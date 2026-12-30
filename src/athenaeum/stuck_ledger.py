@@ -96,6 +96,19 @@ _ERRNO_DETAIL = re.compile(r"\[Errno (\d+)\]")
 _OS_ERROR_NAMES = frozenset({"OSError", "PermissionError", "AccessDenied"})
 
 
+#: The end of a ``skipped`` label, and of a ``last_error``, that says a private store was not
+#: there or takes no page (athenaeum#4486). The note is not at fault, so it waits and is never
+#: set aside.
+PRIVATE_STORE_AWAY = "private-store-away"
+
+#: The ``skipped`` label of a note that names a page which is in a private store: no compile
+#: can add to that page, so the note is kept (athenaeum#4486).
+PRIVATE_PAGE_EXISTS = "private-page-exists"
+
+#: Every label of such a note: the second is that of one with the ``uid`` of the page.
+PRIVATE_PAGE_LABELS = (PRIVATE_PAGE_EXISTS, "structured-upsert-private-store")
+
+
 def is_machine_failure(exc: BaseException) -> bool:
     """Whether *exc* is the file system refusing, which is no fault of the note.
 
@@ -528,6 +541,26 @@ def machine_failures(
         if ref in pending and "waits" in entry and _names_machine_failure(entry)
     ]
     return sorted(found, key=lambda entry: str(entry.get("last_failed", "")), reverse=True)
+
+
+def notes_about_private_pages(ledger: dict[str, dict[str, Any]]) -> frozenset[str]:
+    """The refs of the notes a run kept because they are about a page in a private store, or
+    need a private store that was not there (athenaeum#4486)."""
+    return frozenset(
+        ref
+        for ref, entry in ledger.items()
+        if (error := str(entry.get("last_error"))) in PRIVATE_PAGE_LABELS
+        or error.endswith(PRIVATE_STORE_AWAY)
+    )
+
+
+def waiting_for_private_store(ledger: dict[str, dict[str, Any]], raw_files: list[Any]) -> int:
+    """How many notes in *raw_files* wait for a private store that was not there."""
+    pending = {raw.ref for raw in raw_files}
+    return sum(
+        ref in pending and str(entry.get("last_error")).endswith(PRIVATE_STORE_AWAY)
+        for ref, entry in ledger.items()
+    )
 
 
 def _last_failure_of(entry: dict[str, Any]) -> tuple[str, Any, Any] | None:

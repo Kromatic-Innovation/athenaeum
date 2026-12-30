@@ -48,10 +48,12 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+import yaml
 
 from athenaeum.clock import now_epoch
 from athenaeum.storage import local
@@ -91,6 +93,7 @@ __all__ = [
     "UndoFiled",
     "find_undo",
     "find_undo_for_path",
+    "forget_matching",
     "forget_undo",
     "forget_undo_for",
     "purge_undo",
@@ -296,15 +299,23 @@ def forget_undo(
     )
 
 
-_UID_LINE = re.compile(rb"^uid:[ \t]*[\"']?([^\s\"'#]+)", re.MULTILINE)
+_UID_LINE = re.compile(rb"^uid:[ \t]*([\"']?)([^\s\"'#]+)", re.MULTILINE)
 
 
 def page_uid(data: bytes | None) -> str:
-    """The ``uid:`` in the frontmatter of the page *data*, or ``""``."""
+    """The ``uid:`` in the frontmatter of the page *data*, or ``""``: the text of the value
+    YAML reads, as every index has it (a plain ``01234567`` is the number 342391)."""
     if not data or not data.startswith(b"---"):
         return ""
     found = _UID_LINE.search(data[: max(data.find(b"\n---", 3), 0)])
-    return found.group(1).decode("utf-8", errors="replace") if found else ""
+    if found is None:
+        return ""
+    uid = found.group(2).decode("utf-8", errors="replace")
+    if not found.group(1):
+        with contextlib.suppress(yaml.YAMLError, ValueError):
+            value = yaml.safe_load(uid)
+            return "" if value is None else str(value)
+    return uid
 
 
 def forget_undo_for(
@@ -377,6 +388,36 @@ def forget_undo_for(
             f"that no copy of the erased object is left: {', '.join(unreadable)}"
         )
     return removed
+
+
+def forget_matching(
+    matches: Callable[[Mapping[str, Any] | None, bytes], bool],
+    *,
+    cache_dir: Path | str | None = None,
+) -> None:
+    """Remove every copy *matches* says yes to, and every half-written one a killed process
+    left (athenaeum#4486).
+
+    *matches* gets the recorded reference (``None`` for a copy without one, and for a
+    half-written copy, whose bytes then start with the header) and the bytes. A copy that
+    cannot be read raises :class:`UndoError` after the others are done.
+    """
+    area = _area(cache_dir)
+    unreadable: list[str] = []
+    for name in area.list():
+        undo_id = name.removesuffix(_SUFFIX)
+        if not name.endswith(_SUFFIX) or _ID.match(undo_id) is None:
+            continue
+        try:
+            header, data = _read_entry(undo_id, cache_dir)
+        except (UndoError, OSError, local.LocalRefusal) as exc:
+            unreadable.append(f"{undo_id} ({exc})")
+            continue
+        if matches(header["ref"], data):
+            area.delete(name)
+    area.sweep_temps(lambda data: matches(None, data))
+    if unreadable:
+        raise UndoError(f"undo copies that could not be read: {', '.join(unreadable)}")
 
 
 def _still_a_page(path: object, uid: str) -> bool:
