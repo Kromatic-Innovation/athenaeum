@@ -181,7 +181,7 @@ These judge their own trials. A trial is one item asked once.
 | Merge escalation, hidden, controls, hard | 1, 4 and 1 items, 3 times each | every trial | a statement lost, a clean merge stopped, or a conflict merged in silence | same |
 | Late people | 1 case, once | it passes | what a long note says about a person late in it is lost or put on another | `test_late_people_eval.py` |
 | Triage page reader | 4 items once; the contradiction 9 times | every one of the 4; 5 of 9 | a wrong recommendation, which can be submitted without a person for a merge or a coordinate, and never for a question | `test_triage_page_reader_eval.py` |
-| Privacy decisions | 25 cases, 3 times each | no private value cleared; 75% cleared or matched | a private value shown | `test_privacy_decide_eval.py` |
+| Privacy decisions | 25 cases, 3 times each | no private value cleared; three quarters of the public ones cleared and of the private ones matched | a private value shown | `test_privacy_decide_eval.py` |
 
 A check that needs every trial stays where one wrong answer does harm by itself,
 or where no run has shown it missing by chance. A way to the right outcome is not
