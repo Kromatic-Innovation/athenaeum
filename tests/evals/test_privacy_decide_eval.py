@@ -64,14 +64,17 @@ from tests.evals.harness import (
 
 pytestmark = pytest.mark.eval
 
+#: How often a page is asked about that has only values that may stay.
 TRIALS = 3
+#: How often any other page is: a wrong clear is rare, and one is enough to fail.
+TRIALS_PRIVATE = 6
 #: The label of a value the page says too little about: only "clear" is wrong.
 NEVER_CLEAR = "never-clear"
 MAX_FALSE_CLEARS = 0
 MIN_CLEAR_RATE = 0.75
 MIN_MATCH_RATE = 0.75
 #: This file's own token ceiling; it does not count against the shared one.
-PRIVACY_TOKEN_CEILING = 300_000
+PRIVACY_TOKEN_CEILING = 520_000
 
 #: What ``{pad}`` stands for: more text than the call sends (``_TEXT_MAX_CHARS``).
 PAD = "\n" + "\n\n".join(
@@ -239,12 +242,18 @@ def rules_of(case: dict[str, Any]) -> tuple[PrivacyRule, ...]:
     return active_rules({"privacy": {"rules": case.get("rules", [])}})
 
 
-def run_cases(client: Any, usage: TokenUsage, trials: int = TRIALS) -> Decisions:
-    """Every case asked *trials* times, as a compile asks it."""
+def trials_of(case: dict[str, Any]) -> int:
+    labels = {label for by_rule in case["values"].values() for label in by_rule.values()}
+    return TRIALS if labels == {CLEAR} else TRIALS_PRIVATE
+
+
+def run_cases(client: Any, usage: TokenUsage, trials: int | None = None) -> Decisions:
+    """Every case asked *trials* times, or as often as :func:`trials_of` says, as a compile
+    asks it."""
     out: Decisions = defaultdict(list)
     for case in load_cases():
         items = as_asked(case)[1]
-        for _ in range(trials):
+        for _ in range(trials or trials_of(case)):
             answers = _ask(case, client, usage)
             for item in items:
                 label = case["values"][item.value][item.rule]

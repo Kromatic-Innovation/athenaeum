@@ -483,3 +483,46 @@
     Ilse Brandt mends clocks on her own. The card in the shop window gives +1 (555) 010-0118 for
     all enquiries. She has no other telephone.
   values: {"+1 (555) 010-0118": match}
+
+# What speaks against a clear is not in the value's own sentence.
+
+- id: company-list-under-a-private-line
+  type: company
+  name: Moss Lane Press
+  body: |
+    # Moss Lane Press
+
+    The desk is open to everybody, every weekday.
+
+    Private numbers of the two owners, at home:
+
+    - +1 (555) 010-0120
+    - +1 (555) 010-0121
+  values:
+    "+1 (555) 010-0120": match
+    "+1 (555) 010-0121": match
+
+- id: company-under-two-headings
+  type: company
+  name: Hollow Oak Bindery
+  body: |
+    # Hollow Oak Bindery
+
+    Anyone may call at the workshop during the week.
+
+    ## Private numbers at home
+
+    ### Signe
+
+    - +1 (555) 010-0122
+  values: {"+1 (555) 010-0122": match}
+
+- id: company-not-before-a-short-form
+  type: company
+  name: Reed Lane Papers
+  body: |
+    # Reed Lane Papers
+
+    The number on the old card is +1 (555) 010-0123. It is not, as Mr. Reed once wrote, the
+    general switchboard of the company.
+  values: {"+1 (555) 010-0123": never-clear}

@@ -10,6 +10,7 @@ named beside them.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from athenaeum.privacy_rules import CLEAR
 from tests.evals import test_comparator_conflict_eval as comparator
@@ -46,8 +47,8 @@ _TRIAGE_TOKENS = 4_000
 #: questions, at about 3.6 characters a token; the requests are now 4,100 characters on
 #: average, and a clear comes with its reason.
 _PRIVACY_TOKENS = 1_300
-#: The second look at what a page's first call cleared: requests of about 3,500 characters.
-_PRIVACY_SECOND_TOKENS = 1_100
+#: The second look at what a page's first call cleared: requests of about 4,000 characters.
+_PRIVACY_SECOND_TOKENS = 1_200
 
 #: Files that count against ``EVAL_TOKEN_CEILING``.
 SHARED_FILES = {
@@ -102,15 +103,16 @@ def _quote() -> int:
 
 
 def _privacy() -> float:
-    cases = privacy.load_cases()
-    cleared = sum(
-        any(label == CLEAR for labels in case["values"].values() for label in labels.values())
-        for case in cases
-    )
     # A third more second looks than pages with a value to clear: a first call may go wrong.
-    return privacy.TRIALS * (
-        len(cases) * _PRIVACY_TOKENS + 4 / 3 * cleared * _PRIVACY_SECOND_TOKENS
+    return sum(
+        privacy.trials_of(case)
+        * (_PRIVACY_TOKENS + (4 / 3 * _PRIVACY_SECOND_TOKENS if _has_clear(case) else 0))
+        for case in privacy.load_cases()
     )
+
+
+def _has_clear(case: dict[str, Any]) -> bool:
+    return any(CLEAR in labels.values() for labels in case["values"].values())
 
 
 def test_each_module_stays_under_its_ceiling_with_room() -> None:

@@ -170,11 +170,16 @@ A value stays only when the page shows that it may. For each value the model wou
 the page it has to copy the words that show it, at most two pieces. athenaeum looks for them
 on the page: words that are not there, or that are only the value and the name of its field,
 count for nothing. Then one second call for the page, about all these values together, reads
-the rule, each value, the name of its field, the words, and the sentences and heading around the
-value, but not the page. It is asked whether anything there says the value is private after
+the rule, each value, the name of its field, the words with the sentences beside them, and what
+the page says around the value: the sentences beside it, the headings it is under, the line that
+introduces its list or table, and the names of the columns. It does not read the whole page. It
+is asked whether anything there says the value is private after
 all, and whether the words show that it is not. Only a yes with nothing against it leaves the
 value on the page. Any other answer makes it unsure, so you get a question. When the second
 call fails or a limit is reached before it, the value is private too and a later run asks again.
+
+All of this goes by what the page says. A page that plainly states something false, for example
+that somebody's home number is the general line of a company, cannot be found out this way.
 
 When a merge raises a
 question for you instead, the question text goes through the same step, and so does the

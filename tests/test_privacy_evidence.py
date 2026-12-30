@@ -69,10 +69,10 @@ def look(text: str, because: list[str], value: str = GENERAL, **more: Any) -> Ev
 def test_a_small_difference_in_copying_costs_nothing(copied: str) -> None:
     found = look(TEXT, [copied])
     assert found is not None
-    # What is passed on is the text of the page, with the whole sentence.
-    assert found.because == (
-        f"Anyone may write to the shop's public inbox, {GENERAL}, on weekdays.",
-    )
+    # What is passed on is the text of the page, with the whole sentence and those beside it.
+    (passed_on,) = found.because
+    assert passed_on.startswith("It prints manuals. Anyone may") and "bees" not in passed_on
+    assert f"to the shop's public inbox, {GENERAL}, on weekdays. Mail" in passed_on
     assert found.where[0] == "# Larkspur Press"
     assert found.where[1].startswith("It prints manuals.") and "on Mondays" in found.where[1]
     assert "bees" not in str(found)
@@ -135,6 +135,86 @@ def test_a_value_in_more_places_than_can_be_shown_is_not_cleared() -> None:
 
 def _places(text: str, part: str) -> list[int]:
     return [n for n in range(len(text)) if text.startswith(part, n)]
+
+
+NUMBER = "+1 415 555 0134"
+OPEN = "The desk is open to everybody"
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "said"),
+    [
+        ("list", f"{OPEN}.\n\nHer private numbers:\n\n- {NUMBER}\n", ["Her private numbers:"]),
+        ("list-later-item", f"{OPEN}.\n\nHer private numbers:\n- a\n- b\n\n- c\n- {NUMBER}\n",
+         ["Her private numbers:"]),
+        ("list-in-a-list",
+         f"{OPEN}.\n\nPeople:\n\n- Ada\n  - at home\n    - x\n    - {NUMBER}\n",
+         ["People:", "- Ada", "- at home"]),
+        ("item-of-two-lines", f"{OPEN}.\n\nPrivate, all of it:\n\n- Ada\n  has {NUMBER}\n",
+         ["Private, all of it:"]),
+        ("unindented-line", f"{OPEN}.\n\nPrivate:\n\n- Bo\nand Cy\n- {NUMBER}\n", ["Private:"]),
+        ("no-list", f"{OPEN}.\n\nHer private number:\n\n{NUMBER}\n", ["Her private number:"]),
+        ("bold-line", f"{OPEN}.\n\n**Private numbers**\n\n{NUMBER}\n", ["**Private numbers**"]),
+        ("table", f"{OPEN}.\n\nOf the owners:\n\n| Who | At home |\n|---|:--|\n| Bo | x |\n"
+         f"| Cy | {NUMBER} |\n", ["Of the owners:", "| Who | At home |"]),
+        ("headings",
+         f"# Moss\n\n{OPEN}.\n\n## Private\n\n### Bo\n\nx\n\n### Cy\n\n{NUMBER}\n",
+         ["# Moss", "## Private", "### Cy"]),
+        ("underlined-heading", f"{OPEN}.\n\nPrivate\n-------\n\n{NUMBER}\n", ["Private"]),
+        ("in-a-heading", f"{OPEN}.\n\n## Bo, {NUMBER}\n\nThis is private.\n",
+         [f"## Bo, {NUMBER}", "This is private."]),
+    ],
+)  # fmt: skip
+def test_what_stands_above_a_value_is_passed_on(name: str, text: str, said: list[str]) -> None:
+    found = look(text, [OPEN], NUMBER)
+    assert found is not None
+    for each in said:
+        assert any(there.startswith(each) for there in found.where), (name, found.where)
+    assert NUMBER in " ".join(found.where)
+    if name == "headings":
+        assert "### Bo" not in found.where
+
+
+def test_what_is_left_out_of_a_long_sentence_is_marked() -> None:
+    fill = " ".join(["and so on"] * 80)
+    text = f"This is her own number, {fill}, {NUMBER}, {fill}, and {OPEN}."
+    found = look(text, [OPEN], NUMBER)
+    assert found is not None
+    for said in found.where:
+        assert said.startswith("... ") and said.endswith(" ...")
+        assert set(said.replace(NUMBER, "").replace(",", "").split()) == {"...", "and", "so", "on"}
+    assert found.because[0].startswith("... ") and found.because[0].endswith(f"{OPEN}.")
+
+
+@pytest.mark.parametrize(
+    "short", ["as Mr. Reed says", "says Prof. Reed", "in the words of J. Reed", "as No. 5. says"]
+)
+def test_a_not_before_a_short_form_is_passed_on(short: str) -> None:
+    text = f"They met. Bo rang {NUMBER} once. It is not, {short}, the line for everybody."
+    found = look(text, ["the line for everybody"], NUMBER)
+    assert found is not None and "It is not" in found.because[0]
+
+
+@pytest.mark.parametrize(
+    ("page_says", "copied"),
+    [
+        ("Ring the [desk for all](https://x.example.com/a) of the shop",
+         "desk for all of the shop"),
+        ("Ring the [desk for all](https://x.example.com/a) of the shop",
+         "[desk for all](https://x.example.com/a) of the shop"),
+        ("Ring the desk for all of [[moss-press|the shop]]", "desk for all of the shop"),
+        ("Ring the desk for all of [[the shop]]", "desk for all of the shop"),
+        ("Ring the desk for all[^1] of the shop", "desk for all of the shop"),
+        ("Ring the desk for all of the shop", "desk for all[^1] of the shop"),
+    ],
+)  # fmt: skip
+def test_what_a_reader_does_not_see_may_be_left_out(page_says: str, copied: str) -> None:
+    assert look(f"{page_says}: {NUMBER}.", [copied], NUMBER) is not None
+
+
+def test_the_address_of_a_link_is_no_reason() -> None:
+    text = f"See [it](https://x.example.com/public/desk/for/everybody): {NUMBER}."
+    assert look(text, ["https://x.example.com/public/desk/for/everybody"], NUMBER) is None
 
 
 def test_a_script_without_spaces() -> None:
@@ -344,6 +424,12 @@ def test_a_field_is_cleared_by_what_the_page_says_and_not_by_its_name(
     if told:
         assert model.checked[0][0]["field"] == "public_line"
         assert model.checked[0][0]["where"] == [f"public_line: {number}"]
+
+
+@pytest.mark.parametrize("nothing", ["", "none", "None.", "nothing", "no", "n/a", None])
+def test_ways_to_say_that_nothing_speaks_against_it(nothing: str | None) -> None:
+    reply = json.dumps({"checks": [{"id": "v1", "against": nothing, "shown": "yes"}]})
+    assert privacy_decide.parse_confirmation(reply, ["v1"]) == {"v1"}
 
 
 def test_the_second_prompt_asks_for_what_speaks_against_it_first() -> None:

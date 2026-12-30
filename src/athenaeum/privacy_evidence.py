@@ -3,10 +3,12 @@
 
 A model that clears a value copies the words that show it. :func:`evidence_for` looks
 whether they are on the page and are more than the value and the name of its field. It
-gives back the page's own text, not the model's copy: the whole sentence of each piece, so
-that a "not" in front of it is not lost, and the text around the value, where a reason
-against the answer would stand. Whether the words mean what the model says is asked in a
-second call (:mod:`athenaeum.privacy_decide`).
+gives back the page's own text, not the model's copy: the whole sentence of each piece and
+the ones beside it, so that a "not" in front of it is not lost, and what the page says around
+the value, where a reason against the answer would stand: the sentences beside it, the
+headings it is under, the line that introduces its list or table, and the names of the
+columns. Text that is left out of a sentence is marked with :data:`LEFT_OUT`. Whether the
+words mean what the model says is asked in a second call (:mod:`athenaeum.privacy_decide`).
 
 Layering: tier 0 (foundation). Never logs: all of this is text of a page.
 """
@@ -18,7 +20,7 @@ import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
-__all__ = ["Evidence", "evidence_for", "in_spaced_word"]
+__all__ = ["LEFT_OUT", "Evidence", "evidence_for", "in_spaced_word"]
 
 Place = tuple[int, int]
 
@@ -28,11 +30,13 @@ _PIECE_MAX_CHARS = 600
 #: The words a reason must have besides values and field names. Two, as in "write to", say
 #: nothing about a value.
 _MIN_WORDS = 3
-#: How far a sentence without an end is followed to each side.
+#: How far a sentence is followed to each side.
 _REACH = 400
+#: Stands for the rest of a sentence that is longer.
+LEFT_OUT = "..."
 #: The most text around one value. One that stands in more places than fit here cannot be
 #: checked, so it is not cleared.
-_WHERE_MAX_CHARS = 2_000
+_WHERE_MAX_CHARS = 3_000
 
 #: Scripts whose words have spaces between them, as the names of their letters begin. Any
 #: other script counts as one without.
@@ -42,13 +46,29 @@ _SPACED_SCRIPTS = (
 )  # fmt: skip
 
 _PARAGRAPH = re.compile(r"\n[^\S\n]*\n\s*")
-#: Where a sentence, a list item, a table row or a heading ends.
+_ITEM = r"(?:[-*+]|\d+[.)])[^\S\n]"
+#: Where a sentence, a list item, a table row or a heading ends. Not every full stop does:
+#: see :func:`_is_short`.
 _SENTENCE = re.compile(
-    r"\n(?=[^\S\n]*(?:[-*+>|]|#{1,6}|\d+[.)])[^\S\n])"
+    rf"\n(?=[^\S\n]*(?:{_ITEM}|[>|]|#{{1,6}}[^\S\n]))"
     r"|(?<=[.!?])[\"'\u201d\u2019)\]*_]*\s+"
     r"|(?<=[\u3002\uff01\uff1f])"
 )
-_HEADING = re.compile(r"^#{1,6}[^\S\n]+\S.*$", re.MULTILINE)
+_ITEM_LINE = re.compile(rf"[^\S\n]*{_ITEM}")
+_HEADING_LINE = re.compile(r" {0,3}(#{1,6})[^\S\n]+\S")
+_UNDERLINE = re.compile(r" {0,3}(=+|-+)[^\S\n]*$")
+_COLUMNS = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+_BOLD_LINE = re.compile(r"[^\S\n]*(\*\*|__)\S.*\1:?[^\S\n]*$")
+#: A full stop after one of these, after a word of up to three letters or after a number is
+#: not taken for the end of a sentence. Too much text is passed on then, never too little.
+_LONGER_SHORT_FORMS = frozenset(
+    {"prof", "dept", "capt", "sept", "assn", "approx", "attn", "messrs", "corp", "univ", "resp"}
+)
+#: What a reader of the page does not see: the address of a link, the page a wiki link leads
+#: to when it has a text of its own, and the mark of a footnote.
+_UNSEEN = re.compile(
+    r"(?<=\])\([^()\s]*(?:\s+\"[^\"\n]*\")?\)|(?<=\[\[)[^\[\]|\n]*\||\[\^[^\]\s]+\]"
+)
 
 
 @dataclass(frozen=True)
@@ -121,45 +141,64 @@ def _distance(one: Place, other: Place) -> int:
     return max(one[0] - other[1], other[0] - one[1], 0)
 
 
-def _found(
-    text: str, seen: Iterable[Place], piece: str, spans: Sequence[Place]
-) -> tuple[Place, Place] | None:
-    """The part of *seen* that has *piece*, and where in it: the place nearest to *spans*."""
-    wanted = [word.text for word in _words(piece)]
-    found: list[tuple[int, Place, Place]] = []
+def _unseen(text: str) -> list[Place]:
+    return [match.span() for match in _UNSEEN.finditer(text)]
+
+
+def _outside(words: Iterable[_Word], places: Sequence[Place]) -> list[_Word]:
+    """Those of *words* that no one of *places* has a part of."""
+    return [w for w in words if not any(w.start < end and start < w.end for start, end in places)]
+
+
+def _found(text: str, seen: Iterable[Place], piece: str, spans: Sequence[Place]) -> Place | None:
+    """Where one of the parts *seen* has *piece*: the place nearest to *spans*. The piece may
+    be copied with what a reader does not see (:data:`_UNSEEN`), or without it."""
+    copied = _words(piece)
+    wanted = [word.text for word in copied]
+    read = [word.text for word in _outside(copied, _unseen(piece))]
+    unseen = _unseen(text)
+    found: list[tuple[int, Place]] = []
     for part in seen:
         words = _words(text, *part)
-        for at in _runs(words, wanted):
-            place = (words[at].start, words[at + len(wanted) - 1].end)
-            found.append((min(_distance(place, span) for span in spans), part, place))
-    if not found:
-        return None
-    return min(found)[1:]
+        for there, given in ((words, wanted), (_outside(words, unseen), read)):
+            for at in _runs(there, given):
+                place = (there[at].start, there[at + len(given) - 1].end)
+                found.append((min(_distance(place, span) for span in spans), place))
+    return min(found)[1] if found else None
 
 
 def _telling(text: str, place: Place, taken: Iterable[Place], names: Iterable[str]) -> int:
     """How many words of *place* are left without those *taken* and without *names*."""
-    taken = list(taken)
-    words = [
-        w
-        for w in _words(text, *place)
-        if not any(w.start < end and start < w.end for start, end in taken)
-    ]
+    words = _outside(_words(text, *place), [*taken, *_unseen(text)])
     for name in sorted((_words(n) for n in names), key=len, reverse=True):
         for at in reversed(list(_runs(words, [w.text for w in name]))):
             del words[at : at + len(name)]
     return len(words)
 
 
-def _sentences(text: str, part: Place) -> list[list[Place]]:
-    """The sentences of *part*, by paragraph."""
+def _is_short(text: str, at: int) -> bool:
+    """Whether the full stop before *at* follows a short form, an initial or a number."""
+    before = re.search(r"([^\W_]+)\.$", text[max(0, at - 20) : at])
+    if before is None:
+        return False
+    word = before.group(1).casefold()
+    return len(word) <= 3 or word.isdecimal() or word in _LONGER_SHORT_FORMS
+
+
+def _sentences(text: str) -> list[list[Place]]:
+    """The sentences of *text*, by paragraph. A table row is one."""
     out: list[list[Place]] = []
-    at = part[0]
-    for gap in [*_PARAGRAPH.finditer(text, *part), None]:
-        stop = part[1] if gap is None else gap.start()
+    at = 0
+    for gap in [*_PARAGRAPH.finditer(text), None]:
+        stop = len(text) if gap is None else gap.start()
         sentences: list[Place] = []
         begun = at
         for end in _SENTENCE.finditer(text, at, stop):
+            line = text[text.rfind("\n", 0, end.start()) + 1 : end.start()]
+            if "\n" not in end.group() and line.lstrip().startswith("|"):
+                continue
+            if _is_short(text, end.start()) and "\n" not in end.group():
+                continue
             sentences.append((begun, end.start()))
             begun = end.end()
         sentences.append((begun, stop))
@@ -168,25 +207,169 @@ def _sentences(text: str, part: Place) -> list[list[Place]]:
     return out
 
 
-def _around(text: str, part: Place, place: Place, beside: int) -> str:
-    """The sentences *place* is in, with *beside* more on each side, in one line."""
-    for sentences in _sentences(text, part):
-        inside = [n for n, (a, b) in enumerate(sentences) if a < place[1] and place[0] < b]
+def _cut(text: str, first: int, last: int, place: Place) -> str:
+    """``text[first:last]`` in one line, no further than :data:`_REACH` from *place*. What is
+    left out is left out between two words, and marked."""
+    begin, end = max(first, place[0] - _REACH), min(last, place[1] + _REACH)
+    if begin > first:
+        space = re.search(r"\s", text[begin : place[0]])
+        begin = place[0] if space is None else begin + space.end()
+    if end < last:
+        spaces = [m.start() for m in re.finditer(r"\s", text[place[1] : end])]
+        end = place[1] + (spaces[-1] if spaces else 0)
+    return " ".join(
+        [
+            *([LEFT_OUT] if begin > first else []),
+            *text[begin:end].split(),
+            *([LEFT_OUT] if end < last else []),
+        ]
+    )
+
+
+def _around(text: str, sentences: Sequence[Sequence[Place]], place: Place) -> str:
+    """The sentences *place* is in, with one more on each side in the same paragraph."""
+    for paragraph in sentences:
+        inside = [n for n, (a, b) in enumerate(paragraph) if a < place[1] and place[0] < b]
         if inside:
-            first = sentences[max(0, inside[0] - beside)][0]
-            last = sentences[min(len(sentences) - 1, inside[-1] + beside)][1]
-            break
-    else:
-        first, last = place
-    first = min(place[0], max(first, place[0] - _REACH))
-    last = max(place[1], min(last, place[1] + _REACH))
-    return " ".join(text[first:last].split())
+            first = paragraph[max(0, inside[0] - 1)][0]
+            last = paragraph[min(len(paragraph) - 1, inside[-1] + 1)][1]
+            return _cut(text, min(first, place[0]), max(last, place[1]), place)
+    return _cut(text, *place, place)
 
 
-def _heading_over(text: str, part: Place, place: Place) -> str:
-    """The last heading above *place* in *part*; ``""`` when it has none."""
-    over = [m.group() for m in _HEADING.finditer(text, part[0], place[0])]
-    return " ".join(over[-1].split()) if over else ""
+class _Lines:
+    """The lines of a page, for what stands above a value and says what it is."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._places: list[Place] = []
+        at = 0
+        for line in text.split("\n"):
+            self._places.append((at, at + len(line)))
+            at += len(line) + 1
+        self._lines = [text[a:b] for a, b in self._places]
+
+    def _level(self, number: int) -> int:
+        """How deep a heading line *number* is; 0 for a line that is none."""
+        heading = _HEADING_LINE.match(self._lines[number])
+        if heading is not None:
+            return len(heading.group(1))
+        under = self._lines[number + 1] if number + 1 < len(self._lines) else ""
+        line = self._lines[number]
+        if _UNDERLINE.match(under) and line.strip() and "|" not in line and not self._item(number):
+            return 1 if "=" in under else 2
+        return 0
+
+    def _item(self, number: int) -> bool:
+        return _ITEM_LINE.match(self._lines[number]) is not None
+
+    def _blank(self, number: int) -> bool:
+        return not self._lines[number].strip()
+
+    def _indent(self, number: int) -> int:
+        line = self._lines[number].expandtabs(4)
+        return len(line) - len(line.lstrip())
+
+    def _sentence(self, number: int) -> Place:
+        """The end of the text on line *number*, from which its last sentences are taken."""
+        first, last = self._places[number]
+        return max(first, last - 1), last
+
+    def _above(self, number: int) -> int | None:
+        """The last line above *number* with something on it."""
+        return next((n for n in range(number - 1, -1, -1) if not self._blank(n)), None)
+
+    def over(self, place: Place) -> tuple[list[Place], list[Place]]:
+        """Whole lines above *place* that say what is under them, and the ends of the texts
+        that introduce it."""
+        number = next(n for n, (_, end) in enumerate(self._places) if place[0] <= end)
+        whole: list[Place] = []
+        introducing: list[Place] = []
+        depth = self._level(number) or 7
+        for n in range(number - 1, -1, -1):
+            level = self._level(n)
+            if 0 < level < depth:
+                whole.append(self._places[n])
+                depth = level
+        top = self._top_of_table(number)
+        if top is not None:
+            if top != number:
+                whole.append(self._places[top])
+        else:
+            top, parents = self._top_of_list(number)
+            whole.extend(self._places[n] for n in parents)
+        before = self._above(top)
+        if before is not None and not self._level(before) and not _UNDERLINE.match(
+            self._lines[before]
+        ):
+            line = self._lines[before]
+            if top != number or self._item(number) or self._introduces(line):
+                introducing.append(self._sentence(before))
+        return sorted(whole), introducing
+
+    @staticmethod
+    def _introduces(line: str) -> bool:
+        return line.rstrip(" *_").endswith((":", "\uff1a")) or _BOLD_LINE.match(line) is not None
+
+    def _top_of_table(self, number: int) -> int | None:
+        """The line with the names of the columns, when line *number* is in a table."""
+        first = number
+        while first >= 0 and "|" in self._lines[first]:
+            if first and _COLUMNS.match(self._lines[first]) and "|" in self._lines[first - 1]:
+                return first - 1
+            first -= 1
+        return None
+
+    def _top_of_list(self, number: int) -> tuple[int, list[int]]:
+        """The first line of the list line *number* is in, and the items above it that it is
+        under. The line itself, when it is in none."""
+        parents: list[int] = []
+        first = number
+        while first > 0 and not self._item(first) and not self._blank(first - 1):
+            if self._level(first - 1):
+                break
+            first -= 1  # up to the item this line goes on
+        if not self._item(first):
+            return self._top_of_text(number), parents
+        depth = self._indent(first)
+        for n in range(first - 1, -1, -1):
+            if self._blank(n):
+                continue
+            if self._level(n):
+                break
+            if self._item(n):
+                first = n
+                if self._indent(n) < depth:
+                    parents.append(n)
+                    depth = self._indent(n)
+            elif not self._indent(n) and not self._goes_on(n):
+                break
+        return first, parents
+
+    def _goes_on(self, number: int) -> bool:
+        """Whether a line without an indent goes on with a list item above it."""
+        while number > 0 and not self._blank(number - 1):
+            number -= 1
+            if self._item(number):
+                return True
+            if self._level(number):
+                return False
+        return False
+
+    def _top_of_text(self, number: int) -> int:
+        while number > 0 and not self._blank(number - 1) and not self._level(number - 1):
+            number -= 1
+        return number
+
+    def under_heading(self, place: Place) -> Place | None:
+        """The start of the text under the heading *place* is in."""
+        number = next(n for n, (_, end) in enumerate(self._places) if place[0] <= end)
+        if not self._level(number):
+            return None
+        for n in range(number + 1, len(self._lines)):
+            if not self._blank(n) and not _UNDERLINE.match(self._lines[n]):
+                return None if self._level(n) else (self._places[n][0], self._places[n][0] + 1)
+        return None
 
 
 def evidence_for(
@@ -203,31 +386,34 @@ def evidence_for(
 
     *seen* are the parts of *text* the model was given, *spans* the places of the value.
     Each piece of *because* must stand in one of the parts, whatever its spaces, marks and
-    letter case. *taken*, the places of all flagged values and pointers, and *names*, those
-    of the fields, do not count as words of a reason. A value *in_field* has no heading.
+    letter case, with or without the address of a link. *taken*, the places of all flagged
+    values and pointers, and *names*, those of the fields, do not count as words of a
+    reason. A value *in_field* is under nothing.
     """
     if not spans or not 0 < len(because) <= _MAX_PIECES:
         return None
     names, taken = list(names), list(taken)
     telling = 0
     reasons: dict[str, None] = {}
+    sentences = _sentences(text)
     for piece in because:
-        found = _found(text, seen, piece, spans) if len(piece) <= _PIECE_MAX_CHARS else None
-        if found is None:
+        place = _found(text, seen, piece, spans) if len(piece) <= _PIECE_MAX_CHARS else None
+        if place is None:
             return None
-        part, place = found
         telling += _telling(text, place, taken, names)
-        reasons[_around(text, part, place, 0)] = None
+        reasons[_around(text, sentences, place)] = None
     if telling < _MIN_WORDS:
         return None
     where: dict[str, None] = {}
+    lines = _Lines(text)
     for span in spans:
-        held = next((p for p in seen if p[0] <= span[0] and span[1] <= p[1]), None)
-        if held is None:
-            return None
-        if not in_field and (heading := _heading_over(text, held, span)):
-            where[heading] = None
-        where[_around(text, held, span, 1)] = None
+        if not in_field:
+            whole, introducing = lines.over(span)
+            where |= {_cut(text, *line, (line[0], line[0])): None for line in whole}
+            where |= {_around(text, sentences, end): None for end in introducing}
+        where[_around(text, sentences, span)] = None
+        if not in_field and (under := lines.under_heading(span)) is not None:
+            where[_around(text, sentences, under)] = None
     if sum(map(len, where)) > _WHERE_MAX_CHARS:
         return None
     return Evidence(tuple(where), tuple(reasons))
