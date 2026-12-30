@@ -177,9 +177,8 @@ Without an answer the value stays private, for good. No model is asked about it 
 Only a person can answer: an agent, triage and a client over HTTP cannot. Use `athenaeum
 decisions answer`. An answer you write into `wiki/_pending_questions.md` yourself is taken
 only when it is `private` or `reject`, because that file is synced and does not show who
-wrote in it. When the page is
-merged into another, the question goes along, and two questions about one value on one page
-become one.
+wrote in it. When the page is merged into another, the question goes along, and two questions
+about one value on one page become one.
 
 When no model answered, you are not asked yet. Later runs ask a model again. Only replies that
 could not be used count, not failed calls or limits, and after three of them the question goes
@@ -194,8 +193,8 @@ these, unless a setting already keeps it elsewhere or it belongs on every page (
 in the same model call. If it is private, or not clear, a pointer replaces the field's whole
 value. **A field in which no detector flags anything is not noticed**, whatever its name says.
 Fields with an id, a time, a source or a mark that athenaeum reads itself, such as `sources`,
-`related` or `valid_until`, are not looked at.
-Pages that are there already are not looked at, and `emails`, `phones` and the other contact
+`related` or `valid_until`, are not looked at. Pages that are there already are not looked at
+either, and `emails`, `phones` and the other contact
 fields keep the settings they have.
 
 When a setting names a private location for the values of the rule that flagged the field
@@ -224,8 +223,9 @@ it had, and what it was to be written from stays where it is.
   (`librarian.hold_unscreened_raw`), a held one stays out. The run that held it exits `1` when
   the note was taken in as it is, and `0` when the librarian had written the page from it.
   Later runs leave it alone, ask no model about it and exit `0`, until something changes that
-  decides about it: the note, the allowlist, a "not PII" verdict, a recorded decision about its page, a privacy rule or
-  another setting, or the version of athenaeum. The next run after that tries it again.
+  decides about it: the note, the allowlist, a "not PII" verdict, a recorded decision about its
+  page, a privacy rule or another setting, or the version of athenaeum. The next run after that
+  tries it again.
 - An auto-memory page works the same way, on the nightly runs.
 - When a value could not be decided about because the model did not answer, the note is not
   held: the value leaves the page and is asked about again, as the section before this says.

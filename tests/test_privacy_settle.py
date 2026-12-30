@@ -144,7 +144,7 @@ def test_settle_without_a_model_writes_nothing(
 def test_settle_leaves_a_page_alone_when_the_model_does_not_answer(
     root: Path, client: Client
 ) -> None:
-    client.reply = "I would rather not say."
+    client._reply = lambda items: "I would rather not say."
     before = tree(root)
     assert main(["privacy", "settle", "bbbb0002", "--path", str(root)]) == 1
     assert {k: v for k, v in tree(root).items() if k in before} == before
