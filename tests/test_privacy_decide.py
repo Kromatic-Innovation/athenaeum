@@ -883,13 +883,26 @@ def test_a_value_is_found_although_its_neighbour_is_stored_nowhere(
         assert files_holding(store.root, value) <= {"athenaeum.yaml"}
 
 
-def test_values_that_partly_overlap_leave_together(store: Store) -> None:
-    text = f"{PHONE} 1200 Birch Lane"  # the number pattern takes the "1200" along
-    client = Client(decisions({f"{PHONE} 1200": CLEAR, "1200 Birch Lane": MATCH}))
+def test_values_that_partly_overlap_leave_together(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "badge", r"badge \d+ \d+")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("badges", ["badge"])]}})
+    text = "badge 77 1200 Birch Lane"
+    client = Client(decisions({"badge 77 1200": CLEAR, "1200 Birch Lane": MATCH}))
     page = store.step(text, client)
-    assert PHONE not in page and "Birch" not in page
+    assert "77" not in re.sub(r"\[sensitive:[^\]]*\]", "", page) and "Birch" not in page
     shown = store.facade.vault.resolve(page)
-    assert f"{PHONE} 1200" in shown and "1200 Birch Lane" in shown
+    assert "badge 77 1200" in shown and "1200 Birch Lane" in shown
+
+
+def test_a_number_beside_an_address_is_decided_on_its_own(store: Store) -> None:
+    text = "Ring (555) 010-0177 12 Harbour Road, or (555-010-0177)."
+    client = Client(decisions({"(555) 010-0177": CLEAR, "12 Harbour Road": MATCH}))
+    page = store.step(text, client)
+    asked = [i["value"] for i in flagged(client.requests[0]["messages"][0]["content"])]
+    assert asked == ["(555) 010-0177", "555-010-0177", "12 Harbour Road"]
+    assert re.sub(r"\[sensitive:[^\]]*\]", "<>", page) == "Ring (555) 010-0177 <>, or ()."
 
 
 def test_an_undecided_address_around_a_withheld_value_can_be_read_back(
