@@ -665,26 +665,6 @@ def value_key_for(context: AttributionContext, value: str) -> str:
     return digest.hexdigest()
 
 
-def store_value_key(
-    store: storage.StorageFacade, config: dict[str, Any] | None
-) -> storage.ValueKey | None:
-    """The store's key for hashes that stand for something private, made on first use;
-    ``None`` when it cannot be used. It lies where :func:`build_attribution_context`
-    keeps it, and nothing else is read."""
-
-    def load() -> bytes:
-        destination = storage.record_destination(
-            store, config, page_type=pii.PII_ENTITY_CLASS
-        )
-        place = storage.attribution_place(
-            store, config, surface_class=pii.PII_ENTITY_CLASS, given=destination
-        )
-        root = place.root if isinstance(place, storage.Destination) else place
-        return _load_or_mint_value_key_secret(root)
-
-    return storage.open_value_key(load)
-
-
 def build_attribution_context(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,

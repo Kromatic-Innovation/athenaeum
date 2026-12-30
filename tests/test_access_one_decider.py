@@ -127,6 +127,7 @@ FACADE_NON_CONTENT_METHODS = frozenset(
         "history",
         "init_result",
         "legacy",
+        "loaded_config",
         "location_for",
         "locations",
         "policy",
