@@ -1025,7 +1025,7 @@ class _RuledMover:
         from athenaeum.registry import prune_body_email_index
 
         index = self.store.state.ref("_index.md", location=DEFAULT_ADAPTER_NAME)
-        if self.store.stat(index) is not None:
+        if self.store.meta(index) is not None:
             rebuild_index(self.store, config=self.config)
             self.store.forget_undo(index)
         _found, wiki, home = compile_wiki(self.store, None)
