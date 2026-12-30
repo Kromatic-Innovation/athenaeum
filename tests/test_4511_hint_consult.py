@@ -33,6 +33,7 @@ def _hinted(wiki: Path, text: str, reader) -> list[str]:
         ("Alex Longname called.", ["Alex Longname"]),
         ("alex longname called.", ["Alex Longname"]),
         ("Alex Other called.", []),
+        ("From: Alex Other <alex@example.com>", []),
         ("Robin Alex and Sam-Alex Other.", []),
         ("Alex Longname was there. Alex spoke.", ["Alex", "Alex Longname"]),
     ],

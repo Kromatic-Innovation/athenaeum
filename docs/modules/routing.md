@@ -30,7 +30,8 @@ from a long note. The word belongs to a longer name when it lies inside another
 person's indexed name, or when a word next to it on the same line reads as a name:
 capitalised and not a common word, or an initial, also across a particle such as
 `van der`, or when it sits in an address or URL that carries another name part
-(`alex.other@example.com`). The page's own names never count against it. A line break ends a name.
+(`alex.other@example.com`). A plain `alex@example.com` or `@alex` counts only where
+the note has not used the word in a longer name. The page's own names never count against it. A line break ends a name.
 In all-lower-case or all-capitals text, and in scripts without case, only an indexed
 longer name counts. The common words are mostly English. Pages of any other type, or
 of none, match as before. Each skip is logged with its reason and without note text.

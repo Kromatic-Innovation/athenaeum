@@ -92,13 +92,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - A person page named by one word, such as a first name (title or alias), is no
   longer matched by that word inside a longer personal name. A note about "Alex
-  Longname" or "Robin Alex" is no longer offered to the page "Alex", neither as a
-  match nor as a person hint. A neighbouring capitalised word is read as part of a
-  name unless it is a common word (mostly English), so some real mentions are now
-  missed, and a page titled with a surname alone no longer matches it after a first
-  name. Where case says nothing, only a longer name that is already indexed counts.
-  Each skip is logged. Pages already filled this way are not changed; see
-  `athenaeum correct-notes` (athenaeum#4511).
+  Longname" or "Robin Alex" is no longer offered to the page "Alex", neither as
+  a match nor as a person hint. An address or URL with another name part does
+  not count, nor does a plain `alex@example.com` in a note that also has the
+  name in a longer one. A neighbouring capitalised word is read as part of a
+  name unless it is a common word (mostly English), so some real mentions are
+  now missed, and a page titled with a surname alone no longer matches it after
+  a first name. Where case says nothing, only a longer name that is already
+  indexed counts. Each skip is logged. Pages already filled this way are not
+  changed; see `athenaeum correct-notes` (athenaeum#4511).
 - When the librarian compiles a page, it now decides about each email address, phone
   number and street address on it instead of taking out every address and number. A
   general contact address can stay on a company's page; a private one moves to its

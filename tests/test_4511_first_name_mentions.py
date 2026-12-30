@@ -382,3 +382,27 @@ def test_single_note_path_offers_the_other_person_as_new(
     skip_list = prompt.partition("## Already matched entities (skip these)")[2].split("##")[0]
     assert "alex" not in skip_list.lower()
     assert (wiki / "aaaa0001.md").read_bytes() == before
+
+
+def test_a_plain_address_is_not_counted_beside_a_longer_name() -> None:
+    assert _counted("From: Alex Other <alex@example.com>") == 0
+    assert _counted("alex@example.com") == 1
+    assert _counted("Alex Other. Alex said so. @alex") == 1
+
+
+@pytest.mark.parametrize("text", ["Alex Longname's plan", "Alex J. Longname's plan"])
+def test_the_pages_surname_in_the_possessive_counts(text: str) -> None:
+    assert _counted(text, own=("Alex", "Alexandra Longname")) == 1
+
+
+@pytest.mark.parametrize("text", ["## Alex Decisions", "Alex Review PR", "Alex Follow-up"])
+def test_a_section_noun_after_the_name_is_no_surname(text: str) -> None:
+    assert _counted(text) == 1
+
+
+def test_an_address_header_does_not_match_the_first_name_page(
+    tmp_path: Path, content_reader
+) -> None:
+    _page(tmp_path / "wiki", "aaaa0001", "Alex")
+    text = "From: Alex Other <alex@example.com>\nCc: Alex Other <alex@example.com>"
+    assert _matched(tmp_path / "wiki", text, content_reader) == []

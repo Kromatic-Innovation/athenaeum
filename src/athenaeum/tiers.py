@@ -168,7 +168,7 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.name_embeddings import NameVectorCache
-from athenaeum.name_mentions import PersonNames, beside_name_word
+from athenaeum.name_mentions import PersonNames, own_mentions
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
     derive_description_from_body,
@@ -4547,30 +4547,23 @@ def _naming_pieces(
     alone = len(words) == 1 and bool(first_name)
     own = frozenset(w.casefold() for w in [*words, *(first_name.split() if alone else ())])
 
-    def names_page(text: str, start: int, end: int) -> bool:
-        return not (alone and beside_name_word(text, start, end, own))
+    def of_page(text: str, pattern: str) -> list[tuple[int, int]]:
+        found = [m.span() for m in re.finditer(pattern, text, re.IGNORECASE)]
+        return own_mentions(text, found, own)[0] if alone else found
+
     # The name is looked for in the whole note, so a line break or a cut inside it
     # does not hide it.
     full = r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b"
-    spans = [
-        m.span()
-        for m in re.finditer(full, content, re.IGNORECASE)
-        if names_page(content, *m.span())
-    ]
+    spans = of_page(content, full)
     if spans and first_name and not alone:
         first = r"\b" + re.escape(unicodedata.normalize("NFC", first_name)) + r"\b"
         after = spans[0][1]
-        for m in re.compile(first, re.IGNORECASE).finditer(content, after):
-            # The first name inside another personal name is another person.
-            if beside_name_word(content, m.start(), m.end(), own):
-                continue
-            spans.append(m.span())
+        found = [m.span() for m in re.compile(first, re.IGNORECASE).finditer(content)]
+        # The first name inside another personal name is another person.
+        spans += [s for s in own_mentions(content, found, own)[0] if s[0] >= after]
     sections: list[tuple[int, int]] = []
     for heading in re.finditer(r"(?m)^(#{1,6})[ \t]+.*$", content):
-        if not any(
-            names_page(heading.group(0), *m.span())
-            for m in re.finditer(full, heading.group(0), re.IGNORECASE)
-        ):
+        if not of_page(heading.group(0), full):
             continue
         level = len(heading.group(1))
         nxt = re.compile(rf"(?m)^#{{1,{level}}}[ \t]+").search(content, heading.end())

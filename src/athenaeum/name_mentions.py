@@ -25,7 +25,8 @@ The text often cannot tell. The choices made:
   only a known longer name counts. This prefers keeping the match.
 - A line break ends a name, unless the longer name is a known one.
 - Inside an address, URL or handle, another name part makes the word somebody
-  else's; ``alex@example.com`` counts.
+  else's. A plain ``alex@example.com`` counts, unless the note also uses the word in
+  a longer name.
 
 The neighbouring words listed are mostly English.
 """
@@ -33,7 +34,7 @@ The neighbouring words listed are mostly English.
 from __future__ import annotations
 
 import re
-from collections.abc import Hashable, Iterable
+from collections.abc import Hashable, Iterable, Sequence
 
 #: Reasons a mention does not count, as they are logged. Neither quotes the note.
 KNOWN_NAME = "inside another person's known name"
@@ -46,23 +47,26 @@ NOT_NAME_WORDS: frozenset[str] = frozenset(
     """
     a about action actions actually additionally after afternoon afterwards again
     against agenda ain all already also although always am an and any anyway apparently
-    apr april are aren as asap at aug august basically bcc be because been before being
-    between but by can cc ceo cfo clearly cmo coo could couldn cto currently dec
-    december definitely did didn do does doesn don during each earlier eg else eod eta
-    etc even evening ever every evp feb february feedback finally first for fri friday
-    from further furthermore fyi had hadn has hasn have haven he hence her here him his
-    how however hr i ie if in indeed instead into is isn it items its jan january jul
-    july jun june just last later let mar may maybe me meanwhile meeting might minutes
-    mon monday month moreover morning must my never next night no noon nor not notes nov
-    november now oct october of off often ok okay on only onto ooo or otherwise our out
-    over per perhaps please plus pm po probably qa quarter re recently sat saturday
-    second sep sept september shall she should shouldn since so some sometimes soon
-    sorry status still summary sun sunday sure svp tasks tba tbd than that the their
-    them then there therefore these they this those though through thu thur thurs
-    thursday thus to today todo together tomorrow tonight toward towards tue tues
-    tuesday under unless until up update updates upon us usually via vp vs was wasn we
-    wed wednesday week weekend were weren wfh what when where whether which while who
-    whose why will with without won would wouldn yeah year yes yesterday yet you your
+    apr april are aren as asap at attendees aug august background basically bcc be
+    because been before being between blockers but by can cc ceo cfo clearly cmo context
+    coo could couldn cto currently dec december decision decisions definitely details
+    did didn do does doesn don draft during each earlier eg else eod eta etc even
+    evening ever every evp feb february feedback finally first follow-up followup for
+    fri friday from further furthermore fyi goal goals had hadn has hasn have haven he
+    hence her here him his how however hr i ie if in indeed instead into is isn it item
+    items its jan january jul july jun june just last later let log mar may maybe me
+    meanwhile meeting might minutes mon monday month moreover morning must my never next
+    night no noon nor not notes nov november now oct october of off often ok okay on
+    only onto ooo or otherwise our out over owner owners per perhaps plan please plus pm
+    po present probably project qa quarter re recap recently reminder result results
+    review sat saturday second section sep sept september shall she should shouldn since
+    so some sometimes soon sorry status still subject summary sun sunday sure svp task
+    tasks tba tbd team than that the their them then there therefore these they this
+    those though through thu thur thurs thursday thus time title to today todo together
+    tomorrow tonight topic topics toward towards tue tues tuesday under unless until up
+    update updates upon us usually via vp vs was wasn we wed wednesday week weekend were
+    weren wfh what when where whether which while who whose why will with without won
+    would wouldn yeah year yes yesterday yet you your
     """.split()
 )
 
@@ -71,27 +75,25 @@ NOT_NAME_WORDS: frozenset[str] = frozenset(
 #: surnames ("Dean", "March"), so there they are read as one.
 _NOT_NAME_BEFORE: frozenset[str] = frozenset(
     """
-    add added advisor agreed agrees ask asked asking asks assigned attendees aunt
-    background best blockers bonjour book booked boss brief briefed bring brother
-    brought bye call called calling calls captain caught chair chat chatted check
-    checked cheers chef chief ciao client close closed coach cofounder colleague come
-    coming confirm confirmed congrats congratulations contact contacted context copied
-    cousin customer dad dame date dean dear decide decided decision decisions designer
-    details director discuss discussed doctor dr draft email emailed emails engineer
-    father feels find follow followed following followup forward forwarded found founder
-    friend gave get gets getting give goal goals goodbye got grandma grandpa hallo hello
-    help helped hey hi hola include included including intern intro introduce introduced
-    invite invited item join joined joins judge keep kept know kudos lady lead left log
-    loop looped lord made make manager march meet meets mention mentioned mentor message
+    add added advisor agreed agrees ask asked asking asks assigned aunt best bonjour
+    book booked boss brief briefed bring brother brought bye call called calling calls
+    captain caught chair chat chatted check checked cheers chef chief ciao client close
+    closed coach cofounder colleague come coming confirm confirmed congrats
+    congratulations contact contacted copied cousin customer dad dame date dean dear
+    decide decided designer director discuss discussed doctor dr email emailed emails
+    engineer father feels find follow followed following forward forwarded found founder
+    friend gave get gets getting give goodbye got grandma grandpa hallo hello help
+    helped hey hi hola include included including intern intro introduce introduced
+    invite invited join joined joins judge keep kept know kudos lady lead left loop
+    looped lord made make manager march meet meets mention mentioned mentor message
     messaged met miss mom mother mr mrs ms mum mx need needs note noted nudge nudged
-    nurse officer owes owner owners paged pair paired partner ping pinged pinging plan
-    plans present president prof professor project read recap regards remind reminded
-    reminder replied reply report reported request requested result results rev reverend
-    review reviewed said salut saw say says schedule scheduled section see seeing seen
-    senator send sends sent share shared shipped sign signed sincerely sir sister sits
-    spoke subject sync synced take talk talked task team tell tells text texted thank
-    thanks thinks thought time title told took topic topics uncle updated visit visited
-    wait waiting want wanted wants warned welcome welcomed wrote
+    nurse officer owes paged pair paired partner ping pinged pinging plans president
+    prof professor read regards remind reminded replied reply report reported request
+    requested rev reverend reviewed said salut saw say says schedule scheduled see
+    seeing seen senator send sends sent share shared shipped sign signed sincerely sir
+    sister sits spoke sync synced take talk talked tell tells text texted thank thanks
+    thinks thought told took uncle updated visit visited wait waiting want wanted wants
+    warned welcome welcomed wrote
     """.split()
 )
 
@@ -173,7 +175,8 @@ def beside_name_word(content: str, start: int, end: int, own: frozenset[str] = f
         return True
 
     def other(word: str, *, before: bool = False) -> bool:
-        return word.casefold() not in own and _reads_as_name(word, mention, before=before)
+        bare = _CONTRACTION.sub("", word).casefold()
+        return bare not in own and _reads_as_name(word, mention, before=before)
 
     initials = own - {mention.casefold()}
     initial = _NEXT_INITIAL.match(content, end)
@@ -183,7 +186,7 @@ def beside_name_word(content: str, start: int, end: int, own: frozenset[str] = f
         while more := _NEXT_INITIAL.match(content, after) or _MORE_INITIAL.match(content, after):
             after = more.end()
         surname = _NEXT_WORD.match(content, after)
-        if surname and surname[1].casefold() in initials:
+        if surname and _CONTRACTION.sub("", surname[1]).casefold() in initials:
             return False
         return not any(w.startswith(initial[1].casefold()) for w in initials)
     following = _NEXT_WORD.match(content, end)
@@ -207,6 +210,43 @@ def beside_name_word(content: str, start: int, end: int, own: frozenset[str] = f
     if _CONTRACTION.search(word) or (word.isupper() and 1 < len(word) <= 4):
         return False
     return other(word, before=True)
+
+
+def _is_plain_address(content: str, start: int, end: int) -> bool:
+    """Whether the mention is inside an address, handle or URL."""
+    first, last = start, end
+    while first and not content[first - 1].isspace():
+        first -= 1
+    while last < len(content) and not content[last].isspace():
+        last += 1
+    token = content[first:last]
+    return "@" in token or ("/" in token and "." in token)
+
+
+def own_mentions(
+    content: str,
+    spans: list[tuple[int, int]],
+    own: frozenset[str],
+    known: Sequence[tuple[int, int]] = (),
+) -> tuple[list[tuple[int, int]], list[str]]:
+    """``(spans of *spans* that are the word on its own, reasons the rest are not)``.
+
+    *known* holds the spans of other people's longer names. A plain address or
+    handle does not say whose it is: once the note has used the word in a longer
+    name, it is not counted either.
+    """
+    kept: list[tuple[int, int]] = []
+    reasons: set[str] = set()
+    for start, end in spans:
+        if any(a <= start and end <= b for a, b in known):
+            reasons.add(KNOWN_NAME)
+        elif beside_name_word(content, start, end, own):
+            reasons.add(NAME_WORD)
+        else:
+            kept.append((start, end))
+    if reasons:
+        kept = [span for span in kept if not _is_plain_address(content, *span)]
+    return kept, sorted(reasons)
 
 
 class PersonNames:
@@ -246,13 +286,5 @@ class PersonNames:
                 continue
             pattern = r"\b" + r"\s+".join(re.escape(p) for p in parts) + r"\b"
             known += [m.span() for m in re.finditer(pattern, content, re.IGNORECASE)]
-        count = 0
-        reasons: set[str] = set()
-        for start, end in spans:
-            if any(a <= start and end <= b for a, b in known):
-                reasons.add(KNOWN_NAME)
-            elif beside_name_word(content, start, end, own):
-                reasons.add(NAME_WORD)
-            else:
-                count += 1
-        return len(spans), count, sorted(reasons)
+        kept, reasons = own_mentions(content, spans, own, known)
+        return len(spans), len(kept), reasons
