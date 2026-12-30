@@ -1917,6 +1917,9 @@ def process_batch_run(
                 config,
                 location=wiki_res.location,
             )
+            # The match pass was re-run too, so a hinted person is taken out of
+            # it again, as at submit (athenaeum#4513).
+            st.matched = [m for m in st.matched if m[1] not in st.hint_set.uids]
         _hint_candidates = st.hint_set.candidates or None
         if st.classified is not None:
             # Issue athenaeum#1175: produced synchronously at assembly, already

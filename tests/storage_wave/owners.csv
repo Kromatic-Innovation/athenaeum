@@ -201,6 +201,7 @@ wa1-config,tests/test_4412_drained_queues.py
 wa2-models,tests/test_4416_answer_outlives_its_note.py
 wa2-models,tests/test_4511_first_name_mentions.py
 wa2-models,tests/test_4511_hint_consult.py
+wb03-pii-attribution,tests/test_4513_resumed_hint.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py

@@ -212,6 +212,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A batch run that a later run collects no longer sends a merge request for a
+  person the note was only offered as a hint. It costs one request less, and the
+  page is changed only when the classify result names it (athenaeum#4513).
 - The digits of a UUID, such as the session id in a footnote, are no longer taken for a phone
   number. About one random UUID in 120 was, everywhere a phone is detected: compiled pages,
   `athenaeum storage lint-pii` and `migrate-pii`, `athenaeum outbound-lint`, the drop log, the
