@@ -22,7 +22,7 @@ name that collides with an existing indexed page is either folded into that page
 is a bare email address is resolved to its owning entity or declined outright,
 never minted as an address-named page.
 
-**A one-word person name inside a longer name is not a mention** (athenaeum#4511).
+**A one-word person name inside a longer name is not a mention.**
 A `person` page titled or aliased with one word is not matched or hinted (and, with no full
 name, is not given long-note passages) where the word is part of another indexed person's name, stands beside a word that
 reads as a name, or sits in an address naming someone else. Common words are mostly English.
