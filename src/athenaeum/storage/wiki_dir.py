@@ -147,7 +147,7 @@ from typing import Any, Protocol
 import athenaeum.storage.registry as _registry
 from athenaeum.request_context import current_caller
 from athenaeum.storage import backend as _backend
-from athenaeum.storage import local, paths
+from athenaeum.storage import keep_local, local, paths
 from athenaeum.storage.backend import (
     ANY,
     BackendKeyError,
@@ -1473,6 +1473,28 @@ _CACHE_REFUSAL = (
 )
 
 
+def _is_fallback_file(store: Any, location: Any, names: Sequence[str]) -> bool:
+    """Whether *names*, the path below *location*, is an attribution file or a withheld
+    value kept in ``excluded`` because *store* configures no place for it
+    (:func:`athenaeum.storage.routing.uses_fallback`,
+    :func:`athenaeum.storage.withheld.chosen_by`)."""
+    if location.name != keep_local.FALLBACK_NAME or not names:
+        return False
+    if names[0] == keep_local.CARDS_FOLDER and len(names) > 1:
+        if len(names) > 2 and not (len(names) == 3 and keep_local.is_card_file(names[2])):
+            return False  # the user's own
+        root = Path(store._knowledge_root)
+        folder = location.adapter.resolve_root(root)
+        withheld = sys.modules["athenaeum.storage.withheld"]
+        return not withheld.chosen_by(names[1], store._config, folder, root)
+    return (
+        keep_local.is_attribution_name(names[0])
+        and sys.modules["athenaeum.storage.routing"].uses_fallback(
+            store._config, Path(store._knowledge_root)
+        )
+    )
+
+
 class DirView:
     """Pages, schema files and plain files of one directory (see the module docstring)."""
 
@@ -1612,24 +1634,27 @@ class DirView:
                 targets = [full]
         if self._external and name:
             targets.append(root)  # a followed link may lead out of the view's own location
-        asked: dict[tuple[int, str], tuple[Any, Any]] = {}
+        asked: dict[tuple[int, str], tuple[Any, Any, str]] = {}
         primary: list[tuple[Any, Any, list[str]]] = []
         for index, target in enumerate(targets):
             owners = self._owners(target, what, alive=alive)
             if index == 0:
                 primary = owners
-            for store, location, _names in owners:
-                asked[(store._serial, location.name)] = (store, location)
+            for store, location, names in owners:
+                decides = location.name
+                if _is_fallback_file(store, location, [*names, *leaf]):
+                    decides = keep_local.DEFAULT_LOCATION
+                asked[(store._serial, decides)] = (store, location, decides)
         caller: Any = None
         sensitive = False
         once = _SCAN_CHECKS.get()
         for key in sorted(asked):
-            store, location = asked[key]
+            store, location, decides = asked[key]
             mark = (current_caller(), op, *key)
             checked = None if once is None else once.get(mark)
             if checked is None:
-                checked = store._view_gate(op, location.name)  # one refusal refuses the call
-                if once is not None and not store._counts_read(checked, op, location.name):
+                checked = store._view_gate(op, decides)  # one refusal refuses the call
+                if once is not None and not store._counts_read(checked, op, decides):
                     once[mark] = checked
             caller = checked if caller is None else caller
             sensitive = sensitive or location.adapter.sensitive

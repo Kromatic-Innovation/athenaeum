@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from athenaeum import sensitivity, storage
+from athenaeum.config_core import ConfigFileError
 from athenaeum.pii_attribution import build_attribution_context, value_key_for
 from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.pii_verdicts import record_not_pii
@@ -435,6 +436,58 @@ def test_a_record_that_cannot_be_read_holds_the_page_and_no_other(
     if damage == "no-key":
         assert not key.exists()  # the check makes no key
     store.put("They print by hand.", "bbbb0002-other.md", uid="bbbb0002")
+
+
+@pytest.mark.parametrize("config", [MAPPED, UNMAPPED], ids=["mapped", "unmapped"])
+def test_the_key_is_found_where_the_store_keeps_it(
+    make: Callable[..., Store], config: dict[str, Any]
+) -> None:
+    store = make(config)
+    store.clear(EMAIL)
+    store.put(f"Write to {EMAIL}.")
+    # An earlier version kept the key in wiki/. The check reads it there and moves nothing.
+    (key,) = store.root.rglob("_attribution/_key")
+    old = store.root / "wiki" / "_attribution" / "_key"
+    old.parent.mkdir()
+    key.rename(old)
+    store.put(f"Do write to {EMAIL}.", "bbbb0001-old-key.md")
+    assert list(store.root.rglob("_key*")) == [old]
+
+
+@pytest.mark.parametrize("config", [MAPPED, UNMAPPED], ids=["mapped", "unmapped"])
+def test_a_key_that_cannot_be_used_holds_what_the_allowlist_has(
+    make: Callable[..., Store], config: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    store = make(config)
+    store.allow({"value": EMAIL})
+    store.put(f"Write to {EMAIL}.")  # no key yet, and nothing recorded
+    assert not list(store.root.rglob("_attribution"))  # none is made to look
+    build_attribution_context(store.facade, store.config)
+    (key,) = store.root.rglob("_attribution/_key")
+    key.write_text("not a key\n", encoding="utf-8")
+    with pytest.raises(HeldPublicWrite, match="cannot be read") as caught:
+        store.put(f"Do write to {EMAIL}.", "bbbb0003-new.md", uid="bbbb0003")
+    assert "privacy settle" not in str(caught.value)  # it would not help
+    assert "is not a key" in caplog.text and EMAIL not in caplog.text
+    assert key.read_text(encoding="utf-8") == "not a key\n"
+
+
+def test_settings_that_cannot_be_used_are_an_error_and_not_a_hold(store: Store) -> None:
+    """The rules in the file are not known, so nothing is written and nothing is counted."""
+    text = store.text(BODY).encode("utf-8")
+    (store.root / "athenaeum.yaml").write_text("storage: [", encoding="utf-8")
+    ref = Ref("pages", NAME)
+    for attempt in (
+        lambda: store.put(BODY),
+        lambda: store.put("Nothing."),
+        lambda: store.facade.would_hold(ref, text),
+        lambda: store.facade.undecided_values(NAME, text),
+        lambda: storage.dir_view(store.root / "wiki").pages.put(NAME, text),
+    ):
+        with pytest.raises(ConfigFileError) as caught:
+            attempt()
+        assert not isinstance(caught.value, HeldPublicWrite)
+    assert store.read() is None and hold_rows() == [] and storage.hold_counts() == 0
 
 
 def test_a_detector_that_fails_holds_a_changed_page(

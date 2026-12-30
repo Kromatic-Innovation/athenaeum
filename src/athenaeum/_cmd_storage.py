@@ -1133,7 +1133,9 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
             "  storage:\n"
             "    mapping:\n"
             "      pii: excluded\n\n"
-            "in athenaeum.yaml before migrating."
+            "in athenaeum.yaml before migrating. `excluded` is a folder inside the store, so "
+            "the files there become part of the store's commits; to keep them out, map pii to "
+            "a location outside the repository."
         )
         if args.apply:
             print(msg, file=sys.stderr)
@@ -1277,7 +1279,9 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
             "error: the 'pii' entity class is not mapped to an excluded surface "
             "(storage.mapping.pii). Writing there would keep the contact data in "
             "the corpus. Configure storage.mapping.pii: excluded in athenaeum.yaml "
-            "before migrating."
+            "before migrating. `excluded` is a folder inside the store, so the files there "
+            "become part of the store's commits; to keep them out, map pii to a location "
+            "outside the repository."
         )
         if args.apply:
             print(msg, file=sys.stderr)

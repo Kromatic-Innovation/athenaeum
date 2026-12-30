@@ -18,15 +18,25 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.privacy_rules import PrivacyRule, active_rules, default_rule
+from athenaeum.privacy_rules import PrivacyRule, active_rules, default_place, default_rule
 from athenaeum.sensitivity import SensitivityConfigError, available_classes
-from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, pointer_text
-from athenaeum.storage.routing import EXCLUDED, available_adapters, placement_for
+from athenaeum.storage import keep_local
+from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG, field_class_name, pointer_text
+from athenaeum.storage.routing import (
+    EXCLUDED,
+    available_adapters,
+    placement_for,
+    route_for,
+    route_for_sensitivity_class,
+    same_folder,
+    settings_over,
+)
 from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
 from athenaeum.storage.vault_records import value_from_vault_body
@@ -38,6 +48,7 @@ __all__ = [
     "STATE_UNSURE",
     "card_from",
     "card_location",
+    "chosen_by",
     "discard_setting",
     "held_value",
     "is_class",
@@ -130,8 +141,17 @@ def is_class(name: str, config: dict[str, Any] | None) -> bool:
 
 
 def kept_by_class(name: str, config: dict[str, Any] | None) -> bool:
-    """Whether a sensitivity class called *name* says where records under that name are."""
-    return is_class(name, config) and bool(vault_read_targets(name, config))
+    """Whether a sensitivity class called *name* says where records under that name are.
+
+    Not when a privacy rule has the name too and no setting gives the class a place: then
+    the rule says it.
+    """
+    if not is_class(name, config):
+        return False
+    unplaced = ((), (EXCLUDED.name,))
+    return (
+        rule_named(name, config) is None or vault_read_targets(name, config) not in unplaced
+    )
 
 
 def discard_setting(
@@ -151,17 +171,73 @@ def discard_setting(
     return placed.rule if placed.discarded else None
 
 
+def _place_of_the_group(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
+    """The place of the fields a written rule stands for, for a value that has none of them.
+
+    Fields kept for every page type share one location.
+    """
+    if rule.uses_default_place:
+        return None
+    placed = (placement_for(config, field=name).location for name in rule.fields)
+    return next((name for name in placed if name is not None), None)
+
+
+def _chosen_for(name: str, config: dict[str, Any] | None) -> set[str]:
+    """The locations a setting names for what the rule or class *name* keeps.
+
+    Empty when it is in ``excluded`` only for want of a place.
+    """
+    found: set[str | None] = set()
+    if is_class(name, config):
+        decision = route_for_sensitivity_class(name, config) or route_for(name, config=config)
+        if decision.rule is not None:
+            found.update(decision.targets)
+    rule = rule_named(name, config)
+    if rule is not None:
+        found |= {rule.location, default_place(rule, config)}
+        found |= {placement_for(config, field=field).location for field in rule.fields}
+        if rule.page_type is not None:
+            found.add(placement_for(config, page_type=rule.page_type).location)
+    return {location for location in found if location is not None}
+
+
+def chosen_by(name: str, config: dict[str, Any] | None, folder: Path, root: Path) -> bool:
+    """Whether the settings of the store at *root* choose *folder* for the cards of *name*.
+
+    A frontmatter field of a page (:func:`~athenaeum.storage.markers.field_class_name`) is in
+    a private location only because a route or a mapping sent it there. No rule can have
+    such a name; a class can, and then the class answers.
+    """
+    if name.startswith(field_class_name("")) and not is_class(name, config):
+        return True
+    adapters = available_adapters(config)
+    return any(
+        same_folder(adapters[location].resolve_root(root), folder)
+        for location in _chosen_for(name, config)
+        if location in adapters
+    )
+
+
+keep_local.set_cards_chosen(
+    lambda folder, name: any(
+        chosen_by(name, config, folder, root) for root, config in settings_over(folder)
+    )
+)
+
+
 def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] | None) -> str:
     """The private location that keeps a card of *rule* for a value that belongs in *field*.
 
     A sensitivity class of the same name keeps its own place. Otherwise it is where the
-    rule's page type, or *field* on every page type, is placed. A value with no field of
-    its own, or one no setting gives a private place, goes to the built-in ``excluded``
-    location. The page's type does not count, so that a value has one card on all pages.
+    rule's page type, or *field* on every page type, is placed. A value of the shipped
+    rule with no field of its own goes to :func:`~athenaeum.privacy_rules.default_place`.
+    For any other rule it goes where the rule's fields are. A value none of these gives a
+    private place goes to the built-in ``excluded`` location. The page's type does not
+    count, so that a value has one card on all pages.
 
     Raises:
-        StorageConfigError: the location is unknown, or a class keeps its records in one
-            that is not private.
+        StorageConfigError: a class keeps its records in a location that is unknown or not
+            private.
     """
     of_class = kept_by_class(rule.name, config)
     name: str | None = None
@@ -173,15 +249,17 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
         name = placement_for(config, page_type=rule.page_type).location
     elif field is not None:
         name = placement_for(config, field=field).location
+    else:
+        name = default_place(rule, config) or _place_of_the_group(rule, config)
     name = name or EXCLUDED.name
     adapter = available_adapters(config).get(name)
-    if adapter is None:
-        raise StorageConfigError(f"privacy rule {rule.name!r}: unknown location {name!r}")
-    if not adapter.sensitive or adapter.corpus_policy.in_corpus:
-        if not of_class:
-            return EXCLUDED.name
-        raise StorageConfigError(f"privacy rule {rule.name!r}: location {name!r} is not private")
-    return name
+    if adapter is not None and adapter.sensitive and not adapter.corpus_policy.in_corpus:
+        return name
+    if of_class:
+        raise StorageConfigError(
+            f"privacy rule {rule.name!r}: location {name!r} is unknown or not private"
+        )
+    return EXCLUDED.name
 
 
 def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:

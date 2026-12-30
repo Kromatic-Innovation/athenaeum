@@ -13,7 +13,9 @@ A failure prints the seed and the text. ``PRIVACY_GUARANTEE_CASES`` and
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -29,6 +31,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii_attribution, sensitivity, tiers
+from athenaeum.models import parse_frontmatter
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding
 from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE, active_rules, detect
@@ -60,12 +63,15 @@ DETECTORS = {
     "state-and-next": r"IL \d{5}\W+\S+",
     "illness": r"\bgripe\b",
     "code": r"(?<=code )\d+",
+    "hall-noted": r"(?<=note )Maple Hall \w+|(?<=ref )MAPLE HALL",
+    "illness-in-asia": r"(?<=病:)流感|(?<=โรค:)ไข้หวัด",
 }
 #: The rules a case may have, with the detector of each.
 RULES = {
     "client": "email", "pay": "salary", "earner": "earns", "halls": "hall", "ids": "id-number",
     "tails": "state-and-next", "places": "street-address", "ill": "illness", "codes": "code",
-    "ring": "phone",
+    "ring": "phone", "asia": "illness-in-asia",
+    "noted": "hall-noted",
 }  # fmt: skip
 CONTACT = {"email": "emails", "phone": "phones"}
 
@@ -84,6 +90,10 @@ PHONES = [
     "+1 (555) 010-0177",
     "(555) 010-0177",
     "555.010.0177",
+    "1-555-010-0177",
+    "(555-010-0177)",
+    "+33 1 99 00 01 77",
+    "(555) 010-0177 12 Harbour Road",
 ]
 STREETS = [
     "48 Maple Street, Springfield, IL 62704",
@@ -96,12 +106,18 @@ STREETS = [
 #: Words and numbers that hold a flagged value and are not one.
 LONGER = [
     "gripefruit", "ungripe", "_gripe_", "gripe-like", "212 Harbour Roadway", "7215", "17215",
-    "1,7215", "7215.50", "7215, 7215", "v7215", "Maple Hallway",
+    "1,7215", "7215.50", "7215, 7215", "v7215", "7215²", "Maple Hallway",
 ]  # fmt: skip
 WORDS = [
     "Ring", "ask", "first", "Salary: 90k, ask", "earns 90k", "Maple Hall", "MAPLE HALL",
     "123-45-6789", "and", "the 1989 Garden Square meeting", "ref", "IL 62704", "note 7",
-    "gripe", "a gripe", "code 7215",
+    "gripe", "a gripe", "code 7215", "GRIPE", "Gripe", "maple hall", "ref MAPLE HALL",
+    "note Maple Hall bob. ref MAPLE HALL. See Maple Hall bob@x.test",
+]  # fmt: skip
+#: Text in languages that put no spaces between words.
+UNSPACED = [
+    "病:流感", "他的流感好了", "โรค:ไข้หวัด", "เขาเป็นไข้หวัดแล้ว", "患gripe症", "彼の7215番",
+    "住12 Harbour Road吗",
 ]  # fmt: skip
 SEPARATORS = [" ", " ", " ", "", ", ", "\n", " - ", ". ", "/", " ("]
 
@@ -231,6 +247,7 @@ def make_case(number: int) -> Case:
         lambda: rng.choice(STREETS),
         lambda: rng.choice(WORDS),
         lambda: rng.choice(LONGER),
+        lambda: rng.choice(UNSPACED),
         lambda: _pointer(rng),
     ]
     parts = [rng.choice(pool)()]
@@ -283,9 +300,10 @@ class Expected:
         self.gone = [False] * len(text)
         #: Intervals that leave the page, with what stands there for an entitled reader.
         self.leaving: list[tuple[int, int, str | None]] = []
-        #: Words and numbers; ``1,250.50`` is one number.
+        #: Words and numbers; ``1,250.50`` is one number. Chinese, Japanese and Thai text
+        #: does not show where a word ends, so it has none.
         self.words = [
-            m.span() for m in re.finditer(r"[^\W_]+(?:(?<=\d)[.,](?=\d)[^\W_]+)*", text)
+            m.span() for m in re.finditer(r"[A-Za-z0-9]+(?:(?<=\d)[.,](?=\d)[A-Za-z0-9]+)*", text)
         ]
         self.kept_pointers, self.other_pointers = self._pointers()
         self.spans = self._detected()
@@ -343,13 +361,20 @@ class Expected:
             return True
         if span.contact:
             return self._inside_a_longer(start, end, self.spans)
-        if any(a < edge < b for a, b in self.words for edge in (start, end)):
+        # Another value beside it, which may leave, does not make a longer word.
+        beside = {edge for s in self.spans for edge in (s.start, s.end)} | self.contact_edges
+        if any(a < e < b for a, b in self.words for e in {start, end} - beside):
             return True
         return any(
             o.detector == span.detector and o.start <= start and end <= o.end
             and o.end - o.start > end - start
             for o in self.spans
         )  # fmt: skip
+
+    @functools.cached_property
+    def contact_edges(self) -> set[int]:
+        contacts = (s for s in self.spans if s.contact)
+        return {edge for s in contacts for place in self._places(s) for edge in place}
 
     def _places(self, span: Span) -> list[tuple[int, int]]:
         own = self.text[span.start : span.end]
@@ -380,6 +405,17 @@ class Expected:
                     return not r["to"]
         return False
 
+    def place_of(self, kind: str) -> str:
+        """Where a card of the shipped rule is: a place named for the field on every page
+        type, else where the store keeps its contact details, else the built-in one."""
+        storage = self.case.config["storage"]
+        named = any(
+            r["page_type"] == "*" and kind in r["fields"] and r["to"]
+            for r in storage["routes"]
+            if "fields" in r
+        )
+        return "vault" if named or "mapping" in storage else "excluded"
+
     def _drop(self) -> None:
         values = {
             _norm(self.text[s.start : s.end]) for s in self.spans if self._stored_nowhere(s)
@@ -398,20 +434,26 @@ class Expected:
         """The words that stay whatever anybody decides, in order.
 
         No detector flags any part of them, none is a word of a value flagged elsewhere, and
-        no address or number stands in them. Worked out from words, not from the places
-        above.
+        no address or number stands in them. A word that a flagged value ends in is two.
+        Worked out from words, not from the places above.
         """
         flagged = [(s.start, s.end) for s in self.spans] + self.other_pointers
-        private = {
-            self.text[a:b]
-            for a, b in self.words
-            if any(a < end and start < b for start, end in flagged)
-        }
         contacts = {self.text[s.start : s.end] for s in self.spans if s.contact}
         flagged += [place for value in contacts for place in _everywhere(self.text, value)]
+        edges = {edge for place in flagged for edge in place}
+        words = [
+            piece
+            for a, b in self.words
+            for piece in itertools.pairwise(sorted({a, b} | {e for e in edges if a < e < b}))
+        ]
+        private = {
+            self.text[a:b]
+            for a, b in words
+            if any(a < end and start < b for start, end in flagged)
+        }
         return [
             word
-            for a, b in self.words
+            for a, b in words
             if (word := self.text[a:b]) not in private
             and not any(a < end and start < b for start, end in flagged)
         ]
@@ -439,9 +481,23 @@ class Expected:
             said.setdefault(_norm(value), set()).add(self._says(span))
             if span.contact and value != self.text[span.start : span.end]:
                 cut.add(_norm(value))
-        self.stayed = {value for value, answers in said.items() if answers == {CLEAR}}
+        #: What stayed, with the detector that found it.
+        self.stayed = {
+            (value, span.detector)
+            for span in live
+            if said[value := _norm(self.rest(span.start, span.end))] == {CLEAR}
+        }
+        #: An undecided text that is an address but for the spaces around it is set aside
+        #: as that address.
+        contacts = {_norm(self.rest(s.start, s.end)) for s in live if s.contact}
         #: Every place of a live value: the characters that are left of it, and its fate.
         fates: list[tuple[frozenset[int], tuple[int, int], str]] = []
+        owned = {
+            place
+            for span in live
+            for place in self._places(span)
+            if _norm(self.rest(*place)) == _norm(self.rest(span.start, span.end))
+        }
         for span in live:
             value = self.rest(span.start, span.end)
             if not re.search(r"\w", value):
@@ -449,11 +505,14 @@ class Expected:
             answers = said[_norm(value)]
             if answers == {CLEAR}:
                 fate = "stays"
-            elif MATCH not in answers and span.contact and _norm(value) not in cut:
+            elif MATCH not in answers and _norm(value) in contacts - cut:
                 fate = "aside"
             else:
                 fate = "withheld"
             for start, end in self._places(span):
+                # A place that lost a value may hold another flagged text now: that one's.
+                if (start, end) in owned and _norm(self.rest(start, end)) != _norm(value):
+                    continue
                 left = frozenset(i for i in range(start, end) if not self.dropped[i])
                 if not left:
                     continue
@@ -596,11 +655,18 @@ def check(case: Case, root: Path) -> None:
             for value in expected.withheld:
                 assert any(value in h for h in held), f"{value!r} cannot be read back from {held}"
 
+            for card in root.rglob("sensitivity/contact-details/*.md"):
+                kind = parse_frontmatter(card.read_text(encoding="utf-8"))[0]["rule_field"]
+                place = card.relative_to(root).parts[0]
+                assert place == expected.place_of(kind), f"a card for {kind} is in {place}"
+
             files = "\n".join(
                 p.read_text(encoding="utf-8", errors="replace")
                 for p in root.rglob("*")
                 if p.is_file() and p.name not in ("athenaeum.yaml", "_pii-allowlist.yml")
             )
+            # A hash or a time may hold the digits of a value by chance.
+            files = re.sub(r"[0-9a-f]{16,}|\d{4}-\d\d-\d\dT[\d:.]+", "", files)
             # A contact record is named after its address, with hyphens for all but letters,
             # and the log names records.
             files, logged = (re.sub(r"contact-[\w-]+\.md", "", t) for t in (files, log.text))
@@ -620,14 +686,21 @@ def check(case: Case, root: Path) -> None:
             again = settle(page_now)
             # What a detector finds depends on the text around it. A value that is not one
             # of those that were found and stayed is new (two parts now side by side, a
-            # sentence without the address in it, the start of a longer address), and is
-            # settled as new. For a page without one, nothing may change or be asked.
+            # sentence without the address in it, the start of a longer address, a number the
+            # digits before it had hidden), and is settled as new. For a page without one,
+            # nothing may change or be asked.
             old = expected.stayed
-            pointers = [m.span() for m in POINTER_RE.finditer(page_now)]
+            pointers = [
+                m.span()
+                for m in POINTER_RE.finditer(page_now)
+                if m.group(0) == pointer_text(*m.groups())
+            ]
             new = [
                 page_now[a:b]
-                for a, b in (h.span for h in detect(expected.rules, page_now) if h.span)
-                if _norm(page_now[a:b]) not in old
+                for a, b, detector in (
+                    (*h.span, h.detector) for h in detect(expected.rules, page_now) if h.span
+                )
+                if (_norm(page_now[a:b]), detector) not in old
                 and not any(c <= a and b <= d for c, d in pointers)
             ]
             if not new:

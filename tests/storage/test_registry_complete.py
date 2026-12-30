@@ -708,6 +708,8 @@ _INLINE_JSON = re.compile(r"[\w.-]+\.jsonl?")
 #: ``(module, site)`` pairs of a name that is not an athenaeum artifact, and why. Keyed by the
 #: site, not the bare value, so a second module using the same name is still flagged.
 OUT_OF_SCOPE: dict[tuple[str, str], str] = {
+    ("storage/keep_local.py", "IGNORE_FILE"): "git's own ignore file in the uncommitted "
+    "attribution folder; it holds no store content",
     ("memory_index.py", "INDEX_FILENAME"): "Claude Code's own auto-memory index (MEMORY.md), "
     "read and linted by athenaeum; the file belongs to Claude Code, not to athenaeum",
     ("pull_diagnosis.py", "NATIVE_INDEX_FILENAME"): "Claude Code's own auto-memory index "

@@ -121,6 +121,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
+- With a `relevance-policy.md` that cannot be read (or a folder in its place),
+  the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
+  indexed, the ones marked `never` included. Compiled pages are indexed as
+  before (athenaeum#4492).
+- Python code that builds a search index over raw intake folders must set a
+  caller: without one, `refresh_search_indexes`, `build_fts5_index` and
+  `build_vector_index` now raise `NoCallerError`. Wrap the call in
+  `with acting_as(RequestContext.system("cli")):`. Your own script or Python
+  code that passes raw intake folders without a caller stops with that error
+  (athenaeum#4492).
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
@@ -133,6 +143,35 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   to keep it. An unquoted `on`, `yes` or `true` still means `route`. Any other
   value that is not text, which was also ignored, is now refused. `athenaeum
   doctor` fails on a routing setting that cannot be read (athenaeum#3998).
+- A phone number written directly before another number is now found, and the
+  reported value is the phone number alone: `(555) 010-0177 12 Harbour Road` gives
+  `(555) 010-0177`, where nothing was found before, and `5550100177 48 Maple
+  Street` gives `5550100177`, not `5550100177 48`. A house number, year or date
+  before a phone number (`12 555-010-0177`, `2026-04-23 5550100177`), and a next
+  line that starts with a number, no longer hide it either. An unformatted
+  ten-digit id that starts with 2 to 9 looks the same as a phone number, so one
+  written beside a number or a date is now reported too. Some spellings are still
+  missed, such as `917 555 0177 48`, where nothing but spaces groups the digits,
+  and the second number in `5550100177 555-0100`, which was covered before. This
+  applies everywhere a phone is detected: compiled pages, `athenaeum storage
+  lint-pii`, `athenaeum outbound-lint` and the privacy rules' `phone` detector.
+  After upgrading, `athenaeum storage lint-pii` can report numbers it missed, and
+  an allowlist entry that holds the old wide value (`5550100177 48`) no longer
+  matches: shorten it to the phone number (athenaeum#4498).
+- Three more ways of writing a phone number are now found, everywhere a phone is
+  detected: with a 1 in front (`1-555-010-0177`, `1.555.010.0177`,
+  `1-(555) 010-0177`), whole in parentheses (`(555-010-0177)`, reported without
+  them), and a French number in pairs (`+33 1 23 45 67 89`). Some numbers that are
+  not phones look the same and can now be reported: in parentheses, an unformatted
+  ten-digit number that starts with 2 to 9 (an id, or a size in bytes), or a list
+  of three numbers with three, three and four digits; a code or a version number made of a 1 and then three,
+  three and four digits, with hyphens or dots; and a list that starts with `+33`,
+  one digit and four pairs.
+  Still missed are `1 555 010 0177` with spaces only, `(15550100177)`, and numbers
+  in pairs from other countries (`+45 12 34 56 78`). `athenaeum storage lint-pii`
+  can report numbers it missed before. `(5550100177) 48` is still reported with the
+  parentheses and the 48. A long line of unformatted numbers is also
+  checked much faster (athenaeum#4500).
 
 ### Added
 
@@ -149,11 +188,55 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   are already there, and `athenaeum privacy holds` lists the page writes that were held. The
   run summary counts them and `athenaeum doctor` warns about recent ones. No value is ever
   shown (athenaeum#4002).
+- Values taken off a page that are in `excluded/` only because no setting names a place for
+  their rule stay out of every commit athenaeum makes, like the attribution files beside them.
+  `athenaeum doctor` counts them (athenaeum#3999).
 - When a run files contact values, a contact record that is not text is passed over with a
   warning instead of stopping the run. Reads that say whether somebody may be contacted
   still stop at such a file (athenaeum#3999).
 - Eval harness: a layer for privacy decisions that reports how often a private value is
   wrongly cleared apart from everything else (athenaeum#3999).
+
+### Fixed
+
+- A search index rebuild now removes a raw note the relevance policy marks
+  `never` when an earlier build let it in: after the policy changed, or after a
+  build that ran without it. With a policy in place, the first rebuild after
+  upgrading reads each indexed raw note once per index (twice with the vector
+  backend) (athenaeum#4492).
+- `athenaeum doctor` now fails on a `relevance-policy.md` that cannot be read
+  (athenaeum#4492).
+- When a store lies below a folder that is itself called `_attribution`, a commit athenaeum
+  makes in the repository around it leaves out the attribution files too (athenaeum#3999).
+
+## [0.39.1] - 2026-12-29
+
+**Summary.** 0.39.1 is a security release. It fixes two problems, each with its own
+advisory: private contact files were committed to the store's git history by default
+([GHSA-jwh6-r966-mx84](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-jwh6-r966-mx84)),
+and the HTTP server started without sign-in when `athenaeum.yaml` could not be read
+([GHSA-f9x6-pg9r-rj9q](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-f9x6-pg9r-rj9q)).
+Upgrading is not enough on its own: read "What to do" under `### Security`.
+
+### Changed
+
+- `athenaeum run`, `athenaeum ingest` and `athenaeum session-end` exit with 1, and write or commit nothing in the store, when `athenaeum.yaml` is there but cannot be read or parsed. The message names the file and, for a YAML mistake, the line. `session-end` still refreshes the search index. While the file is broken, commits and writes made through the store are refused. `athenaeum serve --transport http` does not start. `athenaeum description backfill --apply` and `athenaeum recover-parked --apply` exit with 1 instead of 0. Everything else behaves as before and now logs a warning. A missing or empty file still means the defaults. See `### Security`.
+- A run stops with exit 1 before it compiles anything when the key that protects the hashes of contact values is there but cannot be read, does not hold a key, or cannot be moved to where it belongs. The message names the file and says what to do. Such a key used to be replaced with a new one without a word, and the values set aside earlier no longer matched it.
+- `athenaeum doctor` has a new row, `attribution_files`. It says when private contact files are on this machine only, are still in `wiki/`, are in earlier commits, or would be part of a commit you make by hand, and when `pii: excluded` makes them part of every commit. It fails when their key cannot be used. It never prints a value or the key. See `### Security`.
+- A push logs a warning when it sends commits that hold private contact files and that nobody has pushed yet. It still pushes.
+
+### Security
+
+- Private contact files are no longer written to `wiki/` or committed from there. **What was exposed:** when a contact value looks like it belongs to somebody else, athenaeum sets it aside in a file that holds the value as plain text. The file name and its log rows use a hash protected by a secret key. On a store with no `storage.mapping.pii`, which is the default, the key, the set-aside values and their logs were written to `wiki/_attribution/` and `wiki/_attribution_*.jsonl`, and each run committed them. Whoever has the key can work out the phone numbers and addresses behind the hashes. **Who is affected:** any store that compiled a note without `storage.mapping.pii`; the key was written with the first one. A store that sets it is affected only if it compiled before it was set, or while `athenaeum.yaml` could not be read or parsed. **What changed:** with no private location configured, these files go to `excluded/` in the store, and no commit athenaeum makes includes them, so this machine holds the only copy. The next `athenaeum run` moves the old ones there and never overwrites a key: a second one is kept beside the first as `_key.from-wiki`. A pull or sync keeps the key on this machine when the remote holds another. A store that names a location for `pii` commits what it did before, and that includes the built-in `excluded`, which is a folder inside the store. Contact records that a store with no `storage.mapping.pii` keeps as pages in `wiki/` are not changed by this. **What to do:**
+  1. Stop scheduled runs and syncing on every machine that has the store, and set `librarian.push_after_run` to `false`.
+  2. Upgrade athenaeum on every machine. An older version writes the files to `wiki/` again.
+  3. Run `athenaeum doctor` and read the `attribution_files` row.
+  4. Run `athenaeum run` on each machine before it pulls from the others. The first machine's commit takes the files out of `wiki/`, and pulling it by hand first can delete another machine's copy.
+  5. If the row says earlier commits hold the files: when those commits were never pushed, remove `wiki/_attribution*` and any `excluded/_attribution*` from history before the next push. When they were pushed and others can read the repository, treat the key and the set-aside values as disclosed. athenaeum does not rewrite history for you, and other clones and forks keep their copies.
+  6. Back `excluded/` up outside the repository.
+  7. Turn pushing, syncing and scheduled runs back on.
+- `athenaeum serve --transport http` no longer starts without sign-in when `athenaeum.yaml` cannot be read or parsed. **What was exposed:** the server read a broken file as an empty one and started without the `serve.auth` issuer, the `access:` policy and the tool limits in it. In that state it listens only on the local machine, but a reverse proxy or tunnel on the same machine counts as local. When such a proxy also replaced the public host name with `localhost`, somebody without a token could read wiki pages and save notes. **Who is affected:** a server whose sign-in is set only in `athenaeum.yaml` and that was started while the file was broken. With the issuer or `--profile remote` on the command line, 0.39.0 refused to start. **What to do:** if the server was ever restarted while the file was broken, look in its log for `Host/Origin guard: on`, which is off when sign-in works, and check `raw/remote-session/` for files you do not expect.
+- A broken `athenaeum.yaml` no longer lets private notes into a commit. **What was exposed:** athenaeum used the default settings when the file could not be read or parsed. On a store that keeps private records in a location of their own, or holds raw notes back until they are screened, that turned both rules off. With a YAML mistake, `athenaeum ingest` and `athenaeum session-end` committed raw notes nobody had screened and exited 0; `athenaeum run` stopped with an error and committed nothing. `athenaeum run` did the same as the other two only when the file was valid YAML but not a list of settings. **What to do:** if your `athenaeum.yaml` was ever broken, look at the commits from that time for files under `raw/` and contact pages in `wiki/`.
 
 ## [0.39.0] - 2026-12-28
 
@@ -3574,7 +3657,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...HEAD
+[0.39.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.36.0...v0.37.0

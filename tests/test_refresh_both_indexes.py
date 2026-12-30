@@ -1060,7 +1060,7 @@ def test_a_hook_script_keeps_never_notes_out_of_the_index(
         "real = search.refresh_search_indexes\n"
         "def spy(store, cache, *, backend, wiki_location, **kw):\n"
         "    read = search._load_intake_relevance_policy(store, location=wiki_location)\n"
-        f"    with open({str(said)!r}, 'a') as f: print(backend, read is not None, file=f)\n"
+        f"    with open({str(said)!r}, 'a') as f: print(backend, read.rules is not None, file=f)\n"
         "    kw.pop('lock_wait', None)\n"
         "    return real(store, cache, backend='fts5', wiki_location=wiki_location, **kw)\n"
         "search.refresh_search_indexes = spy\n"

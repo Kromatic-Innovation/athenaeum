@@ -20,7 +20,9 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.privacy_rules import PrivacyRule, default_rule, detect
+from athenaeum.storage.attribution_files import mark_cards
 from athenaeum.storage.backend import ConflictError
+from athenaeum.storage.config_file import require_usable_config_file
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.place import (
     Destination,
@@ -28,6 +30,7 @@ from athenaeum.storage.place import (
     location_destination,
     put_record,
 )
+from athenaeum.storage.routing import EXCLUDED
 from athenaeum.storage.screen import RECORD_ID_RE, VAULT_RECORD_DIR
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
@@ -37,6 +40,7 @@ from athenaeum.storage.withheld import (
     HeldIn,
     card_from,
     card_location,
+    chosen_by,
     held_value,
 )
 
@@ -77,6 +81,7 @@ class Cards:
         self._dest: Destination = location_destination(store, config, location=self.location)
         self._folder = f"{VAULT_RECORD_DIR}/{rule.name}"
         self._ids: dict[str, str] | None = None
+        self._marked = False
 
     def key_of(self, value: str, *, exact: bool) -> str:
         """The hash *value* is found by. *exact*: only the same text is the same value."""
@@ -238,7 +243,31 @@ class Cards:
         )
 
     def _write(self, card: Card, value: str) -> None:
+        if not self._marked:
+            self._marked = True
+            self._keep_local()
         put_record(self._dest, self._name(card.record_id), card.render(value))
+
+    def _keep_local(self) -> None:
+        """List these cards in the ignore file of a location nobody chose for them.
+
+        The commits athenaeum makes leave them out by themselves
+        (:mod:`athenaeum.storage.keep_local`); this is for one made by hand.
+        """
+        home = self._store.directory()
+        if self.location != EXCLUDED.name or chosen_by(
+            self._rule.name, self._config, self._dest.root, home
+        ):
+            return
+        require_usable_config_file(home)  # as the write that follows does
+        try:
+            mark_cards(self._dest.root, self._rule.name)
+        except OSError as exc:
+            log.warning(
+                "privacy: the ignore file of %s could not be changed (%s)",
+                self._dest.root,
+                type(exc).__name__,
+            )
 
     def _new_id(self) -> str:
         """A random id that no detector of the rule, nor of the shipped one, flags.

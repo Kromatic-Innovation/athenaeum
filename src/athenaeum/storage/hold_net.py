@@ -8,7 +8,8 @@ else holds the write: :class:`HeldPublicWrite` is raised, the page stays as it w
 whoever wrote keeps its source. The check never changes a byte.
 
 What cannot be read holds too: a page that is not text, a detector that fails, a clears
-ledger, a key or a rule that cannot be used.
+ledger, a key or a rule that cannot be used. An ``athenaeum.yaml`` that cannot be used is
+no hold: it stops the write by itself, with its own error.
 
 Only the body is looked at. Frontmatter fields are placed by the placement table.
 
@@ -32,7 +33,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config_core import StorageConfigError
+from athenaeum.config_core import ConfigFileError, StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.privacy_rules import (
@@ -60,24 +61,24 @@ from athenaeum.storage.clears import (
     rule_revision,
 )
 from athenaeum.storage.flagged import flagged_spans
-from athenaeum.storage.routing import available_adapters, resolve_adapter_for_class
+from athenaeum.storage.routing import available_adapters
 from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
-from athenaeum.storage.value_key import ValueKey, open_value_key
+from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
 from athenaeum.storage.withheld import STATE_MATCHED, Card, card_from, card_location
-from athenaeum.storage_settings import VALUE_KEY_CLASS
+from athenaeum.storage_settings import PRIVATE_RECORD_CLASS
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
 
 __all__ = [
+    "DECISIONS",
     "Held",
     "HeldPublicWrite",
     "hold_counts",
     "hold_rows",
     "is_public_page",
     "record_hold",
-    "stored_value_key",
     "uncleared",
 ]
 
@@ -87,13 +88,14 @@ HOLDS_KIND = "privacy_holds"
 
 #: Stands for the rule or detector when what stopped the check is not one of them.
 UNREADABLE = "unreadable"
+#: Stands for the detector beside :data:`UNREADABLE` when it is the recorded decisions that
+#: cannot be read. Its count is 0: the values are counted under their rules.
+DECISIONS = "recorded-decisions"
 #: Stands for the rule when a setting stores such a value nowhere.
 STORED_NOWHERE = "stored-nowhere"
 #: Said for a page whose name may have the value in it.
 UNNAMED_PAGE = "(a page whose name is not shown)"
 
-#: Where :mod:`athenaeum.pii_attribution` keeps the key, under the contacts surface.
-_KEY_NAME = "_attribution/_key"
 #: The index :mod:`athenaeum.storage.cards` keeps beside the cards of a rule.
 _CARD_INDEX = "_index.jsonl"
 _SAFE_REF = re.compile(r"(?:name:)?[A-Za-z0-9._-]{1,200}\Z")
@@ -141,9 +143,16 @@ def describe(page: str, held: Sequence[Held]) -> str:
         return f"page {page} was not written: the privacy check could not read what it needs"
     rules = ", ".join(sorted({h.rule for h in flagged}))
     count = sum(h.count for h in flagged)
+    start = f"page {page} was not written: {count} value(s) in it look private ({rules}) and "
+    if any(h.detector == DECISIONS for h in held):
+        return (
+            start + "the decisions recorded about such values cannot be read, so none counts. "
+            "The log says which record it is"
+        )
     named = page.removeprefix("name:") if page != UNNAMED_PAGE else "--all"
     return (
-        f"page {page} was not written: {count} value(s) nobody cleared ({rules}). "
+        start + "nobody has decided about them. A page from before may have some too, "
+        "because the rules now find more. "
         f"If the page exists, 'athenaeum privacy settle {named}' decides about what is on it"
     )
 
@@ -233,6 +242,8 @@ def uncleared(
         )
         flags = flagged_spans(rules, body, resolve_page_type(dict(meta)) or None, config)
         public = _public_values(rules, stored, config) if flags.spans else set()
+    except ConfigFileError:
+        raise  # no decision about this page: nothing can be written
     except _READ_ERRORS:
         return _shown(ref, ()), unreadable
     held: list[Held] = []
@@ -264,6 +275,8 @@ def uncleared(
     counts = Counter((v.rule, v.detector) for v in open_values)
     if dropped:
         counts[(STORED_NOWHERE, STORED_NOWHERE)] += len(dropped)
+    if values and decided is None:
+        held.append(Held(UNREADABLE, DECISIONS, 0))
     held += [Held(rule, detector, count) for (rule, detector), count in sorted(counts.items())]
     return _shown(ref, (s for v in values for s in v.spellings)), tuple(held)
 
@@ -279,15 +292,22 @@ def _shown(ref: str, values: Iterable[str]) -> str:
     return ref
 
 
-def stored_value_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:
-    """The store's key, read only: a key that is not there is not made here."""
+def _stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:
+    """The store's key, or ``None`` when it has none. Read only: none is made, or moved.
 
-    def load() -> bytes:
-        root = resolve_adapter_for_class(VALUE_KEY_CLASS, config).resolve_root(store.directory())
-        raw = dir_view(root).files.read(_KEY_NAME)
-        return b"" if raw is None else bytes.fromhex(raw.decode("utf-8").strip())
+    Raises:
+        ValueError: a key is there and cannot be used.
+        AccessDenied: this caller may not read it.
+    """
+    # The module is built on the facade, which imports this one.
+    from athenaeum.storage.attribution_files import AttributionKeyError, stored_attribution_key
 
-    return open_value_key(load)
+    try:
+        secret = stored_attribution_key(store, config, surface_class=PRIVATE_RECORD_CLASS)
+    except AttributionKeyError as exc:
+        log.warning("privacy: %s", exc)
+        raise ValueError("the key cannot be used") from exc
+    return None if secret is None else ValueKey(secret)
 
 
 class _Decided:
@@ -320,7 +340,7 @@ class _Decided:
     ) -> _Decided | None:
         """``None`` when any record of a decision cannot be read: then nothing is decided."""
         try:
-            key = stored_value_key(store, config)
+            key = _stored_key(store, config)
             clears = read_clears(store)
             if key is None:
                 if any(True for _ in clears):
@@ -331,6 +351,8 @@ class _Decided:
             # An entry taken off the allowlist no longer counts, though no run has said so
             # in the ledger yet, and a new one counts at once.
             rows = allowlist_rows(clears, allowed.wanted(active_rules(config), key))
+        except ConfigFileError:
+            raise
         except _READ_ERRORS as exc:
             log.warning("privacy: recorded decisions cannot be used: %s", type(exc).__name__)
             return None
@@ -399,6 +421,8 @@ class _Decided:
                         held = {card.held_in.key}
                     if held & keys:
                         return True
+        except ConfigFileError:
+            raise
         except _READ_ERRORS:
             return True
         return False

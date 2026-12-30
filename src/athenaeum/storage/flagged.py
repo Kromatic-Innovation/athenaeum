@@ -10,7 +10,7 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import functools
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -48,9 +48,6 @@ class Span:
     @property
     def scrubbed(self) -> bool:
         return self.detector in SCRUBBED_DETECTORS
-
-    def inside(self, others: Iterable[Span]) -> bool:
-        return any(o.start <= self.start and self.end <= o.end and self != o for o in others)
 
 
 @dataclass(frozen=True)
@@ -96,6 +93,17 @@ def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) ->
     return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
 
 
+def _outermost(places: set[tuple[int, int]]) -> set[tuple[int, int]]:
+    """Those of *places* that lie inside no other. One pass: a page can have thousands."""
+    out: set[tuple[int, int]] = set()
+    reach = -1
+    for start, end in sorted(places, key=lambda p: (p[0], -p[1])):
+        if end > reach:
+            out.add((start, end))
+            reach = end
+    return out
+
+
 def flagged_spans(
     rules: Sequence[PrivacyRule],
     text: str,
@@ -127,15 +135,8 @@ def flagged_spans(
             dropped = nowhere(rule or _SCRUBBED, hit.detector)
             found[Span(*span, rule.name if rule else None, hit.detector, dropped)] = None
     # The number in ``5550100177@example.com`` is a part of the address, not a value.
-    longest = {
-        s
-        for s in found
-        if s.scrubbed
-        and not s.inside(
-            o for o in found if o.scrubbed and (o.start, o.end) != (s.start, s.end)
-        )
-    }
-    spans = [s for s in found if not s.scrubbed or s in longest]
+    longest = _outermost({(s.start, s.end) for s in found if s.scrubbed})
+    spans = [s for s in found if not s.scrubbed or (s.start, s.end) in longest]
 
     def norm(span: Span) -> str:
         return normalize_identifier(text[span.start : span.end])

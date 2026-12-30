@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import secrets
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -445,20 +446,40 @@ def _norm(value: str) -> str:
     return contact_patterns.normalize_identifier(value)
 
 
-def _joined_at(text: str, at: int) -> bool:
-    """Whether the characters on both sides of *at* belong to one word or number.
+#: Scripts whose words have spaces between them, as the names of their letters begin. Any
+#: other script counts as one without: Chinese, Japanese and Thai have none, and in Korean
+#: a particle is written onto the word.
+_SPACED_SCRIPTS = (
+    "LATIN ", "GREEK ", "CYRILLIC ", "ARMENIAN ", "GEORGIAN ", "HEBREW ", "ARABIC ",
+    "DEVANAGARI ",
+)  # fmt: skip
 
-    A point or comma between two digits is a part of the number. An underscore is not a
-    part of a word: Markdown puts it around one.
+
+def _in_spaced_word(char: str) -> bool:
+    """Whether *char* is a digit or a letter of a script that puts spaces between words.
+
+    A superscript, such as the mark of a footnote, is neither.
+    """
+    return char.isdecimal() or (
+        char.isalpha() and unicodedata.name(char, "").startswith(_SPACED_SCRIPTS)
+    )
+
+
+def _joined_at(text: str, at: int) -> bool:
+    """Whether the characters on both sides of *at* surely belong to one word or number.
+
+    Next to a letter of a script without spaces nobody can tell, so the answer is no and
+    the value leaves. A point or comma between two digits is a part of the number. An
+    underscore is not a part of a word: Markdown puts it around one.
     """
     if not 0 < at < len(text):
         return False
     before, after = text[at - 1], text[at]
-    if before.isalnum() and after.isalnum():
+    if _in_spaced_word(before) and _in_spaced_word(after):
         return True
     if after in ".,":
-        return before.isdigit() and text[at + 1 : at + 2].isdigit()
-    return before in ".," and after.isdigit() and text[max(0, at - 2) : at - 1].isdigit()
+        return before.isdecimal() and text[at + 1 : at + 2].isdecimal()
+    return before in ".," and after.isdecimal() and text[max(0, at - 2) : at - 1].isdecimal()
 
 
 def _everywhere(text: str, part: str) -> Iterator[tuple[int, int]]:
@@ -516,6 +537,17 @@ class _Reading:
             self.places.setdefault(new, set()).update(moved)
             if new.scrubbed and end - start < span.end - span.start:
                 self.cut.add(new)
+        # Where a value was taken out of a place, what is left there may be another flagged
+        # text. A decision counts for the text it was made about, so the place is that one's,
+        # if that text has the place.
+        own = {
+            (a, b)
+            for span, there in self.places.items()
+            for a, b in there
+            if _norm(self.text[a:b]) == self.norm(span)
+        }
+        for span, there in self.places.items():
+            there -= {p for p in there & own if _norm(self.text[slice(*p)]) != self.norm(span)}
         self.items = self._items()
 
     def _all_places(
@@ -525,13 +557,15 @@ class _Reading:
 
         A detector may flag a value in one place only, so the others are looked for. For an
         address or number that is every place. Any other text is left where it is a part of
-        a longer word or number (``flu`` in ``fluent``). Nor is it a place inside a pointer,
-        or inside a longer value of the same kind (``ann@...`` inside ``joann@...``): that
-        is the longer value's.
+        a longer word or number (``flu`` in ``fluent``); another value beside it, which may
+        leave, does not make it one. Nor is it a place inside a pointer, or inside a longer
+        value of the same kind (``ann@...`` inside ``joann@...``): that is the longer value's.
         """
+        edges = {edge for span in found for edge in (span.start, span.end)}
         same: dict[tuple[str, str], set[tuple[int, int]]] = {}
         out: dict[Span, set[tuple[int, int]]] = {}
-        for span in found:
+        # Addresses and numbers first: their places are edges for the others.
+        for span in sorted(found, key=lambda s: not s.scrubbed):
             part = text[span.start : span.end]
             kind = "contact" if span.scrubbed else span.detector
             if (part, kind) not in same:
@@ -547,9 +581,14 @@ class _Reading:
                 same[part, kind] = {
                     (start, end)
                     for start, end in _everywhere(text, part)
-                    if (span.scrubbed or not (_joined_at(text, start) or _joined_at(text, end)))
+                    if (
+                        span.scrubbed
+                        or not any(e not in edges and _joined_at(text, e) for e in (start, end))
+                    )
                     and not any(a <= start and end <= b for a, b in taken)
                 }
+                if span.scrubbed:
+                    edges.update(edge for place in same[part, kind] for edge in place)
             out[span] = same[part, kind] | {(span.start, span.end)}
         return out
 

@@ -411,6 +411,7 @@ spend_settings 1 settings
 status 7 orchestration
 storage 3 storage
 storage.allowed 3 storage
+storage.attribution_files 3 storage
 storage.authz 3 storage
 storage.backend 0 foundation
 storage.backends 3 storage
@@ -420,12 +421,14 @@ storage.backends.gitexec 3 storage
 storage.backends.memory 0 foundation
 storage.cards 3 storage
 storage.clears 3 storage
+storage.config_file 3 storage
 storage.conformance 3 storage
 storage.facade 3 storage
 storage.filestore 3 storage
 storage.flagged 3 storage
 storage.hold_net 3 storage
 storage.intake_roots 3 storage
+storage.keep_local 3 storage
 storage.lease 3 storage
 storage.ledger_bounds 3 storage
 storage.ledger_text 3 storage

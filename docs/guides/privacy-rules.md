@@ -73,14 +73,19 @@ description and the page, and decides:
   email address or phone number is set aside as before; any other value gets a pointer.
   It is asked about again when it turns up again.
 
-When two flagged values share text, for example a number that runs into a house number,
-and one of them leaves the page, the other leaves with it, also when it was clear. Only
-what a detector flags is decided about. When a value leaves the page, the same text leaves
-the other places on the page where it stands, whether a detector flagged it there or not.
-It stays where it is only a part of a longer word or number: taking out `flu` does not
-harm `fluent`, nor `12 Harbour Road` the text `212 Harbour Roadway`. An email address or
-phone number leaves every place, inside a word too. Text that no detector flags anywhere on
-the page stays, unless it lies inside something that leaves.
+When two flagged values share text, for example a line about pay that ends inside an
+address, and one of them leaves the page, the other leaves with it, also when it was
+clear. Only what a detector flags is decided about. When a value leaves the page, the
+same text leaves the other places on the page where it stands, whether a detector
+flagged it there or not. It stays where it is only a part of a longer word or number:
+taking out `flu` does not harm `fluent`, nor `12 Harbour Road` the text `212 Harbour
+Roadway`. It also stays inside a longer value of the same kind that was cleared: when
+`12 Harbour Road` is private and `12 Harbour Road, Springfield, IL 62704` is not, the
+longer address keeps its text. Another flagged value written against it does not count
+as such a part. An email address or phone number leaves every place, inside a word too.
+Chinese, Japanese, Thai, Korean and similar text does not show where a word ends, so
+next to such a character the value leaves as well. Text that no detector flags anywhere
+on the page stays, unless it lies inside something that leaves.
 
 A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
@@ -89,14 +94,24 @@ exact text, and `include_sensitive=true` shows it. This version does not put suc
 back on the page by itself.
 
 A matched email address or phone number is filed on the person's contact record when a
-setting keeps that field off the page and it is clear whose it is. In every other case it
-is kept in a record of its own. The place is that of the value's own field: the `emails`
-of `contact_details` for an address, `phones` for a number, and the rule's field or page type
-for any other rule. A value with no field of its own, such as a street address flagged by
-`contact-details`, goes to the built-in `excluded` location, and so does one whose field no
-setting keeps in a private place. That holds for street addresses also when
-`storage.mapping.pii` names another location. To keep them there, write the rule yourself
-with `to: {field: contact_details, in: <location>}`.
+setting keeps that field off the page and it is clear whose it is. In every other case
+it is kept in a record of its own. The place is that of the value's own field: the
+`emails` of `contact_details` for an address, `phones` for a number, and the rule's
+field or page type for any other rule. A street address flagged by `contact-details` has
+no field of its own. It goes where the store keeps its contact details, the location
+`storage.mapping.pii` names. For another rule with `to: {field: contact_details}` it
+goes where that rule's fields are. A value that none of these gives a private place goes
+to the built-in `excluded` location.
+
+When no setting names a place for a rule, the values it withholds are in `excluded` only for
+want of a place, and they stay on this machine: no commit athenaeum makes includes them, and
+`excluded/.gitignore` lists them for commits you make by hand. A route for one page type,
+such as the `emails` of `person`, names no place for the rule, because a withheld value has
+one record for all pages. The pointers are committed, so on another machine they do not
+resolve. Back the folder up, or name a private location for the values. A location you name,
+`excluded` included, is committed like any other folder of the store, from the next run on.
+Your own files in these folders are committed as before. `athenaeum doctor` counts the values
+that stay here in its `attribution_files` row.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older
@@ -166,6 +181,10 @@ file name. `athenaeum privacy settle <uid>` has the librarian decide about the v
 page that is already there, and `athenaeum privacy settle --all` about every page. Both ask
 the model. With `--dry-run` they count the values and write nothing.
 
+A page you have had for a long time can be held in this way after an upgrade, because newer
+versions find more ways to write a phone number. Nothing on the page has changed. Run
+`athenaeum privacy settle --all --dry-run` to see how many of your pages have such values.
+
 `athenaeum privacy holds` lists the held pages by page, rule and detector. The run summary
 counts them as `privacy-holds`, and `athenaeum doctor` warns about those of the last week.
 None of them shows a value. When you know that a value may be public, list it in
@@ -173,6 +192,8 @@ None of them shows a value. When you know that a value may be public, list it in
 
 When athenaeum cannot tell what was decided, because `wiki/_privacy_clears.jsonl` or its key
 is damaged or missing, it holds each page that has a new flagged value and writes the others.
+The check never makes a key. When `athenaeum.yaml` itself cannot be used, no page is written
+at all, and that is reported as an error in the file and not as a held page.
 There is no setting that turns the check off. A rule whose `detectors` list is empty flags
 nothing, so it holds nothing.
 

@@ -69,6 +69,11 @@ ALLOWED: dict[Site, tuple[str, str, int]] = {
         "the key a hold is stored under; every lookup is by identity (_raw_hold_for)",
         1,
     ),
+    ("keep_local.py", "_named", "os.path.realpath"): (
+        KEY,
+        "the folder's own last name behind a link, matched with two fixed names",
+        1,
+    ),
     ("facade.py", "_make_root", "os.path.normpath"): (
         LEGACY,
         "lexical collapse of the root path before creating it",

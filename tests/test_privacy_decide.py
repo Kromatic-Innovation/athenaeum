@@ -28,7 +28,7 @@ from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.pii_verdicts import record_not_pii
 from athenaeum.privacy_decide import Settled, UndecidedText, deciding, settle_text
 from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE
-from athenaeum.storage import local
+from athenaeum.storage import DiscardedPlacement, local
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE
 from athenaeum.storage.runlock import RunLock
@@ -244,7 +244,7 @@ def test_an_undecided_street_address_is_withheld_not_lost(store: Store, reply: s
     assert POINTER_RE.search(settled.text)
     (held,) = files_holding(store.root, STREET)
     meta, _ = parse_frontmatter((store.root / held).read_text(encoding="utf-8"))
-    assert (held.split("/")[0], meta["state"]) == ("excluded", "unsure")
+    assert (held.split("/")[0], meta["state"]) == ("vault", "unsure")
 
 
 def test_an_undecided_value_is_asked_again(store: Store) -> None:
@@ -883,13 +883,26 @@ def test_a_value_is_found_although_its_neighbour_is_stored_nowhere(
         assert files_holding(store.root, value) <= {"athenaeum.yaml"}
 
 
-def test_values_that_partly_overlap_leave_together(store: Store) -> None:
-    text = f"{PHONE} 1200 Birch Lane"  # the number pattern takes the "1200" along
-    client = Client(decisions({f"{PHONE} 1200": CLEAR, "1200 Birch Lane": MATCH}))
+def test_values_that_partly_overlap_leave_together(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "badge", r"badge \d+ \d+")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("badges", ["badge"])]}})
+    text = "badge 77 1200 Birch Lane"
+    client = Client(decisions({"badge 77 1200": CLEAR, "1200 Birch Lane": MATCH}))
     page = store.step(text, client)
-    assert PHONE not in page and "Birch" not in page
+    assert "77" not in re.sub(r"\[sensitive:[^\]]*\]", "", page) and "Birch" not in page
     shown = store.facade.vault.resolve(page)
-    assert f"{PHONE} 1200" in shown and "1200 Birch Lane" in shown
+    assert "badge 77 1200" in shown and "1200 Birch Lane" in shown
+
+
+def test_a_number_beside_an_address_is_decided_on_its_own(store: Store) -> None:
+    text = "Ring (555) 010-0177 12 Harbour Road, or (555-010-0177)."
+    client = Client(decisions({"(555) 010-0177": CLEAR, "12 Harbour Road": MATCH}))
+    page = store.step(text, client)
+    asked = [i["value"] for i in flagged(client.requests[0]["messages"][0]["content"])]
+    assert asked == ["(555) 010-0177", "555-010-0177", "12 Harbour Road"]
+    assert re.sub(r"\[sensitive:[^\]]*\]", "<>", page) == "Ring (555) 010-0177 <>, or ()."
 
 
 def test_an_undecided_address_around_a_withheld_value_can_be_read_back(
@@ -986,6 +999,183 @@ def test_a_street_address_is_not_cut_out_of_a_longer_one(store: Store) -> None:
     client = Client(decisions({"12 Harbour Road": MATCH}))
     page = store.settle("At 12 Harbour Road, not 212 Harbour Roadway.", client).text
     assert re.fullmatch(r"At \[sensitive:[^\]]*\], not 212 Harbour Roadway\.", page), page
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "want"),
+    [
+        (r"(?<=病名:)流感", "病名:流感。他的流感好了,流感季节。", "病名:<>。他的<>好了,<>季节。"),
+        (r"(?<=โรค:)ไข้หวัด", "โรค:ไข้หวัด เขาเป็นไข้หวัดแล้ว", "โรค:<> เขาเป็น<>แล้ว"),
+        (r"(?<=番号:)\d+", "番号:7215。彼の7215番、17215番。", "番号:<>。彼の<>番、17215番。"),
+        (r"(?<=ill: )gripe", "ill: gripe. 患gripe症, gripefruit.", "ill: <>. 患<>症, gripefruit."),
+        (r"(?<=병명: )감기", "병명: 감기. 그는 감기가 나았다.", "병명: <>. 그는 <>가 나았다."),
+        (r"(?<=ill: )грипп", "ill: грипп, гриппозный.", "ill: <>, гриппозный."),
+    ],
+    ids=["chinese", "thai", "japanese-number", "latin-in-chinese", "korean", "russian"],
+)
+def test_a_repeat_leaves_where_words_have_no_spaces_between_them(
+    make: Callable[[dict[str, Any]], Store],
+    monkeypatch: pytest.MonkeyPatch,
+    pattern: str,
+    text: str,
+    want: str,
+) -> None:
+    _register(monkeypatch, "special", pattern)
+    store = make({**MAPPED, "privacy": {"rules": [_rule("special", ["special"])]}})
+    page = store.step(text, Client(lambda items: _answer(items, MATCH)))
+    assert re.sub(r"\[sensitive:special:[^\]]*\]", "<>", page) == want
+
+
+@pytest.mark.parametrize(
+    ("location", "want"), [("vault", "vault"), ("open", "excluded"), (None, "excluded")]
+)
+def test_a_street_address_is_kept_where_the_contact_details_are(
+    make: Callable[[dict[str, Any]], Store], location: str | None, want: str
+) -> None:
+    routes = [{"page_type": "person", "fields": ["emails"], "to": []}]
+    storage: dict[str, Any] = {
+        "history": "none",
+        "adapters": {
+            **MAPPED["storage"]["adapters"],
+            "open": {"backing_store": "markdown", "surface_root": "open"},
+        },
+        "routes": routes,
+    }
+    if location is not None:
+        storage["mapping"] = {"pii": location}
+    store = make({"storage": storage})
+    settled = store.settle(f"At {STREET}.", Client(decisions({STREET: MATCH})))
+    assert {f.split("/")[0] for f in files_holding(store.root, STREET)} == {want}
+    assert STREET in store.facade.vault.resolve(settled.text)
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("The code 7215, see 7215² or 7215½.", "The code <>, see <>² or <>½."),
+        ("The code 7215. x@yy.test7215", "The code <>. <><>"),
+        ("The code 7215. x@yy.test and ax@yy.test7215", "The code <>. <> and <><>"),
+    ],
+    ids=["superscript", "next-to-an-address", "next-to-a-longer-address"],
+)
+def test_a_sign_or_another_value_does_not_make_a_longer_number(
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[dict[str, Any]], Store],
+    text: str,
+    want: str,
+) -> None:
+    _register(monkeypatch, "code", r"(?<=code )\d+")
+    store = make({**MAPPED, "privacy": {"rules": [_rule("code", ["code"])]}})
+    page = store.step(text, Client(lambda items: _answer(items, MATCH)))
+    assert re.sub(r"\[sensitive:[^\]]*\]", "<>", page) == want
+
+
+@pytest.mark.parametrize("cleared", ["whole", "rest"])
+def test_a_decision_counts_for_the_very_text_it_was_made_about(
+    make: Callable[[dict[str, Any]], Store], cleared: str
+) -> None:
+    """An address, and the same one after an email address took its postcode along."""
+    routes = [{"page_type": "person", "fields": ["emails"], "to": []}]
+    store = make({"storage": {**MAPPED["storage"], "routes": routes}})
+    client = Client(
+        lambda items: json.dumps(
+            {
+                "decisions": [
+                    {
+                        "id": i["id"],
+                        "rule": i["rule"],
+                        "decision": CLEAR if (i["value"] == STREET) == (cleared == "whole")
+                        else MATCH,
+                    }
+                    for i in items
+                ]
+            }
+        )
+    )
+    text = f"One {STREET}. Two {STREET}x@yy.test. Three {STREET}."
+    page = store.step(text, client)
+    assert page.count(STREET) == (2 if cleared == "whole" else 0)
+    assert page.count("[sensitive:") == (1 if cleared == "whole" else 2)
+    asked = len(client.requests)
+    if cleared == "whole":  # what is left of the other is an address of its own now
+        assert store.step(page, client) == page and len(client.requests) == asked
+
+
+def test_a_place_that_lost_a_value_belongs_to_somebody(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is left there is another flagged text but for the case of its letters."""
+    _register(monkeypatch, "hall", r"(?<=note )Maple Hall bob|(?<=ref )MAPLE HALL")
+    routes = [{"page_type": "*", "fields": ["emails"], "to": []}]
+    rule = _rule("halls", ["hall"], field="hall_notes", **{"in": "vault"})
+    storage = {"history": "none", "adapters": MAPPED["storage"]["adapters"], "routes": routes}
+    store = make({"storage": storage, "privacy": {"rules": [rule]}})
+    text = "note Maple Hall bob. ref MAPLE HALL. See Maple Hall bob@x.test now."
+    page = store.step(text, Client(lambda items: _answer(items, MATCH)))
+    assert "maple hall" not in page.lower(), page
+
+
+@pytest.mark.parametrize("place", ["route", "in"])
+def test_an_address_flagged_by_a_rule_with_the_contact_fields_goes_where_they_are(
+    make: Callable[[dict[str, Any]], Store], place: str
+) -> None:
+    from athenaeum.storage_settings import DEFAULT_CONTACT_RULE_FIELDS
+
+    routes = [{"page_type": "*", "fields": list(DEFAULT_CONTACT_RULE_FIELDS), "to": ["vault"]}]
+    rule = _rule("reach", ["street-address"], field="contact_details")
+    if place == "in":
+        rule["to"]["in"] = "vault"
+        routes = []
+    off = {**_rule("contact-details", [], field="contact_details")}
+    storage = {"history": "none", "adapters": MAPPED["storage"]["adapters"], "routes": routes}
+    store = make({"storage": storage, "privacy": {"rules": [off, rule]}})
+    store.settle(f"At {STREET}.", Client(decisions({STREET: MATCH})))
+    assert {f.split("/")[0] for f in files_holding(store.root, STREET)} == {"vault"}
+
+
+def test_a_class_without_a_place_does_not_take_the_place_of_a_rule_of_its_name(
+    make: Callable[[dict[str, Any]], Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, "illness", r"gripe")
+    config = {
+        **MAPPED,
+        "sensitivity": {"classes": {"health": {"read_policy": {"access": "open"}}}},
+        "privacy": {"rules": [_rule("health", ["illness"], **{"field": "ill", "in": "vault"})]},
+    }
+    store = make(config)
+    text = "She has gripe."
+    page = store.settle(text, Client(decisions({"gripe": MATCH}))).text
+    assert {f.split("/")[0] for f in files_holding(store.root, "gripe")} == {"vault"}
+    assert store.facade.vault.resolve(page).replace("\u2063", "") == text
+
+
+def test_a_field_the_page_itself_stores_nowhere_is_kept_on_the_card(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The type the caller gives and the page's own can differ; the value is not dropped."""
+
+    def nowhere(*args: Any, **kwargs: Any) -> Any:
+        raise DiscardedPlacement("storage.routes[0]", "field 'emails'")
+
+    monkeypatch.setattr(privacy_decide, "field_destination", nowhere)
+    settled = store.settle(BODY, Client(decisions({EMAIL: MATCH})))
+    (held,) = files_holding(store.root, EMAIL)
+    assert "/sensitivity/contact-details/" in held
+    assert EMAIL in store.facade.vault.resolve(settled.text)
+
+
+@pytest.mark.parametrize("page_type", ["person", None])
+def test_the_scrubber_alone_stores_a_discarded_value_nowhere(
+    make: Callable[[dict[str, Any]], Store], page_type: str | None
+) -> None:
+    routes = [{"page_type": "*", "fields": ["emails"], "to": []}]
+    store = make({"storage": {"history": "none", "routes": routes}})
+    scrubbed, removed = scrub_compiled_contact_tokens(
+        BODY, subject_uid=PERSON_UID, source_ref="s", context=store.context(),
+        target_name="Ada Quill", target_type=page_type,
+    )  # fmt: skip
+    assert (scrubbed, removed) == ("Write to  about it.", [])
+    assert files_holding(store.root, EMAIL) == set()
 
 
 def test_an_address_leaves_every_place_also_inside_a_word(store: Store) -> None:
@@ -1092,6 +1282,32 @@ def test_a_question_goes_through_the_step_when_a_merge_falls_back(
     assert "is [sensitive:contact-details:" in question.description
     assert question.conflict_type == "principled"  # the quotes were compared as written
     assert 'Page says: "Her old address is [sensitive:' in question.description
+    assert "Write to [sensitive:contact-details:" in question.conflicting_claims
+    assert EMAIL not in question.description + question.conflicting_claims
+
+
+def test_a_question_inside_an_edit_goes_through_the_step(store: Store) -> None:
+    client = Client(decisions({EMAIL: MATCH}))
+    text = (
+        f"ESCALATE: is {EMAIL} still hers?\nPAGE_QUOTE: Her old address is {EMAIL}\n"
+        f"NEW_QUOTE: She wrote from {EMAIL}"
+    )
+    ops = [{"op": "append_section", "text": f"Write to {EMAIL}."}, {"op": "append", "text": text}]
+    action = EntityAction(
+        kind="update", name="Ada Quill", entity_type="", tags=[], access="",
+        observations=f"She wrote from {EMAIL}.", existing_uid=PERSON_UID,
+    )  # fmt: skip
+    with deciding(client, store.config, None):
+        body, question, again = tiers.parse_merge_ops_response(
+            json.dumps({"ops": ops}),
+            action,
+            "sessions/note.md",
+            f"# Ada Quill\n\nHer old address is {EMAIL}\n",
+            attribution_context=store.context(),
+            target_type="person",
+        )
+    assert body is None and not again and question is not None
+    assert "is [sensitive:contact-details:" in question.description
     assert "Write to [sensitive:contact-details:" in question.conflicting_claims
     assert EMAIL not in question.description + question.conflicting_claims
 

@@ -35,6 +35,7 @@ and :mod:`athenaeum.storage.backends.files` only; it must not import
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -42,13 +43,14 @@ import stat
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum.storage import paths
+from athenaeum.storage import keep_local, paths
 from athenaeum.storage.backend import (
     BackendError,
     BackendKeyError,
@@ -71,6 +73,7 @@ from athenaeum.storage.backends.gitexec import (
     run_git,
     set_repo_hooks_and_signing,
 )
+from athenaeum.storage.config_file import require_usable_config_file
 
 __all__ = [
     "GitBackend",
@@ -95,6 +98,8 @@ __all__ = [
     "repository",
     "repository_root",
 ]
+
+log = logging.getLogger(__name__)
 
 
 def _repo_has_remote(repo: Path) -> bool:
@@ -175,6 +180,18 @@ def _held_raw_paths(repo: Path) -> list[str]:
     return hold(repo, changed) if changed else []
 
 
+def _require_usable_settings(repo: Path) -> None:
+    """Refuse to commit while the ``athenaeum.yaml`` of *repo*, or of the store whose
+    ``wiki/`` it is, cannot be used: what must stay out of a commit is set there."""
+    for root in (repo, repo.parent):
+        require_usable_config_file(root)
+
+
+def _held_local_paths(repo: Path) -> list[str]:
+    """Changed paths :mod:`athenaeum.storage.keep_local` keeps out of a commit."""
+    return keep_local.held_paths(repo, [entry[3:] for entry in _git_z(repo, *_STATUS_ARGV)])
+
+
 def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | None:
     """``git add -A`` + ``git commit`` in *repo* iff it has changes; return the
     new HEAD SHA, or ``None`` when there was nothing to commit (or no ``.git``).
@@ -182,14 +199,16 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
     With a raw-hold registered for *repo* (athenaeum#3178) the paths it names
     are never staged: they are left exactly as they are in the working tree.
     *exclude* (athenaeum#3235) names further repository-relative paths held the
-    same way.
+    same way, and so are the attribution files that stay on this machine
+    (:mod:`athenaeum.storage.keep_local`).
     """
     if not (repo / ".git").exists():
         return None
+    _require_usable_settings(repo)
     status = run_git(repo, "status", "--porcelain", check=False, text=True)
     if not status.stdout.strip():
         return None
-    held = sorted({*_held_raw_paths(repo), *exclude})
+    held = sorted({*_held_raw_paths(repo), *_held_local_paths(repo), *exclude})
     if not held:
         run_git(repo, "add", "-A")
     else:
@@ -260,6 +279,20 @@ def commit_repo(repo: Path, label: str) -> str | None:
     return _commit_all(repo, label)
 
 
+def _is_below(rel: str, folder: str) -> bool:
+    """Whether the repository path *rel* is in *folder*. Case is ignored: the disk may."""
+    parts, above = rel.casefold().split("/"), folder.casefold().split("/")
+    return folder == "." or parts[: len(above)] == above
+
+
+def _below(repo: str, path: Path) -> str:
+    """*path* as git names it in *repo* when it is spelled below it, else as given."""
+    try:
+        return Path(path).relative_to(repo).as_posix()
+    except ValueError:
+        return Path(path).as_posix()
+
+
 def commit_paths(
     root: Path,
     paths: Sequence[Path],
@@ -274,7 +307,8 @@ def commit_paths(
     With *literal* (athenaeum#3519) each path is passed as a ``:(literal)`` pathspec,
     so a name that looks like a pattern or pathspec magic names only itself.
 
-    ``None`` when *root* is not inside a git repository (nothing is committed).
+    ``None`` when *root* is not inside a git repository, or when every change named is
+    one :mod:`athenaeum.storage.keep_local` holds (nothing is committed).
     With *allow_empty* a commit is written even when *paths* are unchanged (a
     decision answered "keep what is published" still leaves a record).
     Raises ``subprocess.CalledProcessError`` when git refuses.
@@ -283,7 +317,21 @@ def commit_paths(
     if top.returncode != 0 or not top.stdout.strip():
         return None
     repo = top.stdout.strip()
+    _require_usable_settings(Path(repo))
+    _require_usable_settings(Path(root))  # a store below the top of the repository
+    # Named outright, one git ignores would fail the whole commit, so it is dropped first.
+    local = set(keep_local.held_paths(Path(repo), [_below(repo, p) for p in paths]))
+    paths = [p for p in paths if _below(repo, p) not in local]
+    if not paths:
+        return None
     rels = [_literal(str(p)) if literal else str(p) for p in paths]
+    changed = [e[3:] for e in _git_z(Path(repo), *_STATUS_ARGV, "--", *rels)]
+    held = set(keep_local.held_paths(Path(repo), changed))
+    if held or any(keep_local.holds(Path(repo) / p) for p in paths):
+        # A folder named whole holds files that stay on this machine: name the others.
+        rels = [_literal(rel) for rel in changed if rel not in held]
+        if not rels:
+            return None
     run_git(None, "-C", repo, "add", "--", *rels)
     try:
         run_git(
@@ -604,6 +652,34 @@ def commit_merge(repo: Path, tree: str, local_rev: str, remote_rev: str, message
     return out.decode().strip()
 
 
+@contextmanager
+def _keeping_local_files(repo: Path) -> Iterator[None]:
+    """The private files that stay on this machine keep their bytes while git updates
+    the working tree.
+
+    Git overwrites a file it ignores without asking, so a remote that tracks a key would
+    replace the one in use here. They are copied into the git directory first; the copy is
+    removed only once every file is back, so a crash leaves them recoverable there.
+    """
+    names = keep_local.files_in(repo)
+    if not names:
+        yield
+        return
+    stash = git_dir(repo) / "athenaeum" / "restore-stash" / uuid.uuid4().hex
+    for rel in names:
+        (stash / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / rel, stash / rel)
+    try:
+        yield
+    finally:
+        for rel in names:
+            target = repo / rel
+            if not target.is_file() or target.read_bytes() != (stash / rel).read_bytes():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(stash / rel, target)
+        shutil.rmtree(stash, ignore_errors=True)
+
+
 def _move_branch(repo: Path, branch: str, old: str, new: str) -> None:
     """Move *branch* from *old* to *new*, a descendant of *old*. The last step of a merge."""
     head = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False, text=True)
@@ -612,14 +688,15 @@ def _move_branch(repo: Path, branch: str, old: str, new: str) -> None:
         # fast-forward cannot leave a conflict marker, and git refuses it rather
         # than overwrite a local change.
         page_changes.note_tree()
-        _git_out(repo, "merge", "--ff-only", "--quiet", new)
+        with _keeping_local_files(repo):
+            _git_out(repo, "merge", "--ff-only", "--quiet", new)
     else:
         _git_out(repo, "update-ref", f"refs/heads/{branch}", new, old)
 
 
 def _dirty_outside(repo: Path, exclude: Collection[str]) -> bool:
-    """Whether *repo* has a change at a path not named in *exclude*."""
-    held = set(exclude)
+    """Whether *repo* has a change at a path not named in *exclude* and not held locally."""
+    held = {*exclude, *_held_local_paths(repo)}
     return any(entry[3:] not in held for entry in _git_z(repo, *_STATUS_ARGV))
 
 
@@ -652,6 +729,7 @@ def write_merge_commit(
     uncommitted changes (snapshot them as a local commit first, design note §4
     step 2), and ``subprocess.CalledProcessError`` on any git failure.
     """
+    _require_usable_settings(repo)
     local_rev = _git_out(repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
     local = local_rev.decode().strip()
     if expected_local is not None:
@@ -756,9 +834,49 @@ def pull_branch(
         if branch is not None:
             argv.append(_checked_branch(branch))
     page_changes.note_tree()
-    result = run_git(repo, *argv, check=False, text=True, timeout=NETWORK_TIMEOUT)
+    with _keeping_local_files(repo):
+        result = run_git(repo, *argv, check=False, text=True, timeout=NETWORK_TIMEOUT)
     detail = (result.stderr.strip() or result.stdout.strip())[:_DETAIL_LIMIT]
     return PullResult(result.returncode == 0, result.returncode, detail)
+
+
+#: Every place in a repository an attribution file or a withheld value could be.
+_PRIVATE_PATHSPECS = (
+    f":(glob)**/{keep_local.CARDS_FOLDER}/**",
+    f":(glob)**/{keep_local.FOLDER}/**",
+    *(f":(glob)**/{name}*" for name in keep_local.LEDGERS),
+)
+
+
+def _warn_about_private_files(repo: Path, remote: str, rev: str) -> None:
+    """Say so when commits of *rev* that *remote* does not have yet hold attribution files
+    that belong out of commits: an earlier version, or a commit made by hand, put them
+    there, and the push sends them. It never stops a push, and neither does its failure."""
+    try:
+        paths_sent = _git_z(
+            repo,
+            "log", "--format=", "--name-only", "-z", "--no-renames", "-m",
+            "--diff-filter=d", rev, "--not", f"--remotes={remote}",
+            "--", *_PRIVATE_PATHSPECS,
+        )
+        found = set(keep_local.private_paths(repo, paths_sent))
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        log.warning(
+            "could not check whether this push of %s sends private attribution files (%s); "
+            "pushing anyway",
+            repo,
+            type(exc).__name__,
+        )
+        return
+    if found:
+        log.warning(
+            "this push of %s sends %d private attribution file(s) (`_attribution*`: values set "
+            "aside, or the key behind their hashes; `sensitivity/`: values taken off a page) "
+            "in commits nobody has pushed yet; "
+            "`athenaeum doctor` says what to do",
+            repo,
+            len(found),
+        )
 
 
 def _push_guarded(
@@ -802,6 +920,7 @@ def _push_guarded(
                 + ", ".join(sorted(set(leaked))),
                 1,
             )
+    _warn_about_private_files(repo, remote, rev)
     if upstream:
         return push_upstream(repo, remote, branch)
     assert branch is not None
@@ -1053,9 +1172,12 @@ def _seed_commit(
     the first commit; ``True`` when the identity fallback was needed. Raises
     :class:`subprocess.CalledProcessError` / :class:`FileNotFoundError` for the caller
     to translate."""
+    _require_usable_settings(repo)
     run = _git_runner(repo)
     commit = ["commit", "-q", *(["--allow-empty"] if allow_empty else []), "-m"]
-    _stage_except(repo, sorted({*_held_raw_paths(repo), *exclude}))
+    _stage_except(
+        repo, sorted({*_held_raw_paths(repo), *_held_local_paths(repo), *exclude})
+    )
     try:
         run(*commit, message)
     except subprocess.CalledProcessError as exc:
@@ -1132,7 +1254,14 @@ def _restore_keeping(repo: Path, rev: str, exclude: Collection[str], stash_root:
     copied back after the reset; the copy is removed only on success, so a crash
     leaves them recoverable there.
     """
-    held = sorted({*exclude, *_held_raw_paths(repo)})
+    # Ignored, the private files would survive the reset only while the rule that ignores
+    # them does, and a tracked ignore file goes back to what *rev* holds: keep both.
+    ignored = _git_z(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    private = keep_local.held_paths(repo, ignored)
+    rules = keep_local.ignore_files(repo, private)
+    held = sorted(
+        {*exclude, *_held_raw_paths(repo), *_held_local_paths(repo), *private, *rules}
+    )
     stash = stash_root / uuid.uuid4().hex
     kept = []
     for rel in held:
@@ -1282,6 +1411,8 @@ class GitHistory:
         paths = [self._repo / rel for rel in self._rels(keys)]
         rev = commit_paths(self._repo, paths, message, allow_empty=allow_empty)
         if rev is None:
+            if _has_repository(self._backend.root):
+                raise HistoryError("nothing committed: the named files stay on this machine")
             raise HistoryMismatchError(f"{self._repo} is not inside a git repository")
         return rev
 
@@ -2169,6 +2300,7 @@ class Repository:
         way rather than skipped, because the caller is about to delete it.
         """
         self._ask("history.commit")
+        _require_usable_settings(self.root)
         rels = self._rels(paths)
         held = held_raw_paths_for_commit(self.root, rels)
         if held:
@@ -2206,9 +2338,15 @@ class Repository:
         is unstaged again and the directories made for *dst* are removed.
         """
         self._ask("history.commit")
+        _require_usable_settings(self.root)
         src_rel, dst_rel = self._rel(src), self._rel(dst)
         if held_raw_paths_for_commit(self.root, [src_rel]):
             raise HistoryError(f"refusing to move a held raw file (adopt it first): {src_rel}")
+        inside = [rel for rel in keep_local.files_in(self.root) if _is_below(rel, src_rel)]
+        if inside or keep_local.held_paths(self.root, [src_rel, dst_rel]):
+            raise HistoryError(
+                f"refusing to move {src_rel} to {dst_rel}: attribution files stay on this machine"
+            )
         if not os.path.lexists(self.root / src_rel):
             raise HistoryError(f"cannot move {src_rel}: there is no such file")
         if os.path.lexists(self.root / dst_rel):

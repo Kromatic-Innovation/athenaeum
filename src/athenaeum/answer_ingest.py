@@ -2515,7 +2515,7 @@ def ingest_answers(
         elif writeback_class == "field-correction" and existing_state != "waived":
             if in_store_wiki:
                 field_correction_outcome = _apply_field_correction(
-                    pq, store, config=config, shared=shared
+                    pq, store, config=cfg, shared=shared
                 )
             else:
                 # The pending file's folder names the wiki location of this store. A
@@ -2527,7 +2527,7 @@ def ingest_answers(
                     field_correction_outcome = ("held", str(exc))
                 else:
                     field_correction_outcome = _apply_field_correction(
-                        pq, store, location=found, config=config, shared=shared
+                        pq, store, location=found, config=cfg, shared=shared
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True

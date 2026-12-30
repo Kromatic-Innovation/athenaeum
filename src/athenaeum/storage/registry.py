@@ -2293,7 +2293,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_KEY_FILENAME",
-            "storage/hold_net.py:_KEY_NAME",
         ),
     ),
     ArtifactDeclaration(

@@ -1374,28 +1374,41 @@
  },
  "unmapped-protect": {
   "attribution_folders": [
-   "wiki",
-   "wiki/_attribution"
+   "excluded",
+   "excluded/_attribution",
+   "excluded/_attribution/suspects"
   ],
   "engine": {
    "company": {
-    "removed": [],
-    "scrubbed": "ScreeningError",
+    "removed": [
+     "+1 (555) 010-2030",
+     "ada@example.com"
+    ],
+    "scrubbed": "Reach  or .\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
     "writer": null
    },
    "person": {
-    "removed": [],
-    "scrubbed": "ScreeningError",
+    "removed": [
+     "+1 (555) 010-2030",
+     "ada@example.com"
+    ],
+    "scrubbed": "Reach  or .\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
     "writer": null
    },
    "project": {
-    "removed": [],
-    "scrubbed": "ScreeningError",
+    "removed": [
+     "+1 (555) 010-2030",
+     "ada@example.com"
+    ],
+    "scrubbed": "Reach  or .\nThe office is at 123 Maple Street, Springfield, IL 62704.\n",
     "writer": null
    },
    "reference": {
-    "removed": [],
-    "scrubbed": "ScreeningError",
+    "removed": [
+     "+1 (555) 010-6070",
+     "style@example.com"
+    ],
+    "scrubbed": "Plain notes. Questions go to  or .\n",
     "writer": null
    }
   },
@@ -1773,9 +1786,9 @@
  },
  "unmapped-readable": {
   "attribution_folders": [
-   "wiki",
-   "wiki/_attribution",
-   "wiki/_attribution/suspects"
+   "excluded",
+   "excluded/_attribution",
+   "excluded/_attribution/suspects"
   ],
   "engine": {
    "company": {
@@ -2164,9 +2177,9 @@
  },
  "unmapped-unset": {
   "attribution_folders": [
-   "wiki",
-   "wiki/_attribution",
-   "wiki/_attribution/suspects"
+   "excluded",
+   "excluded/_attribution",
+   "excluded/_attribution/suspects"
   ],
   "engine": {
    "company": {

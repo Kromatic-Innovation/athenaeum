@@ -148,6 +148,7 @@ from athenaeum.config import resolve_authority_manifest_path, resolve_extra_inta
 from athenaeum.config_core import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
+from athenaeum.config_core import ConfigFileError
 from athenaeum.config_core import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.corrections import (
     discard_pending_value,
@@ -837,6 +838,12 @@ def _maybe_push_after_run(*args: Any, **kwargs: Any) -> None:
     """
     try:
         _push_after_run(*args, **kwargs)
+        if kwargs.get("push_after_run") and not kwargs.get("dry_run"):
+            # The push may have taken in the remote's version of the ignore file.
+            try:
+                _move_attribution_files(args[0], kwargs.get("config"))
+            except _storage.AttributionKeyError as exc:
+                log.error("%s", exc)  # the run is over; the next one stops on it
     finally:
         _storage.release_all_leases()
 
@@ -4018,6 +4025,25 @@ def _resolve_run_config(ctx: RunContext) -> int | None:
     return None
 
 
+def _move_attribution_files(store: _storage.StorageFacade, config: dict | None) -> None:
+    """Move attribution files an earlier version left in ``wiki/``, before the first commit
+    and again after a sync, which can bring some, or somebody else's ignore file.
+
+    A file that cannot be moved does not stop the run: a commit leaves it out. A key that
+    cannot be used does (``AttributionKeyError``): every note would fail over it.
+    """
+    from athenaeum.store_decisions import open_store_scope
+
+    try:
+        with open_store_scope(root_arg(store, "knowledge_root"), config) as opened:
+            _storage.move_old_attribution_files(opened, config, PII_ENTITY_CLASS)
+            pii_attribution.require_usable_key(opened, config)
+    except _storage.AttributionKeyError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        log.warning("attribution files were not looked at: %s", type(exc).__name__)
+
+
 def _run_raw_screen_phase(ctx: RunContext) -> None:
     """Screen raw intake first in the run, and arm the hold (athenaeum#3178).
 
@@ -4032,6 +4058,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         return
     raw_screening.register_raw_root(run_knowledge_store(ctx), run_raw(ctx))
     raw_screening.install_raw_hold(config, run_knowledge_store(ctx))
+    _move_attribution_files(run_knowledge_store(ctx), ctx.config)
     if not _storage.rules_configured(config):
         return
     raw_screening.emit_hold_messages(config, run_knowledge_store(ctx))
@@ -4088,6 +4115,8 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
         dry_run=ctx.dry_run,
         surface_sync=ctx.surface_sync,
     )
+    if ctx.pull_before_run and not ctx.dry_run:
+        _move_attribution_files(run_knowledge_store(ctx), ctx.config)
 
     # Issue athenaeum#284: capture HEAD at run-start (before ANY commit site fires)
     # so the post-run push can detect whether the run produced any commit
@@ -5569,6 +5598,8 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
     """
     if not resolve_attribution_escalate(ctx.config):
         return
+    if ctx.dry_run:
+        return  # it would make the key, move old files and record what the model said
     if ctx.deadline_tripped or ctx.deadline_exceeded():
         ctx.attribution_shadow_summary = {"skipped_deadline_tripped": True}
         return
@@ -11613,7 +11644,12 @@ def _run_pipeline(
     ctx.run_type = run_type
     ctx.lock = lock
     ctx.api_key = os.environ.get("ANTHROPIC_API_KEY")
-    ctx.config = load_config(knowledge_root)
+    try:
+        _storage.require_usable_config_file(knowledge_root)
+        ctx.config = load_config(knowledge_root)
+    except ConfigFileError as exc:
+        log.error("%s; nothing was compiled, written or committed", exc)
+        return 1
 
     # athenaeum#3168: with value routing on, a class with no storage.routes rule
     # is refused at load, before anything is compiled.
@@ -11684,7 +11720,18 @@ def _run_pipeline(
         return _rc
 
     # Phase: pre-run git VCS I/O (optional pull, HEAD capture).
-    _timed_phase(ctx, "git_vcs_io", _run_git_vcs_io)
+    try:
+        _timed_phase(ctx, "git_vcs_io", _run_git_vcs_io)
+    except _storage.AttributionKeyError as exc:
+        _storage.release_all_leases()
+        log.error("%s. Nothing was compiled.", exc)
+        return 1
+    try:
+        _storage.require_usable_config_file(knowledge_root)  # a pull may have broken it
+    except ConfigFileError as exc:
+        _storage.release_all_leases()
+        log.error("%s; nothing was compiled", exc)
+        return 1
 
     # Phase: build the shared LLM client, seed `usage`, arm the run-level
     # wall-clock deadline.

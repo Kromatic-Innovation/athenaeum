@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -367,6 +368,46 @@ def test_a_run_can_decide_in_every_phase_that_writes_auto_memory_pages(
     two_notes(root)
     compile_store(root, two_page_model(), monkeypatch, merge_only=phase == "_run_merge_only_phase")
     assert can_ask == [True]
+
+
+def test_nothing_about_a_held_page_is_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real run on a store without settings, with git history. The value is in no commit
+    but as the source note, and nothing says there that a page was held."""
+    from tests.test_librarian_auto_memory import _write_am
+
+    root = seed(tmp_path / "k", {"recall": {"extra_intake_roots": ["raw/auto-memory"]}})
+    init_git_repo(root)
+    scope = root / "raw" / "auto-memory" / "-home-code"
+    _write_am(scope, "feedback_desk.md", name="desk", session="s-1", turn=1, body=LINE)
+    two_notes(root)
+    real = tiers._scrub_prose_compile_body
+
+    def skipped(body: Any, **kwargs: Any) -> Any:
+        return body if kwargs["subject_uid"] == PERSON_UID else real(body, **kwargs)
+
+    monkeypatch.setattr(tiers, "_scrub_prose_compile_body", skipped)
+    for _ in range(2):
+        compile_store(root, two_page_model(), monkeypatch, retire=False)
+    assert hold_rows() and "@" not in json.dumps(hold_rows())
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        )
+        return done.stdout
+
+    assert git("log", "--format=%H", "--", f"wiki/{COMPANY_PAGE}").count("\n") > 1
+    for value in (EMAIL, PRIVATE_EMAIL):
+        found = git("log", "--all", "--format=", "--name-only", f"-S{value}").split("\n")
+        assert {p for p in found if p and not p.startswith("raw/")} == set()
+        assert {p for p in files_holding(root, value) if not p.startswith((".git/", "raw/"))} == (
+            set()
+        )
+    names = set(git("log", "--all", "--format=", "--name-only").split("\n"))
+    assert not {n for n in names if "holds" in n or n.startswith("excluded/")}
+
 
 
 @pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])

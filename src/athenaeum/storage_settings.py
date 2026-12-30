@@ -603,9 +603,9 @@ VALID_SENSITIVITY_ROUTING_ACTIONS = ("route", "off")
 #: decides where its values live (athenaeum#3304).
 CONTACT_DETAILS_CLASS = "pii"
 
-#: The class whose private location keeps the key that value hashes are made with
-#: (:data:`athenaeum.pii_attribution.ATTRIBUTION_KEY_FILENAME`).
-VALUE_KEY_CLASS = CONTACT_DETAILS_CLASS
+#: The same class, for the storage package, which names no kind of information: the class
+#: whose place decides where the attribution files go and whether they are committed.
+PRIVATE_RECORD_CLASS = CONTACT_DETAILS_CLASS
 
 #: The rule name a ``contact_details: {protect: <location>}`` route decision
 #: carries, so a reader can tell it from a ``storage.routes`` rule.
