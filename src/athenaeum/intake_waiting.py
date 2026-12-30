@@ -11,6 +11,7 @@ Read-only: no file is moved, no ledger is written, no model is called.
 
 from __future__ import annotations
 
+import functools
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
@@ -35,6 +36,8 @@ OWNER_STORE_INTAKE = "store-intake"
 #: Reasons no phase will compile a file as it now stands. Not counted as work.
 HELD_STUCK = "stuck"
 HELD_NEVER_INGEST = "never-ingest"
+#: Held for privacy, and nothing that decides about it has changed (athenaeum#4002).
+HELD_PRIVACY = "privacy"
 NO_SOURCE_DIRECTORY = "no-source-directory"
 NESTED_TOO_DEEP = "nested-too-deep"
 COMPILED_EXEMPT = "compiled-exempt"
@@ -54,19 +57,28 @@ def held_raw_refs(
     *,
     stuck_threshold: int,
     location: str | None = None,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """``ref -> reason`` for discovered raws the entity tier holds out for good.
 
     A raw is held while its content still hashes to the ledger entry that held
-    it: stuck at *stuck_threshold* failures, or refused by a never-ingest class.
+    it: stuck at *stuck_threshold* failures, or refused by a never-ingest class. One held
+    for privacy waits until something that decides about it changes.
     Backoff and batch leases end on their own, so they are not listed.
     """
     stuck = stuck_ledger.load_stuck_ledger(wiki_store, location)
     refused = stuck_ledger.load_never_ingest_holdouts(wiki_store, location)
+    memory = storage.HeldMemory(wiki_store, config, "")
     held: dict[str, str] = {}
-    if not stuck and not refused:
+    if not stuck and not refused and not memory:
         return held
     for raw in raws:
+        path = getattr(raw, "path", None)
+        if path is not None and memory.held(
+            raw.ref, functools.partial(storage.read_file, path), whoever=True
+        ):
+            held[raw.ref] = HELD_PRIVACY
+            continue
         entry, never = stuck.get(raw.ref), refused.get(raw.ref)
         if entry is None and never is None:
             continue

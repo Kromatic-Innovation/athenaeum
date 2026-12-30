@@ -19,6 +19,10 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+#: The longest wait before something that failed is tried again. Shorter than a day, or a
+#: nightly run that starts a little early would find it still waiting.
+LONGEST_WAIT = timedelta(hours=20)
+
 
 def now_iso(when: datetime | None = None) -> str:
     """Render *when* (or the current UTC instant, if omitted) as a UTC ISO-8601

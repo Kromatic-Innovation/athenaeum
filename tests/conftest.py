@@ -916,10 +916,16 @@ def _reset_run_scoped_storage_counters() -> Iterator[None]:
     start whatever ran before, and nothing leaks out of it. Next to
     :func:`_reset_t1_census`, which guards the same class of leak.
     """
-    from athenaeum.storage import local, reset_discard_counts, reset_vault_page_counts
+    from athenaeum.storage import (
+        hold_counts,
+        local,
+        reset_discard_counts,
+        reset_vault_page_counts,
+    )
 
     reset_vault_page_counts()
     reset_discard_counts()
+    hold_counts(reset=True)
     # The declared store locations are process-wide too, and every content read now
     # opens a store (athenaeum#3486): one a test left declared would refuse a later
     # test's machine-local kind (``zero_yield_state``, the kill switch) if the paths relate.
@@ -931,6 +937,7 @@ def _reset_run_scoped_storage_counters() -> Iterator[None]:
     close_index_stores()
     reset_vault_page_counts()
     reset_discard_counts()
+    hold_counts(reset=True)
     local._reset_store_locations()
     _forget_described_stores()
 

@@ -27,7 +27,6 @@ Layering: tier 6 (routines).
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import logging
@@ -44,18 +43,17 @@ from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
-from athenaeum.models import TokenUsage, cache_usage_counts
+from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.pii_attribution import AttributionContext
-from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.privacy_rules import (
     CLEAR,
     MATCH,
+    SCRUBBED_DETECTORS,
     UNSURE,
     PrivacyRule,
     active_rules,
     awake_rules,
     default_rule,
-    detect,
 )
 from athenaeum.prompt_safety import defang_tag, fence_untrusted
 from athenaeum.provider import (
@@ -65,39 +63,45 @@ from athenaeum.provider import (
     response_text,
     with_retry,
 )
-from athenaeum.sensitivity import available_classes
 from athenaeum.storage import (
-    ANY_PAGE,
     BY_ALLOWLIST,
     BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
+    DECISIONS,
+    NOT_RECORDED,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
     STATE_MATCHED,
     STATE_UNSURE,
+    UNNAMED_PAGE,
+    UNREADABLE,
     AccessDenied,
     Cards,
+    Checked,
     Clear,
     Clears,
     ClearsUnreadable,
     ConflictError,
     DiscardedPlacement,
+    Held,
     HeldIn,
+    HeldMemory,
+    Span,
     ValueKey,
+    allowed_values,
     append_clears,
-    discard_setting,
     field_destination,
+    flagged_spans,
     is_sensitive,
     local,
     note_discard,
     open_value_key,
-    placeholder_spans,
     read_clears,
+    recent_holds,
     reconcile_allowlist,
     rule_revision,
 )
-from athenaeum.verdicts import iter_live_entries
 
 if TYPE_CHECKING:
     from athenaeum.provider import MessageParam, ThinkingConfigParam
@@ -111,8 +115,13 @@ __all__ = [
     "UndecidedText",
     "decide_values",
     "deciding",
+    "held_memory",
     "parse_decision",
+    "remember_held",
+    "settle_parts",
     "settle_text",
+    "starting",
+    "was_held",
 ]
 
 log = logging.getLogger(__name__)
@@ -131,9 +140,6 @@ _LEAD_CHARS = 600
 _WINDOW_CHARS = 400
 _TEXT_MAX_CHARS = 12_000
 _VALUES_MAX_CHARS = 8_000
-#: Detectors whose values :func:`~athenaeum.pii_attribution.scrub_compiled_contact_tokens`
-#: takes off the page when they stay undecided.
-_SCRUBBED_DETECTORS = frozenset({"email", "phone"})
 
 
 class UndecidedText(Exception):
@@ -162,7 +168,7 @@ class Flagged:
     @property
     def exact(self) -> bool:
         """Whether only the same text is the same value: so for all but an address or number."""
-        return self.detector not in _SCRUBBED_DETECTORS or not self.whole
+        return self.detector not in SCRUBBED_DETECTORS or not self.whole
 
     @property
     def norm(self) -> str:
@@ -200,6 +206,14 @@ class _Decider:
     config: dict[str, Any] | None
     usage: TokenUsage | None
     may_ask: Callable[[], bool]
+    #: Since :func:`starting`: why a question got no answer, and whether a text could not
+    #: be decided about at all.
+    missed: str = ""
+    failed: bool = False
+    #: Since :func:`starting`: whether a recorded decision could not be read, or one that was
+    #: made not be written down, so that a value is undecided for no reason of its own.
+    unread: bool = False
+    unwritten: bool = False
     #: The damaged cards this run has warned about.
     warned: set[str] = field(default_factory=set)
 
@@ -225,6 +239,66 @@ def deciding(
         yield
     finally:
         _DECIDER.reset(token)
+
+
+#: Nobody answered: a limit was reached or the call failed. A reply came that could not be read.
+NO_REPLY, BAD_REPLY = "no-reply", "bad-reply"
+
+
+def held_memory(store: StorageFacade, config: dict[str, Any] | None) -> HeldMemory:
+    """What was held before, for whoever :func:`deciding` lets be asked."""
+    decider = _DECIDER.get()
+    asks = decider is not None and decider.client is not None
+    return HeldMemory(store, config, get_privacy_model(config) if asks else "")
+
+
+def starting() -> None:
+    """The caller starts on another note or memory. What was held before it, and whether a
+    question about it was answered, is forgotten (:func:`was_held`)."""
+    recent_holds(reset=True)
+    decider = _DECIDER.get()
+    if decider is not None:
+        decider.missed, decider.failed = "", False
+        decider.unread = decider.unwritten = False
+
+
+def was_held() -> tuple[Checked, ...]:
+    """What was held for privacy since :func:`starting`; empty for nothing."""
+    decider = _DECIDER.get()
+    failed = decider is not None and decider.failed
+    unread = (Checked(UNNAMED_PAGE, (Held(UNREADABLE, UNREADABLE),)),) if failed else ()
+    return (*recent_holds(), *unread)
+
+
+def remember_held(
+    memory: HeldMemory, *, subject: str, digest: str | None, written: bool = False
+) -> bool:
+    """Let *memory* know what :func:`was_held` for *subject*, made from bytes with the
+    SHA-256 *digest*.
+
+    ``False``, and nothing is remembered, when it is to be tried again without a change:
+    nobody answered the question about its values, or a detector or a record of a decision
+    failed. Such a failure may be over next time. Where a decision could not be written down,
+    each try costs a question, so that is remembered for a while, but not when another page
+    of the note was *written*: it would get the note again.
+    """
+    decider = _DECIDER.get()
+    found = was_held()
+    if decider is None:
+        return digest is not None and memory.remember(subject, digest, found, answered=True)
+    if decider.failed:
+        memory.report(subject, UNREADABLE, found, counted=True)
+    elif decider.unread:
+        memory.report(subject, DECISIONS, found, counted=False)
+    elif decider.unwritten:
+        memory.report(subject, NOT_RECORDED, found, counted=False)
+    if digest is None or decider.missed == NO_REPLY or decider.unread:
+        return False
+    if decider.unwritten and written:
+        return False
+    return memory.remember(
+        subject, digest, found, answered=not decider.missed, recorded=not decider.unwritten
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -379,8 +453,11 @@ def decide_values(
     client: LLMBackend,
     config: dict[str, Any] | None,
     usage: TokenUsage | None,
+    missed: Callable[[str], None] = lambda why: None,
 ) -> dict[str, str]:
     """Ask the model about *items*, in one call. ``{id: match | clear}``; never raises.
+
+    *missed* is told when there is no answer: :data:`NO_REPLY` or :data:`BAD_REPLY`.
 
     An id that is not in the answer is unsure: the call failed, the reply could not be
     read or was cut off, or the model was not sure.
@@ -425,16 +502,22 @@ def decide_values(
         )
     except Exception as exc:  # noqa: BLE001 -- a failed call leaves every value undecided
         log.warning("privacy: the decision call failed (%s)", type(exc).__name__)
+        missed(NO_REPLY)
         return {}
     if usage is not None and hasattr(response, "usage"):
         usage.add(*cache_usage_counts(response), model=model, knob="privacy")
     if getattr(response, "stop_reason", None) == "max_tokens":
         log.warning("privacy: the decision reply was cut off")
+        missed(BAD_REPLY)
         return {}
     try:
-        answers = parse_decision(response_text(response), listed)
+        reply = response_text(response)
+        if _only_object(reply) is None:
+            missed(BAD_REPLY)
+        answers = parse_decision(reply, listed)
     except (AttributeError, IndexError, ValueError):
         log.warning("privacy: the decision reply could not be read")
+        missed(BAD_REPLY)
         return {}
     return {ids[item_id]: decision for item_id, decision in answers.items()}
 
@@ -446,57 +529,6 @@ def decide_values(
 # spans they gave: a second look at a text with parts taken out would miss a value whose
 # pattern needs them.
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class _Span:
-    """One place a detector flagged. ``rule`` is ``None`` when only the scrubber looks for it.
-
-    ``dropped`` names the setting that stores the value nowhere.
-    """
-
-    start: int
-    end: int
-    rule: str | None
-    detector: str
-    dropped: str | None = None
-
-    @property
-    def contact(self) -> bool:
-        return self.detector in _SCRUBBED_DETECTORS
-
-    def inside(self, others: Iterable[_Span]) -> bool:
-        return any(o.start <= self.start and self.end <= o.end and self != o for o in others)
-
-
-def _widened(
-    start: int,
-    end: int,
-    contact: bool,
-    placeholders: Sequence[tuple[int, int, str]],
-    known: set[str],
-) -> tuple[int, int] | None:
-    """The span to settle for a hit at *start*, *end*; ``None`` when it needs none.
-
-    A hit inside a pointer or a discard marker is part of our own text. One that reaches
-    over a pointer's edge takes the whole pointer along, so what it withholds still leads
-    to the pointer's value. A name nobody knows may be a value, or a rule since removed: a
-    hit in such a pointer moves it whole. Address and number patterns cannot reach over an
-    edge, so theirs stay as they are.
-    """
-    for a, b, name in placeholders:
-        if end <= a or b <= start:
-            continue
-        if a <= start and end <= b and name in known:
-            return None
-        if not contact:
-            start, end = min(start, a), max(end, b)
-    return start, end
-
-
-def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) -> set[str]:
-    """What a pointer may name: the rules in effect and the sensitivity classes."""
-    return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
 
 
 def _norm(value: str) -> str:
@@ -562,15 +594,8 @@ class _Reading:
         page_type: str | None,
         config: dict[str, Any] | None,
     ) -> None:
-        placeholders = placeholder_spans(text)
-        known = _known_names(rules, config) if placeholders else set()
-        self._kept = [(a, b) for a, b, name in placeholders if name in known]
-        self.failed = False
-        found = self._detected(rules, text, page_type, config, placeholders, known)
-        nowhere = {
-            _norm(text[s.start : s.end]): s.dropped for s in found if s.dropped is not None
-        }
-        found = [replace(s, dropped=nowhere.get(_norm(text[s.start : s.end]))) for s in found]
+        flags = flagged_spans(rules, text, page_type, config)
+        found, self.failed, self._kept = flags.spans, flags.failed, flags.pointers
         places = self._all_places(text, found)
 
         gone = [False] * len(text)
@@ -587,10 +612,10 @@ class _Reading:
             at.append(at[-1] + (not char_gone))
         self.text = "".join(c for c, char_gone in zip(text, gone, strict=True) if not char_gone)
 
-        self.spans: list[_Span] = []
-        self.places: dict[_Span, set[tuple[int, int]]] = {}
+        self.spans: list[Span] = []
+        self.places: dict[Span, set[tuple[int, int]]] = {}
         #: Addresses and numbers a value was taken out of: no longer one.
-        self.cut: set[_Span] = set()
+        self.cut: set[Span] = set()
         for span in found:
             start, end = at[span.start], at[span.end]
             if span.dropped is not None or not re.search(r"\w", self.text[start:end]):
@@ -599,7 +624,7 @@ class _Reading:
             self.spans.append(new)
             moved = {(at[a], at[b]) for a, b in places[span] if at[a] < at[b]}
             self.places.setdefault(new, set()).update(moved)
-            if new.contact and end - start < span.end - span.start:
+            if new.scrubbed and end - start < span.end - span.start:
                 self.cut.add(new)
         # Where a value was taken out of a place, what is left there may be another flagged
         # text. A decision counts for the text it was made about, so the place is that one's,
@@ -614,45 +639,9 @@ class _Reading:
             there -= {p for p in there & own if _norm(self.text[slice(*p)]) != self.norm(span)}
         self.items = self._items()
 
-    def _detected(
-        self,
-        rules: Sequence[PrivacyRule],
-        text: str,
-        page_type: str | None,
-        config: dict[str, Any] | None,
-        placeholders: Sequence[tuple[int, int, str]],
-        known: set[str],
-    ) -> list[_Span]:
-        by_name = {rule.name: rule for rule in rules}
-        hits = [(hit, by_name[hit.rule]) for hit in detect(rules, text)]
-        flagged = {(hit.detector, hit.span) for hit, _ in hits}
-        rest = [h for h in detect([_CONTACT], text) if (h.detector, h.span) not in flagged]
-        nowhere = functools.cache(
-            lambda rule, detector: discard_setting(
-                rule, rule.field_of(detector), page_type, config
-            )
-        )
-        found: dict[_Span, None] = {}
-        for hit, rule in [*hits, *((h, None) for h in rest)]:
-            if hit.span is None:
-                self.failed = True
-                continue
-            contact = hit.detector in _SCRUBBED_DETECTORS
-            span = _widened(*hit.span, contact, placeholders, known)
-            if span is not None and span[0] < span[1]:
-                dropped = nowhere(rule or _CONTACT, hit.detector)
-                found[_Span(*span, rule.name if rule else None, hit.detector, dropped)] = None
-        # The number in ``5550100177@example.com`` is a part of the address, not a value.
-        longest = {
-            s for s in found if s.contact and not s.inside(
-                o for o in found if o.contact and (o.start, o.end) != (s.start, s.end)
-            )
-        }  # fmt: skip
-        return [s for s in found if not s.contact or s in longest]
-
     def _all_places(
-        self, text: str, found: Sequence[_Span]
-    ) -> dict[_Span, set[tuple[int, int]]]:
+        self, text: str, found: Sequence[Span]
+    ) -> dict[Span, set[tuple[int, int]]]:
         """The places the text of each span leaves together with it, with its own.
 
         A detector may flag a value in one place only, so the others are looked for. For an
@@ -663,11 +652,11 @@ class _Reading:
         """
         edges = {edge for span in found for edge in (span.start, span.end)}
         same: dict[tuple[str, str], set[tuple[int, int]]] = {}
-        out: dict[_Span, set[tuple[int, int]]] = {}
+        out: dict[Span, set[tuple[int, int]]] = {}
         # Addresses and numbers first: their places are edges for the others.
-        for span in sorted(found, key=lambda s: not s.contact):
+        for span in sorted(found, key=lambda s: not s.scrubbed):
             part = text[span.start : span.end]
-            kind = "contact" if span.contact else span.detector
+            kind = "contact" if span.scrubbed else span.detector
             if (part, kind) not in same:
                 taken = [
                     *self._kept,
@@ -675,19 +664,19 @@ class _Reading:
                         (o.start, o.end)
                         for o in found
                         if o.end - o.start > len(part)
-                        and (o.detector == span.detector or (o.contact and span.contact))
+                        and (o.detector == span.detector or (o.scrubbed and span.scrubbed))
                     ),
                 ]
                 same[part, kind] = {
                     (start, end)
                     for start, end in _everywhere(text, part)
                     if (
-                        span.contact
+                        span.scrubbed
                         or not any(e not in edges and _joined_at(text, e) for e in (start, end))
                     )
                     and not any(a <= start and end <= b for a, b in taken)
                 }
-                if span.contact:
+                if span.scrubbed:
                     edges.update(edge for place in same[part, kind] for edge in place)
             out[span] = same[part, kind] | {(span.start, span.end)}
         return out
@@ -704,7 +693,7 @@ class _Reading:
             for n, ((_, rule, detector, whole), at) in enumerate(slots.items(), start=1)
         ]
 
-    def norm(self, span: _Span) -> str:
+    def norm(self, span: Span) -> str:
         return _norm(self.text[span.start : span.end])
 
     def groups(self, decided: Mapping[str, str]) -> Iterator[_Group]:
@@ -713,7 +702,7 @@ class _Reading:
         A value stays only when every rule that flagged it clears it, so an address or
         number that no rule in effect looks at does not.
         """
-        by_norm: dict[str, list[_Span]] = {}
+        by_norm: dict[str, list[Span]] = {}
         for span in self.spans:
             by_norm.setdefault(self.norm(span), []).append(span)
         for norm, spans in by_norm.items():
@@ -727,7 +716,7 @@ class _Reading:
                 norm=norm,
                 decision=decision,
                 item=next(iter(sorted(chosen, key=lambda i: i.whole)), None),
-                field=next((_CONTACT.field_of(s.detector) for s in spans if s.contact), None),
+                field=next((_CONTACT.field_of(s.detector) for s in spans if s.scrubbed), None),
                 places=set().union(*(self.places[s] for s in spans)),
             )
 
@@ -745,7 +734,7 @@ class _Group:
 
 
 #: The addresses and numbers the scrubber looks for, whatever the rules in effect are.
-_CONTACT = replace(default_rule(), detectors=tuple(sorted(_SCRUBBED_DETECTORS)))
+_CONTACT = replace(default_rule(), detectors=tuple(sorted(SCRUBBED_DETECTORS)))
 
 
 # ---------------------------------------------------------------------------
@@ -825,26 +814,17 @@ class _Page:
             raise
         except (OSError, ConflictError) as exc:
             log.warning("privacy: clears could not be recorded (%s)", type(exc).__name__)
+            decider = _DECIDER.get()
+            if decider is not None:
+                decider.unwritten = True
             return False
         return True
 
 
-def _allowed_values(context: AttributionContext) -> tuple[set[tuple[str, str]], list[Any]]:
-    """The ``(page, value)`` pairs settled as not private elsewhere, and the pattern entries."""
-    assert context.store is not None
-    entries, errors = pii.stored_pii_allowlist(context.store, location=context.location)
-    if errors:
-        log.warning("privacy: %d allowlist entries cannot be used", len(errors))
-    pairs = {(ANY_PAGE, e.value) for e in entries if e.value is not None}
-    for _, verdict in iter_live_entries(context.store, location=context.location):
-        if verdict.verdict not in NOT_PII_CLASSES or not verdict.separator:
-            continue
-        value = str(verdict.separator[0])
-        # The pair is ``<page>+<value>`` in sorted order (athenaeum.verdicts.make_pair_key).
-        page = verdict.pair.removeprefix(f"{value}+").removesuffix(f"+{value}")
-        if page and page != verdict.pair:
-            pairs.add((page, value))
-    return pairs, [e for e in entries if e.pattern is not None]
+def _could_not_read() -> None:
+    decider = _DECIDER.get()
+    if decider is not None:
+        decider.unread = True
 
 
 def _open_page(
@@ -864,21 +844,23 @@ def _open_page(
         assert context.store is not None
         try:
             clears = read_clears(context.store, location=context.location)
-            allowed, patterns = _allowed_values(context)
-            wanted = {
-                (page, rule.name, key.of(value)): rule_revision(rule)
-                for page, value in allowed
-                for rule in rules.values()
-                if detect([rule], value)
-            }
+            allowed = allowed_values(context.store, location=context.location)
+            if allowed.unusable:
+                log.warning("privacy: %d allowlist entries cannot be used", allowed.unusable)
+            patterns = list(allowed.patterns)
             clears = reconcile_allowlist(
-                context.store, clears, wanted, location=context.location
+                context.store,
+                clears,
+                allowed.wanted(rules.values(), key),
+                location=context.location,
             )
         except AccessDenied:
             raise
         except (ClearsUnreadable, OSError, ConflictError) as exc:
             log.warning("privacy: recorded decisions cannot be used: %s", type(exc).__name__)
             clears, patterns = None, []
+    if clears is None and uid:
+        _could_not_read()
     # Without the store's key a card is still made, under a key nothing is looked up by.
     page = _Page(
         context=context,
@@ -974,7 +956,10 @@ def _decide(
     matched = {i.norm for i in items if decided.get(i.id) == MATCH}
     open_items = [i for i in items if i.id not in decided and i.norm not in matched]
     asked: frozenset[str] = frozenset()
-    if open_items and decider.client is not None and decider.may_ask():
+    client = decider.client if open_items else None
+    if client is not None and not decider.may_ask():
+        client, decider.missed = None, NO_REPLY
+    if client is not None:
         asked = frozenset(i.id for i in open_items)
         answers = decide_values(
             open_items,
@@ -982,9 +967,10 @@ def _decide(
             page_name=shown_name,
             page_type=page.page_type,
             rules=page.rules,
-            client=decider.client,
+            client=client,
             config=decider.config,
             usage=decider.usage,
+            missed=lambda why: setattr(decider, "missed", why),
         )
         model = get_privacy_model(decider.config)
         for item in open_items:
@@ -1049,6 +1035,8 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
                 contact_patterns.normalize_identifier(str(v)) for v in listed
             }:
                 return held_in(uid, listing, record)
+    if page.uid.startswith("name:"):
+        return None  # a page with no uid is nobody's, so it gets no contact record
     verdict = pii_attribution.check_contact_attribution(
         item.value,
         target_uid=page.uid,
@@ -1226,6 +1214,7 @@ def settle_text(
     if reading.failed:
         if decider is None:
             return Settled(text)
+        decider.failed = True
         raise UndecidedText("a privacy detector failed, so the page was not written")
     for setting in reading.dropped.values():
         note_discard(setting)
@@ -1272,3 +1261,54 @@ def settle_text(
 def _cleared(groups: Iterable[_Group]) -> frozenset[str]:
     """The values that may stay, normalised."""
     return frozenset(g.norm for g in groups if g.decision == CLEAR)
+
+
+def settle_parts(
+    parts: Sequence[str],
+    *,
+    store: StorageFacade,
+    page: str,
+    page_type: str | None,
+    page_name: str | None,
+    source_ref: str,
+    entity_index: EntityIndex | None = None,
+    context: Callable[[], AttributionContext] | None = None,
+) -> list[str]:
+    """Settle the texts a writer other than the tier-3 merge puts on page *page*.
+
+    For a writer whose text is not scrubbed: an undecided email address or phone number
+    stays in the text, and the check before the page is written holds the page
+    (athenaeum#4002). *parts* are settled together, so a page costs at most one call.
+    Outside :func:`deciding` the parts come back as they are. *context* gives the
+    attribution context when the caller has one for many pages.
+
+    Raises:
+        UndecidedText: as :func:`settle_text`; nothing may be written.
+    """
+    given = list(parts)
+    decider = _DECIDER.get()
+    if decider is None or not page:
+        return given
+    config = decider.config
+    rules = awake_rules(config)
+    if not any(flagged_spans(rules, part, page_type, config) for part in given):
+        return given
+    # Tells the texts apart again. Its number is new each time, so no text can have it.
+    mark = f"\n\n<!-- {secrets.token_hex(8)} -->\n\n"
+    built = (
+        context()
+        if context is not None
+        else pii_attribution.build_attribution_context(store, config, entity_index=entity_index)
+    )
+    settled = settle_text(
+        mark.join(given),
+        page=page,
+        page_type=page_type,
+        page_name=page_name,
+        source_ref=source_ref,
+        context=built,
+    ).text.split(mark)
+    if len(settled) != len(given):
+        decider.failed = True
+        raise UndecidedText("a flagged value reaches over the end of a text")
+    return settled

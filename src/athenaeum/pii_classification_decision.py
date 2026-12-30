@@ -78,6 +78,9 @@ NOT_PII_CLASSES: frozenset[str] = frozenset(
     }
 )
 
+#: The same, by the name the storage package uses: it names no kind of information.
+CLEARING_CLASSES = NOT_PII_CLASSES
+
 #: Class 5 — judged PII. A singleton set (not a bare string) so callers can
 #: use the same ``value in {NOT,IS}_PII_CLASSES`` shape for both checks.
 IS_PII_CLASSES: frozenset[str] = frozenset({CLASS_IS_PII})
@@ -197,6 +200,7 @@ __all__ = [
     "CLASS_NOT_PII_TEST_ACCOUNT",
     "CLASS_IS_PII",
     "PII_CLASSES",
+    "CLEARING_CLASSES",
     "NOT_PII_CLASSES",
     "IS_PII_CLASSES",
     "is_not_pii_verdict",

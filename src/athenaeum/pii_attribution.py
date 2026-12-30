@@ -607,39 +607,6 @@ def _read_modify_write(path: Path, plan: Callable[[str | None], str | None]) -> 
     return False  # pragma: no cover - the loop returns or raises
 
 
-_KEY_BYTES = 32
-
-
-def _read_value_key_secret(contacts_root: Path) -> bytes | None:
-    """The per-deployment HMAC key in *contacts_root*, ``None`` when there is none.
-
-    Raises :class:`~athenaeum.storage.AttributionKeyError` for a file that is there and
-    cannot be read or does not hold a key. A refused caller gets
-    :class:`~athenaeum.storage.AccessDenied`, as for any other file.
-    """
-    path = _attribution_key_path(contacts_root)
-    files, name = _file_at(path)
-    try:
-        if files.meta(name) is None:
-            return None
-        raw = files.read(name)
-    except storage.AccessDenied:
-        raise
-    except _READ_ERRORS as exc:
-        raise storage.AttributionKeyError(
-            path, f"it cannot be read ({type(exc).__name__})"
-        ) from exc
-    if raw is None:
-        return None
-    try:
-        key = bytes.fromhex(raw.decode("utf-8").strip())
-    except ValueError:
-        key = b""
-    if len(key) != _KEY_BYTES:
-        raise storage.AttributionKeyError(path, "what it holds is not a key")
-    return key
-
-
 def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
     """Read the per-deployment HMAC key, minting it on first use (design §4.3).
 
@@ -651,21 +618,21 @@ def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
     processes started at once still agree on one key (:func:`value_key_for`
     must be STABLE across a deployment's whole lifetime, not just within one
     process). A key that is there and cannot be used is never replaced
-    (:func:`_read_value_key_secret`).
+    (:func:`athenaeum.storage.read_attribution_key`).
     """
-    present = _read_value_key_secret(contacts_root)
+    present = storage.read_attribution_key(contacts_root)
     if present is not None:
         return present
     path = _attribution_key_path(contacts_root)
     files, name = _file_at(path)
-    minted = os.urandom(_KEY_BYTES)
+    minted = os.urandom(32)
     try:
         files.put(name, (minted.hex() + "\n").encode("utf-8"), expect=None, mode=0o600)
     except ConflictError:
         pass  # another process minted first: its key wins, read back below
     # Read back what is on disk rather than trust the bytes in memory: that keeps the key
     # stable across a race, not only within this process.
-    kept = _read_value_key_secret(contacts_root)
+    kept = storage.read_attribution_key(contacts_root)
     if kept is None:
         raise storage.AttributionKeyError(path, "it was removed as soon as it was written")
     return kept
@@ -677,7 +644,7 @@ def require_usable_key(store: storage.StorageFacade, config: dict[str, Any] | No
     after another."""
     place = storage.attribution_roots_for_read(store, config, surface_class=pii.PII_ENTITY_CLASS)
     try:
-        _read_value_key_secret(place[0])
+        storage.read_attribution_key(place[0])
     except storage.AccessDenied as exc:
         raise storage.AttributionKeyError(
             _attribution_key_path(place[0]), f"this caller may not read it ({exc})"

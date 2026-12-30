@@ -131,6 +131,7 @@ from athenaeum.models import (
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
+    HeldPublicWrite,
     RunLock,
     UndoError,
     dir_view,
@@ -513,8 +514,8 @@ def _release_canonical(
             before = read_undo(undo_id, cache_dir=cache_dir)
             view.pages.put(canonical_path.name, before, expect=untouched)
             return "restored"
-        except (UndoError, ConflictError):
-            pass  # aged out, or edited just now: only the aliases come off
+        except (UndoError, ConflictError, HeldPublicWrite):
+            pass  # aged out, edited just now, or held: only the aliases come off
 
     def release(text: str) -> str:
         meta, body = parse_frontmatter(text)

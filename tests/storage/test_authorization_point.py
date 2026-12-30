@@ -410,6 +410,8 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "requeue_journal",
         # Asks the authorizer whether the caller may read a location; returns the reason.
         "read_refusal",
+        "undecided_values",
+        "would_hold",
         # Moves one file through a directory view, which asks the authorizer (below).
         "migrate_legacy_ledger",
     }
@@ -434,6 +436,8 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         lambda: store.append(store.ledgers.ref("_e.jsonl"), b"x"),
         lambda: store.delete(ref),
         lambda: store.move(store.pages.ref("a.md"), store.pages.ref("b.md")),
+        lambda: store.undecided_values("a.md", b"x"),
+        lambda: store.would_hold(ref, b"x"),
         lambda: store.ensure_dir(store.pages.ref("d", page_type="secret")),
         lambda: store.remove_empty_dir(store.pages.ref("d", page_type="secret")),
         lambda: store.erase(ref),

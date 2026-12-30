@@ -931,6 +931,13 @@ def _is_other_identifier(
     return surroundings.embeds_bare_run(start, end)
 
 
+#: A UUID, such as the session ids in the footnotes athenaeum writes. A letter or digit
+#: beside it makes it something else; a hyphen, a slash or a dot does not.
+_UUID_RE = re.compile(
+    r"(?<![0-9A-Za-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9A-Za-z])", re.IGNORECASE
+)
+
+
 def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
     """``(start, end)`` of every phone number in *source*, in text order.
 
@@ -950,9 +957,14 @@ def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
     capture and not the number cut out of it: in ``the job contact is 5550100177
     48 Maple Street`` the word "job" must not hide the phone. Missing a phone is
     worse than reporting an id.
+
+    The digits of a UUID are never a number. A number that stands beside one is found.
     """
+    # Letters of the same length: no digit of a UUID can be a part of a capture, and every
+    # position stays what it is in *source*.
+    without_uuids = _UUID_RE.sub(lambda m: "x" * len(m.group()), source)
     surroundings = _SurroundingText(source)
-    for m in PHONE_RE.finditer(source):
+    for m in PHONE_RE.finditer(without_uuids):
         token = m.group(1)
         if not has_enough_digits(token):
             continue
