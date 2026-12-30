@@ -15,6 +15,7 @@ import pytest
 import yaml
 
 from athenaeum import access, storage
+from athenaeum.decisions import list_pending_decisions
 from athenaeum.request_context import acting_as
 from athenaeum.storage import local
 from tests.test_access_serve_policy import (
@@ -294,7 +295,9 @@ def test_a_listing_for_one_reader_leaves_the_stored_queue_as_it_was(
 ) -> None:
     """Also when that reader may write the main location."""
     world = Store(tmp_path, issuer, _raise_items, main_rights=("read", "write", "compile"))
-    world.ask(OWNER, "list_pending_decisions")
+    # A listing over the network writes nothing, so the owner lists once on this machine.
+    with acting_as(access.context.cli()):
+        list_pending_decisions(world.store)
     names = ("_pending_decisions.jsonl", "_decision_presentations.jsonl")
     stored = {p.name: p.read_bytes() for p in world.wiki.glob("_*") if p.is_file()}
     assert any(name in stored for name in names), sorted(stored)
