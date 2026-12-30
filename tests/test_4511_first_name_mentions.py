@@ -540,3 +540,30 @@ def test_the_eval_cases_show_the_model_what_the_rule_decides(
     assert "fn-person-quillon" not in asked["first_name_other_person"]
     assert "fn-person-quillon" in asked["first_name_right_person"]
     assert "fn-person-quillon" in asked["first_name_both"]
+
+
+@pytest.mark.parametrize("pair", ["Alex-Sam", "Alex X Sam"])
+def test_a_pair_keeps_its_passage_in_a_long_note(pair: str) -> None:
+    filler = "".join(f"Para {i}. " + "Nothing to report here. " * 40 + "\n\n" for i in range(12))
+    note = f"Alex opened.\n\n{filler}{pair}: FACTX. {'It went on. ' * 70}\n\n{filler}End."
+
+    excerpt, left = note_excerpt(note, "alex", first_name="alex")
+    passages, _uids, late_left = late_person_passages(note, [("u", "Alex", ())], read_end=2000)
+
+    assert "FACTX" in excerpt or "FACTX" in str(left)
+    assert "FACTX" in passages or "FACTX" in str(late_left)
+
+
+def test_the_live_eval_body_runs_offline(
+    tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The paid case's own body, against a fake client."""
+    from tests.evals import test_first_name_eval as module
+
+    monkeypatch.setattr(module, "build_live_client", lambda: _QueuedClient(["[]"] * 3))
+    session = MagicMock()
+    case = module.load_cases()[0]
+
+    module.test_first_name_case(case, False, session, None, MagicMock(), tmp_path, content_reader)
+
+    assert session.record_case.call_args.kwargs["passed"] is True

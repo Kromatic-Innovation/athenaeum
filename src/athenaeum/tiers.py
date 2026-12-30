@@ -168,7 +168,7 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.name_embeddings import NameVectorCache
-from athenaeum.name_mentions import PersonNames, own_mentions
+from athenaeum.name_mentions import ANY_NAME, PersonNames, own_mentions
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
     derive_description_from_body,
@@ -4553,7 +4553,7 @@ def _naming_pieces(
 
     def of_page(text: str, pattern: str) -> list[tuple[int, int]]:
         found = [m.span() for m in re.finditer(pattern, text, re.IGNORECASE)]
-        return own_mentions(text, found, own)[0] if alone else found
+        return own_mentions(text, found, own, firsts=ANY_NAME)[0] if alone else found
 
     # The name is looked for in the whole note, so a line break or a cut inside it
     # does not hide it.

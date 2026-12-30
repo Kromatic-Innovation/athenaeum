@@ -23,8 +23,8 @@ is a bare email address is resolved to its owning entity or declined outright,
 never minted as an address-named page.
 
 **A one-word person name inside a longer name is not a mention** (athenaeum#4511).
-A `person` page titled or aliased with one word is not matched, hinted or given long-note
-passages where the word is part of another indexed person's name, stands beside a word that
+A `person` page titled or aliased with one word is not matched or hinted (and, with no full
+name, is not given long-note passages) where the word is part of another indexed person's name, stands beside a word that
 reads as a name, or sits in an address naming someone else. Common words are mostly English.
 Each skip is logged; one that stands only past the classifier's read limit is also counted.
 

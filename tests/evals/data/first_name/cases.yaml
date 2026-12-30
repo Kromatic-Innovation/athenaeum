@@ -24,7 +24,7 @@
   people:
     - uid: fn-person-quillon
       expects_any: [["lisbon"]]
-      forbids: ["audit", "harrowgate", "engagement letter"]
+      forbids: ["abernay", "audit", "harrowgate", "engagement letter"]
   note: |
     Staff notes, 3 March.
 

@@ -300,6 +300,17 @@ def _known_pattern(parts: list[str]) -> str:
     return pattern
 
 
+class _AnyName(frozenset):
+    """Every word, for a caller that has no index of first names."""
+
+    def __contains__(self, word: object) -> bool:
+        return True
+
+
+#: ``firsts`` for passage choice: a pair ("Alex-Sam") keeps its passage.
+ANY_NAME: frozenset[str] = _AnyName()
+
+
 class PersonNames:
     """The names person pages answer to, for telling one word from a longer name.
 
