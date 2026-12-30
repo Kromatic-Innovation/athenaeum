@@ -999,8 +999,11 @@ def test_a_question_follows_the_text_to_the_page_it_is_merged_into(
     note(root, 1, "Larkspur Press moved.\n")
     compile_store(root, model, monkeypatch)
     assert EMAIL not in text_of(root, COMPANY_PAGE) and model.asked == []
-    assert len(questions(root)) == 1
-    assert answer(root, asked, "private").applied
+    (now,) = questions(root)  # it names the page the value is on now, and has a new id
+    assert "Larkspur Press" in now.question and "Moss" not in now.question
+    assert f"(its id was {asked.id} before)" in now.description
+    assert now.fingerprint == asked.fingerprint
+    assert answer(root, now, "private").applied
     assert ledger_rows(root)[-1]["page"] == COMPANY_UID
 
 

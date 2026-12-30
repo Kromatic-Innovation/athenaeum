@@ -203,7 +203,10 @@ def with_reasons(answer: Any, user: str) -> Any:
         return answer
     block = re.search(r"<page_text>\n(.*)\n</page_text>", user, re.S)
     assert block is not None
-    lines = [line[:600].rsplit(" ", 1)[0] for line in block.group(1).splitlines()]
+    lines = [
+        line if len(line) <= 600 else line[:600].rsplit(" ", 1)[0]
+        for line in block.group(1).splitlines()
+    ]
     values = {i["id"]: i["value"] for i in flagged(user)}
 
     def telling(line: str) -> int:
