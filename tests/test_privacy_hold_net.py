@@ -412,9 +412,18 @@ def test_raw_cannot_set_pii_true_to_pass(store: Store) -> None:
 # -- what cannot be read -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("damage", ["ledger", "key", "no-key", "short-key", "allowlist-dir"])
+@pytest.mark.parametrize(
+    ("damage", "named"),
+    [
+        ("ledger", f"line 2 of {CLEARS_FILENAME}"),
+        ("key", "what it holds is not a key"),
+        ("no-key", "key of the value hashes is missing"),
+        ("short-key", "what it holds is not a key"),
+        ("allowlist-dir", "the verdicts in _verdicts/"),
+    ],
+)
 def test_a_record_that_cannot_be_read_holds_the_page_and_no_other(
-    store: Store, damage: str
+    store: Store, damage: str, named: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     store.clear(EMAIL)
     key = store.root / "vault" / "_attribution" / "_key"
@@ -433,6 +442,7 @@ def test_a_record_that_cannot_be_read_holds_the_page_and_no_other(
         path.write_bytes(b"\xff\xfe\n")
     with pytest.raises(HeldPublicWrite):
         store.put(f"Write to {EMAIL}.")
+    assert named in caplog.text and EMAIL not in caplog.text
     if damage == "no-key":
         assert not key.exists()  # the check makes no key
     store.put("They print by hand.", "bbbb0002-other.md", uid="bbbb0002")
@@ -697,10 +707,11 @@ def test_would_hold_answers_and_reports_without_writing(store: Store) -> None:
 # -- a value matched and cleared for one page ----------------------------------------
 
 
+@pytest.mark.parametrize("value", [EMAIL, STREET])
 @pytest.mark.parametrize("index", ["there", "missing", "damaged"])
 @pytest.mark.parametrize("config", [MAPPED, UNMAPPED], ids=["mapped", "unmapped"])
 def test_a_value_withheld_from_the_page_is_not_let_back_by_the_librarians_clear(
-    make: Callable[..., Store], config: dict[str, Any], index: str
+    make: Callable[..., Store], config: dict[str, Any], index: str, value: str
 ) -> None:
     """After a merge the page can have both: a match of its own and a carried clear."""
     from athenaeum.privacy_decide import deciding, settle_text
@@ -708,30 +719,30 @@ def test_a_value_withheld_from_the_page_is_not_let_back_by_the_librarians_clear(
 
     store = make(config)
     context = build_attribution_context(store.facade, store.config)
-    with deciding(Client(decisions({EMAIL: "match"})), store.config, None):
+    with deciding(Client(decisions({value: "match"})), store.config, None):
         settled = settle_text(
-            f"Write to {EMAIL}.",
+            f"Write to {value}.",
             page=UID,
             page_type="company",
             page_name="Moss and Reed",
             source_ref="note.md",
             context=context,
         )
-    assert EMAIL not in settled.text
+    assert value not in settled.text
     (path,) = store.root.rglob("sensitivity/contact-details/_index.jsonl")
     if index == "missing":
         path.unlink()
     elif index == "damaged":
         path.write_text(path.read_text(encoding="utf-8") + "{\n", encoding="utf-8")
-    store.clear(EMAIL)
+    store.clear(value)
     with pytest.raises(HeldPublicWrite):
-        store.put(f"Write to {EMAIL}.")
+        store.put(f"Write to {value}.")
     store.put(settled.text)
     # Another page was never asked to keep it back, and a person's word comes first.
-    store.clear(EMAIL, page="bbbb0002")
-    store.put(f"Write to {EMAIL}.", "bbbb0002-other.md", uid="bbbb0002")
-    store.clear(EMAIL, by=BY_OPERATOR)
-    store.put(f"Write to {EMAIL}.")
+    store.clear(value, page="bbbb0002")
+    store.put(f"Write to {value}.", "bbbb0002-other.md", uid="bbbb0002")
+    store.clear(value, by=BY_OPERATOR)
+    store.put(f"Write to {value}.")
 
 
 @pytest.mark.parametrize("strict_first", [True, False])

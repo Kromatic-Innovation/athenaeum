@@ -44,7 +44,7 @@ from athenaeum.privacy_rules import (
 )
 from athenaeum.sensitivity import SensitivityConfigError
 from athenaeum.storage import local
-from athenaeum.storage.allowed import allowed_values, allowlist_matches
+from athenaeum.storage.allowed import ALLOWLIST_FILENAME, allowed_values, allowlist_matches
 from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.files import wiki_class
@@ -52,6 +52,7 @@ from athenaeum.storage.clears import (
     BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
+    CLEARS_FILENAME,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
     Clears,
@@ -340,14 +341,22 @@ class _Decided:
         meta: Mapping[str, Any],
     ) -> _Decided | None:
         """``None`` when any record of a decision cannot be read: then nothing is decided."""
+        record = "the key of the value hashes"
         try:
             key = _stored_key(store, config)
+            record = CLEARS_FILENAME
             clears = read_clears(store)
             if key is None:
                 if any(True for _ in clears):
+                    log.warning(
+                        "privacy: the key of the value hashes is missing, so the rows of %s "
+                        "cannot be used",
+                        CLEARS_FILENAME,
+                    )
                     return None  # rows that cannot be matched, one of which may forbid it
                 # Nothing is on record, so any key serves to compare what the allowlist says.
                 key = ValueKey(os.urandom(32), stored=False)
+            record = f"{ALLOWLIST_FILENAME} or the verdicts in _verdicts/"
             allowed = allowed_values(store)
             # An entry taken off the allowlist no longer counts, though no run has said so
             # in the ledger yet, and a new one counts at once.
@@ -355,7 +364,9 @@ class _Decided:
         except ConfigFileError:
             raise
         except _READ_ERRORS as exc:
-            log.warning("privacy: recorded decisions cannot be used: %s", type(exc).__name__)
+            # Only this error is known to have no text of the record in it.
+            why = str(exc) if isinstance(exc, ClearsUnreadable) else type(exc).__name__
+            log.warning("privacy: %s cannot be used: %s", record, why)
             return None
         names = "\n".join(str(meta.get(field) or "") for field in ("name", "preferred_name"))
         clears = Clears([*clears, *rows])

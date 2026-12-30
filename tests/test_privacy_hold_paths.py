@@ -370,7 +370,7 @@ def test_a_run_can_decide_in_every_phase_that_writes_auto_memory_pages(
     assert can_ask == [True]
 
 
-def test_nothing_about_a_held_page_is_committed(
+def test_a_commit_has_the_value_of_a_held_page_only_in_its_source_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A real run on a store without settings, with git history. The value is in no commit
@@ -401,7 +401,8 @@ def test_nothing_about_a_held_page_is_committed(
     assert git("log", "--format=%H", "--", f"wiki/{COMPANY_PAGE}").count("\n") > 1
     for value in (EMAIL, PRIVATE_EMAIL):
         found = git("log", "--all", "--format=", "--name-only", f"-S{value}").split("\n")
-        assert {p for p in found if p and not p.startswith("raw/")} == set()
+        wanted = {"raw/auto-memory/-home-code/feedback_desk.md"} if value == EMAIL else set()
+        assert {p for p in found if p} == wanted
         assert {p for p in files_holding(root, value) if not p.startswith((".git/", "raw/"))} == (
             set()
         )
