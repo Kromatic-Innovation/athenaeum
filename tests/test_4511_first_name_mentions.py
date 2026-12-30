@@ -1,0 +1,384 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A first name inside a longer personal name is not a mention (athenaeum#4511).
+
+All names are invented.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from athenaeum.compile_file import process_one
+from athenaeum.models import RawFile, TokenUsage
+from athenaeum.name_mentions import PersonNames
+from athenaeum.tiers import (
+    _naming_pieces,
+    _note_pieces,
+    first_names,
+    late_person_passages,
+    note_excerpt,
+    tier1_programmatic_match,
+)
+from tests.store_support import wiki_index, wiki_store
+
+
+def _page(
+    wiki: Path, uid: str, name: str, *, kind: str | None = "person", aliases: tuple[str, ...] = ()
+) -> None:
+    wiki.mkdir(parents=True, exist_ok=True)
+    meta = [f"uid: {uid}", f"name: {name}"]
+    if kind:
+        meta.append(f"type: {kind}")
+    if aliases:
+        meta.append(f"aliases: [{', '.join(aliases)}]")
+    front = "\n".join(meta)
+    (wiki / f"{uid}.md").write_text(f"---\n{front}\n---\n\nBody.\n", encoding="utf-8")
+
+
+def _raw(content: str, reader) -> RawFile:
+    return RawFile(
+        path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
+        source="sessions",
+        timestamp="20240407T120000Z",
+        uuid8="aabb0011",
+        _content=content,
+        reader=reader,
+    )
+
+
+@pytest.fixture
+def both(tmp_path: Path, content_reader):
+    """Pages "Alex" and "Alex Longname"."""
+    wiki = tmp_path / "wiki"
+    _page(wiki, "aaaa0001", "Alex")
+    _page(wiki, "aaaa0002", "Alex Longname")
+    return wiki
+
+
+def _matched(wiki: Path, text: str, reader) -> list[str]:
+    index = wiki_index(wiki, reader=reader)
+    return sorted(m[0] for m in tier1_programmatic_match(_raw(text, reader), index))
+
+
+class TestAcceptanceCriteria:
+    match = staticmethod(_matched)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Alex Longname called. Alex Longname left.",
+            "alex longname called. alex longname left.",
+            "ALEX LONGNAME CALLED. ALEX LONGNAME LEFT.",
+        ],
+    )
+    def test_full_name_of_another_page_matches_only_that_page(
+        self, both: Path, content_reader, text: str
+    ) -> None:
+        assert [n.lower() for n in self.match(both, text, content_reader)] == ["alex longname"]
+
+    def test_hard_wrapped_full_name_of_another_page(
+        self, both: Path, content_reader
+    ) -> None:
+        # The full-name key itself does not cross a line break (not changed here).
+        text = "Sent to Alex\nLongname. Later Alex\nLongname replied."
+        assert "alex" not in [n.lower() for n in self.match(both, text, content_reader)]
+
+    def test_full_name_with_no_page_does_not_match_the_first_name_page(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        _page(tmp_path / "wiki", "aaaa0001", "Alex")
+        text = "Alex Other called. Alex Other left."
+        assert self.match(tmp_path / "wiki", text, content_reader) == []
+
+    def test_first_name_on_its_own_still_matches_beside_a_full_name(
+        self, both: Path, content_reader
+    ) -> None:
+        text = "Alex Longname was there. Alex spoke first. Later alex left."
+        assert len(self.match(both, text, content_reader)) == 2
+
+
+def _counted(text: str, *, own: tuple[str, ...] = ("Alex",), others: tuple[str, ...] = ()) -> int:
+    names = PersonNames(
+        [(n, "page") for n in own] + [(n, f"other{i}") for i, n in enumerate(others)]
+    )
+    return names.standalone(text, "alex", "page")[1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sam Alex Other",
+        "Sam-Alex Other",
+        "Robin Alex",
+        "I met Robin Alex.",
+        "Alex Other",
+        "Alex-Marie",
+        "Alex J. Other",
+        "Alex J.",
+        "J. Alex",
+        "Alex van der Berg",
+        "Alex de la Cruz",
+        "Alex al-Rashid",
+        "Alex d'Angelo",
+        "Alex O'Brien",
+        "Alex \u00c9toile",
+        "Alex \u041f\u0435\u0442\u0440\u043e\u0432",
+        "Alex OTHER",
+        "Alex Dean",
+        "Alex March",
+        "alex.other@example.com",
+        "example.com/in/alex-other",
+        "x@alex.com",
+        "O'Alex",
+        "Alex Other's",
+    ],
+)
+def test_part_of_a_longer_name(text: str) -> None:
+    assert _counted(text) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex",
+        "Alex.",
+        "Alex, Sam and Robin",
+        "Alex (Other)",
+        "Alex said hello",
+        "Alex\nThe team met.",
+        "Alex\nShipping starts Monday.",
+        "Alex\n\nOther business",
+        "Robin\nAlex",
+        "Alex Monday at ten",
+        "Dean Alex",
+        "March Alex",
+        "alex@example.com",
+        "@alex",
+        "github.com/alex.",
+        "Alex/Sam paired",
+        "Alex Will call",
+        "Alex I think so",
+        "## Alex Action Items",
+        "## Meeting Alex",
+        "- Alex\n- Sam",
+        "| Alex | Owner |",
+        "Alex's Monday",
+        "Alex\u2019s plan",
+        "Acme's Alex",
+        "Dr. Alex",
+        "Dr Alex",
+        "Hi Alex",
+        "Met Alex",
+        "Ask Alex",
+        "Yesterday Alex",
+        "QA Alex",
+        "pre-Alex",
+        "Alex-led work",
+        "l'Alex",
+        "@Alex",
+        "**Alex** Other",
+        "Alex y Sam",
+        "alex other",
+        "ALEX CALLED",
+        "Alex \u8bf4",
+        "\u8bf4 Alex",
+    ],
+)
+def test_still_a_mention(text: str) -> None:
+    assert _counted(text) == 1
+
+
+class TestOwnNames:
+    def test_the_pages_surname_beside_the_first_name_counts(self) -> None:
+        own = ("Alex", "Alex Longname")
+        assert _counted("Alex J. Longname", own=own) == 1
+        assert _counted("Alex L.", own=own) == 1
+        assert _counted("Alex J.R. Longname", own=own) == 1
+        assert _counted("Alex J. Other", own=own) == 0
+        assert _counted("Longname Alex", own=own) == 1
+        assert _counted("Alex Other", own=own) == 0
+
+    def test_a_known_name_counts_whatever_the_case(self) -> None:
+        assert _counted("alex other", others=("Alex Other",)) == 0
+
+
+def test_a_hyphenated_first_name_finds_its_longer_names() -> None:
+    names = PersonNames([("Jean-Paul", "page"), ("Jean-Paul Longname", "other")])
+    assert names.standalone("jean-paul longname", "jean-paul", "page")[1] == 0
+
+
+class TestOtherPagesAreUnchanged:
+    @pytest.mark.parametrize("kind", ["company", None])
+    def test_not_a_person(self, tmp_path: Path, content_reader, kind: str | None) -> None:
+        _page(tmp_path / "wiki", "aaaa0001", "Alex", kind=kind)
+        text = "Alex Other called. Alex Other left."
+        assert _matched(tmp_path / "wiki", text, content_reader) == ["alex"]
+
+    def test_one_word_alias_counts_like_a_title(self, tmp_path: Path, content_reader) -> None:
+        _page(tmp_path / "wiki", "aaaa0002", "Alexandra Longname", aliases=("Alex",))
+        wiki = tmp_path / "wiki"
+        assert _matched(wiki, "Alex Other. Alex Other.", content_reader) == []
+        assert _matched(wiki, "Alex Longname. Alex Longname.", content_reader) == ["alex"]
+
+    def test_a_long_first_name_needs_one_mention_on_its_own(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        # Eight characters pass the density gate with any count, none included.
+        _page(tmp_path / "wiki", "aaaa0001", "Alexandra")
+        assert _matched(tmp_path / "wiki", "Alexandra Other called.", content_reader) == []
+        assert _matched(tmp_path / "wiki", "Alexandra called.", content_reader) == ["alexandra"]
+
+
+def test_each_skip_is_logged_without_note_text(
+    tmp_path: Path, content_reader, caplog: pytest.LogCaptureFixture
+) -> None:
+    wiki = tmp_path / "wiki"
+    _page(wiki, "aaaa0001", "Alex")
+    caplog.set_level(logging.INFO)
+    text = "Alex Zyxwv called. Alex Zyxwv left."
+    _matched(wiki, text, content_reader)
+    said = [r.getMessage() for r in caplog.records if "athenaeum#4511" in r.getMessage()]
+    assert len(said) == 1
+    for line in said:
+        assert "beside another name word" in line
+        assert "aabb0011" in line
+        assert "Zyxwv" not in line
+
+
+class TestLongNoteExcerpt:
+    def test_the_same_rule_chooses_passages(self) -> None:
+        filler = ("Nothing to report here. " * 40 + "\n\n") * 12
+        note = (
+            f"Alex Longname opened.\n\n{filler}"
+            f"Robin Alex raised ROBINFACT. {'It went on. ' * 70}\n\n{filler}"
+            f"Alex Monday said MONDAYFACT.\n\n{filler}"
+        )
+        excerpt, _left = note_excerpt(note, "Alex Longname", first_name="Alex")
+        assert "MONDAYFACT" in excerpt
+        assert "ROBINFACT" not in excerpt
+
+    def test_a_one_word_person_name_skips_longer_names(
+        self, both: Path, content_reader
+    ) -> None:
+        note = (
+            "Alex opened.\n\n## Alex Longname\n\nFact one.\n\n"
+            "Alex Longname said two.\n\nAlex said three."
+        )
+        pieces = _note_pieces(note)
+        index = wiki_index(both, reader=content_reader)
+        matched = tier1_programmatic_match(_raw(note, content_reader), index)
+        given = first_names(matched, index)["alex"]
+        mentions, sections = _naming_pieces(note, pieces, "alex", given)
+        said = [note[slice(*pieces[i])].strip() for i in sorted(mentions)]
+        assert said == ["Alex opened.", "Alex said three."]
+        assert not sections
+        # A page of another type gives no names of its own, and takes every passage.
+        assert len(_naming_pieces(note, pieces, "Alex", "")[0]) == 4
+
+    def test_a_hinted_one_word_person_skips_longer_names(self) -> None:
+        note = "x " * 3000 + "\n\nAlex Other said OTHERFACT.\n\n" + "y " * 500
+        assert late_person_passages(note, [("u", "Alex", ())], read_end=100)[1] == []
+
+    def test_first_name_returns_when_the_one_word_page_is_not_matched(
+        self, both: Path, content_reader
+    ) -> None:
+        index = wiki_index(both, reader=content_reader)
+        matched = tier1_programmatic_match(
+            _raw("Alex Longname and Alex Longname.", content_reader), index
+        )
+        assert first_names(matched, index) == {"alex longname": "alex"}
+
+
+@pytest.mark.parametrize("named", ["Alex", "Alex Other"])
+def test_what_the_classifier_names_after_a_skip(
+    tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    # A wrong skip is recoverable: the classifier's "Alex" joins the existing page,
+    # and another person's full name makes a page of its own.
+    vectors: dict[str, int] = {}
+
+    def apart(texts: list[str]) -> list[list[float]]:
+        at = [vectors.setdefault(t, len(vectors)) for t in texts]
+        return [[float(i == n) for i in range(64)] for n in at]
+
+    monkeypatch.setattr("athenaeum.embedding._get_ef", lambda: apart)
+    wiki = tmp_path / "wiki"
+    _page(wiki, "aaaa0001", "Alex")
+    before = (wiki / "aaaa0001.md").read_bytes()
+    found = json.dumps(
+        [
+            {
+                "name": named,
+                "entity_type": "person",
+                "tags": [],
+                "access": "internal",
+                "observations": "Leads support.",
+            }
+        ]
+    )
+    merge = json.dumps(
+        {"ops": [{"op": "append_section", "text": "- Leads support."}], "adds_new_claim": True}
+    )
+    client = _QueuedClient([found, merge if named == "Alex" else f"# {named}\n\nLeads support."])
+
+    result = process_one(
+        _raw("Pairing Alex with support. Pairing Alex again.", content_reader),
+        wiki_index(wiki, reader=content_reader),
+        wiki_store(wiki),
+        client,
+        ["person"],
+        ["active"],
+        ["internal"],
+        usage=TokenUsage(),
+    )
+
+    changed = (wiki / "aaaa0001.md").read_bytes() != before
+    assert changed == (named == "Alex")
+    assert len(result.created) == (named != "Alex")
+
+
+class _QueuedClient:
+    def __init__(self, responses: list[str]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict] = []
+        self.messages = self
+
+    def create(self, **kwargs: object) -> object:
+        self.calls.append(kwargs)
+        response = MagicMock()
+        response.content = [MagicMock(text=self._responses.pop(0))]
+        response.stop_reason = "end_turn"
+        return response
+
+
+def test_single_note_path_offers_the_other_person_as_new(
+    tmp_path: Path, content_reader
+) -> None:
+    wiki = tmp_path / "wiki"
+    _page(wiki, "aaaa0001", "Alex")
+    before = (wiki / "aaaa0001.md").read_bytes()
+    client = _QueuedClient([json.dumps([])])
+
+    process_one(
+        _raw("Alex Other joined. Alex Other leads support.", content_reader),
+        wiki_index(wiki, reader=content_reader),
+        wiki_store(wiki),
+        client,
+        ["person"],
+        ["active"],
+        ["internal"],
+        usage=TokenUsage(),
+    )
+
+    assert len(client.calls) == 1, "one classify call, no write to the Alex page"
+    prompt = client.calls[0]["messages"][0]["content"]
+    assert "Alex Other" in prompt
+    assert "aaaa0001" not in prompt
+    skip_list = prompt.partition("## Already matched entities (skip these)")[2].split("##")[0]
+    assert "alex" not in skip_list.lower()
+    assert (wiki / "aaaa0001.md").read_bytes() == before

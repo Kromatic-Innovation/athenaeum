@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Whether one word of a note is part of a longer personal name (athenaeum#4511).
+
+A person page titled with a first name alone must not take a note about somebody
+else who has that first name. This module holds the one definition of "part of a
+longer personal name", used by tier-1 matching, the person-hint consult and the
+passage selection for long notes.
+
+The word is part of a longer name when:
+
+- it lies inside another person's longer name or alias that is already known,
+  written in any case and across a line break; or
+- a word on the same line, separated by spaces or a hyphen, reads as a name word:
+  it is capitalised and is not in :data:`NOT_NAME_WORDS`. An initial (``J.``) and
+  a particle before a capitalised word (``van der``) count too.
+
+A word of the page's own names never makes a name longer.
+
+The text often cannot tell. The choices made:
+
+- A capitalised neighbour that is not listed is a name. This prefers a missed
+  match over another person's fact on the page: the page then drops off the
+  classifier's "already matched" list, and the classifier can still name it.
+- Where case says nothing (all lower case, all capitals, scripts without case),
+  only a known longer name counts. This prefers keeping the match.
+- A line break ends a name, unless the longer name is a known one.
+- Inside an address, URL or handle, another name part makes the word somebody
+  else's; ``alex@example.com`` counts.
+
+The neighbouring words listed are mostly English.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Hashable, Iterable
+
+#: Reasons a mention does not count, as they are logged. Neither quotes the note.
+KNOWN_NAME = "inside another person's known name"
+NAME_WORD = "beside another name word"
+
+#: Capitalised words that are not read as part of a name on either side: function
+#: words, adverbs, days, months and the nouns that head a section. ``will`` and
+#: ``may`` are surnames too, but far more often are not one.
+NOT_NAME_WORDS: frozenset[str] = frozenset(
+    """
+    a about action actions actually additionally after afternoon afterwards again
+    against agenda ain all already also although always am an and any anyway apparently
+    apr april are aren as asap at aug august basically bcc be because been before being
+    between but by can cc ceo cfo clearly cmo coo could couldn cto currently dec
+    december definitely did didn do does doesn don during each earlier eg else eod eta
+    etc even evening ever every evp feb february feedback finally first for fri friday
+    from further furthermore fyi had hadn has hasn have haven he hence her here him his
+    how however hr i ie if in indeed instead into is isn it items its jan january jul
+    july jun june just last later let mar may maybe me meanwhile meeting might minutes
+    mon monday month moreover morning must my never next night no noon nor not notes nov
+    november now oct october of off often ok okay on only onto ooo or otherwise our out
+    over per perhaps please plus pm po probably qa quarter re recently sat saturday
+    second sep sept september shall she should shouldn since so some sometimes soon
+    sorry status still summary sun sunday sure svp tasks tba tbd than that the their
+    them then there therefore these they this those though through thu thur thurs
+    thursday thus to today todo together tomorrow tonight toward towards tue tues
+    tuesday under unless until up update updates upon us usually via vp vs was wasn we
+    wed wednesday week weekend were weren wfh what when where whether which while who
+    whose why will with without won would wouldn yeah year yes yesterday yet you your
+    """.split()
+)
+
+#: Not part of a name only when it comes before one: greetings, titles, roles and
+#: the words that commonly open a line of a note. After a name several of these are
+#: surnames ("Dean", "March"), so there they are read as one.
+_NOT_NAME_BEFORE: frozenset[str] = frozenset(
+    """
+    add added advisor agreed agrees ask asked asking asks assigned attendees aunt
+    background best blockers bonjour book booked boss brief briefed bring brother
+    brought bye call called calling calls captain caught chair chat chatted check
+    checked cheers chef chief ciao client close closed coach cofounder colleague come
+    coming confirm confirmed congrats congratulations contact contacted context copied
+    cousin customer dad dame date dean dear decide decided decision decisions designer
+    details director discuss discussed doctor dr draft email emailed emails engineer
+    father feels find follow followed following followup forward forwarded found founder
+    friend gave get gets getting give goal goals goodbye got grandma grandpa hallo hello
+    help helped hey hi hola include included including intern intro introduce introduced
+    invite invited item join joined joins judge keep kept know kudos lady lead left log
+    loop looped lord made make manager march meet meets mention mentioned mentor message
+    messaged met miss mom mother mr mrs ms mum mx need needs note noted nudge nudged
+    nurse officer owes owner owners paged pair paired partner ping pinged pinging plan
+    plans present president prof professor project read recap regards remind reminded
+    reminder replied reply report reported request requested result results rev reverend
+    review reviewed said salut saw say says schedule scheduled section see seeing seen
+    senator send sends sent share shared shipped sign signed sincerely sir sister sits
+    spoke subject sync synced take talk talked task team tell tells text texted thank
+    thanks thinks thought time title told took topic topics uncle updated visit visited
+    wait waiting want wanted wants warned welcome welcomed wrote
+    """.split()
+)
+
+#: Lower-case words that join a surname to a given name ("Alex van der Berg").
+_PARTICLES = frozenset(
+    "al ap bin bint da das de del della den der di dos du el ibn la las le los "
+    "ten ter van von zu".split()
+)
+
+_LETTER = r"(?:[^\W\d_]|[\u0300-\u036f])"
+_WORD = rf"{_LETTER}(?:{_LETTER}|['\u2019-](?={_LETTER}))*"
+_SPACE = r"[^\S\r\n]+"
+_NEXT_WORD = re.compile(rf"(?:{_SPACE}|-)({_WORD})")
+_NEXT_INITIAL = re.compile(rf"{_SPACE}([^\W\d_a-z])\.(?![^\W\d_]{{2}})")
+_MORE_INITIAL = re.compile(r"([^\W\d_a-z])\.")
+_NEXT_PARTICLES = re.compile(
+    rf"(?:{_SPACE}(?:{'|'.join(sorted(_PARTICLES))})(?![\w'\u2019]))+" rf"(?:{_SPACE}|-)({_WORD})"
+)
+_PREV_WORD = re.compile(rf"(?<![\w'\u2019])({_WORD})(?:{_SPACE}|-)\Z")
+_PREV_PREFIX = re.compile(rf"(?<![\w'\u2019])({_LETTER}{{1,2}})['\u2019]\Z")
+_PREV_INITIAL = re.compile(rf"(?<![\w.])([^\W\d_a-z])\.{_SPACE}?\Z")
+_CONTRACTION = re.compile(r"(?:['\u2019](?:s|ll|m|d|ve|re|t))\Z", re.IGNORECASE)
+_PREFIXED = re.compile(r"(?:d|l|al|el)['\u2019-](.)")
+#: How far back a neighbouring word is looked for.
+_BACK = 48
+#: The characters, besides letters and digits, that join the parts of one address name.
+_SEGMENT = re.compile(r"[\w.+-]")
+
+
+def _words(name: str) -> list[str]:
+    return [w.casefold() for w in re.findall(_WORD, name)]
+
+
+def _reads_as_name(word: str, mention: str, *, before: bool = False) -> bool:
+    """Whether the neighbour *word* of *mention* reads as a name word."""
+    prefixed = _PREFIXED.match(word)
+    if not (word[0].isupper() or (prefixed and prefixed[1].isupper())):
+        return False
+    # All capitals next to all capitals: case says nothing.
+    if mention.isupper() and word.isupper():
+        return False
+    bare = _CONTRACTION.sub("", word).casefold()
+    return bare not in NOT_NAME_WORDS and not (before and bare in _NOT_NAME_BEFORE)
+
+
+def _in_longer_address(content: str, start: int, end: int, own: frozenset[str]) -> bool:
+    """Whether the mention is inside an address, URL or handle naming more than it.
+
+    ``alex.other@example.com`` and ``example.com/in/alex-other`` name someone else.
+    A plain ``alex@example.com`` does not say whose it is, and counts as the word
+    on its own does.
+    """
+    left = start
+    while left and _SEGMENT.match(content[left - 1]):
+        left -= 1
+    right = end
+    while right < len(content) and _SEGMENT.match(content[right]):
+        right += 1
+    first, last = left, right
+    while first and not content[first - 1].isspace():
+        first -= 1
+    while last < len(content) and not content[last].isspace():
+        last += 1
+    token = content[first:last]
+    # An "@" that opens the token is a handle, in which case only its own run counts.
+    if "@" not in token and "/" not in token:
+        return False
+    rest = content[left:start] + " " + content[end:right]
+    return any(w not in own for w in _words(re.sub(r"[._+-]", " ", rest)))
+
+
+def beside_name_word(content: str, start: int, end: int, own: frozenset[str] = frozenset()) -> bool:
+    """Whether ``content[start:end]`` has a neighbour that makes it a longer name.
+
+    *own* holds the case-folded words of the page's own names.
+    """
+    mention = content[start:end]
+    if _in_longer_address(content, start, end, own):
+        return True
+
+    def other(word: str, *, before: bool = False) -> bool:
+        return word.casefold() not in own and _reads_as_name(word, mention, before=before)
+
+    initials = own - {mention.casefold()}
+    initial = _NEXT_INITIAL.match(content, end)
+    if initial and initial[1].isupper():
+        # Past any further initials: the page's own surname makes it this page.
+        after = initial.end()
+        while more := _NEXT_INITIAL.match(content, after) or _MORE_INITIAL.match(content, after):
+            after = more.end()
+        surname = _NEXT_WORD.match(content, after)
+        if surname and surname[1].casefold() in initials:
+            return False
+        return not any(w.startswith(initial[1].casefold()) for w in initials)
+    following = _NEXT_WORD.match(content, end)
+    if following and following[1] in _PARTICLES:
+        following = _NEXT_PARTICLES.match(content, end)
+    if following and other(following[1]):
+        return True
+
+    before = content[max(0, start - _BACK) : start]
+    prefix = _PREV_PREFIX.search(before)
+    if prefix:
+        return prefix[1][0].isupper()
+    initial = _PREV_INITIAL.search(before)
+    if initial and initial[1].isupper():
+        return not any(w.startswith(initial[1].casefold()) for w in initials)
+    preceding = _PREV_WORD.search(before)
+    if preceding is None:
+        return False
+    word = preceding[1]
+    # "Acme's Alex" is Alex, and so is "QA Alex".
+    if _CONTRACTION.search(word) or (word.isupper() and 1 < len(word) <= 4):
+        return False
+    return other(word, before=True)
+
+
+class PersonNames:
+    """The names person pages answer to, for telling one word from a longer name.
+
+    *entries* is ``(name or alias, page)`` of every indexed person key; *page* is
+    any hashable identity of the page.
+    """
+
+    def __init__(self, entries: Iterable[tuple[str, Hashable]]) -> None:
+        # Built once per note from every person name, so only split, not parsed.
+        self._names: dict[Hashable, list[str]] = {}
+        self._longer: dict[str, list[tuple[str, Hashable]]] = {}
+        for name, page in entries:
+            self._names.setdefault(page, []).append(name)
+            words = name.casefold().replace("-", " ").split()
+            if len(words) > 1:
+                # A hyphenated first name is looked up whole and in its parts.
+                for word in {*words, *name.casefold().split()}:
+                    self._longer.setdefault(word, []).append((name, page))
+
+    def standalone(self, content: str, word: str, page: Hashable) -> tuple[int, int, list[str]]:
+        """``(mentions, mentions of the word on its own, reasons the rest were not)``."""
+        spans = [
+            m.span() for m in re.finditer(r"\b" + re.escape(word) + r"\b", content, re.IGNORECASE)
+        ]
+        if not spans:
+            return 0, 0, []
+        own = frozenset(w for n in (word, *self._names.get(page, ())) for w in _words(n))
+        known: list[tuple[int, int]] = []
+        lowered = content.lower()
+        for name, other in self._longer.get(word.casefold(), ()):
+            parts = name.split()
+            if other == page or name.casefold() == word.casefold():
+                continue
+            if any(part.lower() not in lowered for part in parts):
+                continue
+            pattern = r"\b" + r"\s+".join(re.escape(p) for p in parts) + r"\b"
+            known += [m.span() for m in re.finditer(pattern, content, re.IGNORECASE)]
+        count = 0
+        reasons: set[str] = set()
+        for start, end in spans:
+            if any(a <= start and end <= b for a, b in known):
+                reasons.add(KNOWN_NAME)
+            elif beside_name_word(content, start, end, own):
+                reasons.add(NAME_WORD)
+            else:
+                count += 1
+        return len(spans), count, sorted(reasons)

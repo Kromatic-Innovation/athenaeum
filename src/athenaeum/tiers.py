@@ -168,6 +168,7 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.name_embeddings import NameVectorCache
+from athenaeum.name_mentions import PersonNames, beside_name_word
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
     derive_description_from_body,
@@ -734,6 +735,8 @@ def tier1_programmatic_match(
         excluded_keys if excluded_keys is not None else resolve_type_gate_excluded_keys(config)
     )
 
+    person_names: PersonNames | None = None
+
     for name_key, entry in index.items():
         # Only match names that are at least 3 chars to avoid false positives
         if len(name_key) < 3:
@@ -786,6 +789,31 @@ def tier1_programmatic_match(
                     effective_excluded_keys is not None and name_key in effective_excluded_keys,
                 )
                 continue
+            # athenaeum#4511: a person page titled with one word takes only the
+            # mentions of it that are not part of a longer personal name.
+            if entry_type == "person" and len(name_key.split()) == 1:
+                if person_names is None:
+                    person_names = PersonNames(
+                        (key, other[1])
+                        for key, other in index.items()
+                        if getattr(other, "type", None) == "person"
+                    )
+                total, occurrences, reasons = person_names.standalone(
+                    raw.content, name_key, fpath
+                )
+                if occurrences < total:
+                    log.info(
+                        "T1 mention(s) of a person's one-word name not counted "
+                        "(issue athenaeum#4511): key=%r file=%s mentions=%d "
+                        "counted=%d reason=%s",
+                        name_key,
+                        raw.ref,
+                        total,
+                        occurrences,
+                        "; ".join(reasons),
+                    )
+                if not occurrences:
+                    continue
             # Issue athenaeum#1168: mention-density union gate.
             if not _passes_mention_density_gate(name_key, occurrences, config):
                 # Raw files are unlinked after processing (librarian.py's
@@ -4514,23 +4542,35 @@ def _naming_pieces(
     words = unicodedata.normalize("NFC", name).split()
     if not words:
         return set(), set()
+    # athenaeum#4511: for a one-word name, *first_name* holds the person page's own
+    # names, and the word counts only where it is not part of a longer one.
+    alone = len(words) == 1 and bool(first_name)
+    own = frozenset(w.casefold() for w in [*words, *(first_name.split() if alone else ())])
+
+    def names_page(text: str, start: int, end: int) -> bool:
+        return not (alone and beside_name_word(text, start, end, own))
     # The name is looked for in the whole note, so a line break or a cut inside it
     # does not hide it.
     full = r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b"
-    spans = [m.span() for m in re.finditer(full, content, re.IGNORECASE)]
-    if spans and first_name:
+    spans = [
+        m.span()
+        for m in re.finditer(full, content, re.IGNORECASE)
+        if names_page(content, *m.span())
+    ]
+    if spans and first_name and not alone:
         first = r"\b" + re.escape(unicodedata.normalize("NFC", first_name)) + r"\b"
         after = spans[0][1]
-        following = re.compile(r"[ \t\n]+([^\W\d_][\w'\u2019-]+)")
         for m in re.compile(first, re.IGNORECASE).finditer(content, after):
-            surname = following.match(content, m.end())
-            # The same first name with another surname is another person.
-            if surname and surname[1][0].isupper() and surname[1].lower() != words[-1].lower():
+            # The first name inside another personal name is another person.
+            if beside_name_word(content, m.start(), m.end(), own):
                 continue
             spans.append(m.span())
     sections: list[tuple[int, int]] = []
     for heading in re.finditer(r"(?m)^(#{1,6})[ \t]+.*$", content):
-        if not re.search(full, heading.group(0), re.IGNORECASE):
+        if not any(
+            names_page(heading.group(0), *m.span())
+            for m in re.finditer(full, heading.group(0), re.IGNORECASE)
+        ):
             continue
         level = len(heading.group(1))
         nxt = re.compile(rf"(?m)^#{{1,{level}}}[ \t]+").search(content, heading.end())
@@ -4559,7 +4599,11 @@ def _nearest_first(count: int, anchors: list[int]) -> list[int]:
     return sorted(range(count), key=key)
 
 def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[str, str]:
-    """``matched name -> first name``, for person pages whose first name no other shares."""
+    """``matched name -> first name``, for person pages whose first name no other shares.
+
+    A one-word name of a person page maps to all the names that page answers to
+    (athenaeum#4511), which is what :func:`_naming_pieces` needs for it.
+    """
     firsts: dict[str, set[Path]] = {}
     for name, _uid, path in matched:
         words = name.split()
@@ -4569,9 +4613,12 @@ def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[st
     for name, _uid, _path in matched:
         words = name.split()
         entry = index.lookup(name)
-        if len(words) > 1 and entry is not None and entry.type == "person":
-            if len(firsts[words[0].lower()]) == 1:
-                found[name] = words[0]
+        if entry is None or entry.type != "person":
+            continue
+        if len(words) == 1:
+            found[name] = " ".join(key for key, other in index.items() if other[1] == entry.path)
+        elif len(words) > 1 and len(firsts[words[0].lower()]) == 1:
+            found[name] = words[0]
     return found
 
 def parked(text: str, source_ref: str) -> str:
@@ -4649,9 +4696,10 @@ def late_person_passages(
         first = words[0] if len(words) > 1 and firsts[words[0].lower()] == 1 else ""
         found: set[int] = set()
         for called in (name, *(a for a in aliases if len(a) >= 3)):
-            mentions, sections = _naming_pieces(
-                content, pieces, called, first if called == name else ""
-            )
+            given = first if called == name else ""
+            if len(called.split()) == 1:
+                given = " ".join((name, *aliases))
+            mentions, sections = _naming_pieces(content, pieces, called, given)
             found |= mentions | sections
         late = sorted(i for i in found if pieces[i][1] > read_end)
         if late:
@@ -4866,9 +4914,10 @@ def hold_past_cap(
         found: set[int] = set()
         others = (a for a in aliases.get(str(action.existing_uid), ()) if len(a) >= 3)
         for called in (name, *others):
-            mentions, sections = _naming_pieces(
-                content, pieces, called, first if called == name else ""
-            )
+            given = first if called == name else ""
+            if len(called.split()) == 1:
+                given = " ".join((name, *aliases.get(str(action.existing_uid), ())))
+            mentions, sections = _naming_pieces(content, pieces, called, given)
             found |= mentions | sections
         # Matched some other way: the whole note, so that nothing is lost.
         about = _with_surroundings(found, texts, listed) if found else range(len(pieces))

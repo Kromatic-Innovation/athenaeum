@@ -4687,3 +4687,41 @@ class TestThinkingOnlyTruncationBatchTransport:
         assert "**Observation**:" in questions
         assert "Facts about WidgetTrunc." in questions
         assert not (root / "raw" / "sessions" / "20240410T120000Z-aabbccd0.md").exists()
+
+
+class TestFirstNameOfAnotherPersonInBatch:
+    """athenaeum#4511: the batch transport applies the same rule as the single-note one."""
+
+    def test_full_name_without_a_page_is_offered_as_new(
+        self, tmp_path: Path, content_reader, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        root = _seed_root(tmp_path, "k", ["Alex Other joined. Alex Other leads support.\n"])
+        page = root / "wiki" / "aaaa0001.md"
+        page.write_text(
+            "---\nuid: aaaa0001\ntype: person\nname: Alex\n---\n\nBody.\n", encoding="utf-8"
+        )
+        before = page.read_bytes()
+        client = _FakeClient(lambda params: "[]", allow_sync=False)
+        caplog.set_level(logging.INFO)
+
+        process_batch_run(
+            discover_raw_files(_store_over(root), reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
+            _store_over(root),
+            client,
+            FALLBACK_TYPES,
+            FALLBACK_TAGS,
+            FALLBACK_ACCESS,
+            usage=TokenUsage(),
+            config=None,
+            max_api_calls=100,
+        )
+
+        [[request]] = client.batches.submitted
+        prompt = request["params"]["messages"][0]["content"]
+        assert "Alex Other" in prompt
+        assert "aaaa0001" not in prompt
+        skip_list = prompt.partition("## Already matched entities (skip these)")[2]
+        assert "alex" not in skip_list.split("##")[0].lower()
+        assert page.read_bytes() == before
+        assert "not counted (issue athenaeum#4511)" in caplog.text

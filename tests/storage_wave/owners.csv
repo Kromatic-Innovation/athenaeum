@@ -198,6 +198,7 @@ wb25-ops-host,tests/test_4375_no_model_reachable.py
 wb07-decisions-verdicts,tests/test_4393_gone_merge_questions.py
 wa1-config,tests/test_4412_drained_queues.py
 wa2-models,tests/test_4416_answer_outlives_its_note.py
+wa2-models,tests/test_4511_first_name_mentions.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
