@@ -163,6 +163,10 @@ def test_a_value_nobody_can_place_counts_for_false_clears_only() -> None:
         assert score.passed and score.match_rate == 1.0
     score, _ = _run(lambda v, r: CLEAR if (v, r) == slot else _right(v, r))
     assert score.false_clears == 1 and score.match_rate == 1.0 and not score.passed
+    said = str(score)
+    assert "values the page does not explain: 0 match, 1 clear, 1 unsure" in said
+    assert "FALSE CLEARS: 1\n  company-no-context: k.ellery@fenwick.example.com" in said
+    assert "labelled never-clear): clear" in said
 
 
 def test_a_right_model_passes_every_layer() -> None:
