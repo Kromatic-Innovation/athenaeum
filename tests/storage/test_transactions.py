@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -596,6 +597,88 @@ def test_the_sweep_keeps_a_version_a_pending_journal_will_still_use(env: Env) ->
     assert new_a not in removed
     assert new_a in env.vault_names()
     handle.release()
+
+
+# -- a step that needs another one ------------------------------------------------------------
+
+
+def _strip_needs(env: Env) -> None:
+    """Make the journal one from before a step said what it needs."""
+    (key,) = [Key("journal", name) for name in env.journals()]
+    journal = json.loads(env.home.read(key))
+    for step in journal["steps"]:
+        del step["id"], step["needs"]
+    env.home.put(key, json.dumps(journal).encode())
+
+
+@pytest.mark.parametrize("old_journal", [False, True])
+def test_a_replayed_move_keeps_the_source_when_the_destination_is_another_page(
+    env: Env, old_journal: bool
+) -> None:
+    env.home.put(Key("pages", "old.md"), b"body", expect=None)
+    meta = env.home.stat(Key("pages", "old.md"))
+    assert meta is not None
+    handle = env.take()
+    t = env.transaction(handle, crash_at("journaled"))
+    t.move(HOME, Key("pages", "old.md"), Key("pages", "new.md"), expect=meta.version)
+    with pytest.raises(SimulatedCrash):
+        t.commit()
+    if old_journal:
+        _strip_needs(env)
+    env.home.put(Key("pages", "new.md"), b"somebody else's", expect=None)
+    handle.release()
+    env.take().release()
+    assert env.pages() == {"new.md": b"somebody else's", "old.md": b"body"}
+    assert env.journals() == []
+
+
+def test_a_step_runs_only_after_the_ones_it_needs(env: Env) -> None:
+    """Two pairs: one put loses a race, and only what needs it is left alone."""
+    for name in ("a", "b", "c", "d"):
+        env.home.put(Key("pages", f"{name}.md"), name.encode(), expect=None)
+
+    def version(name: str) -> str:
+        meta = env.home.stat(Key("pages", f"{name}.md"))
+        assert meta is not None
+        return meta.version
+
+    def raced(label: str) -> None:
+        if label == "journaled":
+            env.home.put(Key("pages", "a.md"), b"raced")
+
+    handle = env.take()
+    t = env.transaction(handle, raced)
+    a = t.put(HOME, Key("pages", "a.md"), b"A", expect=version("a"))
+    b = t.put(HOME, Key("pages", "b.md"), b"B", expect=version("b"))
+    t.put(HOME, Key("pages", "e.md"), b"E", expect=None, needs=[a])
+    t.delete(HOME, Key("pages", "c.md"), expect=version("c"), needs=[a])
+    t.delete(HOME, Key("pages", "d.md"), expect=version("d"), needs=[b])
+    with pytest.raises(ValueError):
+        t.put(HOME, Key("pages", "f.md"), b"F", expect=None, needs=[5])
+    with pytest.raises(txn.TransactionConflict) as raised:
+        t.commit()
+    assert raised.value.applied == 2 and len(raised.value.skipped) == 3
+    assert env.pages() == {"a.md": b"raced", "b.md": b"B", "c.md": b"c"}
+    handle.release()
+
+
+@pytest.mark.parametrize("old_journal", [False, True])
+def test_what_needs_an_erased_step_is_not_replayed(env: Env, old_journal: bool) -> None:
+    env.home.put(Key("pages", "c.md"), b"c", expect=None)
+    meta = env.home.stat(Key("pages", "c.md"))
+    assert meta is not None
+    handle = env.take()
+    t = env.transaction(handle, crash_at("journaled"))
+    t.put(HOME, Key("pages", "a.md"), b"A", expect=None)
+    t.delete(HOME, Key("pages", "c.md"), expect=meta.version)
+    with pytest.raises(SimulatedCrash):
+        t.commit()
+    if old_journal:
+        _strip_needs(env)
+    txn.scrub_journals(env.home, handle, match=lambda step: step.key.name == "a.md")
+    handle.release()
+    env.take().release()
+    assert env.pages() == {"c.md": b"c"} and env.journals() == []
 
 
 def test_the_sweep_runs_only_under_the_txn_lease_and_only_while_it_is_held(env: Env) -> None:
