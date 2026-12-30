@@ -1762,6 +1762,9 @@ class RawFile:
     max_content_bytes: int | None = None
     #: Hash of the bytes as first read. Compiling rewrites ``_content``, never this.
     _read_hash: str | None = field(default=None, repr=False, compare=False)
+    #: What this note may join (athenaeum#4490,
+    #: :class:`athenaeum.stricter_note.NoteGuard`), set when the note is read.
+    note_guard: Any = field(default=None, repr=False, compare=False)
 
     @property
     def content(self) -> str:

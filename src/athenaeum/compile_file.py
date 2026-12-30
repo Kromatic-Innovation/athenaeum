@@ -178,6 +178,17 @@ def _tell_pages_written(
     return told
 
 
+def _retain_on_label_change(result: ProcessingResult, raw: RawFile | None, page: Path) -> None:
+    """A label changed while the note was compiled: *page* is not written and the raw file
+    waits, so that the next run decides with the labels as they are (athenaeum#4490)."""
+    log.warning(
+        "  Not written (a label changed during the compile): %s from %s",
+        page.name,
+        raw.ref if raw else "?",
+    )
+    result.retain_raw = True
+
+
 @_under_call_config
 @_tell_pages_written
 def _apply_tier3_results(
@@ -372,6 +383,11 @@ def _apply_tier3_results(
             )
         )
 
+    # athenaeum#4490: the card gets the questions before any page is written, so that
+    # a card that cannot be written leaves every page as it was.
+    if guard is not None:
+        escalations = guard.redact(escalations)
+
     _admitted_updated_uids: list[str] = []
     _prevented_uids: list[str] = []
     for _update_idx in _field_admitted:
@@ -399,6 +415,9 @@ def _apply_tier3_results(
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
+            continue
+        if guard is not None and not guard.may_write(_update_path, _update_content):
+            _retain_on_label_change(result, raw, _update_path)
             continue
         if guard is not None:
             _on_page = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
@@ -477,6 +496,9 @@ def _apply_tier3_results(
         if _create_root is None:
             continue
         page_path = _create_root / entity.filename
+        if guard is not None and guard.note_changed():
+            _retain_on_label_change(result, raw, page_path)
+            continue
         rendered = entity.render()
         if guard is not None:
             rendered = guard.label_new_page(rendered)
@@ -811,6 +833,16 @@ def process_one(
         )
         incoming_handles = collect_handles(raw_meta)
 
+    # athenaeum#4490: built before any gate changes the text, so that the card of a
+    # stricter note holds every item of it.
+    guard = guard_for(
+        raw,
+        _wres.store,
+        cast("dict[str, Any] | None", config),
+        root=knowledge_root,
+        location=_wres.location,
+    )
+
     # Sticky intake access (issue athenaeum#320 §5): an `access:` stamped on the raw
     # file at remember() time by the intake screener is CALLER-AUTHORITATIVE —
     # it must survive compile onto the wiki page, not be re-guessed by the LLM
@@ -883,16 +915,6 @@ def process_one(
             incoming_handles = collect_handles(raw_meta)
             sticky_access = parse_access(raw_meta)
 
-    # athenaeum#4490: the label is the file's; the text kept is the screened one.
-    guard = guard_for(
-        raw.ref,
-        raw.path,
-        raw.content,
-        _wres.store,
-        cast("dict[str, Any] | None", config),
-        root=knowledge_root,
-        location=_wres.location,
-    )
 
     # --- Tier 0: passthrough for pre-structured raw-intake ---
     # When upstream producers already emit valid wiki-schema frontmatter,

@@ -175,6 +175,7 @@ from athenaeum.stricter_note import (
     guard_for,
     keep_off_pages,
     keep_pointers,
+    log_failure,
     label_rule,
     ledger_text,
 )
@@ -1638,7 +1639,7 @@ def process_batch_run(
                 try:
                     marked = tier0_marks(raw)
                 except Exception:  # one file's failure, as in the synchronous loop
-                    log.exception("Failed to process %s", raw.ref)
+                    log_failure(log, raw)
                     _remember_held(raw, facade_for(wiki_dir.parent, config), config)
                     st.failed = True
                     continue
@@ -1732,7 +1733,7 @@ def process_batch_run(
                         )
                     )
         except Exception:
-            log.exception("Failed to process %s", raw.ref)
+            log_failure(log, raw)
             _remember_held(raw, facade_for(wiki_dir.parent, config), config)
             st.failed = True
             if st.t2_id is not None:
@@ -1936,7 +1937,7 @@ def process_batch_run(
                 # batch site robust if the posture changes).
                 text = response_text(msg)
             except Exception:
-                log.exception("Failed to process %s", st.raw.ref)
+                log_failure(log, st.raw)
                 st.failed = True
                 continue
             # athenaeum#472: repair bare control chars inside string values before
@@ -1945,7 +1946,7 @@ def process_batch_run(
             # response's stop_reason so a max_tokens truncation is counted as
             # ``truncated`` (distinct from a genuine parse ``degraded``).
             t2_stats = Tier2ParseStats()
-            _guard(st.raw)  # athenaeum#4490: marks a stricter note for the logs
+            _parse_guard = _guard(st.raw)  # athenaeum#4490
             classified = parse_tier2_entities(
                 text,
                 st.raw.ref,
@@ -1957,6 +1958,7 @@ def process_batch_run(
                 stop_reason=getattr(msg, "stop_reason", None),
                 store=store,
                 person_candidates=_hint_candidates,
+                private=_parse_guard is not None and _parse_guard.restricted,
             )
             # athenaeum#476: a batch response TRUNCATED at max_tokens dropped every
             # entity — retry ONCE synchronously with a LARGER budget (the same
@@ -2224,7 +2226,7 @@ def process_batch_run(
             except Exception:
                 # A failed reasoning-tier call is a per-file failure (raw kept,
                 # retried next run), never a run abort and never a drop.
-                log.exception("Failed to process %s", st.raw.ref)
+                log_failure(log, st.raw)
                 st.failed = True
                 continue
             classified = _rel_outcome.kept
@@ -2527,7 +2529,7 @@ def process_batch_run(
             if len(t3_requests) > requests_mark or st.sync_merges or st.sync_creates:
                 phase2_spent = True
         except Exception:
-            log.exception("Failed to process %s", st.raw.ref)
+            log_failure(log, st.raw)
             # Drop this file's already-appended requests and restore their
             # attempt counts — they are never submitted, so they must not
             # consume budget or batch spend.
@@ -3355,7 +3357,7 @@ def process_batch_run(
             )
             result.failed_refs.append(st.raw.ref)
         except Exception:
-            log.exception("Failed to process %s", st.raw.ref)
+            log_failure(log, st.raw)
             _remember_held(st.raw, facade_for(wiki_dir.parent, config), config)
             result.failed_refs.append(st.raw.ref)
 
