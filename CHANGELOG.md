@@ -166,7 +166,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   page, by a keyed hash and never the value. `athenaeum doctor` names the rules that do
   not act because a sensitivity class routes the same values (athenaeum#3999).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
-  them stay out of every commit athenaeum makes, like the attribution files beside them.
+  their rule stay out of every commit athenaeum makes, like the attribution files beside them.
   `athenaeum doctor` counts them (athenaeum#3999).
 - When a run files contact values, a contact record that is not text is passed over with a
   warning instead of stopping the run. Reads that say whether somebody may be contacted
@@ -183,6 +183,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   backend) (athenaeum#4492).
 - `athenaeum doctor` now fails on a `relevance-policy.md` that cannot be read
   (athenaeum#4492).
+- When a store lies below a folder that is itself called `_attribution`, a commit athenaeum
+  makes in the repository around it leaves out the attribution files too (athenaeum#3999).
 
 ## [0.39.1] - 2026-12-29
 
