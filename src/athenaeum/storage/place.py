@@ -54,7 +54,7 @@ from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter
 from athenaeum.privacy_rules import PageRule, page_rules
-from athenaeum.request_context import internal_listing
+from athenaeum.request_context import AccessDenied
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.local import cache_root, probe
@@ -77,6 +77,7 @@ from athenaeum.storage.wiki_dir import dir_view
 __all__ = [
     "Destination",
     "PrivatePageExists",
+    "PrivatePagesUnknown",
     "WholePagePlace",
     "DiscardedPlacement",
     "append_ledger",
@@ -289,6 +290,13 @@ class PrivatePageExists(ReadOnlySurfaceError):
     """
 
 
+class PrivatePagesUnknown(ReadOnlySurfaceError):
+    """The caller may not read every private store, so whether a page is in one is not said.
+
+    The same answer for every page: it must not tell a page that is there from none.
+    """
+
+
 class WholePagePlace(NamedTuple):
     """Where a privacy rule sends a new page: the location's name and the folder in it."""
 
@@ -341,7 +349,10 @@ def _memory(store: StorageFacade) -> dict[str, Any]:
 
 
 def _kept_in(store: StorageFacade, folder: Path) -> dict[str, _Kept]:
-    """The pages in *folder*. Only files that changed since the last question are read."""
+    """The pages in *folder*. Only files that changed since the last question are read.
+
+    Read with the rights of the caller, as is everything here: the engine may read every
+    location, and a request for someone who may not is refused (``AccessDenied``)."""
     known = _KEPT.setdefault(as_store(store), {})
     before = known.get(folder, {})
 
@@ -355,12 +366,11 @@ def _kept_in(store: StorageFacade, folder: Path) -> dict[str, _Kept]:
         said.extend(aliases if isinstance(aliases, list) else ())
         return _Kept(stamp, page_uid(data), frozenset(str(each) for each in said if each))
 
-    with internal_listing():
-        pages = dir_view(folder).pages
-        stamps: Mapping[str, Any] | None = pages.stamps()
-        if stamps is None:  # a link among them, or no folder on disk
-            stamps = {meta.key.name: meta.version for meta in pages.list(hidden=True)}
-        known[folder] = {name: look(name, stamp) for name, stamp in stamps.items()}
+    pages = dir_view(folder).pages
+    stamps: Mapping[str, Any] | None = pages.stamps()
+    if stamps is None:  # a link among them, or no folder on disk
+        stamps = {meta.key.name: meta.version for meta in pages.list(hidden=True)}
+    known[folder] = {name: look(name, stamp) for name, stamp in stamps.items()}
     return known[folder]
 
 
@@ -426,7 +436,7 @@ def private_page_with(
     """The page with *uid* that a privacy rule sent whole to a private store, or ``None``.
     For one in a store that is not there now: the folder it was in.
 
-    Asked for a yes or no, as the store: nothing of the page may leave the caller.
+    Asked for a yes or no: nothing of the page may leave the caller.
     """
     if not uid:
         return None
@@ -477,12 +487,11 @@ def private_page_matches(
     store: StorageFacade, config: dict[str, Any] | None, matches: Callable[[bytes], bool]
 ) -> bool:
     """Whether *matches* says yes to the bytes of a page a privacy rule sent whole to a
-    private store. Reads them all as the store; only the answer leaves."""
+    private store. Only the answer leaves."""
     for _name, folder in whole_page_folders(config, _knowledge_path(store)):
-        with internal_listing():
-            pages = dir_view(folder).pages
-            if any(matches(pages.read(m.key.name) or b"") for m in pages.list(hidden=True)):
-                return True
+        pages = dir_view(folder).pages
+        if any(matches(pages.read(m.key.name) or b"") for m in pages.list(hidden=True)):
+            return True
     return False
 
 
@@ -494,12 +503,22 @@ def place_of_new_page(
     there yet is written to the wiki.
 
     Raises :class:`PrivatePageExists` when its uid is that of a page in a private store,
-    whatever label *meta* has, and as :func:`athenaeum.storage.whole_page_write_root` when
-    the place a rule names cannot take it. The writer then keeps its source.
+    whatever label *meta* has. Raises :class:`PrivatePagesUnknown` for every page when the
+    caller may not read a private store with whole pages, and as
+    :func:`athenaeum.storage.whole_page_write_root` when the place a rule names cannot take
+    it. The writer then keeps its source.
     """
     uid = str(meta.get("uid") or "").strip()
     if not uid:
         return None  # nothing could read such a page in a private store, so none is moved
+    try:  # first: a later refusal names a location
+        for _name, folder in whole_page_folders(config, _knowledge_path(store)):
+            _kept_in(store, folder)
+    except AccessDenied:
+        raise PrivatePagesUnknown(
+            "a new page is started only for someone who may read every private store, so that "
+            "it is no public copy of a page there"
+        ) from None
     rule = page_rule_for(meta, config)
     root, _folders = whole_page_destination(store, config, rule)
     if private_page_with(store, config, uid) is not None:

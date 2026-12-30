@@ -225,6 +225,52 @@ def test_a_merge_answer_starts_no_public_copy(root: Path, uid: str) -> None:
         assert _private_page_refusal(store, merge, None) is None
 
 
+@pytest.mark.parametrize("label", ["internal", "personal"])
+@pytest.mark.parametrize("there", [True, False], ids=["store-there", "store-away"])
+def test_a_caller_without_the_right_is_not_told_whether_a_private_page_exists(
+    root: Path, cache: Path, there: bool, label: str
+) -> None:
+    """A merge answer is the one request that starts a page. Its reply is the same for the uid
+    of a private page and for one that no page has, whatever the page would be labelled."""
+    from athenaeum.merge_resolution import resolve_merge
+    from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+    from athenaeum.request_context import RequestContext
+    from athenaeum.storage import facade
+
+    if there:
+        (root / MOVED).mkdir(parents=True)
+        (root / MOVED / PERSON_PAGE).write_text(labelled(), encoding="utf-8")
+    (root / "wiki" / PERSON_PAGE).unlink()
+    allowed: list[bool] = []
+    # The one store of the process, as on a server: each way a folder was opened is asked.
+    store = facade.open_store(
+        load_config(root), root, vault_read_allowed=lambda caller, vault: allowed[-1]
+    )
+    merges = root / "wiki" / "_pending_merges.md"
+    remote = RequestContext(principal=("https://idp.example", "bob"), transport="mcp")
+
+    def answer(uid: str, may_read: bool) -> dict[str, Any]:
+        allowed.append(may_read)
+        merges.unlink(missing_ok=True)
+        with storage.acting_as(RequestContext.system("cli")):
+            write_pending_merge(
+                merges, merge_target_name="Merged Page", sources=[COMPANY_PAGE],
+                rationale="same", confidence=0.9, write_kind="create-merged", store=store,
+                draft_merged_body=labelled(label, body=LATER).replace(PERSON_UID, uid),
+            )  # fmt: skip
+            (merge,) = parse_pending_merges(merges)
+        with storage.acting_as(remote):
+            return resolve_merge(merges, merge.id, "approve", store=store)
+
+    known, unknown = answer(PERSON_UID, False), answer("cccc0010", False)
+    assert known == unknown
+    assert known["ok"] is False and known["error_code"] == "private_store_not_readable"
+    assert "vault" not in json.dumps(known) and "Ada" not in json.dumps(known)
+    assert holding(root, LATER) <= {"wiki/_pending_merges.md"}
+    if there:  # someone who may read the store is told why
+        assert answer(PERSON_UID, True)["error_code"] == "private_page"
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["moved-page", "private-type"])
 def test_a_correction_starts_no_public_page(root: Path, content_reader: Any, known: bool) -> None:
     """One that names its page by a handle makes the page when no page has the handle."""

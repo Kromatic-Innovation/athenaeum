@@ -375,7 +375,9 @@ private page yourself and delete the note.
 `athenaeum doctor` counts the notes that are left, in live and batch mode. A note sent out in a batch before the page
 moved is asked about again when it may be about that page. A note that calls the page's subject by a
 name the page does not have can start a new public page. A merge or a correction that would
-start a public copy is refused.
+start a public copy is refused. With such pages, or a rule for them, a merge that makes a new
+page with a `uid` can be approved only by someone who may read every private location: anyone
+else gets one and the same refusal, whether there is a private page with that `uid` or not.
 
 athenaeum does not commit a note in `raw/` that a rule may pick:
 

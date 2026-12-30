@@ -994,6 +994,13 @@ def _private_page_refusal(
     try:
         place = storage.place_of_new_page(store, storage.store_config(store), meta)
         why = f"a privacy rule keeps the merged page in '{place.location}'" if place else ""
+    except storage.PrivatePagesUnknown as exc:
+        return {
+            "ok": False,
+            "error_code": "private_store_not_readable",
+            "message": f"{exc}. Nothing was merged",
+            "resolved_block": None,
+        }
     except storage.ReadOnlySurfaceError as exc:
         why = str(exc)
     if not why:
