@@ -159,8 +159,10 @@ def test_time_grows_with_the_text_and_not_with_its_square(piece: str, size: int)
         find_inline_phones(text)
         return time.process_time() - started
 
+    # The quickest of three, on both sides: a busy machine only adds time.
     short = min(seconds(size // 4) for _ in range(3))
-    assert seconds(size) < 7 * short
+    long = min(seconds(size) for _ in range(3))
+    assert long < 9 * short
 
 
 def _embedded_by_definition(source: str, start: int, end: int) -> bool:

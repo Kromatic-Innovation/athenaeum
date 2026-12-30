@@ -973,11 +973,15 @@ def _cli(argv: list[str]) -> tuple[int, str]:
     return rc, out.getvalue() + err.getvalue()
 
 
+#: What the working install's athenaeum.yaml is replaced with, once its queues are filled:
+#: a store with a broken one takes no write.
+CORRUPT = "access: [this is: not valid yaml\n"
+
+
 @pytest.fixture
-def corrupt_install(kb: Path) -> Path:
-    """An install whose `access:` block grants approve, then its athenaeum.yaml is corrupted."""
+def working_install(kb: Path) -> Path:
+    """An install whose `access:` block grants approve; a test then corrupts the file."""
     _write_config(kb, ACCESS_YAML)
-    _write_config(kb, "access: [this is: not valid yaml\n")
     return kb
 
 
@@ -989,31 +993,34 @@ def test_the_working_install_is_not_refused_by_these_commands(kb: Path) -> None:
     assert rc == 0 and "Archived 1 resolved merge" in out, out
 
 
-def test_ingest_merges_command_applies_nothing_on_a_corrupt_config(corrupt_install: Path) -> None:
-    kb = corrupt_install
+def test_ingest_merges_command_applies_nothing_on_a_corrupt_config(working_install: Path) -> None:
+    kb = working_install
     path = _checked_merge_sidecar(kb)
+    _write_config(kb, CORRUPT)
     before = path.read_text()
     rc, out = _cli(["ingest-merges", "--path", str(kb)])
     assert rc == 0 and "Archived 0 resolved merge" in out, out
     assert path.read_text() == before
 
 
-def test_ingest_answers_command_applies_nothing_on_a_corrupt_config(corrupt_install: Path) -> None:
-    kb = corrupt_install
+def test_ingest_answers_command_applies_nothing_on_a_corrupt_config(working_install: Path) -> None:
+    kb = working_install
     _queue(kb)
     qid = _first_question_id(kb)
     _write_answer(kb, qid, None)  # a recorded answer, as `decisions answer` would leave it
     pending = kb / "wiki" / "_pending_questions.md"
     before = pending.read_text()
+    _write_config(kb, CORRUPT)
     rc, out = _cli(["ingest-answers", "--path", str(kb)])
     assert pending.read_text() == before, out
     assert "- [x]" not in pending.read_text()
 
 
-def test_decisions_answer_command_writes_nothing_on_a_corrupt_config(corrupt_install: Path) -> None:
-    kb = corrupt_install
+def test_decisions_answer_command_writes_nothing_on_a_corrupt_config(working_install: Path) -> None:
+    kb = working_install
     _queue(kb)
     qid = _first_question_id(kb)
+    _write_config(kb, CORRUPT)
     rc, out = _cli(
         [
             "decisions",
@@ -1034,21 +1041,23 @@ def test_decisions_answer_command_writes_nothing_on_a_corrupt_config(corrupt_ins
     assert not list((kb / "raw" / "answers").glob("*.md"))
 
 
-def test_apply_decision_answers_refuses_on_a_corrupt_config(corrupt_install: Path) -> None:
-    kb = corrupt_install
+def test_apply_decision_answers_refuses_on_a_corrupt_config(working_install: Path) -> None:
+    kb = working_install
     _queue(kb)
     qid = _first_question_id(kb)
     _write_answer(kb, qid, None)
+    _write_config(kb, CORRUPT)
     # the caller holds a (stale) single-user config; the file on disk is what is not trusted
     report = apply_decision_answers(_store_of(kb), config=SINGLE_USER)
     assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
 
 
-def test_the_stdio_tools_refuse_on_a_corrupt_config(corrupt_install: Path) -> None:
-    kb = corrupt_install
+def test_the_stdio_tools_refuse_on_a_corrupt_config(working_install: Path) -> None:
+    kb = working_install
     _queue(kb)
     qid = _first_question_id(kb)
     server = _server(kb, config=SINGLE_USER)
+    _write_config(kb, CORRUPT)
 
     async def _run() -> Any:
         return (await server.get_tool("resolve_question")).fn(

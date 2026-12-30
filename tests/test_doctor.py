@@ -256,6 +256,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "intake_roots",
         "multi_target_divergence",
         "raw_values_in_history",
+        "attribution_files",
         "quarantined_journals",
         "deferred_journals",
         "run_lock",

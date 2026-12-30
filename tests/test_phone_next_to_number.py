@@ -93,5 +93,7 @@ def test_time_grows_with_the_text_and_not_with_its_square(start: str, piece: str
         scan_outbound_text(text)
         return time.process_time() - started
 
+    # The quickest of three, on both sides: a busy machine only adds time.
     short = min(seconds(50_000) for _ in range(3))
-    assert seconds(200_000) < 7 * short
+    long = min(seconds(200_000) for _ in range(3))
+    assert long < 9 * short

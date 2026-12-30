@@ -83,7 +83,7 @@ def test_a_pass_parses_each_merge_block_and_the_config_once(
     _store(root)
     blocks = _counting(monkeypatch, pending_merges, "_parse_block_text")
     splits = _counting(monkeypatch, pending_merges, "_split_blocks_text")
-    configs = _counting(monkeypatch, loading, "parse_config")
+    configs = _counting(monkeypatch, loading, "parse_config_checked")
 
     assert main(["ingest-answers", "--path", str(root)]) == 0
 

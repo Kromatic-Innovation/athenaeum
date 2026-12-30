@@ -156,7 +156,11 @@ and listed values are what the seam checks.
 
 All of it is on the excluded contacts surface, reached through
 `pii.contacts_surface_root`, and none of it is embedded, recalled or committed
-to the wiki:
+to the wiki. When `storage.mapping.pii` is not set, `pii.contacts_surface_root`
+is `wiki/`, so these files go to the built-in `excluded` location instead and are
+left out of commits (`athenaeum.storage.attribution_files`,
+`athenaeum.storage.keep_local`); files an earlier version left in `wiki/` are
+moved there. `<contacts_root>` below is whichever of the two applies:
 
 - `<contacts_root>/_attribution/suspects/<value_key>-<target_uid>.md`, one per
   parked (value, target) pair. It holds the value, the target uid, the writer,
