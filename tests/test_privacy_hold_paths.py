@@ -839,7 +839,7 @@ def test_a_contact_record_can_be_made_where_no_private_place_is_set(
 @pytest.mark.parametrize(
     "text",
     [
-        "Write to 5550100177@example.com.",  # the number is a part of the address
+        "Write to 5550100177@example.com about it.",  # the number is a part of the address
         f"Ask joann@example.com, ann@example.com or {EMAIL}, or call {PHONE}.",
         f"{PHONE} is the desk at 123 Maple Street, Springfield, IL 62704, not {EMAIL}.",
         f"_{EMAIL}_ and Desk@MossReed.example.com are one.",

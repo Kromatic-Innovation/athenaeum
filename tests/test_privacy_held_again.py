@@ -44,7 +44,7 @@ from tests.test_4188_batch_orphan_spend import _quick_polls
 UID = "bbbb0001"
 PAGE = f"{UID}-moss.md"
 EMAIL = "desk@mossreed.example.com"
-TEXT = page(UID, "company", "Moss", f"Write to {EMAIL}.")
+TEXT = page(UID, "company", "Moss", f"Write to {EMAIL} about it.")
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
 
 

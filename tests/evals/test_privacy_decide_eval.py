@@ -50,6 +50,7 @@ from athenaeum.privacy_rules import (
     PrivacyRule,
     active_rules,
 )
+from athenaeum.provider import response_text
 from athenaeum.storage import NUMBER_FIELD, WHOLE_FIELD
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
@@ -61,6 +62,7 @@ from tests.evals.harness import (
     build_live_client,
     live_ready,
 )
+from tests.privacy_support import checks
 
 pytestmark = pytest.mark.eval
 
@@ -225,6 +227,42 @@ class Dropped(logging.Handler):
         )
 
 
+class Watching:
+    """A client that keeps what the second call read and said about each clear, so that a
+    dropped one can be explained. For the invented pages of this file only: the product never
+    writes this down."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+        self.messages = self
+        self.dropped: list[str] = []
+
+    def create(self, **params: Any) -> Any:
+        response = self._client.messages.create(**params)
+        if params.get("system") == privacy_decide.PRIVACY_CONFIRM_SYSTEM:
+            reply = response_text(response)
+            said = {
+                entry.get("id"): entry
+                for entry in (privacy_decide._only_object(reply) or {}).get("checks") or []
+                if isinstance(entry, dict)
+            }
+            asked = checks(params["messages"][0]["content"])
+            upheld = privacy_decide.parse_confirmation(reply, [one["id"] for one in asked])
+            for one in asked:
+                if one["id"] not in upheld:
+                    answer = said.get(one["id"], {})
+                    self.dropped.append(
+                        f"{one['value']} ({one['rule']}): because={one['because']} "
+                        f"where={one['where']} against={answer.get('against')!r} "
+                        f"shown={answer.get('shown')!r}"
+                    )
+        return response
+
+    def __str__(self) -> str:
+        counts = Counter(self.dropped)
+        return "\n".join(f"  {n} x {one}" for one, n in counts.items())
+
+
 @contextmanager
 def counting_dropped() -> Iterator[Dropped]:
     log, handler = logging.getLogger(privacy_decide.__name__), Dropped()
@@ -293,9 +331,10 @@ def test_privacy_decisions(eval_session: EvalSession) -> None:
     if not ready:
         pytest.skip(why)
     usage = TokenUsage()
+    client = Watching(build_live_client())
     with counting_dropped() as dropped:
-        score = report(run_cases(build_live_client(), usage), eval_session)
-    print(f"\n{score}\n{dropped}")
+        score = report(run_cases(client, usage), eval_session)
+    print(f"\n{score}\n{dropped}\nnot upheld by the second call:\n{client}")
     print(f"{usage.api_calls} calls, tokens: {usage.input_tokens} in, {usage.output_tokens} out")
     assert usage.input_tokens + usage.output_tokens <= PRIVACY_TOKEN_CEILING
     assert score.passed, f"{score}\n{dropped}"

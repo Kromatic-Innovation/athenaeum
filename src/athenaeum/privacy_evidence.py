@@ -169,9 +169,16 @@ def _outside(words: Iterable[_Word], places: Sequence[Place]) -> list[_Word]:
     return [w for w in words if not any(w.start < end and start < w.end for start, end in places)]
 
 
-def _found(text: str, seen: Iterable[Place], piece: str, spans: Sequence[Place]) -> Place | None:
+def _found(
+    text: str,
+    seen: Iterable[Place],
+    piece: str,
+    spans: Sequence[Place],
+    taken: Sequence[Place],
+) -> Place | None:
     """Where one of the parts *seen* has *piece*: the place nearest to *spans*. The piece may
-    be copied with what a reader does not see (:data:`_UNSEEN`), or without it."""
+    be copied with what a reader does not see (:data:`_UNSEEN`), or without it. Not inside one
+    of *taken*, the flagged values: the word "bookings" is in ``bookings@...`` too."""
     copied = _words(piece)
     wanted = [word.text for word in copied]
     read = [word.text for word in _outside(copied, _unseen(piece))]
@@ -182,6 +189,8 @@ def _found(text: str, seen: Iterable[Place], piece: str, spans: Sequence[Place])
         for there, given in ((words, wanted), (_outside(words, unseen), read)):
             for at in _runs(there, given):
                 place = (there[at].start, there[at + len(given) - 1].end)
+                if any(a <= place[0] and place[1] <= b for a, b in taken):
+                    continue
                 found.append((min(_distance(place, span) for span in spans), place))
     return min(found)[1] if found else None
 
@@ -548,7 +557,8 @@ def evidence_for(
     sentences, lines = _sentences(text), _Lines(text)
     labels = [] if in_field else [part for span in spans for part in lines.labels(span, taken)]
     for piece in because:
-        place = _found(text, seen, piece, spans) if len(piece) <= _PIECE_MAX_CHARS else None
+        fits = len(piece) <= _PIECE_MAX_CHARS
+        place = _found(text, seen, piece, spans, taken) if fits else None
         if place is None:
             return None
         words = _telling(text, place, taken, names)

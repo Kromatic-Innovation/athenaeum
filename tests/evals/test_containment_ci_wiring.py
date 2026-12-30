@@ -235,7 +235,7 @@ def test_no_test_is_both_nightly_and_rollout() -> None:
 # ---------------------------------------------------------------------------
 
 _EVALS_YML = REPO_ROOT / ".github" / "workflows" / "evals.yml"
-_CALIBRATION_MODULES = ("test_attribution_eval.py",)
+_CALIBRATION_MODULES = ("test_attribution_eval.py", "test_privacy_confirm_sweep.py")
 
 
 def _evals_yml_jobs() -> dict[str, str]:
@@ -327,6 +327,9 @@ def test_evals_yml_calibration_job_selects_only_calibration_and_is_suite_gated()
     for line in lines:
         assert "-m calibration" in line, line
         assert "-m eval" not in line, line
+    # One sweep per dispatch, picked from a fixed list: each costs money of its own.
+    for name in _CALIBRATION_MODULES:
+        assert f"tests/evals/{name}" in job, name
     # And no OTHER job selects the marker.
     for job_id, text in jobs.items():
         if job_id == "calibration":
