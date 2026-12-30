@@ -116,7 +116,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum owner set`](#athenaeum-owner-set) (command) — Create the owner's person page and record owner.uid and aliases in athenaeum.yaml. Idempotent; never asks for or writes an email or phone.
 - [`athenaeum pii-restore`](#athenaeum-pii-restore) (command) — Anchored PII-restore: recover non-PII tokens a [contact redacted -> excluded surface] marker replaced, via rename-following and retro-filename history lookup. Default is dry-run; pass --apply to write fixes.
 - [`athenaeum privacy`](#athenaeum-privacy) (group) — Values the privacy rules flag: decide about those pages already have, and see which page writes were held. No value is ever printed.
-- [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first.
+- [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - [`athenaeum privacy settle`](#athenaeum-privacy-settle) (command) — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 - [`athenaeum provenance`](#athenaeum-provenance) (group) — Read-only provenance-ledger lookups. `adapter --uid <uid>` prints which adapter/source produced a compiled page, from the adapter-provenance ledger.
 - [`athenaeum provenance adapter`](#athenaeum-provenance-adapter) (command) — Print the adapter-provenance ledger row(s) recorded for one compiled page uid -- source, source_object_id, raw_ref, and the captured adapter fields -- or say none were recorded.
@@ -1528,12 +1528,12 @@ Values the privacy rules flag: decide about those pages already have, and see wh
 
 Subcommands:
 
-- `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first.
+- `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - `athenaeum privacy settle` — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 
 ## `athenaeum privacy holds`
 
-The page writes held on this machine because a value was not decided, by page and rule, newest first.
+The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

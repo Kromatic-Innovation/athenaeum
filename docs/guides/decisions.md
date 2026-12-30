@@ -569,6 +569,14 @@ than one location, a question names the location of its page on a
 `**Page location**:` line; leave that line as it is when you edit the file. See
 [the MCP tools](../modules/mcp.md).
 
+## Questions about a withheld value
+
+A question that starts with "Is the value kept off the page" or "Is the frontmatter field"
+is about a value athenaeum has already taken off a page because it may be private. Answer it
+with exactly the words it offers, such as `private` or `not private`; any other text is
+refused and the question stays open. Only a person can answer it. The text never shows the
+value. [Privacy rules](privacy-rules.md#when-nobody-is-sure) says what each answer does.
+
 ## Items about pages that are no longer live
 
 A `coordinate` item and a comparator-raised question (fold or contradiction)

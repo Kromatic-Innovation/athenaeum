@@ -70,7 +70,12 @@ from athenaeum.answers import (
 )
 from athenaeum.answers_closed import record_closed_answer
 from athenaeum.clock import now_iso
-from athenaeum.decision_framing import PRIVACY_VALUE_CONFLICT_TYPE
+from athenaeum.decision_framing import (
+    NOT_PRIVATE_VERDICT,
+    PRIVACY_CONFLICT_TYPES,
+    RULE_VERDICT,
+    read_privacy_verdict,
+)
 from athenaeum.fingerprint import (
     _member_key_str,
     _pair_text_from_passages,
@@ -258,16 +263,23 @@ _UNRESOLVED_HOLD_RE = re.compile(
 def _privacy_outcome(
     store: storage.StorageFacade, config: dict[str, Any] | None, pq: PendingQuestion
 ) -> tuple[str, str]:
-    """Apply an answer about a withheld value, as when it was written into the file by hand.
+    """Close the question about a withheld value whose answer ``decisions answer`` applied.
 
-    Doing again what ``decisions answer`` has done changes nothing.
+    An answer written into the file by hand is applied only when it keeps the value private
+    and changes no setting: the file is synced, and does not show who wrote in it.
     """
-    from athenaeum.privacy_questions import JOINED, settle_question
+    from athenaeum.privacy_questions import JOINED, settle_question, settled_before
 
     answer = answer_body(pq)
+    if answer.startswith("withdrawn: "):
+        return "closed", "its page was retired; the value stays private"
     if (pq.answered_by_agent or pq.answerer_unknown) and answer != JOINED:
         return "held", "only a person may answer this question"
-    return settle_question(store, config, pq, answer)
+    verdict = read_privacy_verdict(pq.conflict_type, answer)
+    if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT) and not settled_before(store, config, pq):
+        return "held", f"give this answer with: athenaeum decisions answer {pq.id}"
+    outcome, detail = settle_question(store, config, pq, answer)
+    return "applied" if outcome == "applied" else "held", detail
 
 
 def _coordinate_outcome(pq: PendingQuestion) -> tuple[str, str]:
@@ -476,7 +488,7 @@ def _writeback_class(pq: PendingQuestion) -> str:
     ``"source"`` for every ordinary detector-raised block, where a
     write-back IS expected.
     """
-    if pq.conflict_type == PRIVACY_VALUE_CONFLICT_TYPE:
+    if pq.conflict_type in PRIVACY_CONFLICT_TYPES:
         return "privacy"
     if pq.raised_by == "agent":
         return "agent"

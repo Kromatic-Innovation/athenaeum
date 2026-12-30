@@ -68,10 +68,8 @@ description and the page, and decides:
   shows the value to a caller who may read that place.
 - **clear**: the page shows that the value is not what the rule describes. It stays on
   the page.
-- **unsure**: everything else, such as a failed model call, a spend limit that was
-  reached or an answer that cannot be read. The value does not stay on the page. An
-  email address or phone number is set aside as before; any other value gets a pointer.
-  It is asked about again when it turns up again.
+- **unsure**: everything else. The value leaves the page as a match does, with a pointer,
+  and stays private while nobody decides. See the next section.
 
 When two flagged values share text, for example a line about pay that ends inside an
 address, and one of them leaves the page, the other leaves with it, also when it was
@@ -91,7 +89,7 @@ A known cost: a street-address pattern also matches ordinary text. "The 1989 Tia
 Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
 it, for example in a run without a model. Nothing is lost: the pointer's record holds the
 exact text, and `include_sensitive=true` shows it. This version does not put such text
-back on the page by itself.
+back on the page.
 
 A matched email address or phone number is filed on the person's contact record when a
 setting keeps that field off the page and it is clear whose it is. In every other case
@@ -133,8 +131,10 @@ may be for the same person. Do-not-email and bounce marks in such a file are not
 a read that could say whether somebody may be contacted stops with an error until the
 file is repaired.
 
-An email address or number whose owner is not clear is also set aside as a suspect, as
-before, so for now it is stored in two private places.
+A **matched** email address or number whose owner is not clear is also set aside as a suspect
+(`athenaeum attribution`), so for now it is stored in two private places. One nobody is sure
+about is not: it has its record, and the question below. Suspects from before stay as they
+are, and the `attribution` commands work on them as before.
 
 Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed
 hash of the value, never the value. It holds for that page only, and it goes along when
@@ -160,9 +160,60 @@ This applies to pages the librarian compiles from notes, to notes that are taken
 they are, and to auto-memory pages. A page written in any other way is not decided about,
 but it is checked, as the next section says.
 
+## When nobody is sure
+
+A value the model is unsure about is private from the same compile on. You get one question
+for it on each page, in the same queue as the others (`athenaeum decisions list`). It names
+the page, the rule and the kind of value, never the value; `read_entity` with
+`include_sensitive=true` shows that. The answers:
+
+- `private`: the value stays off this page and nobody asks again, also when an allowlist entry
+  covers it.
+- `not private`: the value may stand on this page. This is written down, and a note that
+  brings the value in again keeps it. The pointer that is on the page now stays; this version
+  does not put the value back. The answer is for this page only.
+
+Without an answer the value stays private, for good. No model is asked about it any more.
+Only a person can answer: an agent, triage and a client over HTTP cannot. Use `athenaeum
+decisions answer`. An answer you write into `wiki/_pending_questions.md` yourself is taken
+only when it is `private` or `reject`, because that file is synced and does not show who
+wrote in it. When the page is
+merged into another, the question goes along, and two questions about one value on one page
+become one.
+
+When no model answered, you are not asked yet. Later runs ask a model again. Only replies that
+could not be used count, not failed calls or limits, and after three of them the question goes
+to you. `athenaeum privacy holds` says how many values wait for a model and how many for you.
+
+### Frontmatter fields
+
+A note that is taken in as it is, or that updates a page by sections, can bring frontmatter
+fields of its own. athenaeum looks at each such field that holds a text, a number or a list of
+these, unless a setting already keeps it elsewhere or it belongs on every page (`name`,
+`tags`, ...). When a rule flags something in it, the librarian decides about the whole field
+in the same model call. If it is private, or not clear, a pointer replaces the field's whole
+value. **A field in which no detector flags anything is not noticed**, whatever its name says.
+Pages that are there already are not looked at, and `emails`, `phones` and the other contact
+fields keep the settings they have.
+
+When a setting names a private location for the values of the rule that flagged the field
+(for `contact-details`, `storage.mapping.pii`), the first question about the field offers a
+rule for it. Without one, or for a second page, the question is about the value only.
+
+- `approve`: adds `privacy-rules/<field>.yaml`, which keeps the field private when a note brings
+  it in, on every page type. Later notes are not asked about. All your settings are checked
+  with the rule first; if they do not fit together, nothing is written and the question
+  stays open. A file that is there is never changed. In a store with an `access:` block this
+  needs the `manage-policy` right.
+- `reject`: no rule. This value stays private.
+- `not private`: no rule, and the value may stand on this page, as above.
+
+To take a rule back, delete its file.
+
 ## A page that is held
 
-Just before a page others may read is written, athenaeum checks the text under its
+This is the net under the steps above: it catches a value that a writer did not have decided
+about. Just before a page others may read is written, athenaeum checks the text under its
 frontmatter once more. If a rule flags a value there and nobody has decided that it may
 stay, the page is not written at all. Nothing is taken out or changed: the page keeps what
 it had, and what it was to be written from stays where it is.
@@ -174,9 +225,8 @@ it had, and what it was to be written from stays where it is.
   decides about it: the note, the allowlist, a "not PII" verdict, a recorded decision about its page, a privacy rule or
   another setting, or the version of athenaeum. The next run after that tries it again.
 - An auto-memory page works the same way, on the nightly runs.
-- When the model could not be asked, or its reply could not be read, that is no answer: the
-  note is tried again without a change. After three replies in a row that could not be read
-  it waits for one.
+- When a value could not be decided about because the model did not answer, the note is not
+  held: the value leaves the page and is asked about again, as the section before this says.
 - When a detector failed, or a recorded decision or the key could not be read, the note is
   tried again without a change too, for as long as that lasts. The time between two tries
   grows to 20 hours, so a nightly run finds it due; an auto-memory page is tried on each
@@ -200,7 +250,8 @@ A value that is already in the text of a page does not hold a later change to th
 It does hold the page when its text would go to a new page, as in a rename that changes the
 file name. `athenaeum privacy settle <uid>` has the librarian decide about the values on a
 page that is already there, and `athenaeum privacy settle --all` about every page. Both ask
-the model. With `--dry-run` they count the values and write nothing.
+the model. A value it is not sure about leaves the page too, and you get the question. When it
+does not answer, the page is left as it is. With `--dry-run` they count the values and write nothing.
 
 A page you have had for a long time can be held in this way after an upgrade, because newer
 versions find more ways to write a phone number. Nothing on the page has changed. Run
@@ -305,9 +356,9 @@ A `storage.routes` entry with `sensitivity_class` (with
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
 the same. From 0.42.0, routing values on a pattern match is refused.
 
-**Do not remove a class route yet.** Rules act only on the text of pages so far. A class
-route also covers other frontmatter fields, raw notes and the lists of questions and
-merges. Keep the route until a release says rules cover those too. `in:` already applies to
+**Do not remove a class route yet.** Rules act on the text of pages, and on the fields new
+notes bring along. A class route also covers raw notes, the fields of pages that are there
+and the lists of questions and merges. Keep the route until a release says rules cover those too. `in:` already applies to
 the named frontmatter field of new notes.
 
 When you switch, set the class's action to `"off"`, with the quotes. Without them

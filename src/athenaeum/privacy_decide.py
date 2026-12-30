@@ -56,6 +56,7 @@ from athenaeum.privacy_rules import (
     active_rules,
     awake_rules,
     default_rule,
+    may_be_private,
 )
 from athenaeum.prompt_safety import defang_tag, fence_untrusted
 from athenaeum.provider import (
@@ -72,6 +73,7 @@ from athenaeum.storage import (
     BY_NAME_FIELD,
     BY_OPERATOR,
     DECISIONS,
+    DEFAULT_ADAPTER_NAME,
     NOT_RECORDED,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
@@ -98,11 +100,13 @@ from athenaeum.storage import (
     allowed_values,
     append_clears,
     field_destination,
+    field_text,
     flagged_spans,
     is_sensitive,
     local,
     note_discard,
     open_value_key,
+    placement_for,
     read_clears,
     recent_holds,
     reconcile_allowlist,
@@ -114,6 +118,7 @@ if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 __all__ = [
+    "FIELD",
     "Flagged",
     "Outcome",
     "PRIVACY_DECIDE_SYSTEM",
@@ -126,9 +131,11 @@ __all__ = [
     "held_memory",
     "parse_decision",
     "remember_held",
+    "settle_note",
     "settle_parts",
     "settle_text",
     "starting",
+    "waiting_since_now",
     "was_held",
 ]
 
@@ -156,6 +163,10 @@ class UndecidedText(Exception):
     So for a detector that failed. Never carries a value. The raw note stays and the next
     run tries again.
     """
+
+
+#: Stands for the detector of a value that is a whole frontmatter field, before its name.
+FIELD = "field:"
 
 
 @dataclass(frozen=True)
@@ -624,6 +635,22 @@ def _everywhere(text: str, part: str) -> Iterator[tuple[int, int]]:
         at = text.find(part, at + 1)
 
 
+def _whole_fields(
+    found: Iterable[Span], fields: Mapping[tuple[int, int], str]
+) -> list[Span]:
+    """*found*, where what a rule flags inside one of *fields* flags the whole field."""
+    out: dict[Span, None] = {}
+    for span in found:
+        for (start, end), name in fields.items():
+            if start <= span.start and span.end <= end and span.dropped is None:
+                if span.rule is not None:
+                    out[Span(start, end, span.rule, f"{FIELD}{name}")] = None
+                break
+        else:
+            out[span] = None
+    return list(out)
+
+
 class _Reading:
     """A text as the detectors of *rules* read it, once.
 
@@ -639,9 +666,12 @@ class _Reading:
         text: str,
         page_type: str | None,
         config: dict[str, Any] | None,
+        fields: Mapping[tuple[int, int], str] | None = None,
     ) -> None:
         flags = flagged_spans(rules, text, page_type, config)
         found, self.failed, self._kept = flags.spans, flags.failed, flags.pointers
+        if fields:
+            found = _whole_fields(found, fields)
         places = self._all_places(text, found)
 
         gone = [False] * len(text)
@@ -838,7 +868,14 @@ class _Page:
 
     def _gone(self, uid: str) -> bool:
         index = self.context.entity_index
-        return index is not None and index.get_by_uid(uid) is None
+        if index is None or index.get_by_uid(uid) is not None:
+            return False
+        stem = uid.removeprefix("name:")
+        if stem == uid:
+            return True
+        # A page with no uid, such as an auto-memory page, is not in the index.
+        pages = self.store.pages
+        return pages.meta(f"{stem}.md", location=DEFAULT_ADAPTER_NAME) is None
 
     def held(self, item: Flagged) -> tuple[str | None, bool]:
         """What was decided about *item* when it was withheld before, and whether for this
@@ -1171,6 +1208,18 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
     return held_in(page.uid, name, written.path, filed_here=True)
 
 
+#: The values this run put away, each with its page, without an answer about them.
+_WAITING_NOW: set[tuple[str, str]] = set()
+
+
+def waiting_since_now() -> frozenset[tuple[str, str]]:
+    """The records and pages with a value withheld for want of an answer since the last call.
+    A later run asks about them again, not the one that just did."""
+    found = frozenset(_WAITING_NOW)
+    _WAITING_NOW.clear()
+    return found
+
+
 def _withhold(page: _Page, item: Flagged, state: str) -> str:
     """Put the value of *item* in its private place; what stands in for it on the page."""
     rule = page.rules[item.rule]
@@ -1180,17 +1229,24 @@ def _withhold(page: _Page, item: Flagged, state: str) -> str:
     if (
         state == STATE_MATCHED
         and name in pii.RECORDABLE_CONTACT_FIELDS
+        and not item.detector.startswith(FIELD)
         and cards.find(cards.key_of(item.value, exact=item.exact)) is None
     ):
         held_in = _file_contact(page, item, name)
     card = cards.put(
         item.value,
         page=page.uid,
-        rule_field=name or rule.page_type or item.detector,
+        rule_field=(
+            item.detector
+            if item.detector.startswith(FIELD)
+            else name or rule.page_type or item.detector
+        ),
         state=state,
         held_in=held_in,
         exact=item.exact,
     )
+    if state.startswith(WAITING):
+        _WAITING_NOW.add((card.record_id, page.uid))
     return card.pointer
 
 
@@ -1292,6 +1348,7 @@ def settle_text(
     source_ref: str,
     context: AttributionContext,
     need_answer: bool = False,
+    fields: Mapping[tuple[int, int], str] | None = None,
 ) -> Settled:
     """Settle every value the privacy rules flag in *text*, the body of page *page*.
 
@@ -1299,6 +1356,9 @@ def settle_text(
     the values a setting stores nowhere, and the values that may stay. An email address or
     phone number no rule looks for is left for the scrubber, which the caller runs next with
     :attr:`Settled.undecided`.
+
+    *fields* names the places in *text* that are each the whole value of a frontmatter field.
+    What a rule flags in one is decided about, and leaves, as a whole.
 
     With *need_answer* nothing is withheld for want of one: the text is that of a page that
     is there already.
@@ -1311,7 +1371,7 @@ def settle_text(
         return Settled(text)
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
-    reading = _Reading(rules, text, page_type, context.config)
+    reading = _Reading(rules, text, page_type, context.config, fields)
     items = reading.items
     if reading.failed:
         if decider is None:
@@ -1378,12 +1438,14 @@ def settle_parts(
     source_ref: str,
     entity_index: EntityIndex | None = None,
     context: Callable[[], AttributionContext] | None = None,
+    fields: Mapping[int, str] | None = None,
 ) -> list[str]:
     """Settle the texts a writer other than the tier-3 merge puts on page *page*.
 
     For a writer whose text is not scrubbed. *parts* are settled together, so a page costs at
     most one call. Outside :func:`deciding` the parts come back as they are. *context* gives the
-    attribution context when the caller has one for many pages.
+    attribution context when the caller has one for many pages. *fields* names those of
+    *parts*, by their number, that are the value of a frontmatter field.
 
     Raises:
         UndecidedText: as :func:`settle_text`; nothing may be written.
@@ -1403,15 +1465,70 @@ def settle_parts(
         if context is not None
         else pii_attribution.build_attribution_context(store, config, entity_index=entity_index)
     )
+    # The name of a field is read with it: it can say what the value is.
+    lead = [f"{name}: " if (name := (fields or {}).get(n)) else "" for n in range(len(given))]
+    joined = mark.join(map("".join, zip(lead, given, strict=True)))
+    whole: dict[tuple[int, int], str] = {}
+    at = 0
+    for number, part in enumerate(given):
+        at += len(lead[number])
+        if fields and number in fields:
+            whole[at, at + len(part)] = fields[number]
+        at += len(part) + len(mark)
     settled = settle_text(
-        mark.join(given),
+        joined,
         page=page,
         page_type=page_type,
         page_name=page_name,
         source_ref=source_ref,
         context=built,
+        fields=whole,
     ).text.split(mark)
     if len(settled) != len(given):
         decider.failed = True
         raise UndecidedText("a flagged value reaches over the end of a text")
-    return settled
+    return [part.removeprefix(before) for part, before in zip(settled, lead, strict=True)]
+
+
+def settle_note(
+    meta: Mapping[str, Any], body: str, *, store: StorageFacade, page_type: str | None, **page: Any
+) -> tuple[dict[str, Any], str]:
+    """:func:`settle_parts` for the *body* of a note and the frontmatter it brings along.
+
+    A field no setting keeps anywhere else is looked at when it holds a text, a number or a
+    list of these. When a value in it is private, or nobody is sure, a pointer stands for the
+    whole field (athenaeum#4000). A field no detector flags is not noticed.
+    """
+    decider = _DECIDER.get()
+    looked_at = {} if decider is None else _own_fields(meta, page_type, decider.config)
+    text, *values = settle_parts(
+        [body, *looked_at.values()],
+        store=store,
+        page_type=page_type,
+        fields=dict(enumerate(looked_at, start=1)),
+        **page,
+    )
+    changed = {
+        name: value
+        for (name, before), value in zip(looked_at.items(), values, strict=True)
+        if value != before
+    }
+    return {**meta, **changed}, text
+
+
+def _own_fields(
+    meta: Mapping[str, Any], page_type: str | None, config: dict[str, Any] | None
+) -> dict[str, str]:
+    """The text of each field of *meta* that stays on the page and could be private."""
+
+    def simple(value: Any) -> bool:
+        return isinstance(value, str | int | float) and not isinstance(value, bool)
+
+    return {
+        name: field_text(value)
+        for name, value in meta.items()
+        if isinstance(name, str)
+        and may_be_private(name)
+        and (simple(value) or (isinstance(value, list) and value and all(map(simple, value))))
+        and placement_for(config, page_type=page_type, field=name).stays_on_page
+    }

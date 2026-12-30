@@ -51,6 +51,7 @@ __all__ = [
     "awake_rules",
     "default_place",
     "detect",
+    "may_be_private",
     "parse_rules",
     "sleeping_detectors",
 ]
@@ -89,6 +90,61 @@ _PAGE_ONLY_FIELDS = frozenset(WikiBase.model_fields) | {
     "linkedin_url",
     "preferred_name",
 }
+#: Fields athenaeum itself writes or reads on a page or a note, which are none of a person's
+#: details. An id or a time in one can look like a number to call.
+_ENGINE_FIELDS = frozenset(
+    {
+        "apollo_employment_history",
+        "asserter",
+        "audience",
+        "audit_findings",
+        "audit_version",
+        "basis",
+        "bounce_diagnostic",
+        "bucket",
+        "channel",
+        "claim_kind",
+        "cluster_id",
+        "current_company",
+        "data_class",
+        "deprecated",
+        "disposition",
+        "do_not_email",
+        "ephemeral",
+        "folded_into",
+        "identifier",
+        "last_audited",
+        "memory_type",
+        "merge_rejected_with",
+        "merged_from",
+        "metadata",
+        "model",
+        "needs_split",
+        "on_behalf_of",
+        "originSessionId",
+        "originTurn",
+        "origin_session_id",
+        "origin_turn",
+        "parent",
+        "refines",
+        "related",
+        "retired",
+        "retired_prior",
+        "source_ref",
+        "source_type",
+        "sources",
+        "status",
+        "subject",
+        "superseded_at",
+        "superseded_by",
+        "superseded_claim",
+        "supersedes",
+        "topic",
+        "topics",
+        "valid_from",
+        "valid_until",
+    }
+)
 _RESERVED_NAMES = frozenset({"stricter-note"})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
@@ -98,6 +154,18 @@ _BLOCK_KEYS = ("rules", "labels", "rule_files")
 #: The release that refuses a sensitivity-class route (two minor releases after
 #: privacy rules arrive).
 CLASS_ROUTE_REMOVED_IN = "0.42.0"
+
+
+def may_be_private(field: str) -> bool:
+    """Whether the frontmatter *field* is one a rule could take off the page.
+
+    Not one that belongs on every page or that athenaeum itself reads, nor a field for
+    contact details, which has settings of its own.
+    """
+    return field not in _PAGE_ONLY_FIELDS | _ENGINE_FIELDS and field not in (
+        _CONTACT_GROUP,
+        *DEFAULT_CONTACT_RULE_FIELDS,
+    )
 
 
 class PrivacyRuleError(StorageConfigError):

@@ -95,11 +95,10 @@ from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
     MERGE_VERDICTS,
-    PRIVACY_VALUE_CONFLICT_TYPE,
+    PRIVACY_CONFLICT_TYPES,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     is_coordinate_dismissal,
     read_merge_verdict,
-    read_privacy_verdict,
     shape_errors_only,
     validate_answer,
 )
@@ -2005,7 +2004,7 @@ def _apply_question_answer(
     # open rather than half-resolved.
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
-    if matched_pq is not None and matched_pq.conflict_type == PRIVACY_VALUE_CONFLICT_TYPE:
+    if matched_pq is not None and matched_pq.conflict_type in PRIVACY_CONFLICT_TYPES:
         return _apply_privacy_answer(pending_path, matched_pq, answer, store=store)
 
     if matched_pq is not None and (held := _held_question(store, matched_pq, answer)):
@@ -2078,11 +2077,12 @@ def _apply_privacy_answer(
 
     if not _known_person(answer) or is_settled_answer(answer):
         return outcome(False, "only a person may answer this question", ERROR_NOT_A_PERSON)
+    config = storage.load_config(store.directory())
     state, detail = settle_question(
-        store, storage.load_config(store.directory()), pq, answer.verdict
+        store, config, pq, answer.verdict, actor=answer.acted_by or None
     )
     if state != "applied":
-        code = "invalid_decision" if read_privacy_verdict(answer.verdict) is None else "held"
+        code = "invalid_decision" if state == "refused" else "held"
         return outcome(False, detail, code)
     result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
     if not result["ok"]:

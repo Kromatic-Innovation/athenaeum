@@ -107,6 +107,7 @@ decision_answers,_acquire_answer_run_lock,1
 decision_answers,_answers_dir_of,1
 decision_answers,_apply_dimension_proposal_answer,1
 decision_answers,_apply_loaded_answer,1
+decision_answers,_apply_privacy_answer,1
 decision_answers,_decision_is_open,1
 decision_answers,_find_page_path_by_id,1
 decision_answers,_resolve_auto_apply_effort_budget_breach,1
@@ -269,6 +270,8 @@ pii_restore,safe_email_exact,1
 pii_verdicts,record_is_pii,1
 policy_pack_edit_proposals,default_policy_pack_edit_proposals_ledger_path,1
 prior_rulings,load_prior_rulings,1
+privacy_questions,_add_rule,1
+privacy_questions,_wiki,1
 push_metrics,_pushed_page_texts,1
 push_metrics,build_coverage_worksheet,1
 quarantine,_resolve,2

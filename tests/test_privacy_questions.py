@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from tests.privacy_support import (
     MAPPED,
     PERSON_PAGE,
     PERSON_UID,
+    UNMAPPED,
     Model,
     compile_store,
     files_holding,
@@ -33,6 +35,8 @@ from tests.privacy_support import (
     text_of,
 )
 
+#: A store without settings, as most are: with git history and no place named for the values.
+HISTORY: dict[str, Any] = {}
 EMAIL = "desk@mossreed.example.com"
 STREET = "12 Harbour Road, Springfield, IL 62704"
 UID = "bbbb0001"
@@ -64,7 +68,7 @@ def questions(root: Path) -> list[PendingQuestion]:
     path = root / "wiki" / "_pending_questions.md"
     if not path.exists():
         return []
-    return [q for q in parse_pending_questions(path) if q.conflict_type == "privacy-value"]
+    return [q for q in parse_pending_questions(path) if q.conflict_type.startswith("privacy-")]
 
 
 def answer(root: Path, question: PendingQuestion, verdict: str, **who: Any) -> Any:
@@ -81,6 +85,11 @@ def answer(root: Path, question: PendingQuestion, verdict: str, **who: Any) -> A
         )
         outcomes = apply_decision_answers(store, config=load_config(root)).outcomes
         return next(o for o in outcomes if o.decision_id == question.id)
+
+
+@pytest.fixture(params=[MAPPED, UNMAPPED, HISTORY], ids=["mapped", "unmapped", "history"])
+def any_root(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    return seed(tmp_path / "k", request.param)
 
 
 # --- the value leaves the page in the same compile ---
@@ -222,10 +231,10 @@ def test_a_held_page_raises_no_question(root: Path, monkeypatch: pytest.MonkeyPa
         settled(*args, **kwargs)
         raise HeldPublicWrite(UID, (Held("rule", "detector"),))
 
-    settled = intake.settle_parts
+    settled = intake.settle_note
     moss(root, EMAIL)
     with monkeypatch.context() as broken:
-        broken.setattr(intake, "settle_parts", held)
+        broken.setattr(intake, "settle_note", held)
         compile_store(root, Model({}), broken)
     assert not (root / "wiki" / PAGE).exists() and questions(root) == []
 
@@ -267,7 +276,7 @@ def test_the_owner_is_asked_after_three_replies_that_cannot_be_read(
     for _ in range(4):
         compile_store(root, model, monkeypatch)
         seen.append(len(questions(root)))
-    assert len(model.asked) == 3 and seen == [0, 1, 1, 1]
+    assert len(model.asked) == 3 and seen == [0, 0, 1, 1]
 
 
 def test_a_later_answer_is_the_first_one_a_model_gives(
@@ -277,7 +286,7 @@ def test_a_later_answer_is_the_first_one_a_model_gives(
     model = Model({EMAIL: "clear"})
     model.answer = lambda items: "?"
     moss(root, EMAIL)
-    compile_store(root, model, monkeypatch, max_api_calls=1)
+    compile_store(root, model, monkeypatch)
     model.answer = None
     compile_store(root, model, monkeypatch)
     assert f"Write to {EMAIL} on weekdays." in model.requests[-1]["messages"][0]["content"]
@@ -366,6 +375,44 @@ def test_an_answer_in_other_words_changes_nothing(
     assert ledger_rows(root) == [] and not questions(root)[0].answered
 
 
+@pytest.mark.parametrize("verdict", ["private", "not private"])
+def test_a_store_without_settings_works_the_same(
+    any_root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    root = any_root
+    moss(root, EMAIL)
+    with_field(root, NUMBER, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    asked = {("Moss" if "Moss" in q.question else "Fern"): q for q in questions(root)}
+    # With no private location named, a rule would have the values committed: none is offered.
+    mapped = "storage" in load_config(root) and (root / "vault").exists()
+    assert asked["Fern"].conflict_type == ("privacy-rule" if mapped else "privacy-value")
+    assert answer(root, asked["Moss"], verdict).applied
+    assert EMAIL not in text_of(root, PAGE)
+    assert [r["outcome"] for r in ledger_rows(root)] == [
+        "clear" if verdict == "not private" else "revoked"
+    ]
+    places = {f.split("/")[0] for f in files_holding(root, EMAIL) if ".git/" not in f}
+    assert places == {"vault" if mapped else "excluded"}
+
+
+def test_a_field_named_like_a_rule_is_offered_no_rule(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A written rule replaces the shipped one of that name, and with it its detectors."""
+    from athenaeum import privacy_questions
+
+    with_field(root, NUMBER, field="contact-details")
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert asked.conflict_type == "privacy-value"
+    forged = replace(asked, source=f"{asked.source}:contact-details")
+    with opened(root) as store:
+        why, _ = privacy_questions._add_rule(store, forged)
+    assert "there is a rule named contact-details already" in why
+    assert not (root / "privacy-rules").exists()
+
+
 def test_an_answer_waits_while_the_private_place_cannot_be_read(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -381,20 +428,25 @@ def test_an_answer_waits_while_the_private_place_cannot_be_read(
         assert settle_question(store, load_config(root), asked, "not private")[0] == "applied"
 
 
-def test_an_answer_written_into_the_file_is_applied(
-    root: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("verdict", ["private", "not private"])
+def test_only_an_answer_that_keeps_it_private_is_taken_from_the_file(
+    root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
+    """The file is synced, so nobody can tell who ticked the box."""
     from athenaeum.answer_ingest import ingest_answers
 
     moss(root, EMAIL)
     compile_store(root, Model({}), monkeypatch)
     path = root / "wiki" / "_pending_questions.md"
     text = path.read_text(encoding="utf-8").replace("- [ ] Is the value", "- [x] Is the value")
-    path.write_text(f"{text}\nprivate\n", encoding="utf-8")
+    path.write_text(f"{text}\n{verdict}\n", encoding="utf-8")
     with opened(root) as store:
         ingest_answers(path, store=store, config=load_config(root))
-    assert questions(root) == [] and ledger_rows(root)[0]["outcome"] == "revoked"
     assert not list((root / "raw").rglob("*.md"))
+    if verdict == "not private":
+        assert ledger_rows(root) == [] and "decisions answer" in path.read_text(encoding="utf-8")
+        return
+    assert questions(root) == [] and ledger_rows(root)[0]["outcome"] == "revoked"
 
 
 def test_a_question_a_client_raised_settles_nothing(
@@ -445,3 +497,162 @@ def test_two_questions_about_one_value_become_one_when_their_pages_do(
         assert review(store, load_config(root)) == 0
     (left,) = [q for q in questions(root) if not q.answered]
     assert "Larkspur" in left.question
+
+
+# --- a whole frontmatter field ---
+
+NUMBER = "+1 415 555 0134"
+
+
+def with_field(
+    root: Path,
+    value: Any,
+    number: int = 0,
+    uid: str = UID,
+    name: str = "Moss",
+    field: str = "door_line",
+    body: str = "They print by hand.",
+) -> None:
+    text = page(uid, "company", name, body)
+    line = f"{field}: {json.dumps(value)}\n---\n"
+    note(root, number, text.replace("---\n\n", line + "\n", 1))
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("value", [NUMBER, ["ext. 4", NUMBER]], ids=["text", "list"])
+def test_a_field_nobody_is_sure_about_leaves_whole_with_one_question(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, value: Any
+) -> None:
+    with_field(root, value)
+    model = Model({})
+    compile_store(root, model, monkeypatch, batch=batch)
+    text = text_of(root, PAGE)
+    assert NUMBER not in text and "ext. 4" not in text
+    assert "door_line: '[sensitive:contact-details:" in text
+    assert "door_line: " in model.requests[0]["messages"][0]["content"]
+    (asked,) = questions(root)
+    assert asked.conflict_type == "privacy-rule" and "`door_line`" in asked.question
+    assert len(files_holding(root, NUMBER)) == 1 and NUMBER not in asked.raw_block
+
+
+@TRANSPORTS
+def test_a_clear_field_stays_as_it_is(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    with_field(root, ["ext. 4", NUMBER])
+    clear = Model({json.dumps(["ext. 4", NUMBER]): "clear"})
+    compile_store(root, clear, monkeypatch, batch=batch)
+    assert "- ext. 4\n- +1 415 555 0134" in text_of(root, PAGE) and questions(root) == []
+
+
+def test_approve_adds_a_rule_that_keeps_the_field_private(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.privacy_rules import active_rules
+
+    with_field(root, NUMBER)
+    compile_store(root, Model({}), monkeypatch)
+    before = (root / "athenaeum.yaml").read_bytes()
+    (asked,) = questions(root)
+    done = answer(root, asked, "approve")
+    assert done.applied and "added privacy-rules/door-line.yaml" in done.message
+    rule = next(r for r in active_rules(load_config(root)) if r.name == "door-line")
+    assert (rule.field, rule.location, rule.detectors) == ("door_line", "vault", ())
+    assert (root / "athenaeum.yaml").read_bytes() == before
+    # Any value of the field is private now, and nobody is asked.
+    model = Model({})
+    with_field(root, "the blue door", 1, "bbbb0002", "Fern")
+    compile_store(root, model, monkeypatch)
+    assert "the blue door" not in text_of(root, "bbbb0002-fern.md") and model.asked == []
+
+
+@pytest.mark.parametrize("verdict", ["reject", "not private"])
+def test_any_other_answer_changes_no_setting(
+    root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    with_field(root, NUMBER)
+    compile_store(root, Model({}), monkeypatch)
+    before = load_config(root)
+    (asked,) = questions(root)
+    assert answer(root, asked, verdict).applied
+    assert load_config(root) == before and not (root / "privacy-rules").exists()
+    outcome = "clear" if verdict == "not private" else "revoked"
+    assert ledger_rows(root)[-1]["outcome"] == outcome
+    # The rule is not offered a second time; the value of another page is asked about.
+    with_field(root, NUMBER, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    assert [q.conflict_type for q in questions(root) if not q.answered] == ["privacy-value"]
+
+
+@pytest.mark.parametrize("who", [{"answerer": {"kind": "agent", "id": "helper"}}, {}])
+def test_a_rule_needs_a_person_and_settings_it_fits(
+    root: Path, monkeypatch: pytest.MonkeyPatch, who: dict[str, Any]
+) -> None:
+    with_field(root, NUMBER)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    folder = root / "privacy-rules"
+    if not who:
+        folder.mkdir()
+        rule = {
+            "name": "other",
+            "description": "x",
+            "to": {"field": "other_notes", "in": "excluded"},
+        }
+        (folder / "other.yaml").write_text(json.dumps(rule))
+    assert not answer(root, asked, "approve", **who).applied
+    assert not (folder / "door-line.yaml").exists()
+    assert ledger_rows(root) == [] and not questions(root)[0].answered
+    load_config(root)
+
+
+def test_a_rule_needs_the_right_to_manage_policy(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.access import acts
+
+    with_field(root, NUMBER)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    seen = []
+
+    def refused(name: str, actor: Any, **options: Any) -> Any:
+        seen.append(acts.required_right(name, options["decision_type"]))
+        return acts.ActVerdict(False, "no-grant", "not-permitted")
+
+    monkeypatch.setattr(acts, "authorize_recorded", refused)
+    with opened(root) as store:
+        state, _ = settle_question(store, load_config(root), asked, "approve")
+    assert state == "refused" and seen == [acts.Right.MANAGE_POLICY]
+    assert not (root / "privacy-rules").exists()
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("how", ["set_keys", "union_keys"])
+def test_a_field_of_a_structured_update_leaves_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, how: str
+) -> None:
+    upsert = {"company": {"sections": ["Notes"], how: ["door_line"]}}
+    config = {**MAPPED, "librarian": {"structured_upsert": upsert}}
+    there = page(UID, "company", "Moss")
+    if how == "union_keys":
+        there = there.replace("---\n\n", "door_line:\n- ext. 4\n---\n\n", 1)
+    root = seed(tmp_path / "u", config, pages={PAGE: there})
+    with_field(root, NUMBER if how == "set_keys" else [NUMBER], body="## Notes\n\n- A new line.")
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    text = text_of(root, PAGE)
+    assert "A new line" in text and NUMBER not in text and "[sensitive:" in text
+    assert ("ext. 4" in text) is (how == "union_keys") and len(questions(root)) == 1
+
+
+def test_a_field_waits_for_a_model_and_is_asked_about_with_its_name(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_field(root, NUMBER)
+    model = Model({NUMBER: "match"})
+    model.answer = lambda items: "?"
+    compile_store(root, model, monkeypatch)
+    model.answer = None
+    compile_store(root, model, monkeypatch)
+    assert f"door_line: {NUMBER}" in model.requests[-1]["messages"][0]["content"]
+    assert questions(root) == [] and NUMBER not in text_of(root, PAGE)

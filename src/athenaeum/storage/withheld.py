@@ -298,6 +298,16 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
     return EXCLUDED.name
 
 
+def named_location(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
+    """The private location a setting names for what *rule* keeps, or ``None``.
+
+    The built-in ``excluded`` does not count when it is used for want of another: naming it
+    in a setting would have what is in it committed.
+    """
+    location = card_location(rule, None, config)
+    return location if location in _chosen_for(rule.name, config) else None
+
+
 def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
     """The locations the records a pointer names under *name* are read from, primary first.
 

@@ -102,8 +102,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   decide about them, at one or two model calls a page. There is no setting that turns the
   check off (athenaeum#4002).
 - Notes taken in as they are and auto-memory pages now go through the librarian's privacy
-  decision too, at one model call for each new text with flagged values. A run without a
-  model holds those pages (athenaeum#4002).
+  decision too, at one model call for each new text with flagged values (athenaeum#4002).
+  In a run without a model those values are withheld until one can be asked (athenaeum#4000).
 - `athenaeum pii-restore --apply` leaves a page as it is, and exits 1, when an address to put
   back is not cleared. List an address from `pii.restore.safe_email_exact` in
   `wiki/_pii-allowlist.yml` too (athenaeum#4002).
@@ -196,6 +196,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The longest wait before a failed batch, or a file that waits after a failure that was not
   its own, is tried again is 20 hours instead of 24, so a nightly run that starts a little
   early does not skip it (athenaeum#4002).
+- A value the librarian is not sure about raises one question in the decision queue for each
+  page it was on, without the value in it. `private` keeps it off the page and is not asked
+  again; `not private` is recorded, and the value may stand on that page (putting it back is
+  athenaeum#4001). Without an answer it stays private. While no model has answered, a model
+  is asked again on later runs and you are not; `athenaeum privacy holds` counts both. See
+  [When nobody is sure](docs/guides/privacy-rules.md#when-nobody-is-sure) (athenaeum#4000).
+- Frontmatter fields a note brings along are checked against the privacy rules too. One that
+  is private, or not clear, is withheld whole, and the question about it offers a rule that
+  keeps the field private on every page. Only your `approve` adds the rule, as a new file in
+  `privacy-rules/`. A field in which no detector flags anything is not noticed
+  (athenaeum#4000).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
   their rule stay out of every commit athenaeum makes, like the attribution files beside them.
   `athenaeum doctor` counts them (athenaeum#3999).

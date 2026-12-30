@@ -299,18 +299,33 @@ DISMISS_VERDICT = "dismiss"
 
 #: ``conflict_type`` of the question about a withheld value (athenaeum#4000).
 PRIVACY_VALUE_CONFLICT_TYPE = "privacy-value"
-#: The answers to it.
+#: The same for a whole frontmatter field, with the offer of a rule for the field.
+PRIVACY_RULE_CONFLICT_TYPE = "privacy-rule"
+#: The answers to them. ``approve`` and ``reject`` are about the rule; both keep the value
+#: private.
 PRIVATE_VERDICT, NOT_PRIVATE_VERDICT = "private", "not private"
+RULE_VERDICT, NO_RULE_VERDICT = "approve", "reject"
+_PRIVACY_VERDICTS: dict[str, tuple[str, ...]] = {
+    PRIVACY_VALUE_CONFLICT_TYPE: (PRIVATE_VERDICT, NOT_PRIVATE_VERDICT),
+    PRIVACY_RULE_CONFLICT_TYPE: (RULE_VERDICT, NO_RULE_VERDICT, NOT_PRIVATE_VERDICT),
+}
+#: Both kinds of question about a withheld value.
+PRIVACY_CONFLICT_TYPES = frozenset(_PRIVACY_VERDICTS)
 
 
-def read_privacy_verdict(answer: str) -> bool | None:
-    """Whether *answer* says private; ``None`` when it says neither of the two words.
+def privacy_verdicts(conflict_type: str) -> tuple[str, ...]:
+    """The answers to a question of *conflict_type*."""
+    return _PRIVACY_VERDICTS.get(conflict_type, ())
+
+
+def read_privacy_verdict(conflict_type: str, answer: str) -> str | None:
+    """Which of the answers to a question of *conflict_type* the text *answer* is, if any.
 
     The first line has to be the answer and nothing else: "not private, I think" is not one.
     """
     lines = [line.strip() for line in answer.splitlines() if line.strip()]
     word = re.sub(r"[\s_-]+", " ", lines[0]).strip(" .!`").casefold() if lines else ""
-    return {PRIVATE_VERDICT: True, NOT_PRIVATE_VERDICT: False}.get(word)
+    return word if word in _PRIVACY_VERDICTS.get(conflict_type, ()) else None
 
 
 
@@ -1094,6 +1109,18 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
                 ),
             }
             return schema
+        if conflict_type == PRIVACY_RULE_CONFLICT_TYPE:
+            schema["properties"]["verdict"] = {
+                "type": "string",
+                "enum": list(_PRIVACY_VERDICTS[conflict_type]),
+                "description": (
+                    f"{RULE_VERDICT!r} = keep this field private on every page, by a new "
+                    f"privacy rule; {NO_RULE_VERDICT!r} = no rule, and this value stays "
+                    f"private; {NOT_PRIVATE_VERDICT!r} = no rule, and the value may stand on "
+                    "this page."
+                ),
+            }
+            return schema
         candidates = widen_candidates(str(payload.get("description") or ""))
         if candidates:
             schema["properties"]["verdict"] = {
@@ -1126,6 +1153,21 @@ _QUESTION_FRAMING: dict[str, dict[str, Any]] = {
             "Only a person may say that it can be public."
         ),
         "job": "Decide whether a value the librarian took off a page is private.",
+    },
+    PRIVACY_RULE_CONFLICT_TYPE: {
+        "reversibility": REVERSIBILITY_IRREVERSIBLE,
+        "routing": ROUTING_AUTHORITY,
+        "schema": _question_schema(),
+        "default_action": "add no rule and leave the value private",
+        "default_consequences": (
+            "The value stays off the page, in its private place. The same field of another "
+            "note is decided about on its own."
+        ),
+        "rationale": (
+            "A frontmatter field holds something a privacy rule may describe. Which fields "
+            "are private in this store is its owner's to say."
+        ),
+        "job": "Decide whether a frontmatter field is private on every page.",
     },
 }
 
@@ -1437,6 +1479,21 @@ _GENERIC_OPTION: dict[str, _Opt] = {
 #: Per-``(type, verdict)`` option copy. Keys are the exact verdict tokens the
 #: type's response schema accepts.
 _OPTION_COPY: dict[tuple[str, str], _Opt] = {
+    (PRIVACY_RULE_CONFLICT_TYPE, RULE_VERDICT): (
+        "Private on every page",
+        ["New notes with this field are taken in with it kept private."],
+        ["Adds a rule file to privacy-rules/. Pages that are there keep their field."],
+    ),
+    (PRIVACY_RULE_CONFLICT_TYPE, NO_RULE_VERDICT): (
+        "No rule",
+        ["No setting changes. This value stays private."],
+        ["The field is asked about again when another note brings it."],
+    ),
+    (PRIVACY_RULE_CONFLICT_TYPE, NOT_PRIVATE_VERDICT): (
+        "Not private",
+        ["The value may stand on this page. No setting changes."],
+        ["Whoever can read the page can read it; that cannot be taken back."],
+    ),
     (PRIVACY_VALUE_CONFLICT_TYPE, PRIVATE_VERDICT): (
         "Private",
         ["The value stays off this page, and nobody asks again."],

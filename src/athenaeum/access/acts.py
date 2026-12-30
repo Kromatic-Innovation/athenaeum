@@ -181,7 +181,12 @@ PROPOSAL_ONLY_OVER_HTTP: frozenset[str] = frozenset(
 #: ``set_capture_rule``) applies or discards that rule, which is the ``manage-policy``
 #: act: the same right a direct local ``set_capture_rule`` needs. Every other decision
 #: type is ``approve``.
-DECISION_TYPE_RIGHTS: Mapping[str, Right] = {"relevance-policy-edit": Right.MANAGE_POLICY}
+DECISION_TYPE_RIGHTS: Mapping[str, Right] = {
+    "relevance-policy-edit": Right.MANAGE_POLICY,
+    # Not a type of its own in the queue: a question whose answer ``approve`` writes a
+    # privacy rule (athenaeum#4000). Whoever applies that answer asks for this right.
+    "privacy-rule": Right.MANAGE_POLICY,
+}
 
 
 def required_right(name: str, decision_type: str | None = None) -> Right | None:

@@ -22,6 +22,7 @@ Layering: tier 6 (routines).
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import logging
@@ -31,13 +32,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from athenaeum.access import acts
 from athenaeum.answers import PendingQuestion, parse_pending_questions, raise_pending_question
 from athenaeum.answers import resolve_by_id as resolve_question_by_id
 from athenaeum.config_core import ConfigFileError
-from athenaeum.decision_framing import PRIVACY_VALUE_CONFLICT_TYPE, read_privacy_verdict
+from athenaeum.decision_framing import (
+    NOT_PRIVATE_VERDICT,
+    PRIVACY_CONFLICT_TYPES,
+    PRIVACY_RULE_CONFLICT_TYPE,
+    PRIVACY_VALUE_CONFLICT_TYPE,
+    RULE_VERDICT,
+    privacy_verdicts,
+    read_privacy_verdict,
+)
 from athenaeum.models import parse_frontmatter, resolve_page_type
-from athenaeum.privacy_decide import NO_REPLY, Withheld, decide_again
-from athenaeum.privacy_rules import CLEAR, MATCH, active_rules, detect
+from athenaeum.privacy_decide import (
+    FIELD,
+    NO_REPLY,
+    Withheld,
+    decide_again,
+    waiting_since_now,
+)
+from athenaeum.privacy_rules import CLEAR, MATCH, PrivacyRuleError, active_rules, detect
 from athenaeum.storage import (
     ASKED,
     BY_LIBRARIAN,
@@ -53,14 +71,18 @@ from athenaeum.storage import (
     Card,
     Cards,
     Clear,
+    ConflictError,
     NotFoundError,
     StorageFacade,
     ValueKey,
     append_clears,
     available_adapters,
     clear_page_ref,
+    configured_routes,
     dir_view,
     every_cards,
+    load_config,
+    named_location,
     pointer_pattern,
     rule_revision,
     shown_page,
@@ -73,12 +95,16 @@ __all__ = [
     "awaiting_put_back",
     "open_counts",
     "review",
+    "settled_before",
     "settle_question",
 ]
 
 log = logging.getLogger(__name__)
 
 _SOURCE = "privacy:"
+#: A field a rule can be offered for. Its name is shown and becomes the name of the rule.
+_FIELD_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_OFFERED = re.compile(r"\(from privacy:[^:()\s]+:[0-9a-f]{32}:([a-z0-9_-]+)\)")
 _PENDING, _ARCHIVE = "_pending_questions.md", "_pending_questions_archive.md"
 #: The recorded answer of a question that another one about the same value replaced.
 JOINED = "settled by another question about the same value on the same page"
@@ -235,7 +261,10 @@ def _ask_again(
     revisions = {rule.name: rule_revision(rule) for rule in active_rules(config)}
     for ref, ones in by_page.items():
         page = ones[0].page
-        body, withheld = _with_values(page.body, ones)
+        in_front = "".join(
+            f"\n\n{name}: {one.card.pointer}" for one in ones if (name := _field_of(one.card))
+        )
+        body, withheld = _with_values(page.body + in_front, ones)
         answers, missed = decide_again(
             withheld, body, page_name=page.title, page_type=page.page_type
         )
@@ -287,11 +316,66 @@ def _page_words(page: _Page, value: str, config: dict[str, Any] | None) -> str:
     return named if not title or hidden or ref == UNNAMED_PAGE else f"{title} ({named})"
 
 
+def _field_of(card: Card) -> str | None:
+    """The frontmatter field the value of *card* is, when it is a whole one."""
+    name = card.rule_field.removeprefix(FIELD)
+    return name if name != card.rule_field else None
+
+
+def _field_to_offer(one: _Open, offered: set[str], config: dict[str, Any] | None) -> str | None:
+    """The field of *one* when the question about it can offer a rule.
+
+    Once for a field: after that only the value is asked about. Not when the name could tell
+    something of the value, nor when no setting names a private location the rule could use.
+    """
+    name = _field_of(one.card)
+    if name is None or name in offered or not _FIELD_NAME.fullmatch(name):
+        return None
+    of_rule = next(r for r in active_rules(config) if r.name == one.cards.rule)
+    if named_location(of_rule, config) is None:
+        return None
+    known = {field for rule in active_rules(config) for field in rule.fields}
+    if name in known or _rule_name(name) in {rule.name for rule in active_rules(config)}:
+        return None
+    if _squeezed(name) in _squeezed(one.value):
+        return None
+    return None if any(detect(active_rules(config), name)) else name
+
+
 def _raise_question(
-    pending: Path, one: _Open, fingerprint: str, config: dict[str, Any] | None
+    store: StorageFacade,
+    one: _Open,
+    fingerprint: str,
+    offered: set[str],
+    config: dict[str, Any] | None,
 ) -> bool:
+    pending = _wiki(store) / _PENDING
     page = _page_words(one.page, one.value, config)
-    kind = f"rule {one.cards.rule}, {one.card.rule_field}"
+    source = f"{_SOURCE}{one.cards.rule}:{one.card.record_id}"
+    field = _field_to_offer(one, offered, config)
+    if field is not None:
+        offered.add(field)
+        raised = raise_pending_question(
+            pending,
+            f"Is the frontmatter field `{field}` private on every page? It was on the page "
+            f"{page}. (rule {one.cards.rule})",
+            f"The librarian took the field `{field}` off the page {page} because it holds "
+            f"something rule {one.cards.rule} may describe. A pointer stands in its place. "
+            "Read the page with include_sensitive=true to see the value.\n"
+            f"Answer `approve`: a new privacy rule keeps `{field}` private when a note brings "
+            f"it in, on every page type. Its file is `{_rule_file(field)}`. This value stays "
+            "private.\n"
+            "Answer `reject`: no rule is added. This value stays private.\n"
+            "Answer `not private`: no rule is added, and the value may stand on this page. "
+            "That is written down now; the value itself is not back on the page yet.\n"
+            "Without an answer no rule is added and the value stays private.",
+            entity=f"withheld field, {page}",
+            source=f"{source}:{field}",
+            fingerprint=fingerprint,
+            conflict_type=PRIVACY_RULE_CONFLICT_TYPE,
+        )
+        return _was_raised(raised)
+    kind = f"rule {one.cards.rule}, {_field_words(one.card)}"
     raised = raise_pending_question(
         pending,
         f"Is the value kept off the page {page} private? ({kind})",
@@ -303,28 +387,52 @@ def _raise_question(
         "the value itself is not back on the page yet.\n"
         "Without an answer the value stays private.",
         entity=f"withheld value, {page}",
-        source=f"{_SOURCE}{one.cards.rule}:{one.card.record_id}",
+        source=source,
         fingerprint=fingerprint,
         conflict_type=PRIVACY_VALUE_CONFLICT_TYPE,
     )
+    return _was_raised(raised)
+
+
+def _field_words(card: Card) -> str:
+    name = _field_of(card)
+    if name is None:
+        return card.rule_field
+    return f"field {name}" if _FIELD_NAME.fullmatch(name) else "a frontmatter field"
+
+
+def _was_raised(raised: Mapping[str, Any]) -> bool:
     if not raised["ok"]:
         log.warning("privacy: a question could not be raised (%s)", raised["error_code"])
     return bool(raised["ok"])
 
 
-def _raised_before(wiki: Path) -> set[str]:
-    """The fingerprints of the questions asked so far, answered or not."""
-    seen = {q.fingerprint for q in _privacy_questions(wiki)}
-    archived = dir_view(wiki).files.read(_ARCHIVE) or b""
-    lines = archived.decode("utf-8", "replace").splitlines()
-    return seen | {line.partition(":")[2].strip() for line in lines if "**Fingerprint**:" in line}
+def _raised_before(store: StorageFacade) -> tuple[set[str], set[str]]:
+    """The fingerprints of the questions asked so far, answered or not, and the fields a
+    rule was offered for."""
+    asked = _privacy_questions(store)
+    text = (dir_view(_wiki(store)).files.read(_ARCHIVE) or b"").decode("utf-8", "replace")
+    seen = {q.fingerprint for q in asked}
+    seen |= {
+        line.partition(":")[2].strip()
+        for line in text.splitlines()
+        if line.startswith("**Fingerprint**:")
+    }
+    fields = {f"(from {q.source})" for q in asked}
+    text = "\n".join([*fields, *(line for line in text.splitlines() if line.startswith("## "))])
+    return seen, set(_OFFERED.findall(text))
 
 
-def _privacy_questions(wiki: Path) -> list[PendingQuestion]:
+def _wiki(store: StorageFacade) -> Path:
+    return store.directory("wiki")
+
+
+def _privacy_questions(store: StorageFacade) -> list[PendingQuestion]:
+    wiki = _wiki(store)
     if dir_view(wiki).files.meta(_PENDING) is None:
         return []
     questions = parse_pending_questions(wiki / _PENDING)
-    return [q for q in questions if q.conflict_type == PRIVACY_VALUE_CONFLICT_TYPE]
+    return [q for q in questions if q.conflict_type in PRIVACY_CONFLICT_TYPES]
 
 
 def review(store: StorageFacade, config: dict[str, Any] | None) -> int:
@@ -346,22 +454,26 @@ def review(store: StorageFacade, config: dict[str, Any] | None) -> int:
 
 def _review(store: StorageFacade, config: dict[str, Any] | None, key: ValueKey) -> int:
     replaced: set[str] = set()
+    fresh = waiting_since_now()
     found = list(_open_values(store, config, key, replaced))
-    waiting = [one for one in found if one.status.startswith(WAITING)]
+    waiting = [
+        one
+        for one in found
+        if one.status.startswith(WAITING) and (one.card.record_id, one.page.ref) not in fresh
+    ]
     if waiting:
         _ask_again(store, config, key, waiting)
         found = list(_open_values(store, config, key, replaced))
-    wiki = store.directory("wiki")
-    for question in _privacy_questions(wiki) if replaced else ():
+    for question in _privacy_questions(store) if replaced else ():
         if question.fingerprint in replaced and not question.answered:
-            resolve_question_by_id(wiki / _PENDING, question.id, JOINED, agent="librarian")
+            resolve_question_by_id(_wiki(store) / _PENDING, question.id, JOINED, agent="librarian")
     unsure = [one for one in found if one.status == STATE_UNSURE]
-    before = _raised_before(wiki) if unsure else set()
+    before, offered = _raised_before(store) if unsure else (set(), set())
     raised = 0
     for one in unsure:
         fingerprint = _fingerprint(key, one.page.ref, one.value)
         if fingerprint not in before:  # one question for every spelling of an address
-            if not _raise_question(wiki / _PENDING, one, fingerprint, config):
+            if not _raise_question(store, one, fingerprint, offered, config):
                 continue
             before.add(fingerprint)
             raised += 1
@@ -377,24 +489,64 @@ def _review(store: StorageFacade, config: dict[str, Any] | None, key: ValueKey) 
 
 
 def settle_question(
-    store: StorageFacade, config: dict[str, Any] | None, question: PendingQuestion, answer: str
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    question: PendingQuestion,
+    answer: str,
+    *,
+    actor: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
-    """Apply the owner's *answer* to *question*: ``("applied" | "held", what happened)``.
+    """Apply the owner's *answer* to *question*: what became of it, and what happened.
 
-    The recorded decision is written first and the cards after it, and doing it twice is the
-    same as once. ``held`` leaves everything private and the question open.
+    ``applied``; ``held`` when it cannot be done now; ``refused`` when it is no answer, or
+    *actor* may not give it. The last two leave everything private and the question open.
+    Doing it twice is the same as once: a rule is written first, then the recorded decision,
+    then the cards.
     """
     if answer == JOINED:
         return "applied", JOINED
-    private = read_privacy_verdict(answer)
-    if private is None:
-        return "held", "answer `private` or `not private`"
+    verdict = read_privacy_verdict(question.conflict_type, answer)
+    if verdict is None:
+        words = privacy_verdicts(question.conflict_type)
+        return "refused", "answer with one of: " + ", ".join(words)
     try:
-        return _settle(store, config, question, private=private)
+        added = ""
+        if verdict == RULE_VERDICT:
+            allowed = acts.authorize_recorded(
+                "ingest-answers",
+                actor,
+                config=config,
+                store=store,
+                decision_type=PRIVACY_RULE_CONFLICT_TYPE,
+            )
+            if not allowed.allowed:
+                return "refused", f"this actor may not add a privacy rule ({allowed.message})"
+            why, added = _add_rule(store, question)
+            if why:
+                return "held", why
+        outcome, detail = _settle(
+            store, config, question, private=verdict != NOT_PRIVATE_VERDICT
+        )
+        return outcome, f"{added}{detail}"
+    except PrivacyRuleError as exc:
+        return "held", f"the rule does not fit the other settings: {exc}"
     except ConfigFileError:
         raise
     except READ_ERRORS as exc:
         return "held", f"the private records could not be used ({type(exc).__name__})"
+
+
+def settled_before(
+    store: StorageFacade, config: dict[str, Any] | None, question: PendingQuestion
+) -> bool:
+    """Whether the answer to *question* has been applied, as far as its record can show."""
+    asked = f"{ASKED}{question.fingerprint}"
+    record_id = (question.source.split(":") + ["", ""])[2]
+    try:
+        cards = [card for _, card in _every_card(store, config) if card.record_id == record_id]
+    except READ_ERRORS:
+        return False
+    return bool(cards) and all(asked not in card.statuses.values() for card in cards)
 
 
 def _settle(
@@ -406,7 +558,7 @@ def _settle(
     asked = f"{ASKED}{question.fingerprint}"
     # Follows the pointer first, for a page that was merged since the last run.
     found = [one for one in _open_values(store, config, key, set()) if one.status == asked]
-    record_id = question.source.rpartition(":")[2]
+    record_id = (question.source.split(":") + ["", ""])[2]
     every = list(every_cards(store, config, key))
     for cards in every if not found else ():
         card = cards.card(record_id)
@@ -448,6 +600,55 @@ def _settle(
         "written down: the value may stand on this page. It is not back on the page yet; "
         "until then its pointer stays and the value is private"
     )
+
+
+def _rule_name(field: str) -> str:
+    return field.replace("_", "-")
+
+
+def _rule_file(field: str) -> str:
+    return f"privacy-rules/{_rule_name(field)}.yaml"
+
+
+def _add_rule(store: StorageFacade, question: PendingQuestion) -> tuple[str, str]:
+    """Write the rule *question* offers: ``(why not, what was done)``.
+
+    The rule is made here from the name of the field and the settings, so nothing a note or a
+    model wrote is in it. All settings are checked with it first: one bad rule file would
+    stop every command. A file that is there is never changed.
+    """
+    parts = question.source.split(":")
+    if len(parts) != 4 or not _FIELD_NAME.fullmatch(parts[3]):
+        return "the question does not name a field", ""
+    field, path = parts[3], _rule_file(parts[3])
+    root = store.directory()
+    config = load_config(root)  # as it is now, not as it was when the run began
+    if any(field in rule.fields for rule in active_rules(config)):
+        return "", f"a privacy rule for `{field}` is there already; "
+    if any(rule.name == _rule_name(field) for rule in active_rules(config)):
+        # A written rule takes the place of the shipped one of that name.
+        return f"there is a rule named {_rule_name(field)} already", ""
+    of_rule = next((r for r in active_rules(config) if r.name == parts[1]), None)
+    if of_rule is None:
+        return f"rule {parts[1]} is not in the settings any more", ""
+    location = named_location(of_rule, config)
+    if location is None:
+        return "name a private location for these values in the settings first", ""
+    rule = {
+        "name": _rule_name(field),
+        "description": f"The frontmatter field `{field}` of a page, whatever it says.",
+        "to": {"field": field, "in": location},
+    }
+    with_rule = copy.deepcopy(config)
+    block = with_rule.setdefault("privacy", {})
+    block["rules"] = [*(block.get("rules") or []), rule]
+    configured_routes(with_rule)
+    text = yaml.safe_dump(rule, sort_keys=False, allow_unicode=True)
+    try:
+        dir_view(root).files.put(path, text.encode("utf-8"), expect=None)
+    except ConflictError:
+        return f"{path} is there already; nothing was changed", ""
+    return "", f"added {path}; "
 
 
 def _matched_under(every: Iterable[Cards], key: ValueKey, one: _Open) -> set[str]:

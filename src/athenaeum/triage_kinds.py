@@ -32,7 +32,7 @@ from athenaeum.comparator_answers import (
 from athenaeum.decision_framing import (
     DISMISS_VERDICT,
     MERGE_VERDICTS,
-    PRIVACY_VALUE_CONFLICT_TYPE,
+    PRIVACY_CONFLICT_TYPES,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     is_coordinate_dismissal,
     match_widen_candidate,
@@ -103,7 +103,7 @@ def item_kind(item: Mapping[str, Any]) -> str | None:
     if not isinstance(payload, Mapping):
         return KIND_QUESTION_OTHER
     conflict_type = payload.get("conflict_type")
-    if conflict_type == PRIVACY_VALUE_CONFLICT_TYPE:
+    if conflict_type in PRIVACY_CONFLICT_TYPES:
         return None  # only the owner can know, so no researcher is asked (athenaeum#4000)
     if conflict_type == FOLD_CONFLICT_TYPE:
         return KIND_QUESTION_FOLD
