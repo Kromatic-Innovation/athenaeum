@@ -16,6 +16,7 @@ Layering: the storage seam (tier 3).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -45,6 +46,7 @@ from athenaeum.storage.vault_records import value_from_vault_body
 
 __all__ = [
     "Card",
+    "CardIndex",
     "HeldIn",
     "STATE_MATCHED",
     "STATE_UNSURE",
@@ -52,9 +54,11 @@ __all__ = [
     "card_location",
     "chosen_by",
     "discard_setting",
+    "gone_line",
     "held_value",
     "is_class",
     "kept_by_class",
+    "read_index",
     "read_locations",
     "rule_named",
     "value_locations",
@@ -362,6 +366,51 @@ def value_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]
                 if place is not None:
                     found[place] = None
     return tuple(found)
+
+
+@dataclass(frozen=True)
+class CardIndex:
+    """What the index file beside the cards of a rule says (:func:`read_index`)."""
+
+    #: The hash of a value and its card, in the order of the lines. Not those of :attr:`gone`.
+    rows: tuple[tuple[str, str], ...] = ()
+    #: The cards that went when their value was put back. One the index names and does not
+    #: call gone, and that is not there, is lost: nobody knows what it said.
+    gone: frozenset[str] = frozenset()
+    #: Whether a line cannot be read. Then nothing in the file counts.
+    damaged: bool = False
+
+    @property
+    def named(self) -> set[str]:
+        """The cards that should be there."""
+        return {record_id for _, record_id in self.rows}
+
+
+def read_index(raw: bytes | None) -> CardIndex:
+    """The index file *raw*; ``None`` when there is none. The last line about a card counts,
+    so one that came back is there again."""
+    rows: list[tuple[str, str]] = []
+    went: dict[str, int] = {}  # how many rows there were when the card went
+    try:
+        for line in (raw or b"").decode("utf-8").splitlines():
+            if not line:
+                continue
+            row = json.loads(line)
+            key, record_id = str(row["key"]), str(row["id"])
+            if row.get("gone"):
+                went[record_id] = len(rows)
+            else:
+                rows.append((key, record_id))
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return CardIndex(damaged=True)
+    there = tuple(one for at, one in enumerate(rows) if at >= went.get(one[1], 0))
+    return CardIndex(there, frozenset(went) - {record_id for _, record_id in there})
+
+
+def gone_line(record_id: str) -> str:
+    """The line that says the card *record_id* went with its value, for the index file."""
+    row = {"key": "", "id": record_id, "gone": True}
+    return json.dumps(row, separators=(",", ":")) + "\n"
 
 
 def card_from(text: str, rule: str) -> Card | None:

@@ -948,7 +948,7 @@ def test_a_value_that_may_go_back_follows_its_pointer(
 ) -> None:
     """A merge takes the answer along. Text moved by hand is a question on its new page."""
     from athenaeum import privacy_questions
-    from athenaeum.storage.clears import carry_clears
+    from athenaeum.storage import carry_clears, carry_put_back
     from athenaeum.storage.restore_value import BUSY
 
     moss(root, EMAIL)
@@ -966,6 +966,7 @@ def test_a_value_that_may_go_back_follows_its_pointer(
     if carried:
         with opened(root) as store:
             carry_clears(store, [UID], COMPANY_UID)
+            carry_put_back(store, [UID], COMPANY_UID, text_of(root, COMPANY_PAGE))
     compile_store(root, Model({}), monkeypatch)
     assert (EMAIL in text_of(root, COMPANY_PAGE)) is carried
     assert len([q for q in questions(root) if not q.answered]) == (0 if carried else 1)

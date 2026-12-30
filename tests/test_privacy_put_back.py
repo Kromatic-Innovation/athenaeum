@@ -15,7 +15,7 @@ from athenaeum import privacy_questions
 from athenaeum.cli import main
 from athenaeum.privacy_questions import awaiting_put_back, open_counts, put_back
 from athenaeum.privacy_rules import active_rules
-from athenaeum.storage import Cards, load_config, restore_value, stored_key, txn
+from athenaeum.storage import BACK, Cards, load_config, restore_value, stored_key, txn
 from tests.privacy_support import (
     COMPANY_PAGE,
     MAPPED,
@@ -72,6 +72,18 @@ def copies(root: Path, value: str) -> set[str]:
         for name in files_holding(root, value)
         if not name.startswith(("raw/", ".git/")) and "/.athenaeum" not in f"/{name}"
     }
+
+
+def without_needs(root: Path) -> None:
+    """Make each unfinished journal one that does not say which step needs which."""
+    found = [p for p in root.rglob("*") if p.is_file() and p.parent.name == "txn"]
+    for path in found:
+        journal = json.loads(path.read_text(encoding="utf-8"))
+        for step in journal["steps"]:
+            step.pop("needs", None)
+            step.pop("id", None)
+        path.write_text(json.dumps(journal), encoding="utf-8")
+    assert found
 
 
 def asked_about(root: Path, monkeypatch: pytest.MonkeyPatch, value: str = EMAIL) -> Any:
@@ -147,6 +159,69 @@ def test_an_address_withheld_by_an_earlier_version_comes_back(
     (asked,) = questions(root)
     assert answer(root, asked, "not private").applied
     assert STREET in text_of(root, PAGE) and copies(root, STREET) == {f"wiki/{PAGE}"}
+
+
+# --- a later note after the record is gone ---
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("config", [MAPPED, UNMAPPED, HISTORY], ids=["mapped", "un", "history"])
+@pytest.mark.parametrize("says", ["clear", "match", "unsure"])
+def test_a_later_note_with_the_same_value_for_another_page(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    config: dict[str, Any],
+    says: str,
+    batch: bool,
+) -> None:
+    root = seed(tmp_path / "k", config)
+    asked = asked_about(root, monkeypatch)
+    assert answer(root, asked, "not private").applied and cards_of(root) == []
+    caplog.clear()
+    moss(root, EMAIL, 1, "bbbb0002", "Fern")
+    model = Model({EMAIL: says} if says != "unsure" else {})
+    for _ in range(2):
+        assert compile_store(root, model, monkeypatch, batch=batch) == 0
+    assert "cannot be used" not in caplog.text and "was not written" not in caplog.text
+    assert (EMAIL in text_of(root, FERN)) is (says == "clear") and EMAIL in text_of(root, PAGE)
+    assert len(cards_of(root)) == int(says != "clear")
+    assert len([q for q in questions(root) if not q.answered]) == int(says == "unsure")
+
+
+@pytest.mark.parametrize("lost", ["missing", "damaged"])
+def test_a_record_that_is_lost_still_holds_the_value(
+    root: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """Only a record that went with its value is known to be gone. Of any other nobody knows
+    what it said."""
+    asked = asked_about(root, monkeypatch)
+    moss(root, STREET, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    assert answer(root, asked, "not private").applied
+    (card,) = cards_of(root)
+    if lost == "missing":
+        card.unlink()
+    else:
+        card.write_text("---\n", encoding="utf-8")
+    moss(root, STREET, 2, "bbbb0003", "Bryn")
+    compile_store(root, Model({STREET: "clear"}), monkeypatch)
+    bryn = root / "wiki" / "bbbb0003-bryn.md"
+    assert not bryn.exists() or STREET not in bryn.read_text(encoding="utf-8")
+
+
+def test_a_record_that_came_back_counts_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As from a backup: the file is there, whatever the index says."""
+    asked = asked_about(root, monkeypatch)
+    (card,) = cards_of(root)
+    text = card.read_text(encoding="utf-8")
+    assert answer(root, asked, "not private").applied and cards_of(root) == []
+    card.write_text(text, encoding="utf-8")
+    moss(root, EMAIL, 1, "bbbb0002", "Fern")
+    compile_store(root, Model({EMAIL: "match"}), monkeypatch)
+    assert cards_of(root) == [card] and card.stem in text_of(root, FERN)
 
 
 # --- a frontmatter field ---
@@ -295,30 +370,91 @@ def test_a_value_somebody_wrote_there_already_only_lets_the_record_go(
     assert text_of(root, PAGE) == text and cards_of(root) == []
 
 
-@pytest.mark.parametrize("carried", [True, False], ids=["with-the-answer", "without"])
-def test_a_pointer_that_moved_to_another_page(
-    root: Path, monkeypatch: pytest.MonkeyPatch, carried: bool
-) -> None:
-    """After a merge the answer is about the page that is left. Text that was moved by hand
-    has no answer there, so that page has a question of its own."""
-    from athenaeum.storage.clears import carry_clears
-
-    asked = asked_about(root, monkeypatch)
+def _answered_but_busy(root: Path, monkeypatch: pytest.MonkeyPatch, value: str = EMAIL) -> None:
+    """The owner said it, and the value could not go back yet."""
+    asked = asked_about(root, monkeypatch, value)
     with monkeypatch.context() as busy:
         busy.setattr(privacy_questions, "put_value_back", lambda *a, **k: restore_value.BUSY)
         assert answer(root, asked, "not private").applied
+
+
+def _moved_by_hand(root: Path, name: str = COMPANY_PAGE) -> None:
     old = root / "wiki" / PAGE
     text = old.read_text(encoding="utf-8").partition("Write to")[2]
     old.unlink()
-    other = root / "wiki" / COMPANY_PAGE
+    other = root / "wiki" / name
     other.write_text(other.read_text(encoding="utf-8") + "\nWrite to" + text)
-    if carried:
+
+
+@pytest.mark.parametrize("row", [True, False], ids=["with-a-synced-row", "without"])
+def test_a_pointer_moved_by_hand_is_a_question_on_its_new_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, row: bool
+) -> None:
+    """A row in the clears ledger that says so of the new page changes nothing."""
+    from athenaeum.storage.clears import carry_clears
+
+    _answered_but_busy(root, monkeypatch)
+    _moved_by_hand(root)
+    if row:
         with opened(root) as store:
-            carry_clears(store, [UID], "aaaa0002")
+            assert carry_clears(store, [UID], "aaaa0002") == 1
     compile_store(root, Model({}), monkeypatch)
-    assert (EMAIL in text_of(root, COMPANY_PAGE)) is carried
-    assert (cards_of(root) == []) is carried
-    assert len([q for q in questions(root) if not q.answered]) == (0 if carried else 1)
+    assert EMAIL not in text_of(root, COMPANY_PAGE) and len(cards_of(root)) == 1
+    (asked,) = [q for q in questions(root) if not q.answered]
+    assert "Larkspur Press" in asked.question
+    assert answer(root, asked, "not private").applied
+    assert EMAIL in text_of(root, COMPANY_PAGE) and cards_of(root) == []
+
+
+def test_an_answer_for_a_page_that_is_gone_is_not_for_another_one(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    text = text_of(root, PAGE).partition("Write to")[2]
+    (root / "wiki" / PAGE).unlink()
+    assert "no page any more" in answer(root, asked, "not private").message
+    row = ledger_rows(root)[-1]
+    company = root / "wiki" / COMPANY_PAGE
+    company.write_text(company.read_text(encoding="utf-8") + "\nWrite to" + text)
+    ledger = root / "wiki" / "_privacy_clears.jsonl"
+    synced = json.dumps({**row, "page": "aaaa0002"}) + "\n"
+    ledger.write_text(ledger.read_text(encoding="utf-8") + synced, encoding="utf-8")
+    with opened(root) as store:
+        assert BACK not in put_back(store, load_config(root)).values()
+    compile_store(root, Model({}), monkeypatch)
+    assert EMAIL not in text_of(root, COMPANY_PAGE)
+    assert len([q for q in questions(root) if not q.answered]) == 1
+
+
+@pytest.mark.parametrize("private_on_the_other", [False, True])
+def test_a_merge_takes_what_the_owner_said_along(
+    root: Path, monkeypatch: pytest.MonkeyPatch, private_on_the_other: bool
+) -> None:
+    """The merge says so on the private record itself (its callers are in
+    ``test_privacy_clears_carry``). What was private on either page stays private."""
+    from athenaeum.storage import carry_clears, carry_put_back
+
+    if private_on_the_other:
+        moss(root, EMAIL, 1, "bbbb0002", "Fern")
+    else:
+        (root / "wiki" / FERN).write_text(page("bbbb0002", "company", "Fern"), encoding="utf-8")
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    by_page = {("Fern" if "Fern" in q.question else "Moss"): q for q in questions(root)}
+    if private_on_the_other:
+        assert answer(root, by_page["Fern"], "private").applied
+    with monkeypatch.context() as busy:
+        busy.setattr(privacy_questions, "put_value_back", lambda *a, **k: restore_value.BUSY)
+        assert answer(root, by_page["Moss"], "not private").applied
+    with opened(root) as store:
+        carry_clears(store, [UID], "bbbb0002")
+        _moved_by_hand(root, FERN)
+        told = carry_put_back(store, [UID], "bbbb0002", text_of(root, FERN))
+        assert told == int(not private_on_the_other)
+    compile_store(root, Model({}), monkeypatch)
+    assert (EMAIL in text_of(root, FERN)) is not private_on_the_other
+    assert (cards_of(root) == []) is not private_on_the_other
+    assert [q for q in questions(root) if not q.answered] == []
 
 
 # --- a process that is killed, a page that changes, a write that fails ---
@@ -329,7 +465,7 @@ class _Killed(BaseException):
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["one-page", "two-pages"])
-@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1"])
+@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1", "step:2"])
 def test_a_kill_leaves_one_copy_after_the_store_is_opened_again(
     root: Path, monkeypatch: pytest.MonkeyPatch, at: str, shared: bool
 ) -> None:
@@ -338,6 +474,8 @@ def test_a_kill_leaves_one_copy_after_the_store_is_opened_again(
         moss(root, EMAIL, 1, "bbbb0002", "Fern")
         compile_store(root, Model({}), monkeypatch)
     real = privacy_questions.put_value_back
+    if shared and at == "step:2":
+        pytest.skip("the record stays, so the write has one step less")
 
     def killed(label: str) -> None:
         if label == at:
@@ -359,6 +497,92 @@ def test_a_kill_leaves_one_copy_after_the_store_is_opened_again(
     assert text_of(root, PAGE).count(EMAIL) == 1
     with opened(root) as store:
         assert open_counts(store, load_config(root))["put_back"] == 0
+
+
+def _deleted(root: Path) -> str:
+    (root / "wiki" / PAGE).unlink()
+    return PAGE
+
+
+def _put_back_with(monkeypatch: pytest.MonkeyPatch, on_step: Callable[[str], None]) -> None:
+    real = privacy_questions.put_value_back
+    monkeypatch.setattr(
+        privacy_questions, "put_value_back", lambda *a, **k: real(*a, **k, on_step=on_step)
+    )
+
+
+@pytest.mark.parametrize("old_journal", [False, True], ids=["journal", "journal-of-before"])
+@pytest.mark.parametrize("change", [_edited, _renamed, _deleted])
+@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1", "step:2"])
+def test_a_page_that_changes_before_an_unfinished_write_is_replayed_loses_nothing(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    at: str,
+    change: Callable[[Path], str],
+    old_journal: bool,
+) -> None:
+    """The replay leaves a changed page alone, so it must leave the record alone as well."""
+    asked = asked_about(root, monkeypatch)
+
+    def killed(label: str) -> None:
+        if label == at:
+            raise _Killed
+
+    with monkeypatch.context() as patched:
+        _put_back_with(patched, killed)
+        with pytest.raises(_Killed):
+            answer(root, asked, "not private")
+    if old_journal:
+        without_needs(root)
+    name = change(root)
+    with opened(root) as store:
+        store.lease(txn.TXN_LEASE).release()
+    if at != "step:2" or change is not _deleted:  # there it was back on the page already
+        assert copies(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    if change is not _deleted:
+        assert text_of(root, name).count(EMAIL) == 1 and cards_of(root) == []
+        assert "[sensitive:" not in text_of(root, name)
+        assert ("A new line." in text_of(root, name)) is (change is _edited)
+    elif at != "step:2":
+        assert len(cards_of(root)) == 1 and len(copies(root, EMAIL)) == 1
+
+
+@pytest.mark.parametrize("change", [_edited, _renamed, _deleted])
+def test_a_page_saved_in_an_editor_while_the_value_goes_back_loses_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch, change: Callable[[Path], str]
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    names: list[str] = []
+
+    def saved(label: str) -> None:
+        if label == "journaled" and not names:
+            names.append(change(root))
+
+    with monkeypatch.context() as patched:
+        _put_back_with(patched, saved)
+        done = answer(root, asked, "not private")
+    assert done.applied and len(copies(root, EMAIL)) == 1
+    on_page = change is not _deleted and EMAIL in text_of(root, names[0])
+    assert ("is back on the page" in done.message) is on_page
+    compile_store(root, Model({}), monkeypatch)
+    assert len(copies(root, EMAIL)) == 1 and (cards_of(root) == []) is (change is not _deleted)
+
+
+def test_back_is_said_only_when_the_page_has_the_value(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record went while the first try failed, and the value is not on the page."""
+    asked = asked_about(root, monkeypatch)
+
+    def gone(*args: Any, **kwargs: Any) -> Any:
+        for card in cards_of(root):
+            card.unlink()
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(txn.Transaction, "commit", gone)
+    done = answer(root, asked, "not private")
+    assert done.applied and "back on the page" not in done.message
 
 
 def test_a_page_that_changes_at_the_last_moment_loses_nothing(

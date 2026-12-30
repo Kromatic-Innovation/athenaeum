@@ -75,7 +75,7 @@ from athenaeum.storage.routing import available_adapters
 from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view, in_memory
-from athenaeum.storage.withheld import card_from, card_location
+from athenaeum.storage.withheld import card_from, card_location, read_index
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
@@ -525,7 +525,11 @@ class _CardFolder:
         self._files, self._rule, self._key = dir_view(root).files, rule, key
         self._folder = f"{VAULT_RECORD_DIR}/{rule}/"
         raw = self._files.read(f"{self._folder}{_CARD_INDEX}")
-        named, self._ids = _indexed(raw)
+        index = read_index(raw)
+        named = index.named
+        self._ids: dict[str, set[str]] = {}
+        for hashed, record_id in index.rows:
+            self._ids.setdefault(hashed, set()).add(record_id)
         found = local.probe(root / self._folder)
         stamp = (
             found.mtime_ns,
@@ -584,21 +588,6 @@ class _CardFolder:
             if card.private_on(page):
                 return True
         return False
-
-
-def _indexed(raw: bytes | None) -> tuple[set[str], dict[str, set[str]]]:
-    """The cards the index file names, and which of them it names for each hash.
-
-    None at all when a line is damaged: every card is then read.
-    """
-    try:
-        rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
-        ids: dict[str, set[str]] = {}
-        for row in rows:
-            ids.setdefault(str(row["key"]), set()).add(str(row["id"]))
-        return {i for named in ids.values() for i in named}, ids
-    except (ValueError, KeyError, TypeError, RecursionError):
-        return set(), {}
 
 
 # ---------------------------------------------------------------------------

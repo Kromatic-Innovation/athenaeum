@@ -254,6 +254,7 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
     carry_clears,
+    carry_put_back,
     clear_page_ref,
     content_reader_for,
     dir_view,
@@ -2775,6 +2776,9 @@ def write_apply(
             _remove_journal(store, location=location)
             raise
         break
+
+    for sp in computed.sub_pages:
+        carry_put_back(store, [clear_page_ref(plan.uid)], sp.uid, sp.text)
 
     # athenaeum#3225: a screened write may store a version other than the text given
     # (a private value replaced by a vault pointer). The post-write checks compare the

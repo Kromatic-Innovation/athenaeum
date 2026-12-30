@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -23,14 +23,15 @@ from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.privacy_rules import PrivacyRule, active_rules, default_rule, detect
 from athenaeum.storage.attribution_files import mark_cards
-from athenaeum.storage.backend import ConflictError, Key
+from athenaeum.storage.backend import BackendError, ConflictError, Key
 from athenaeum.storage.config_file import require_usable_config_file
-from athenaeum.storage.markers import pointer_text
+from athenaeum.storage.markers import POINTER_RE, pointer_text
 from athenaeum.storage.place import (
     Destination,
     append_ledger,
     location_destination,
     put_record,
+    store_config,
 )
 from athenaeum.storage.routing import EXCLUDED
 from athenaeum.storage.screen import RECORD_ID_RE, VAULT_RECORD_DIR
@@ -47,18 +48,21 @@ from athenaeum.storage.withheld import (
     STATE_UNSURE,
     WAITING,
     Card,
+    CardIndex,
     HeldIn,
     card_from,
     card_location,
     chosen_by,
+    gone_line,
     held_value,
+    read_index,
 )
 
 if TYPE_CHECKING:
     from athenaeum.storage.facade import StorageFacade
     from athenaeum.storage.txn import Transaction
 
-__all__ = ["Cards", "every_cards"]
+__all__ = ["Cards", "carry_put_back", "every_cards"]
 
 log = logging.getLogger(__name__)
 
@@ -169,7 +173,8 @@ class Cards:
 
     def _index(self) -> dict[str, str]:
         if self._ids is None:
-            ids, named, damaged = self._stored_index()
+            stored = self._stored_index()
+            ids, named = dict(stored.rows), stored.named
             found: list[tuple[str, str]] = []
             for listed in dir_view(self._dest.root).pages.list(f"{self._folder}/"):
                 record_id = listed.key.name.rpartition("/")[2].removesuffix(".md")
@@ -186,10 +191,10 @@ class Cards:
                         ids[key] = record_id
                         found.append((key, record_id))
             self._ids = ids
-            if self._key.stored and (found or damaged):
+            if self._key.stored and (found or stored.damaged):
                 # The last line for a hash counts, so the card that counts is named last.
                 winners = [(key, ids[key]) for key, at in found if ids[key] != at]
-                self._repair([*found, *winners], damaged=damaged)
+                self._repair([*found, *winners], damaged=stored.damaged)
         return self._ids
 
     def _repair(self, rows: list[tuple[str, str]], *, damaged: bool) -> None:
@@ -215,15 +220,11 @@ class Cards:
         else:
             append_ledger(self._dest, name, lines)
 
-    def _stored_index(self) -> tuple[dict[str, str], set[str], bool]:
-        """``{hash: id}`` of the index file, every id it names, and whether it is damaged."""
-        raw = dir_view(self._dest.root).files.read(f"{self._folder}/{_INDEX_FILENAME}")
-        try:
-            rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
-            ids = {str(row["key"]): str(row["id"]) for row in rows}
-            return ids, {str(row["id"]) for row in rows}, False
-        except (ValueError, KeyError, TypeError, RecursionError):
-            return {}, set(), True  # every card is read
+    def _stored_index(self) -> CardIndex:
+        """The index file as it is. When it is damaged, every card is read."""
+        return read_index(
+            dir_view(self._dest.root).files.read(f"{self._folder}/{_INDEX_FILENAME}")
+        )
 
     def find(self, key: str) -> Card | None:
         """The card of the value whose hash (:meth:`key_of`) is *key*, or ``None``."""
@@ -291,11 +292,15 @@ class Cards:
         """Whether there is a card, readable or not, or was one."""
         pages = dir_view(self._dest.root).pages
         there = next(iter(pages.list(f"{self._folder}/")), None) is not None
-        return there or bool(self._stored_index()[1])
+        stored = self._stored_index()
+        return there or bool(stored.rows or stored.gone)
 
     def had(self, record_id: str) -> bool:
         """Whether the card *record_id* is there or was, before its value went back."""
-        return self.card(record_id) is not None or record_id in self._stored_index()[1]
+        if self.card(record_id) is not None:
+            return True
+        stored = self._stored_index()
+        return record_id in stored.gone or record_id in stored.named
 
     def with_open_ones(self) -> Iterator[Card]:
         """The cards that wait for something on a page. The others are read, but not parsed,
@@ -339,9 +344,19 @@ class Cards:
             put_record(self._dest, name, _with_statuses_of(raw or b"", changed))
         return True
 
-    def let_go(self, txn: Transaction, record_id: str, page: str, *, keep: bool) -> None:
+    def let_go(
+        self,
+        txn: Transaction,
+        record_id: str,
+        page: str,
+        *,
+        keep: bool,
+        needs: tuple[int, ...] = (),
+    ) -> None:
         """Stage in *txn* that *page* is off the card, and unless *keep* that the card goes.
 
+        The index says so of a card that goes, first, so that it is not looked for as lost.
+        Neither happens unless the steps *needs*, which put the value on the page, were done.
         The contact record a card may name stays as it is.
         """
         backend = self._store._locations[self.location].backend
@@ -351,10 +366,44 @@ class Cards:
         if found is None or card is None:
             raise ConflictError(f"{key} changed")
         if not keep:
-            txn.delete(self.location, key, expect=found.version)
+            index = Key("pages", f"{self._folder}/{_INDEX_FILENAME}")
+            there = backend.stat(index)
+            lines = b"" if there is None else backend.read(index)
+            if lines and not lines.endswith(b"\n"):
+                lines += b"\n"
+            said = txn.put(
+                self.location,
+                index,
+                lines + gone_line(record_id).encode("utf-8"),
+                expect=None if there is None else there.version,
+                needs=needs,
+            )
+            txn.delete(self.location, key, expect=found.version, needs=(*needs, said))
             return
         changed = _with_statuses_of(raw, card.with_statuses({page: None}))
-        txn.put(self.location, key, changed.encode("utf-8"), expect=found.version)
+        data = changed.encode("utf-8")
+        txn.put(self.location, key, data, expect=found.version, needs=needs)
+
+    def carry(self, txn: Transaction, record_id: str, sources: set[str], target: str) -> bool:
+        """Stage in *txn* that the card says of *target* what it says of *sources*: that the
+        value may go back there. ``False`` when it does not say so of each, or says something
+        else of *target* already."""
+        backend = self._store._locations[self.location].backend
+        key = Key("pages", self._name(record_id))
+        found = backend.stat(key)
+        if found is None:
+            return False
+        raw = backend.read(key)
+        card = card_from(raw.decode("utf-8"), self._rule.name)
+        said = set() if card is None else {card.status(page) for page in sources} - {None}
+        if card is None or card.status(target) is not None or not said:
+            return False
+        if not said <= {STATE_OWNER_SAID, STATE_PUT_BACK}:
+            return False
+        status = STATE_PUT_BACK if STATE_PUT_BACK in said else STATE_OWNER_SAID
+        data = _with_statuses_of(raw, card.with_statuses({target: status})).encode("utf-8")
+        txn.put(self.location, key, data, expect=found.version)
+        return True
 
     def check_writable(self, record_id: str) -> None:
         """Write the card as it is, for a caller about to write something that goes with it.
@@ -443,3 +492,38 @@ def every_cards(
             if cards.location not in seen:
                 seen.add(cards.location)
                 yield cards
+
+
+def carry_put_back(
+    store: StorageFacade, sources: Iterable[str], target: str, text: str
+) -> int:
+    """Tell the cards that text of the pages *sources* is on the page *target* now, which has
+    *text*; of how many values that was told.
+
+    For what :func:`~athenaeum.storage.clears.carry_clears` is for: a merge, a fold, a
+    sub-page. Call it after the page was written. A value that may go back on every one of
+    *sources* its card knows may then go back on *target*. This is the only way that goes to
+    another page: a row in the synced clears ledger is not enough. A caller who may not write
+    the cards, or a write that fails, stops no merge; the owner is asked about the new page.
+    """
+    pages = {s for s in sources if s and s != target}
+    # A long pointer in the frontmatter is folded over two lines.
+    pointed = {(m.group(1), m.group(2)) for m in POINTER_RE.finditer(" ".join(text.split()))}
+    if not pages or not target or not pointed:
+        return 0
+    try:
+        txn = store.transaction()
+        told = 0
+        key = ValueKey(b"", stored=False)  # no card is looked up by its value
+        for cards in every_cards(store, store_config(store), key):
+            for rule, record_id in sorted(pointed):
+                if rule == cards.rule:
+                    told += cards.carry(txn, record_id, pages, target)
+        txn.commit()
+    except (BackendError, StorageConfigError, OSError, ValueError) as exc:
+        log.warning(
+            "privacy: what may go back was not carried to the merged page (%s)",
+            type(exc).__name__,
+        )
+        return 0
+    return told

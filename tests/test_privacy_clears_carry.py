@@ -14,7 +14,15 @@ from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_apply import write_apply
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
-from athenaeum.storage import ConflictError, facade_for
+from athenaeum.storage import (
+    Card,
+    ConflictError,
+    StorageFacade,
+    ValueKey,
+    every_cards,
+    facade_for,
+    store_config,
+)
 from athenaeum.storage import clears as clears_mod
 from athenaeum.storage.clears import (
     BY_ALLOWLIST,
@@ -115,6 +123,20 @@ def test_clear_page_ref_is_the_uid_else_the_file_name() -> None:
 # -- the callers -----------------------------------------------------------------------------
 
 
+def _withheld_on(store: StorageFacade, page_ref: str) -> Card:
+    """The card of a value the owner said may go back on *page_ref* (athenaeum#4001)."""
+    (cards,) = every_cards(store, store_config(store), ValueKey(b"k" * 32))
+    card = cards.put("ada@example.com", page=page_ref, rule_field="contact", state="unsure")
+    cards.advance(card.record_id, page_ref, "put-back-said")
+    return card
+
+
+def _may_go_back(store: StorageFacade, card: Card, page_ref: str) -> bool:
+    (cards,) = every_cards(store, store_config(store), ValueKey(b"k" * 32))
+    now = cards.card(card.record_id)
+    return now is not None and now.status(page_ref) == "put-back-said"
+
+
 def test_merging_two_pages_of_one_person_keeps_the_clear(root: Path) -> None:
     for uid in ("aaaa0001", "aaaa0002"):
         text = page(uid, "person", "Ada Quill").replace(
@@ -124,11 +146,17 @@ def test_merging_two_pages_of_one_person_keeps_the_clear(root: Path) -> None:
     store = facade_for(root)
     (pair,) = find_duplicate_persons(store)
     append_clears(store, [_clear(pair.absorbed_uid)])
+    card = _withheld_on(store, pair.absorbed_uid)
+    absorbed = root / "wiki" / f"{pair.absorbed_uid}-ada-quill.md"
+    absorbed.write_text(
+        absorbed.read_text(encoding="utf-8") + f"\nAsk {card.pointer}.\n", encoding="utf-8"
+    )
 
     report = merge_duplicate_persons([pair], apply=True, store=store)
 
     assert not report.errors
     assert _stands(store, pair.canonical_uid)
+    assert _may_go_back(store, card, pair.canonical_uid)
 
 
 def test_a_fold_keeps_the_clear(root: Path) -> None:
@@ -139,6 +167,7 @@ def test_a_fold_keeps_the_clear(root: Path) -> None:
     init_git_repo(wiki)
     store = facade_for(root)
     append_clears(store, [_clear("aaaa0002")])
+    card = _withheld_on(store, "aaaa0002")
     queue = wiki / "_pending_merges.md"
     write_pending_merge(
         queue,
@@ -146,25 +175,29 @@ def test_a_fold_keeps_the_clear(root: Path) -> None:
         merge_target_name="Topic",
         sources=[str(wiki / "aaaa0002-topic-variant.md"), str(wiki / "aaaa0001-topic.md")],
         rationale="r",
-        draft_merged_body=page("aaaa0001", "concept", "Topic", "Merged."),
+        draft_merged_body=page("aaaa0001", "concept", "Topic", f"Merged. {card.pointer}"),
         confidence=0.9,
         write_kind="fold-into-existing",
     )
     result = resolve_merge(queue, parse_pending_merges(queue)[0].id, "approve", store=store)
     assert result["ok"] is True, result
     assert _stands(store, "aaaa0001")
+    assert _may_go_back(store, card, "aaaa0001")
 
 
 def test_a_sub_page_gets_the_clears_of_its_parent(root: Path) -> None:
     wiki = root / "wiki"
-    _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
-    _simple_plan(wiki)
     store = facade_for(root)
+    card = _withheld_on(store, "page0001")
+    body = _BODY.replace("Widgets cost", f"Ask {card.pointer}. Widgets cost")
+    _write_page(wiki, uid="page0001", name="Acme", body=body)
+    _simple_plan(wiki, body=body)
     append_clears(store, [_clear("page0001")])
     outcome = write_apply(store, uid="page0001", client=None, config=None)
     assert outcome.ok, outcome
     (child,) = outcome.created_uids
     assert _stands(store, child)
+    assert _may_go_back(store, card, child)
 
 
 @pytest.mark.parametrize("move", ["standalone", "existing"])
@@ -193,6 +226,12 @@ def test_only_merges_folds_and_sub_pages_carry() -> None:
         if "carry_clears(" in path.read_text(encoding="utf-8")
     }
     assert callers == {"dedupe.py", "merge_resolution.py", "page_recompile_apply.py"}
+    # What may go back goes along wherever a clear does.
+    assert callers == {
+        path.name
+        for path in src.glob("*.py")
+        if "carry_put_back(" in path.read_text(encoding="utf-8")
+    }
 
 
 def test_a_new_page_made_by_a_merge_gets_the_clears_of_its_sources(root: Path) -> None:
@@ -203,6 +242,7 @@ def test_a_new_page_made_by_a_merge_gets_the_clears_of_its_sources(root: Path) -
         )
     store = facade_for(root)
     append_clears(store, [_clear("name:auto-two")])
+    card = _withheld_on(store, "name:auto-two")
     queue = wiki / "_pending_merges.md"
     write_pending_merge(
         queue,
@@ -210,13 +250,15 @@ def test_a_new_page_made_by_a_merge_gets_the_clears_of_its_sources(root: Path) -
         merge_target_name="Both Topics",
         sources=[str(wiki / "auto-one.md"), str(wiki / "auto-two.md")],
         rationale="r",
-        draft_merged_body="---\nname: Both Topics\ntype: feedback\n---\n\nMerged.\n",
+        draft_merged_body="---\nname: Both Topics\ntype: feedback\n---\n\nMerged. "
+        f"{card.pointer}\n",
         confidence=0.9,
         write_kind="create-merged",
     )
     result = resolve_merge(queue, parse_pending_merges(queue)[0].id, "approve", store=store)
     assert result["ok"] is True, result
     assert _stands(store, "name:both-topics")
+    assert _may_go_back(store, card, "name:both-topics")
 
 
 def test_a_rename_keeps_the_clear_because_the_uid_stays(root: Path) -> None:

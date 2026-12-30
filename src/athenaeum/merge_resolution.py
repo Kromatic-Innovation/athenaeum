@@ -966,8 +966,9 @@ def _carry_to_merged_page(
     pm: PendingMerge,
     *,
     location: str | None,
-) -> None:
-    """Carry the cleared values of *sources* to the page a merge creates (athenaeum#3999)."""
+) -> tuple[list[str], str]:
+    """Carry the cleared values of *sources* to the page a merge creates (athenaeum#3999);
+    what the clears call those pages and the new one."""
     refs = []
     for source in sources:
         try:
@@ -979,6 +980,7 @@ def _carry_to_merged_page(
     draft_meta, _ = parse_frontmatter(pm.draft_merged_body)
     target = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
     storage.carry_clears(store, refs, target, location=location)
+    return refs, target
 
 
 def _private_page_refusal(
@@ -1786,18 +1788,15 @@ def _apply_fold_into_existing(
 
     # athenaeum#3999: the folded pages and the canonical are one subject, so a value
     # cleared on any of them stays cleared on the page written below.
-    storage.carry_clears(
-        store,
-        [
-            storage.clear_page_ref(prior_meta.get("uid"), target_path.stem),
-            *(
-                storage.clear_page_ref(meta.get("uid"), Path(src).stem)
-                for src, meta in source_metas.items()
-            ),
-        ],
-        storage.clear_page_ref(draft_meta.get("uid"), target_path.stem),
-        location=location,
-    )
+    from_pages = [
+        storage.clear_page_ref(prior_meta.get("uid"), target_path.stem),
+        *(
+            storage.clear_page_ref(meta.get("uid"), Path(src).stem)
+            for src, meta in source_metas.items()
+        ),
+    ]
+    one_page = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
+    storage.carry_clears(store, from_pages, one_page, location=location)
 
     # Step 1 — write the merged (coordinate-widened) draft body to the
     # canonical target.
@@ -1947,6 +1946,7 @@ def _apply_fold_into_existing(
         final_target_text if stored_target_text is None else stored_target_text
     )
     canonical_aliases = aliases_of(parse_frontmatter(final_target_text)[0])
+    storage.carry_put_back(store, from_pages, one_page, final_target_text)
 
     # Step 4 — rewrite inbound wikilinks pointing at any folded slug.
     # ``touched`` collects the exact sibling paths modified (a-priori
@@ -2809,7 +2809,9 @@ def resolve_merge(
                 return refusal
             if refusal := _private_page_refusal(store, target_pm, location):
                 return refusal
-            _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)
+            _refs, _target = _carry_to_merged_page(
+                store, _sources, target_path, target_pm, location=location
+            )
             try:
                 write_text(target_path, target_pm.draft_merged_body, expect=None)
             except storage.HeldPublicWrite as exc:
@@ -2826,6 +2828,7 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
+            storage.carry_put_back(store, _refs, _target, target_pm.draft_merged_body)
 
         record_merge_provenance(
             root,

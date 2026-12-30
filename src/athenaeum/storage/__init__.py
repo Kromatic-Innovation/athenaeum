@@ -68,6 +68,7 @@ __all__ = [
     "ValueKey",
     "append_clears",
     "carry_clears",
+    "carry_put_back",
     "clear_page_ref",
     "discard_setting",
     "open_value_key",
@@ -664,6 +665,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     **dict.fromkeys(
         (
             "Cards",
+            "carry_put_back",
             "every_cards",
         ),
         ("athenaeum.storage.cards", ""),

@@ -2,9 +2,10 @@
 """Puts a withheld value back where its pointer stands on a page (athenaeum#4001).
 
 The page gets the value and its card is let go in one transaction
-(:mod:`athenaeum.storage.txn`): the page first, the card after it. A process that is killed in
-between leaves a journal, and whoever takes the ``txn`` lease next finishes it, so there is
-one copy again and never none.
+(:mod:`athenaeum.storage.txn`): the page first, the card after it and only when the page was
+written. A process that is killed in between leaves a journal, and whoever takes the ``txn``
+lease next finishes it. When the page has changed by then, page and card stay as they are and
+the next run starts anew. So there is one copy in the end and never none.
 
 This module decides nothing. Who calls it has the owner's word that the value may stand on
 this page, and the check of every page write (:mod:`athenaeum.storage.hold_net`) asks for
@@ -159,9 +160,18 @@ def put_value_back(
     When somebody has written the value on the page in the pointer's place already, only the
     card is let go. *on_step* is that of a transaction, for tests.
     """
-    for attempt in range(_TRIES):
+    first: tuple[Card, str] | None = None
+    for _ in range(_TRIES):
+        card = cards.card(record_id)
+        value = None if card is None else cards.value_of(record_id)
         try:
-            done = _try(store, cards, record_id, page, name, location, on_step, again=attempt > 0)
+            if first is not None and (card is None or card.status(page) is None):
+                # The journal of the first try was finished, or somebody else was faster.
+                return BACK if _has(store, name, location, *first) else NO_VALUE
+            if card is None or value is None:
+                return NO_VALUE
+            first = first or (card, value)
+            done = _try(store, cards, card, value, page, name, location, on_step)
         except HeldPublicWrite:
             return HELD_AGAIN
         except (TransactionConflict, LeaseLostError, BackendError, OSError) as exc:
@@ -181,23 +191,24 @@ def _finish_what_was_begun(store: StorageFacade) -> None:
         log.warning("privacy: an unfinished write waits for the next one (%s)", type(exc).__name__)
 
 
+def _has(store: StorageFacade, name: str, location: str, card: Card, value: str) -> bool:
+    """Whether the page *name* has the *value* of *card*, read now."""
+    if store.pages.meta(name, location=location) is None:
+        return False
+    text = store.pages.read(name, location=location).decode("utf-8")
+    return _is_there(text, card, value)
+
+
 def _try(
     store: StorageFacade,
     cards: Cards,
-    record_id: str,
+    card: Card,
+    value: str,
     page: str,
     name: str,
     location: str,
     on_step: StepHook | None,
-    *,
-    again: bool,
 ) -> str:
-    card = cards.card(record_id)
-    if again and (card is None or card.status(page) is None):
-        return BACK  # the journal of the first try was finished
-    value = None if card is None else cards.value_of(record_id)
-    if card is None or value is None:
-        return NO_VALUE
     found = store.pages.meta(name, location=location)
     if found is None:
         return NO_POINTER
@@ -206,14 +217,14 @@ def _try(
     if new is None and not _is_there(text, card, value):
         return NO_POINTER
     with_others = set(card.statuses) - {page}
-    own = (cards.location, cards.name_of(record_id))
+    own = (cards.location, cards.name_of(card.record_id))
     txn = store.transaction(on_step=on_step)
-    if new is not None:
-        data = new.encode("utf-8")
-        step = txn.put(location, Key("pages", name), data, expect=found.version)
-        if txn.staged(step) != data:
-            return HELD_AGAIN  # a sensitivity class would take the value off again
+    # Also when somebody wrote the value there: the card goes only if the page still has it then.
+    data = (text if new is None else new).encode("utf-8")
+    step = txn.put(location, Key("pages", name), data, expect=found.version)
+    if txn.staged(step) != data:
+        return HELD_AGAIN  # a sensitivity class would take the value off again
     keep = bool(with_others) or _pointed_to(store, card, but={(location, name), own})
-    cards.let_go(txn, record_id, page, keep=keep)
+    cards.let_go(txn, card.record_id, page, keep=keep, needs=(step,))
     txn.commit()
     return BACK

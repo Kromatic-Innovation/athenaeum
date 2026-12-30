@@ -202,11 +202,6 @@ class _Pointers:
         self._store, self._config = store, config
 
     @functools.cached_property
-    def revisions(self) -> dict[str, str]:
-        """The revision of each rule in effect, which a clear has to be for."""
-        return {rule.name: rule_revision(rule) for rule in active_rules(self._config)}
-
-    @functools.cached_property
     def _whole_pages(self) -> PageRules:
         return page_rules(self._config)
 
@@ -312,10 +307,9 @@ def _open_values(
     the fingerprint of the other goes to *replaced*.
     """
     pointers = _Pointers(store, config)
-    clears = read_clears(store)
     for cards in every_cards(store, config, key):
         for card in cards.with_open_ones():
-            card = _followed(cards, card, pointers, clears, key)
+            card = _followed(cards, card, pointers)
             undecided = {p: s for p, s in card.statuses.items() if _undecided(s)}
             if not undecided:
                 continue
@@ -342,29 +336,24 @@ def _open_values(
                     yield _Open(cards, card, pages[ref], status, value)
 
 
-def _followed(
-    cards: Cards, card: Card, pointers: _Pointers, clears: Clears, key: ValueKey
-) -> Card:
-    """*card* with the status of a value that may go back on the page its pointer is on now.
+def _followed(cards: Cards, card: Card, pointers: _Pointers) -> Card:
+    """*card* without the pages its pointer has left, of those a value may go back on.
 
-    The clear goes along with a merge or a split. Text that was moved to a page the clear is
-    not for is a question there. A pointer that is on no page leaves everything as it is.
+    The page the pointer is on now starts as a question. After a merge, a fold or a split the
+    card says already that the value may go back there (:func:`~athenaeum.storage.carry_put_back`).
+    A row in the clears ledger does not: it is synced. A pointer that is on no page leaves
+    everything as it is.
     """
-    back = {page: status for page, status in card.statuses.items() if status in _GOES_BACK}
+    back = [page for page, status in card.statuses.items() if status in _GOES_BACK]
     statuses: dict[str, str | None] = {}
-    for ref, said in back.items():
+    for ref in back:
         pages = pointers.carriers(card.record_id, [ref])
         if ref in pages or not pages:
-            continue
-        value = cards.value_of(card.record_id)
-        if value is None:
             continue
         statuses[ref] = None
         for new in pages:
             if card.status(new) is None:
-                rev = pointers.revisions.get(cards.rule, "")
-                let = clears.standing(new, cards.rule, key.of(value), rev) is not None
-                statuses[new] = said if let else STATE_UNSURE
+                statuses[new] = STATE_UNSURE
     if not statuses:
         return card
     cards.set_statuses(card.record_id, statuses)
@@ -1176,7 +1165,7 @@ def awaiting_put_back(
         for card in cards.with_open_ones():
             if not _GOES_BACK & set(card.statuses.values()):
                 continue
-            card = _followed(cards, card, pointers, clears, key)
+            card = _followed(cards, card, pointers)
             value = cards.value_of(card.record_id)
             for page, status in card.statuses.items():
                 if status in _GOES_BACK and page in pointers.carriers(card.record_id, [page]):
@@ -1226,9 +1215,8 @@ def put_back(
     That is what the private card says (:data:`~athenaeum.storage.STATE_OWNER_SAID`). The
     clears ledger has to agree, but a row in it puts nothing back by itself.
 
-    *only* these, else every one. A pointer that went to another page with a merge or a split
-    is followed when the answer went there too. When the answer did not, the other page gets a
-    question of its own.
+    *only* these, else every one. When the pointer went to another page with a merge or a
+    split, the card says so. A page it came to in another way gets a question of its own.
     """
     key = stored_key(store, config)
     if key is None:
@@ -1247,7 +1235,7 @@ def put_back(
             if value is None:
                 done |= {(card.record_id, ref): NO_VALUE for ref in wanted}
                 continue
-            now = _followed(cards, card, pointers, clears, key)
+            now = _followed(cards, card, pointers)
             for ref in wanted - set(now.statuses):
                 done[card.record_id, ref] = NO_POINTER
             for ref, status in now.statuses.items():

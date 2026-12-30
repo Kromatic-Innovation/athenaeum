@@ -1931,6 +1931,8 @@ def _perform_merge(
             # as it stood BEFORE this call wrote (never from the merged text, which would
             # carry the old absorbed body a second time) and the absorbed page as it is.
             continue
+        if store is not None:
+            storage.carry_put_back(store, [absorbed_uid], canonical_uid, new_text)
         _add_counts(dropped, plan_dropped)
         _add_counts(not_kept, plan_not_kept)
         record_origins()
