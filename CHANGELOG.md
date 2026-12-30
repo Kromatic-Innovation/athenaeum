@@ -210,7 +210,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#4000).
 - More than three undecided values of one rule on one page are one question, with the answers
   `private`, `not private` and `one by one`. `athenaeum decisions list --include-sensitive` shows
-  the values a privacy question is about (athenaeum#4000).
+  the values a privacy question is about, and `read_entity` with `include_sensitive` also shows
+  what is withheld in a frontmatter field (athenaeum#4000).
 - `athenaeum decisions answer --shown-fingerprint current` answers an item as it is now, and
   prints it (athenaeum#4000).
 - `athenaeum privacy holds --json` is now an object: `holds` has the list it was before, and

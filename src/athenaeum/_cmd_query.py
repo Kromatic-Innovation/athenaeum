@@ -1149,9 +1149,11 @@ def _read_entity_to_stdout(
         if include_excluded and isinstance(entity_dict.get("body"), str):
             # athenaeum#3163: the same flag resolves routed-value pointers in
             # the page body, as the MCP `read_entity` tool does.
-            entity_dict["body"] = facade_for(knowledge_root, config).vault.read_page(
+            opened = facade_for(knowledge_root, config)
+            entity_dict["body"] = opened.vault.read_page(
                 entity_dict["body"], entity_dict.get("frontmatter"), unredacted=True
             )
+            entity_dict["frontmatter"] = opened.vault.read_fields(entity_dict.get("frontmatter"))
         payload = json.dumps(entity_dict, indent=2, default=json_date_default)
     except Exception as exc:  # noqa: BLE001 — deliberately broad, see docstring above
         print(

@@ -70,6 +70,7 @@ from athenaeum.storage import (
     STATE_UNSURE,
     UNNAMED_PAGE,
     WAITING,
+    AccessDenied,
     Card,
     Cards,
     Clear,
@@ -361,6 +362,8 @@ def _squeezed(text: str) -> str:
 def _page_words(page: _Page, value: str, config: dict[str, Any] | None) -> str:
     """How a question names *page*: never with the value, or what looks like one, in it."""
     ref = shown_page(page.ref, [value])
+    if ref.startswith("name:") and _tells(ref.removeprefix("name:"), value, config):
+        ref = UNNAMED_PAGE  # a file name; a uid is random
     named = "a page whose name is not shown" if ref == UNNAMED_PAGE else ref
     title = " ".join(page.title.split())
     hidden = _squeezed(value) in _squeezed(title) or any(detect(active_rules(config), title))
@@ -373,11 +376,13 @@ def _field_of(card: Card) -> str | None:
 
 
 def _tells(name: str, value: str, config: dict[str, Any] | None) -> bool:
-    """Whether the *name* of a field has *value* in it, or anything a detector flags."""
+    """Whether the *name* of a field or file has *value* in it, or anything a detector flags,
+    or as many digits as a number."""
     rules = active_rules(config)
     bare = re.sub(r"[^a-z0-9]", "", value.casefold())
     return (
         (bare != "" and bare in re.sub(r"[^a-z0-9]", "", name.casefold()))
+        or re.search(r"[0-9]{7}", name) is not None
         or any(detect(rules, name))
         or any(detect(rules, re.sub(r"[_.-]+", " ", name)))
     )
@@ -679,12 +684,17 @@ def settle_question(
         )
         if outcome != "applied" or rule is None:
             return outcome, detail
-        why, added = _write_rule(store, rule)
+        why, added = _write_rule(rule)
         return ("held", why) if why else ("applied", f"{added}{detail}")
     except PrivacyRuleError as exc:
         return "held", f"the rule does not fit the other settings: {exc}"
     except ConfigFileError:
         raise
+    except AccessDenied:
+        return "held", (
+            "this caller may not use the private records; the owner can answer with "
+            "`athenaeum decisions answer` on this machine"
+        )
     except READ_ERRORS as exc:
         return "held", f"the private records could not be used ({type(exc).__name__})"
 
@@ -696,10 +706,12 @@ def settled_before(
     can be read. Its text may have been changed, so this gives no right to anything."""
     asked = f"{ASKED}{question.fingerprint}"
     try:
-        cards = [card for _, card in _every_card(store, config)]
+        every = list(every_cards(store, config, _key_or_none_needed(store, config)))
+        return any(cards.any() for cards in every) and not any(
+            asked in card.statuses.values() for cards in every for card in cards.with_open_ones()
+        )
     except READ_ERRORS:
         return False
-    return bool(cards) and all(asked not in card.statuses.values() for card in cards)
 
 
 def withdrawn_rightly(
@@ -728,10 +740,8 @@ def _settle(
     found = [one for one in _open_values(store, config, key, set()) if one.status == asked]
     every = list(every_cards(store, config, key))
     there = {(one.card.record_id, one.page.ref) for one in found}
-    seen = False
     for cards in every:
-        for card in cards:
-            seen = True
+        for card in cards.with_open_ones():
             for page, status in card.statuses.items():
                 if status != asked or (card.record_id, page) in there:
                     continue
@@ -741,7 +751,7 @@ def _settle(
                 # The page is not there any more; it may come back.
                 found.append(_Open(cards, card, _Page(page, "", None, ""), asked, value))
     if not found:
-        if seen and _own_record(every, question):
+        if _own_record(every, question):
             return "applied", "it was settled before"
         return "held", "the private record of the value cannot be read"
     rules = {rule.name: rule for rule in active_rules(config)}
@@ -763,6 +773,8 @@ def _settle(
                 by=BY_OPERATOR,
             )
             rows[row.slot] = row
+    for one in found:  # before anything is recorded: an answer is applied whole or not at all
+        one.cards.check_writable(one.card.record_id)
     append_clears(store, rows.values())
     for one in found:
         one.advance(STATE_MATCHED if private else STATE_PUT_BACK)
@@ -777,7 +789,7 @@ def _settle(
 def _own_record(every: Iterable[Cards], question: PendingQuestion) -> bool:
     """Whether the record *question* names is there, or it is about several."""
     if question.conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
-        return True
+        return any(cards.any() for cards in every)
     record_id = (question.source.split(":") + ["", ""])[2]
     return any(cards.card(record_id) is not None for cards in every)
 
@@ -798,6 +810,7 @@ class _NewRule:
     path: str = ""
     text: str = ""
     why_not: str = ""
+    root: Path | None = None
 
 
 def _new_rule(store: StorageFacade, question: PendingQuestion) -> _NewRule:
@@ -836,15 +849,16 @@ def _new_rule(store: StorageFacade, question: PendingQuestion) -> _NewRule:
     block = with_rule.setdefault("privacy", {})
     block["rules"] = [*(block.get("rules") or []), rule]
     configured_routes(with_rule)
-    return _NewRule(field, path, yaml.safe_dump(rule, sort_keys=False, allow_unicode=True))
+    text = yaml.safe_dump(rule, sort_keys=False, allow_unicode=True)
+    return _NewRule(field, path, text, root=root)
 
 
-def _write_rule(store: StorageFacade, rule: _NewRule) -> tuple[str, str]:
+def _write_rule(rule: _NewRule) -> tuple[str, str]:
     """Write *rule*: ``(why not, what was done)``. A file that is there is never changed."""
-    if not rule.text:
+    if rule.root is None:
         return "", f"a privacy rule for `{rule.field}` is there already; "
     try:
-        files = dir_view(store.directory()).files
+        files = dir_view(rule.root).files
         files.put(rule.path, rule.text.encode("utf-8"), expect=None)
     except (ConflictError, OSError) as exc:
         return f"{rule.path} could not be written ({type(exc).__name__}); answer again", ""
@@ -947,11 +961,14 @@ def open_counts(store: StorageFacade, config: dict[str, Any] | None) -> Mapping[
     return counts
 
 
+def _key_or_none_needed(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey:
+    """The key, or another where nothing is looked up by value: a store without one is read too."""
+    return stored_key(store, config) or ValueKey(hashlib.sha256(b"").digest(), stored=False)
+
+
 def _every_card(
     store: StorageFacade, config: dict[str, Any] | None
 ) -> Iterator[tuple[Cards, Card]]:
-    # Nothing is looked up by value here, so a store without a key is read as well.
-    key = stored_key(store, config) or ValueKey(hashlib.sha256(b"").digest(), stored=False)
-    for cards in every_cards(store, config, key):
+    for cards in every_cards(store, config, _key_or_none_needed(store, config)):
         for card in cards.with_open_ones():
             yield cards, card

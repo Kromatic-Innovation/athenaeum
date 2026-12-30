@@ -2547,6 +2547,21 @@ class VaultSpace:
         )
 
 
+    def read_fields(self, frontmatter: Any) -> Any:
+        """*frontmatter*, or any value in one, with each value the caller may read put back.
+
+        For a reader who asked for the page unredacted, like :meth:`read_page` for its text: a
+        pointer can stand for one text of a field (athenaeum#4000).
+        """
+        if isinstance(frontmatter, dict):
+            return {name: self.read_fields(value) for name, value in frontmatter.items()}
+        if isinstance(frontmatter, list):
+            return [self.read_fields(value) for value in frontmatter]
+        if isinstance(frontmatter, str):
+            return self._reveal_pointers(frontmatter)
+        return frontmatter
+
+
 class VaultReadAsked:
     """A ``vault -> bool`` read check for one caller, asking the facade's authorizer once per vault.
 

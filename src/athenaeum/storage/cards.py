@@ -272,11 +272,17 @@ class Cards:
             if card is not None:
                 yield card
 
+    def any(self) -> bool:
+        """Whether there is a card at all, readable or not."""
+        pages = dir_view(self._dest.root).pages
+        return next(iter(pages.list(f"{self._folder}/")), None) is not None
+
     def with_open_ones(self) -> Iterator[Card]:
         """The cards that wait for something on a page. The others are read, but not parsed,
         because there can be thousands."""
-        for listed in dir_view(self._dest.root).pages.list(f"{self._folder}/"):
-            raw = dir_view(self._dest.root).pages.read(listed.key.name)
+        pages = dir_view(self._dest.root).pages
+        for listed in pages.list(f"{self._folder}/"):
+            raw = pages.read(listed.key.name)
             if raw is not None and any(mark in raw for mark in _OPEN_MARKS):
                 card = self._read(listed.key.name.rpartition("/")[2].removesuffix(".md"))
                 if card is not None and any(s != STATE_MATCHED for s in card.statuses.values()):
@@ -317,6 +323,15 @@ class Cards:
             del meta["on"]
         put_record(self._dest, name, render_frontmatter(meta) + "\n" + body.lstrip("\n"))
         return True
+
+    def check_writable(self, record_id: str) -> None:
+        """Write the card as it is, for a caller about to write something that goes with it.
+
+        Raises what a real change would: ``AccessDenied`` or another error of the location.
+        """
+        name = self._name(record_id)
+        if (raw := dir_view(self._dest.root).pages.read(name)) is not None:
+            put_record(self._dest, name, raw.decode("utf-8"))
 
     def _written_so(self, value: str, page: str, rule_field: str, state: str) -> Card:
         return self.put(value, page=page, rule_field=rule_field, state=state, exact=True)

@@ -642,6 +642,28 @@ def test_approve_writes_nothing_when_the_records_cannot_be_used(
     assert answer(root, asked, "approve").applied and (root / "privacy-rules").exists()
 
 
+@pytest.mark.parametrize("verdict", ["approve", "not private", "private"])
+def test_nothing_is_recorded_when_the_card_cannot_be_written(
+    root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    from athenaeum.storage import cards
+
+    with_field(root, NUMBER)
+    if verdict == "private":
+        moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    asked = questions(root)[0]
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise PermissionError("read only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cards, "put_record", refuse)
+        assert not answer(root, asked, verdict).applied
+    assert ledger_rows(root) == [] and not (root / "privacy-rules").exists()
+    assert answer(root, asked, verdict).applied
+
+
 # --- many values on one page ---
 
 
@@ -852,11 +874,27 @@ def test_values_inside_a_field_are_looked_at_one_by_one(
     assert len(asked) == 2 and "field reach.desk" in " ".join(q.question for q in asked)
 
 
-@pytest.mark.parametrize("name", ["door_4155550134", "desk_mossreed_example_com"])
+def test_the_owner_can_read_a_withheld_field_with_the_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As its pointer and the question say."""
+    from athenaeum.cli import main
+
+    with_field(root, ["ext. 4", NUMBER])
+    compile_store(root, Model({}), monkeypatch)
+    for flags, there in (([], False), (["--include-sensitive"], True)):
+        capsys.readouterr()
+        asked = ["entity", "--class", "company", "--uid", UID, "--path", str(root), *flags]
+        assert main(asked) == 0
+        fields = json.loads(capsys.readouterr().out)["frontmatter"]
+        assert (NUMBER in fields["door_line"][1]) is there and fields["door_line"][0] == "ext. 4"
+
+
+@pytest.mark.parametrize("name", ["door_4155550134", "n4155550134", "desk_mossreed_example_com"])
 def test_a_field_name_that_tells_the_value_is_not_shown(
     root: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    value = "4155550134" if name.startswith("door") else EMAIL
+    value = EMAIL if name.startswith("desk") else "Call 4155550134"
     with_field(root, value, field=name)
     compile_store(root, Model({}), monkeypatch)
     (asked,) = questions(root)

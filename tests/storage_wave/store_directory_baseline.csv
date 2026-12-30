@@ -48,6 +48,7 @@ answer_ingest,_answers_dir_of,1
 answer_ingest,_apply_field_correction,1
 answer_ingest,_apply_reingest_answer,1
 answer_ingest,ingest_answers,3
+answer_ingest,privacy_answer_command,1
 audit,discover_wiki_pages,1
 audit,identity_key,1
 authority_pages,find_duplicates_in_wiki,1
@@ -123,6 +124,7 @@ decision_presentations,load_presentations,1
 decision_presentations,save_presentations,1
 decisions,SubjectResolver.__init__,1
 decisions,_resolve_value_refs,1
+decisions,_show_withheld_values,2
 decisions,_store_decisions,1
 decisions,collect_unframed_decisions,2
 decisions,load_migrated_queue,1
@@ -270,7 +272,7 @@ pii_restore,safe_email_exact,1
 pii_verdicts,record_is_pii,1
 policy_pack_edit_proposals,default_policy_pack_edit_proposals_ledger_path,1
 prior_rulings,load_prior_rulings,1
-privacy_questions,_add_rule,1
+privacy_questions,_new_rule,1
 privacy_questions,_wiki,1
 push_metrics,_pushed_page_texts,1
 push_metrics,build_coverage_worksheet,1
