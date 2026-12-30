@@ -41,6 +41,25 @@ _UNREADABLE_TRIES = 3
 HeldBefore = tuple[tuple[str, tuple[Held, ...]], ...]
 
 
+def _usable(row: dict[str, Any]) -> bool:
+    """Whether *row* has everything :meth:`HeldMemory.remember` writes, in its form."""
+    try:
+        texts = [row["subject"], row["asker"], row["state"]]
+        for page, held in row["pages"]:
+            texts.append(page)
+            for rule, detector, count in held:
+                texts += [rule, detector]
+                if type(count) is not int:
+                    return False
+        return (
+            all(isinstance(text, str) for text in texts)
+            and type(row["tries"]) is int
+            and isinstance(row["answered"], bool)
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 class HeldMemory:
     """The holds of *store*. *asker* names who can be asked now (the model; empty: nobody)."""
 
@@ -50,7 +69,8 @@ class HeldMemory:
         self._rows: dict[tuple[str, str], dict[str, Any]] = {}
         try:
             for row in self._ledger.read(tolerant=True):
-                self._rows[str(row.get("subject")), str(row.get("asker"))] = row
+                if _usable(row):  # a damaged one only costs another try
+                    self._rows[row["subject"], row["asker"]] = row
         except (OSError, local.LocalRefusal):
             pass  # as if nothing was held before
         self._key = self._stored_key() if self._rows else None
@@ -82,17 +102,17 @@ class HeldMemory:
         else:
             rows = [row for row in (self._rows.get((hashed, self._asker)),) if row is not None]
         for row in rows:
-            if row.get("tries", 0) < _UNREADABLE_TRIES and not row.get("answered"):
+            if row["tries"] < _UNREADABLE_TRIES and not row["answered"]:
                 continue
             before = tuple(
-                (str(page), tuple(Held(str(r), str(d), int(n)) for r, d, n in held))
+                (page, tuple(Held(rule, detector, count) for rule, detector, count in held))
                 for page, held in row["pages"]
             )
             pages = tuple(page for page, _ in before)
             if pages not in self._decided:
                 self._decided[pages] = self._about(self._key, pages)
             data = content()
-            if data is not None and row.get("state") == self._state(
+            if data is not None and row["state"] == self._state(
                 self._key, self._decided[pages], data
             ):
                 return before
@@ -110,7 +130,7 @@ class HeldMemory:
         about = self._about(key, tuple(page for page, _ in held))
         state = self._state(key, about, content)
         before = self._rows.get((hashed, self._asker))
-        tries = int(before.get("tries", 0)) if before and before.get("state") == state else 0
+        tries = before["tries"] if before is not None and before["state"] == state else 0
         row = {
             "at": now_iso(),
             "subject": hashed,

@@ -244,6 +244,29 @@ def test_the_record_has_no_value(root: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert EMAIL not in text and "mossreed" not in text
 
 
+def test_a_damaged_record_stops_no_run_and_only_costs_another_try(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = Model({})
+    compile_store(root, model, monkeypatch)
+    ledger = local.ledger("privacy_held")
+    (row,) = ledger.read()
+    broken: list[dict[str, Any]] = [
+        {},
+        {**row, "pages": None},
+        {**row, "pages": [["bbbb0001"]]},
+        {**row, "pages": [[UID, [["rule", "detector", "many"]]]]},
+        {**row, "tries": "1"},
+        {**row, "subject": None},
+        {key: value for key, value in row.items() if key != "state"},
+    ]
+    for bad in broken:
+        ledger.append(bad)
+    assert compile_store(root, model, monkeypatch) == 0 and len(model.asked) == 1
+    ledger.append({**row, "state": "another"})
+    assert compile_store(root, model, monkeypatch) == 1 and len(model.asked) == 2
+
+
 def test_without_the_key_or_the_record_a_note_is_tried(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
