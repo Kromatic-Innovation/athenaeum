@@ -81,6 +81,15 @@ class Labels:
             return None
         return _norm(raw) if _norm(raw) in self.order else None
 
+    def of_meta(self, meta: Mapping[str, object]) -> str | None:
+        """:meth:`of` for a page's parsed frontmatter."""
+        value = meta.get(self.key)
+        if value is None or value == "":
+            return self.unlabelled
+        if not isinstance(value, str) or value.strip().casefold() not in self.order:
+            return None
+        return value.strip().casefold()
+
     def joins(self, note_text: str, page_text: str) -> bool:
         """Whether the note *note_text* may join the page *page_text*."""
         return may_join(self.of(note_text), self.of(page_text), self.order)

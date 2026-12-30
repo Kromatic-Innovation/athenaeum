@@ -14,13 +14,18 @@ import pytest
 import yaml
 
 from athenaeum import embedding
-from athenaeum.storage import load_config
 from athenaeum.config_core import StorageConfigError
+from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.librarian import run
-from athenaeum.models import parse_frontmatter
+from athenaeum.merge import merge_cluster_row
+from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.page_labels import may_join
+from athenaeum.page_recompile_apply import access_widening_reason
+from athenaeum.storage import content_reader_for, load_config
+from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.routing import configured_routes
 from athenaeum.storage.withheld import card_from, read_locations
+from athenaeum.stricter_note import guard_for, keep_pointers, label_rule, takes_unlabelled
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -292,3 +297,179 @@ def test_a_private_part_that_is_not_private_is_refused(
     (tmp_path / "athenaeum.yaml").write_text(yaml.safe_dump(config))
     with pytest.raises(StorageConfigError):
         configured_routes(load_config(tmp_path))
+
+
+def _classifying(name: str) -> Any:
+    """A model that finds *name* in the note, and writes a page or a merge."""
+
+    def respond(params: dict[str, Any]) -> str:
+        user = params["messages"][0]["content"]
+        if "## Existing page content" in user:
+            return json.dumps({"ops": [{"op": "append_section", "text": "Heard."}]})
+        if "## Entity to create" in user:
+            return f"# {name}\n\nThe board discussed {SENTINEL}.\n\n[^1]: src"
+        return json.dumps(
+            [
+                {
+                    "name": name,
+                    "entity_type": "company",
+                    "tags": [],
+                    "access": "internal",
+                    "observations": f"Discussed {SENTINEL}.",
+                }
+            ]
+        )
+
+    return respond
+
+
+def _compile_as(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, respond: Any
+) -> list[str]:
+    asked: list[str] = []
+
+    def record(params: dict[str, Any]) -> str:
+        asked.append(params["messages"][0]["content"])
+        return respond(params)
+
+    client = _FakeClient(record)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    assert run(_store_over(root), batch_mode=batch) == 0
+    return asked
+
+
+@BOTH
+def test_a_page_found_by_name_is_guarded_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note = f"---\naccess: confidential\n---\n\nBrackenfold discussed {SENTINEL}.\n"
+    root = _root(tmp_path, [note])
+
+    asked = _compile_as(root, monkeypatch, batch, _classifying("Brackenfold"))
+
+    assert not _merge_requests(asked)
+    assert SENTINEL not in _outside(root)
+    assert _page(root, "zq000004").count(_cards(root)[0].pointer) == 1
+
+
+@BOTH
+def test_a_new_page_is_no_looser_than_its_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note = f"---\naccess: confidential\n---\n\nHarrowgate Looms discussed {SENTINEL}.\n"
+    root = _root(tmp_path, [note])
+
+    _compile_as(root, monkeypatch, batch, _classifying("Harrowgate Looms"))
+
+    pages = [p for p in (root / "wiki").glob("*.md") if "Harrowgate" in p.read_text()]
+    [page] = [p for p in pages if not p.name.startswith("_")]
+    assert parse_frontmatter(page.read_text())[0]["access"] == "confidential"
+
+
+@BOTH
+def test_an_opt_out_is_kept_and_its_wording_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note = (
+        "---\nuid: zq000001\naccess: confidential\n---\n\n"
+        f"Do not email two@example.com. {SENTINEL} reported it.\n"
+    )
+    root = _root(tmp_path, [note])
+
+    _compile(root, monkeypatch, batch)
+
+    meta, _ = parse_frontmatter(_page(root, "zq000001"))
+    assert meta["do_not_email"] is True
+    assert "do_not_email_reason" not in meta
+    assert SENTINEL not in _outside(root)
+
+
+def test_a_question_about_a_stricter_note_does_not_repeat_it(tmp_path: Path) -> None:
+    root = _root(tmp_path, [_note("zq000001", "confidential")])
+    path = next((root / "raw").rglob("*.md"))
+    guard = guard_for("sessions/x.md", path, "", _store_over(root), load_config(root))
+    assert guard is not None
+    question = EscalationItem(
+        raw_ref="sessions/x.md",
+        entity_name=SENTINEL,
+        conflict_type="ambiguous",
+        description=SENTINEL,
+    )
+
+    [kept] = guard.redact([question])
+
+    assert SENTINEL not in f"{kept.entity_name} {kept.description}"
+    assert _cards(root)[0].pointer in kept.description
+
+
+def test_a_pointer_survives_a_merge_that_drops_it() -> None:
+    pointer = pointer_text("stricter-note", "0" * 32)
+    assert pointer in keep_pointers(f"old\n\n{pointer}\n", "rewritten\n")
+    assert keep_pointers(f"old {pointer}", f"new {pointer}") == f"new {pointer}"
+
+
+def _person(root: Path, uid: str, access: str) -> Path:
+    path = root / "wiki" / f"{uid}-wren-tallow.md"
+    path.write_text(
+        f"---\nuid: {uid}\ntype: person\nname: Wren Tallow\naccess: {access}\n"
+        f"apollo_id: apo-x\ncreated: '2026-08-20'\nupdated: '2026-08-20'\n---\n\n# Wren\n"
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    "other,merged", [("confidential", False), ("mystery", False), ("internal", True)]
+)
+def test_pages_with_different_labels_are_not_merged(
+    tmp_path: Path, other: str, merged: bool
+) -> None:
+    root = _root(tmp_path, [])
+    kept = _person(root, "11111111", "internal")
+    gone = _person(root, "22222222", other)
+    before = (kept.read_text(), gone.read_text())
+    pair = DuplicatePair(
+        canonical_uid="11111111",
+        absorbed_uid="22222222",
+        match_signal="apollo_id",
+        canonical_path=str(kept),
+        absorbed_path=str(gone),
+    )
+
+    report = merge_duplicate_persons([pair], apply=True, store=_store_over(root))
+
+    if merged:
+        assert report.merged == 1
+    else:
+        assert "labels" in report.errors[0]
+        assert (kept.read_text(), gone.read_text()) == before
+
+
+@pytest.mark.parametrize("label,joins", [("confidential", False), ("open", True)])
+def test_a_cluster_member_stricter_than_a_compiled_page_is_left_out(
+    tmp_path: Path, label: str, joins: bool
+) -> None:
+    member = tmp_path / "scope" / "feedback_one.md"
+    member.parent.mkdir()
+    member.write_text(
+        f"---\nname: one\ntype: feedback\naccess: {label}\n---\n\n{SENTINEL}\n"
+    )
+    entry = merge_cluster_row(
+        {"cluster_id": "c1", "member_paths": [str(member)]},
+        indexed_roots=[tmp_path],
+        am_by_path={},
+        config=CONFIG,
+        reader=content_reader_for(tmp_path),
+    )
+    assert (entry is not None) is joins
+
+
+def test_a_page_takes_unlabelled_text_only_when_its_label_does(tmp_path: Path) -> None:
+    rule = label_rule(CONFIG)
+    root = _root(tmp_path, [])
+    takes = {
+        uid: takes_unlabelled(next((root / "wiki").glob(f"{uid}-*.md")), rule)
+        for uid in _PAGES
+    }
+    assert takes == {"zq000001": True, "zq000002": True, "zq000003": False, "zq000004": True}
+    assert access_widening_reason({"access": "confidential"}, {"access": "internal"}, rule)
+    assert not access_widening_reason({"access": "internal"}, {"access": "internal"}, rule)

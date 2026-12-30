@@ -103,6 +103,7 @@ from athenaeum.decision_framing import (
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import local
+from athenaeum.stricter_note import label_rule, takes_unlabelled
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a hard import
     from athenaeum.answers import PendingQuestion
@@ -2148,6 +2149,21 @@ def _apply_short_name_escalated_answer(
             applied=False,
             error_code="uid_not_found",
             message=f"no page found for uid {target_uid!r}; item stays open",
+        )
+
+    if pq.recovered_observation and not takes_unlabelled(
+        page_path, label_rule(None, store.directory())
+    ):
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="labels_differ",
+            message=(
+                f"page uid {target_uid!r} has a label that takes no unlabelled text "
+                "(privacy.labels); item stays open"
+            ),
         )
 
     new_name = answer.name.strip()

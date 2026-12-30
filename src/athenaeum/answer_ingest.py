@@ -82,6 +82,7 @@ from athenaeum.sidecar_blocks import (
     outside_fences,
 )
 from athenaeum.storage import local
+from athenaeum.stricter_note import label_rule, labels_differ, takes_unlabelled
 from athenaeum.triage_settled import HELD_MESSAGE, held_by
 
 log = logging.getLogger(__name__)
@@ -869,6 +870,18 @@ def _writeback_source(
             member_paths = list(dict.fromkeys(redirects.get(p, p) for p in member_paths))
         if not member_paths:
             return 0
+
+        # athenaeum#4490: an answer has no label, so it is not written onto a page that
+        # takes no unlabelled text; and no edit may carry text between pages whose labels
+        # differ.
+        if pq.compiled_page or _parse_verdict(answer_text)[0] not in ENACTING_ACTIONS:
+            rule = label_rule(config, member_paths[0].parent.parent)
+            member_paths = [p for p in member_paths if takes_unlabelled(p, rule)]
+            if not member_paths:
+                log.warning("answers: no page of this answer takes it (privacy.labels)")
+                return 0
+            if labels_differ(member_paths, rule):
+                client = None
 
         # Issue athenaeum#2519: a contradiction question with a stored
         # compiled-page target writes back DIRECTLY to that page. It names

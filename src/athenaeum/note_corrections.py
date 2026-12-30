@@ -138,6 +138,7 @@ from athenaeum.page_decompose import (
     parse_bullets,
     parse_definitions,
 )
+from athenaeum.page_labels import may_join
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
@@ -148,6 +149,7 @@ from athenaeum.storage import (
     read_file,
     write_file,
 )
+from athenaeum.stricter_note import label_rule
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -1041,6 +1043,17 @@ def _plan_and_commit(
     resolution = _resolve(envelope, body, index=idx, source_path=source_path)
     if resolution.problems:
         raise NoteCorrectionError("; ".join(resolution.problems))
+
+    rule = label_rule(None, store.directory())
+    if rule is not None and any(
+        not may_join(
+            rule.of_meta(meta), rule.of_meta(_read_page_versioned(t)[0]), rule.order
+        )
+        for t in resolution.move_targets.values()
+    ):
+        raise NoteCorrectionError(
+            "a move target's label does not take the source page's text (privacy.labels)"
+        )
 
     raw_bullets, _ = parse_bullets(body)
     raw_by_ordinal = {ordinal: raw for ordinal, raw, _refs in raw_bullets}

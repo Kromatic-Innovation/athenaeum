@@ -126,6 +126,7 @@ from athenaeum.store_boundary import (
     assert_same_surface,
     locator_for,
 )
+from athenaeum.stricter_note import label_rule, labels_differ
 from athenaeum.undone_folds import (
     ERROR_UNDONE_BEFORE,
     UNDONE_BEFORE_MESSAGE,
@@ -945,6 +946,21 @@ def _hold_refusal(
         "ok": False,
         "error_code": "hold_not_recorded",
         "message": f"{why}. Nothing was merged; put that right and answer again",
+        "resolved_block": None,
+    }
+
+
+def _label_refusal(
+    store: storage.StorageFacade, sources: list[str], target: Path
+) -> dict | None:
+    """Refuse to merge pages whose labels differ (athenaeum#4490). The question stays open."""
+    pages = [Path(s) for s in sources]
+    if not labels_differ([target, *pages], label_rule(None, store.directory())):
+        return None
+    return {
+        "ok": False,
+        "error_code": "labels_differ",
+        "message": "the pages have different labels (privacy.labels). Nothing was merged",
         "resolved_block": None,
     }
 
@@ -2595,6 +2611,8 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _fold_sources, resolved_target):
+                return refusal
             # Issue athenaeum#4152: no writer's draft drops a value unasked.
             if refusal := drop_refusal(
                 target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
@@ -2773,6 +2791,8 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _sources, target_path):
+                return refusal
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
                 return refusal
             _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)

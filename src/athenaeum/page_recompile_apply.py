@@ -189,6 +189,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.page_labels import Labels, labels_of, may_join
 from athenaeum.page_recompile import (
     SegmentResult,
     check_conservation,
@@ -753,7 +754,9 @@ def _insert_relocated(target_body: str, section: str, definition_lines: "Sequenc
 
 
 def access_widening_reason(
-    source_meta: "Mapping[str, Any]", target_meta: "Mapping[str, Any]"
+    source_meta: "Mapping[str, Any]",
+    target_meta: "Mapping[str, Any]",
+    labels: Labels | None = None,
 ) -> str:
     """Why *target_meta*'s read scope is WIDER than *source_meta*'s, or ``""``
     (AC2 -- a hard refusal, never a warning).
@@ -776,6 +779,10 @@ def access_widening_reason(
     is the fail-closed direction for this check: a move onto a page whose
     access cannot be established is refused rather than assumed safe.
     """
+    if labels is not None and not may_join(
+        labels.of_meta(source_meta), labels.of_meta(target_meta), labels.order
+    ):
+        return "the target's label does not take the source's text (privacy.labels)"
     source_access = str(source_meta.get("access") or "")
     target_access = str(target_meta.get("access") or "")
     source_roles, source_public = effective_audience(dict(source_meta))
@@ -1529,7 +1536,10 @@ def compute_apply(
     parent_uid = str(page_meta.get("uid") or plan.uid)
     parent_name = str(page_meta.get("name") or parent_uid)
     parent_type = str(page_meta.get("type") or "")
-    parent_access = str(page_meta.get("access") or "internal")
+    labels = labels_of(config)
+    parent_access = str(
+        page_meta.get("access") or (labels.unlabelled if labels is not None else "internal")
+    )
     raw_tags = page_meta.get("tags")
     parent_tags = list(raw_tags) if isinstance(raw_tags, list) else []
 
@@ -1612,6 +1622,8 @@ def compute_apply(
         rendered = entity.render()
         sub_meta, sub_body = parse_frontmatter(rendered)
         sub_meta["parent"] = parent_uid
+        if labels is not None and labels.key in page_meta:
+            sub_meta[labels.key] = page_meta[labels.key]
         # Issue athenaeum#2651: a never-merge ruling is per claim, not per
         # file, so every sub-page inherits each ``merge_rejected_with`` entry
         # the parent holds -- via the same carry helper a fold uses.
@@ -1749,7 +1761,7 @@ def compute_apply(
             issues.append(PlanIssue("move-target-inactive", target_uid))
             continue
         # AC2: a HARD refusal, with no write, never a warning.
-        widening = access_widening_reason(page_meta, target_meta)
+        widening = access_widening_reason(page_meta, target_meta, labels_of(config))
         if widening:
             issues.append(PlanIssue("move-target-access-wider", f"{target_uid}: {widening}"))
             continue
@@ -1815,7 +1827,7 @@ def compute_apply(
             if is_inactive_relation_target(alias_target_meta):
                 issues.append(PlanIssue("alias-move-target-inactive", alias_target_uid))
                 continue
-            alias_widening = access_widening_reason(page_meta, alias_target_meta)
+            alias_widening = access_widening_reason(page_meta, alias_target_meta, labels_of(config))
             if alias_widening:
                 issues.append(
                     PlanIssue(

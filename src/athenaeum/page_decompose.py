@@ -91,8 +91,10 @@ from pydantic import ValidationError
 from athenaeum.entity_resolution import normalize_name
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
+from athenaeum.page_labels import may_join
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import content_reader_for, dir_view, load_entity_index, local
+from athenaeum.stricter_note import label_rule
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -1198,6 +1200,17 @@ def apply_report(
             f"{len(invalid_pages)} page(s) would fail frontmatter validation: "
             + "; ".join(invalid_pages)
         )
+
+    rule = label_rule(None, store.directory())
+    if rule is not None and source_path is not None:
+        source_meta_now = _read_page(source_path)[0]
+        for bullet, target_path in plans:
+            target_meta, _ = _read_page(target_path)
+            if not may_join(rule.of_meta(source_meta_now), rule.of_meta(target_meta), rule.order):
+                problems.append(
+                    f"{bullet.id}: the target's label does not take the source's text "
+                    "(privacy.labels)"
+                )
 
     if problems:
         raise DecomposeError("; ".join(problems))

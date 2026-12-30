@@ -81,6 +81,7 @@ from athenaeum.storage import (
 )
 from athenaeum.store_boundary import assert_same_surface, locator_for, same_surface
 from athenaeum.store_links import admit_page_write, link_index_for
+from athenaeum.stricter_note import label_rule, labels_differ
 from athenaeum.triage_settled import follow_fold
 
 #: How many times a read-modify-write re-plans against a fresh read when a concurrent
@@ -2392,6 +2393,17 @@ def merge_duplicate_persons(
             try:
                 for path in (cpath, apath):
                     report.references_rewritten += run.settle(path)
+                rule_root = (
+                    store.directory()
+                    if store is not None
+                    else cpath.parent.parent
+                )
+                if labels_differ([cpath, apath], label_rule(None, rule_root)):  # athenaeum#4490
+                    report.errors.append(
+                        f"{pair.absorbed_uid}: the two pages have different labels "
+                        "(privacy.labels), so they are not merged"
+                    )
+                    continue
                 if apply and store is not None and (why := follow_fold(store, [apath], cpath)):
                     report.errors.append(f"{pair.absorbed_uid}: {why}")  # athenaeum#4361
                     continue

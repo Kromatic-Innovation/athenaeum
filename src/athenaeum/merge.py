@@ -143,6 +143,7 @@ from athenaeum.storage import (
     read_file,
     require_writable_paths,
 )
+from athenaeum.stricter_note import label_rule, note_fits_unlabelled, takes_unlabelled
 
 log = logging.getLogger(__name__)
 
@@ -922,6 +923,8 @@ def merge_cluster_row(
 
     members: list[tuple[str, AutoMemoryFile]] = []
     resolved_member_paths: list[str] = []
+    rule = label_rule(config)
+    stricter = 0
     for mp in member_paths_raw:
         resolved = resolve_member_path(mp, indexed_roots)
         if resolved is None:
@@ -930,6 +933,9 @@ def merge_cluster_row(
                 cluster_id,
                 mp,
             )
+            continue
+        if not note_fits_unlabelled(resolved, rule):  # athenaeum#4490
+            stricter += 1
             continue
         key = str(resolved)
         am = am_by_path.get(key)
@@ -1057,6 +1063,14 @@ def merge_cluster_row(
             continue
         members.append((mp, am))
         resolved_member_paths.append(mp)
+
+    if stricter:
+        log.warning(
+            "cluster %s: %d member(s) have a label stricter than a compiled page takes "
+            "(privacy.labels); left out and kept in raw/",
+            cluster_id,
+            stricter,
+        )
 
     if not members:
         # Either no members resolved, or every resolved member is inactive
@@ -1728,6 +1742,19 @@ def merge_clusters_to_wiki(
                 for page, on_it in known:
                     storage.record_hold(page, on_it, writer="librarian", cache_dir=None)
                 write_heartbeat.tick(entry.cluster_id or "held", error=1)
+                continue
+            existing = wiki_view.root / entry.filename
+            if existing.exists() and not takes_unlabelled(existing, label_rule(resolved_config)):
+                # athenaeum#4490: a rewrite would give the page text its label does not
+                # take, and drop the label. Left as it is.
+                held += 1
+                held_members += [am.path for am in entry.resolved_members]
+                log.warning(
+                    "merge: %s has a label a compiled page cannot keep (privacy.labels); "
+                    "not rewritten",
+                    entry.filename,
+                )
+                write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
                 continue
             try:
                 if out_wiki_root is None:

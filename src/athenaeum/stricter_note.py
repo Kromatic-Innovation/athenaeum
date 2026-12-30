@@ -47,7 +47,17 @@ from athenaeum.storage.screen import VAULT_RECORD_DIR
 from athenaeum.storage.withheld import STATE_MATCHED, Card, card_from
 from athenaeum.store_links import admit_page_write
 
-__all__ = ["NoteGuard", "NotPlacedError", "guard_for", "keep_off_pages", "keep_pointers"]
+__all__ = [
+    "NoteGuard",
+    "NotPlacedError",
+    "guard_for",
+    "keep_off_pages",
+    "keep_pointers",
+    "label_rule",
+    "labels_differ",
+    "note_fits_unlabelled",
+    "takes_unlabelled",
+]
 
 log = logging.getLogger(__name__)
 
@@ -293,3 +303,48 @@ def keep_off_pages(
             guard.keep_off(path, index=index)
             kept[str(uid)] = None
     return joined, list(kept)
+
+
+def label_rule(config: dict[str, Any] | None, root: Path | None = None) -> Labels | None:
+    """The label rule of *config*, or of the knowledge root *root* when a caller has none."""
+    if config is None and root is not None:
+        config = load_config(root)
+    return labels_of(config)
+
+
+def _page(path: Path) -> str | None:
+    try:
+        data = read_file(path)
+        return None if data is None else data.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def takes_unlabelled(path: Path, labels: Labels | None) -> bool:
+    """Whether text with no label, such as an answer or a correction, may be added to the
+    page at *path*. A page that cannot be read takes none."""
+    if labels is None:
+        return True
+    text = _page(path)
+    return text is not None and labels.accepts_unlabelled(text)
+
+
+def labels_differ(paths: Sequence[Path], labels: Labels | None) -> bool:
+    """Whether the pages at *paths* may not be merged: their labels are not all one known
+    label. A path with no file is left out."""
+    if labels is None:
+        return False
+    texts = [_page(p) for p in paths if p.exists()]
+    if len(texts) < 2:
+        return False
+    first = texts[0]
+    return first is None or any(t is None or not labels.same(first, t) for t in texts[1:])
+
+
+def note_fits_unlabelled(path: Path, labels: Labels | None) -> bool:
+    """Whether the note or memory at *path* may join a page with no label, such as one
+    compiled from a cluster. One that cannot be read may not."""
+    if labels is None:
+        return True
+    text = _page(path)
+    return text is not None and may_join(labels.of(text), labels.unlabelled, labels.order)
