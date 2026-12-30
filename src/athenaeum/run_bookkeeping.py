@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -279,9 +279,57 @@ def _is_private(raw: Any) -> bool:
 def record_unplaced(
     ctx: Any, raws: list[Any], *, ledger: dict[str, dict[str, Any]] | None = None
 ) -> None:
-    """Count the notes whose private card could not be written, so that each waits longer
-    before the model is asked about it again (athenaeum#4490). *ledger* is the list the
-    live loop holds; without it the list is read and written here."""
+    """Note the notes whose private card could not be written (athenaeum#4490). Each
+    waits longer every time before the model is asked about it again, and is tried until
+    the private location takes it: nothing counts toward setting it aside. *ledger* is
+    the list the live loop holds; without it the list is read and written here."""
+
+    def wait(entries: dict[str, dict[str, Any]], raw: Any) -> None:
+        entry = entries.get(raw.ref)
+        earlier = (
+            entry
+            if isinstance(entry, dict) and entry.get("hash") == stuck_content_hash(raw)
+            else {}
+        )
+        failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
+        record_stuck_failure(
+            entries,
+            raw,
+            error="NotPlacedError",
+            action=None,
+            threshold=sys.maxsize,
+            now=ctx.now,
+        )
+        entries[raw.ref] |= {"failures": failures, "waits": waits + 1}
+
+    _record_waiting(ctx, raws, ledger, wait)
+
+
+def record_refused(ctx: Any, raws: list[Any]) -> None:
+    """Count the stricter notes a batch run kept because their new page was refused, as
+    the live loop counts a retained note, so that they are not asked about for ever."""
+
+    def count(entries: dict[str, dict[str, Any]], raw: Any) -> None:
+        crossed = record_stuck_failure(
+            entries,
+            raw,
+            error="new-page-refused",
+            action=None,
+            threshold=librarian_stuck_file_threshold(ctx.config),
+            now=ctx.now,
+        )
+        if crossed is not None:
+            surface_newly_stuck(ctx, raw, crossed)
+
+    _record_waiting(ctx, raws, None, count)
+
+
+def _record_waiting(
+    ctx: Any,
+    raws: list[Any],
+    ledger: dict[str, dict[str, Any]] | None,
+    record: Callable[[dict[str, dict[str, Any]], Any], None],
+) -> None:
     if ctx.dry_run or not raws:
         return
     wiki = None
@@ -292,18 +340,8 @@ def record_unplaced(
         entries = load_stuck_ledger(wiki.store, location=wiki.location)
     else:
         entries = ledger
-    threshold = librarian_stuck_file_threshold(ctx.config)
     for raw in raws:
-        crossed = record_stuck_failure(
-            entries,
-            raw,
-            error="NotPlacedError",
-            action=None,
-            threshold=threshold,
-            now=ctx.now,
-        )
-        if crossed is not None:
-            surface_newly_stuck(ctx, raw, crossed)
+        record(entries, raw)
     if wiki is not None:
         write_stuck_ledger(wiki.store, entries, config=ctx.config, location=wiki.location)
 

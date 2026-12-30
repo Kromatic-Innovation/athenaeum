@@ -208,7 +208,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   cannot be told counts as the strictest, a stricter note is not committed in `raw/` (also
   with `librarian.hold_unscreened_raw: false`, which is about unscreened values), the
   committed cluster report counts stricter memories instead of naming them, and
-  two pages with different labels are not merged. Off unless `order`, `unlabelled` and
+  two pages with different labels are not merged. Each note has its own card, read back
+  before the raw file is removed; `athenaeum doctor` names notes whose label cannot be read. Off unless `order`, `unlabelled` and
   `private_part` are set; before this, `privacy.labels` was refused. See
   [privacy rules](docs/guides/privacy-rules.md) (athenaeum#4490).
 - Eval harness: a layer for privacy decisions that reports how often a private value is

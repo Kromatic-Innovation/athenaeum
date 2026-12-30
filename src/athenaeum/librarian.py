@@ -303,6 +303,7 @@ from athenaeum.run_bookkeeping import (
     record_batch_holds,
     record_machine_failure,
     record_model_wait,
+    record_refused,
     record_request_errors,
     record_stuck_failure,
     record_unplaced,
@@ -7403,9 +7404,13 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.batch_reconciliation = dict(outcome.reconciliation)
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
-    record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
+    _kept = {raw.ref for raw in [*outcome.unplaced, *outcome.refused]}  # athenaeum#4490
+    record_request_errors(
+        ctx, outcome.request_errors, [r for r in outcome.collected_refs if r not in _kept]
+    )
     record_batch_holds(ctx, outcome.privacy_held)
     record_unplaced(ctx, outcome.unplaced)
+    record_refused(ctx, outcome.refused)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -7943,13 +7948,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         | set(outcome.in_flight_refs)
                         | set(outcome.privacy_held)
                     )
+                    _kept = {r.ref for r in [*outcome.unplaced, *outcome.refused]}
                     record_request_errors(
                         ctx,
                         outcome.request_errors,
-                        [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
+                        [r.ref for r in ctx.raw_files if r.ref not in _unfinished | _kept],
                     )
                     record_batch_holds(ctx, outcome.privacy_held)
                     record_unplaced(ctx, outcome.unplaced)
+                    record_refused(ctx, outcome.refused)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
@@ -8669,6 +8676,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 exc, _storage.HeldPublicWrite | privacy_decide.UndecidedText
                             ):
                                 note_privacy_hold(ctx, stuck_ledger, raw)
+                            elif isinstance(exc, NotPlacedError):
+                                # athenaeum#4490: waits, and is never set aside.
+                                record_unplaced(ctx, [raw], ledger=stuck_ledger)
                             elif stuck_ledger_mod.is_machine_failure(exc):
                                 _crossed = record_machine_failure(
                                     stuck_ledger,

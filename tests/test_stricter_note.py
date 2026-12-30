@@ -17,7 +17,8 @@ import anthropic as anthropic_mod
 import pytest
 import yaml
 
-from athenaeum import batch_state, embedding, memory_passes, run_bookkeeping, storage
+from athenaeum import batch as batch_module
+from athenaeum import batch_state, compile_file, embedding, memory_passes, run_bookkeeping, storage
 from athenaeum.answer_ingest import _writeback_source
 from athenaeum.answers import PendingQuestion
 from athenaeum.batch import collect_pending_batches, process_batch_run
@@ -1440,3 +1441,66 @@ def test_doctor_names_a_note_whose_label_cannot_be_read(tmp_path: Path) -> None:
     assert found.status == "warn" and found.detail.startswith("2 raw note(s)")
     assert str(broken) in found.detail and str(unterminated) in found.detail
     assert "fine.md" not in found.detail
+
+
+# -- what waits, and what is set aside -----------------------------------------
+
+_NO_PAUSE = {**CONFIG, "librarian": {"stuck_file_backoff_base_seconds": 0}}
+
+
+def _run(root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, respond: Any) -> int:
+    asked: list[str] = []
+
+    def record(params: dict[str, Any]) -> str:
+        asked.append(params["messages"][0]["content"])
+        return respond(params)
+
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: _FakeClient(record))
+    run(_store(root), batch_mode=batch)
+    return len(asked)
+
+
+@BOTH
+def test_a_note_is_tried_again_once_its_private_location_is_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path, [_note("zq000001", "confidential")], _NO_PAUSE)
+    (root / "vault").write_text("not a directory")
+    respond = _classifying("Thornhollow")
+    for _attempt in range(5):
+        _run(root, monkeypatch, batch, respond)
+    assert list((root / "raw").rglob("*.md")) and not _cards(root)
+
+    (root / "vault").unlink()
+    _run(root, monkeypatch, batch, respond)
+
+    [card] = _cards(root)
+    assert card.pointer in _page(root, "zq000001")
+    assert not list((root / "raw").rglob("*.md"))
+
+
+@BOTH
+def test_a_refused_new_page_is_not_asked_for_on_every_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note = f"---\naccess: confidential\n---\n\nHarrowgate Looms discussed {SENTINEL}.\n"
+    root = _root(tmp_path, [note], _NO_PAUSE)
+    for module in (compile_file, batch_module):
+        monkeypatch.setattr(module, "guard_entity_write_type", lambda *a, **k: False)
+    respond = _classifying("Harrowgate Looms")
+
+    calls = [_run(root, monkeypatch, batch, respond) for _attempt in range(6)]
+
+    assert calls[0] and calls[3:] == [0, 0, 0], calls
+    assert list((root / "raw").rglob("*.md"))
+
+
+def test_a_failed_batch_logs_its_status_and_request_id() -> None:
+    cause = RuntimeError(f"refused: {SENTINEL}")
+    cause.status_code, cause.request_id = 529, "req_011abc"  # type: ignore[attr-defined]
+    error = ValueError(f"batch failed: {SENTINEL}")
+    error.__cause__ = cause
+
+    shown = str(batch_module._shown_error(error, CONFIG))
+
+    assert shown == "ValueError status_code=529 request_id=req_011abc"

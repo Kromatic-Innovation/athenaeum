@@ -967,6 +967,8 @@ class BatchRunResult:
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
     #: athenaeum#4490: failed notes whose private card could not be written.
     unplaced: list[RawFile] = field(default_factory=list)
+    #: Stricter notes kept because their new page was refused (athenaeum#4490).
+    refused: list[RawFile] = field(default_factory=list)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
     #: wall-clock deadline arrived. Kept SEPARATE from ``failed_refs`` (which
@@ -1290,9 +1292,18 @@ def _retain_on_label_change(st: _FileState, page: Path) -> None:
 
 
 def _shown_error(exc: BaseException, config: Any) -> object:
-    """*exc* as a log line says it. With a label rule its type only: a batch error's message
-    can repeat text of a stricter note (athenaeum#4490)."""
-    return type(exc).__name__ if labelled(config) else exc
+    """*exc* as a log line says it. With a label rule its type, status code and request id
+    only: a batch error's message can repeat text of a stricter note (athenaeum#4490)."""
+    if not labelled(config):
+        return exc
+    parts = [type(exc).__name__]
+    for name in ("status_code", "request_id"):
+        for error in (exc, getattr(exc, "last_error", None), exc.__cause__):
+            value = getattr(error, name, None)
+            if isinstance(value, int) or (isinstance(value, str) and value):
+                parts.append(f"{name}={value}")
+                break
+    return " ".join(parts)
 
 
 def _note_held(
@@ -3350,7 +3361,9 @@ def process_batch_run(
                     private_ref=private_ref(guard),
                 ):
                     result.type_rejected += 1
-                    st.retain_raw |= private_ref(guard) is not None
+                    if private_ref(guard) is not None:
+                        st.retain_raw = True
+                        result.refused.append(st.raw)
                     continue
                 _ro_refusal = refuse_read_only_write(
                     _create_root / entity.filename,
@@ -3374,6 +3387,8 @@ def process_batch_run(
                 ):
                     _link_refused = True
                     _refused_otherwise |= hold_counts() == _held
+                    if private_ref(guard) is not None and hold_counts() == _held:
+                        result.refused.append(st.raw)  # no privacy hold covers it
                     continue
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
@@ -3541,6 +3556,8 @@ class BatchCollectResult:
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
     #: athenaeum#4490: failed notes whose private card could not be written.
     unplaced: list[RawFile] = field(default_factory=list)
+    #: Stricter notes kept because their new page was refused (athenaeum#4490).
+    refused: list[RawFile] = field(default_factory=list)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).
     in_flight_refs: list[str] = field(default_factory=list)
@@ -4357,6 +4374,7 @@ def collect_pending_batches(
         out.type_rejected += applied.type_rejected  # issue athenaeum#1196
         out.failed_refs.extend(applied.failed_refs)
         out.unplaced.extend(applied.unplaced)
+        out.refused.extend(applied.refused)
         out.request_errors.update(applied.request_errors)
         out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)

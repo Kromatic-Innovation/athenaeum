@@ -302,11 +302,21 @@ is off. A label selects a rule. It is not access control.
 
 A note joins a page only when the page's label is at least as strict as the
 note's. A note whose label cannot be told counts as the strictest, and a page
-whose label cannot be told takes no note. A label cannot be told when it is not
-in `order`, or when it is not one plain entry of the frontmatter the text opens
-with: frontmatter that does not parse, the key twice or in a second block, the
-key written in another case or under another key, a blank line or other text
-before the block, or a label in a row of a `.jsonl` file.
+whose label cannot be told takes no note.
+
+A label is what stands under the key at the top level of the frontmatter a note
+or page opens with, or of the records of a structured note: an array, one
+object, or an object to a line, with comment lines before them passed over. With
+several records the strictest counts. Invisible characters are dropped before
+reading. A label cannot be told when it is not in `order`, or when the opening
+frontmatter block cannot be read, has the key twice, follows blank lines, is
+followed directly by a second block, or writes the key in another case.
+
+Everything else is text, however much it looks like a label: a line in the body,
+a key nested under another key, a block in a code fence, TOML frontmatter, and
+frontmatter quoted with `>`. No part of athenaeum reads those as fields.
+
+`athenaeum doctor` names the raw notes held because their label cannot be read.
 
 Athenaeum writes `internal`, `confidential` and `personal` itself. Keep them in
 `order`, or a page labelled with a missing one takes no note. Loading a rule that
@@ -316,19 +326,26 @@ When a page may not take a note, the note is not sent to the model for that
 page. The whole note is kept on a card in the `private_part` location, and the
 page gets one line that points to it
 (`[sensitive:stricter-note:<id> — ...]`), which `include_sensitive=true`
-resolves for a caller who may read that location. A note has one card, and an
-edited note updates it. No page's label changes. A new page made from a note
+resolves for a caller who may read that location. Each note has its own card,
+under a random id. A note still waiting in `raw/` that is added to keeps its
+card; one that is otherwise edited, or a new note with the same file name, gets
+another, and no card is replaced by other text. Before a raw file is removed its
+card is read back; if it does not hold the note's text, the note stays. No
+page's label changes. A new page made from a note
 gets a label at least as strict as the note's. If the card or the pointer cannot
 be written, the note stays in `raw/` and is tried again later, each time after a
-longer wait. A page whose label, or a note whose label, changes while the note is
+longer wait, for as long as it takes: a private location that is away never gets
+a note set aside. A page whose label, or a note whose label, changes while the note is
 compiled is not written; the next run decides again.
 
 A note stricter than `unlabelled` is not committed in `raw/`. This does not
 follow `librarian.hold_unscreened_raw`: that switch is about values not yet
 screened, and a label rule is your own wish. With the switch off, stricter notes
-are still held and other raw files are committed. Such a note that runs over a per-file
-bound is not quarantined, which would move it under `wiki/`: it stays in `raw/`
-and, after a model-call or time bound, is tried again a week later. The card is a file in the private
+are still held and other raw files are committed. Such a note that runs over a
+per-file bound is not quarantined, which would move it under `wiki/`: it stays
+in `raw/` and, after a model-call or time bound, is tried again a week later.
+Of a note too large to take in, only the frontmatter is read for its label (the
+records, for a structured note); an ordinary one is quarantined as before. The card is a file in the private
 location. When that location lies inside the repository and git does not ignore
 it, the card is committed like any other file there: put the location outside the
 repository, or ignore it, if the private part must not be in history.
