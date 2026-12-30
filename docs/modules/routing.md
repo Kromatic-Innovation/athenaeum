@@ -22,6 +22,19 @@ name that collides with an existing indexed page is either folded into that page
 is a bare email address is resolved to its owning entity or declined outright,
 never minted as an address-named page.
 
+**A one-word person name inside a longer name is not a mention.** A `person` page
+whose title or alias is one word is matched only where that word stands on its own
+(`name_mentions.py`, athenaeum#4511). The person-hint consult
+(`match_person_mentions`) applies the same rule, and so does the choice of passages
+from a long note. The word belongs to a longer name when it lies inside another
+person's indexed name, or when a word next to it on the same line reads as a name:
+capitalised and not a common word, or an initial, also across a particle such as
+`van der`, or when it sits in an address or URL that carries another name part
+(`alex.other@example.com`). The page's own names never count against it. A line break ends a name.
+In all-lower-case or all-capitals text, and in scripts without case, only an indexed
+longer name counts. The common words are mostly English. Pages of any other type, or
+of none, match as before. Each skip is logged with its reason and without note text.
+
 **Sensitivity routing** decides whether a matched sensitive value is written into
 the wiki at all. `screen_raw_for_read` (`storage/value_routing.py`) runs at the top
 of `compile_file.process_one`, before Tier 0's passthrough write and before Tier 1/2/3
