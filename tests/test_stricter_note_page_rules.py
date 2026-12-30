@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.models import parse_frontmatter
+from athenaeum.remember import remember_write
 from athenaeum.storage import load_config
 from athenaeum.storage.raw_hold import make_raw_hold
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
@@ -28,9 +30,12 @@ from tests.test_stricter_note import (
     _note,
     _page,
     _root,
+    _store,
 )
 
 NEW = "Harrowgate Looms"
+UNLABELLED = "Quillby unlabelled words"
+REMEMBERED = "Ostermere remembered words"
 
 
 def _config(key: str = "access", **librarian: Any) -> dict[str, Any]:
@@ -106,3 +111,40 @@ def test_both_holds(tmp_path: Path, switch: bool) -> None:
         assert "raw/sessions/unlabelled.md" in held
     else:
         assert held == stricter
+
+
+@BOTH
+@pytest.mark.parametrize("switch", [True, False], ids=["hold-on", "hold-off"])
+def test_what_git_holds_after_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, switch: bool
+) -> None:
+    """Notes that reach ``raw/`` of a store with a history: stricter ones are never
+    committed; one a page rule may pick is committed only with the switch off."""
+    cfg = _config(hold_unscreened_raw=switch)
+    cfg["storage"] = {k: v for k, v in cfg["storage"].items() if k != "history"}
+    root = _root(tmp_path, [], cfg)
+    broken = _note("zq000001", "confidential", extra="x: [\n")  # stays in raw/
+    notes = {
+        "20240411T120000Z-aabbcce0.md": broken,
+        "20240411T120001Z-aabbcce1.md": _note("zq000002", "confidential"),
+        "20240411T120002Z-aabbcce2.md": f"---\ntype: company\n---\n\n{UNLABELLED}\n",
+    }
+    for name, text in notes.items():
+        (root / "raw" / "sessions" / name).write_text(text, encoding="utf-8")
+    remember_write(
+        _store(root),
+        f"---\naccess: confidential\n---\n\n{REMEMBERED}\n",
+        sources="user-stated:test",
+    )
+
+    _compile(root, monkeypatch, batch)
+
+    history = subprocess.run(
+        ["git", "log", "-p", "--all", "--", "raw"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert SENTINEL not in history and REMEMBERED not in history
+    assert (UNLABELLED in history) is (not switch)

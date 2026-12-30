@@ -44,7 +44,11 @@ KEPT = {
     "auto-memory/scope/feedback_unreadable.md": "type: feedback\naccess: open\naccess: personal",
     # Past any byte limit a test sets and past what is read at first.
     "claude-session/20260101T000000Z-aaaaaaaa.md": f"note: {'x ' * 40000}\naccess: confidential",
-    WAITING: "source: x",
+    # Listable entities: one that only waits, and one that is stricter.
+    WAITING: "uid: wait0001\ntype: person\nname: Wanda Waiting\naccess: internal",
+    "claude-session/20260101T000004Z-eeeeeeee.md": (
+        "uid: stri0001\ntype: person\nname: Stella Stricter\naccess: confidential"
+    ),
 }
 OPEN = {
     "auto-memory/scope/feedback_open.md": "name: Kettle three\ntype: feedback",
@@ -104,6 +108,9 @@ def test_a_stricter_raw_file_is_shown_only_with_the_right(
         assert replies["with"][subject] == replies["without"][subject]
     shut, open_ = ("".join(replies["with"][who]) for who in (ALLOWED_SUBJECT, OTHER_SUBJECT))
     assert not [name for name in KEPT if _mark(name) in shut or Path(name).stem in shut]
+    for name in ('"Wanda Waiting"', '"Stella Stricter"'):  # as the listing names them
+        assert name not in shut and name in open_
+    assert '"Olga Open"' in shut
     if backend == "fts5":  # the other engine searches the wiki, and here finds names only
         assert not [name for name in OPEN if _mark(name) not in shut]
         assert not [name for name in KEPT if _mark(name) not in open_]

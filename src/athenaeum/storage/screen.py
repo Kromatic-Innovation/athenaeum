@@ -954,7 +954,6 @@ class RawScreening:
                     out.append(rel)
                 elif switch and (state == STATE_HELD or self.is_unadopted(name, data, ledger)):
                     out.append(rel)
-                    out.append(rel)
             return out
 
         return held
