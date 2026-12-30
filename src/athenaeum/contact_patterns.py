@@ -880,7 +880,8 @@ def _plus_prefix_end(token: str) -> int | None:
     pieces = islice(re.compile(r"\S+").finditer(token, 0, line_end.start()), 4)
     for piece in reversed(list(pieces)):
         part = token[: piece.end()]
-        last_group = re.search(r"\d+$", piece.group())
+        # Start only at the first digit of a run, or a long one is read from each digit.
+        last_group = re.search(r"(?<!\d)\d+$", piece.group())
         if (
             last_group is not None
             and len(last_group.group()) >= _PLUS_PREFIX_MIN_LAST_GROUP

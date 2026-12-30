@@ -103,6 +103,15 @@ def test_the_blanks_after_a_unit_are_read_once() -> None:
     assert ratio < 6
 
 
+def test_a_long_number_after_a_country_code_is_read_once() -> None:
+    detect = sensitivity.available_recognizers(None)["phone"].detect
+    ratio = _times_the_work(
+        lambda text: detect(text=text, frontmatter=None),
+        lambda length: f"+44 {'1' * length}. 12",
+    )
+    assert ratio < 6
+
+
 def test_no_character_is_read_for_two_at_signs(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same for addresses, as a count and not as a time."""
     read: list[int] = []
