@@ -39,6 +39,7 @@ from tests.privacy_support import (
     page,
     seed,
 )
+from tests.store_support import wiki_index
 
 MARKER = "zzquince"
 SECRET = f"She keeps the {MARKER} orchard key under the third blue stone."
@@ -392,11 +393,22 @@ def test_a_page_that_cannot_be_judged_is_reported(root: Path, text: str, reason:
     assert (root / "wiki" / PERSON_PAGE).read_text(encoding="utf-8") == text
 
 
-def test_a_page_stays_readable_when_its_rule_is_removed(root: Path) -> None:
+@pytest.mark.parametrize("rules", [[LABEL_RULE], []], ids=["rule", "rule-removed"])
+def test_who_may_read_the_store_decides_who_reads_the_page(root: Path, rules: Any) -> None:
+    """Also after the rule is gone: the page stays where it is, and stays private."""
     move(root)
-    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config()), encoding="utf-8")
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config(*rules)), encoding="utf-8")
     assert move(root).silent
-    assert MARKER in read(root, PERSON_UID, include_excluded=True)["body"]
+    asked: list[str] = []
+
+    def answer(allowed: bool) -> Any:
+        return lambda vault: asked.append(vault) or allowed
+
+    got = read(root, PERSON_UID, include_excluded=True, vault_read_allowed=answer(True))
+    assert MARKER in got["body"]
+    shut = read(root, PERSON_UID, include_excluded=True, vault_read_allowed=answer(False))
+    assert shut["withheld"] is True and MARKER not in json.dumps(shut)
+    assert set(asked) == {"vault"}
 
 
 # -- questions and records -----------------------------------------------------------------
@@ -454,6 +466,31 @@ def test_a_note_without_the_label_starts_no_second_page(root: Path) -> None:
         dest = destination_for_new_entity(entity("Ada Quill", "internal"), cfg, store)
         assert dest.vault is None and vault_page_exists(dest, "Ada Quill", reader=reader)
         assert not vault_page_exists(dest, "Bo Reed", reader=reader)
+
+
+def test_the_compile_writes_a_new_page_there_and_keeps_a_later_note(root: Path) -> None:
+    from athenaeum.compile_file import _apply_tier3_results
+    from athenaeum.models import ProcessingResult, RawFile
+
+    def apply(store: Any, page_of: WikiEntity) -> ProcessingResult:
+        path = root / "raw" / "sessions" / "20260201T000000Z-aabbccdd.md"
+        path.write_text("source\n", encoding="utf-8")
+        cfg = load_config(root)
+        reader = content_reader_for(root, cfg)
+        raw = RawFile(path, "sessions", "20260201T000000Z", "aabbccdd", "source\n", reader=reader)
+        result = ProcessingResult(raw_file=raw)
+        _apply_tier3_results(
+            result, new_entities=[page_of], pending_updates=[], updated_uids=[], escalations=[],
+            store=store, index=wiki_index(root / "wiki", reader=reader), config=cfg, raw=raw,
+        )  # fmt: skip
+        return result
+
+    with opened(root) as store:
+        assert apply(store, entity("Bo Reed", "personal")).retain_raw is False
+        assert [p.name for p in (root / MOVED).glob("*.md")] == ["aaaa0009-bo-reed.md"]
+        later = apply(store, entity("Bo Reed", "internal", uid="aaaa0010"))
+        assert later.retain_raw is True
+    assert not list((root / "wiki").glob("*bo-reed*"))
 
 
 # -- the run -------------------------------------------------------------------------------

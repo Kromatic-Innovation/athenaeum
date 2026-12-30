@@ -214,7 +214,10 @@ def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) ->
     name is looked for whatever the destination is (athenaeum#4486): the next note about it
     must not start a second, public page.
     """
-    folders = dict.fromkeys([*([dest.root] if dest.vault is not None else []), *dest.whole_pages])
-    return any(
-        PageLocator(folder, reader=reader).locate_name(name) is not None for folder in folders
-    )
+    if dest.vault is not None and PageLocator(dest.root, reader=reader).locate_name(name):
+        return True
+    for folder in dest.whole_pages:
+        if PageLocator(folder, reader=reader).locate_name(name) is not None:
+            log.info("a page with the name of a new page is in a private store already")
+            return True
+    return False
