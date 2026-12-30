@@ -48,7 +48,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Literal, cast, overload
 
 from athenaeum.env_flags import env_bool
@@ -63,6 +65,7 @@ __all__ = [
     "NETWORK_TIMEOUT",
     "ObjectReader",
     "hooks_and_signing_enabled",
+    "offline_git",
     "run_git",
     "set_repo_hooks_and_signing",
 ]
@@ -240,8 +243,32 @@ class GitTimeoutError(GitCommandError):
         return f"Command '{self.command}' timed out after {self.timeout:g} seconds"
 
 
+_OFFLINE: ContextVar[bool] = ContextVar("athenaeum_offline_git", default=False)
+
+
+@contextmanager
+def offline_git() -> Iterator[None]:
+    """Git started inside this contacts no remote and starts no file system monitor.
+
+    For a read that must only look (athenaeum#4508): a partial clone would otherwise
+    fetch a missing object and write it, so here that object counts as not read.
+    """
+    token = _OFFLINE.set(True)
+    try:
+        yield
+    finally:
+        _OFFLINE.reset(token)
+
+
 def _hardening_options(enabled: bool) -> list[str]:
     settings = ["core.askPass="]
+    if _OFFLINE.get():
+        # a reader runs no monitor, no hook and no signature program
+        settings += [
+            "core.fsmonitor=false",
+            "log.showSignature=false",
+            f"core.hooksPath={_no_hooks_dir()}",
+        ]
     if not enabled:
         settings += [
             f"core.hooksPath={_no_hooks_dir()}",
@@ -257,6 +284,9 @@ def _environment(extra: Mapping[str, str] | None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _SCRUBBED_ENV}
     if extra:
         env.update(extra)
+    if _OFFLINE.get():
+        # no lazy fetch (git 2.45 and later); and no transport at all, on any git
+        env.update({"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
     env.update(
         {
             "GIT_TERMINAL_PROMPT": "0",
