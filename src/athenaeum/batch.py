@@ -1925,8 +1925,8 @@ def process_batch_run(
             # The match pass was re-run too, so a hinted person is taken out of
             # it again, as at submit (athenaeum#4513): only the people hinted
             # then, so a page created since is matched.
-            offered = st.hinted_at_submit
-            offered = st.hint_set.uids if offered is None else offered
+            submitted = st.hinted_at_submit
+            offered = st.hint_set.uids if submitted is None else set(submitted)
             st.matched = [m for m in st.matched if m[1] not in offered]
         _hint_candidates = st.hint_set.candidates or None
         if st.classified is not None:
