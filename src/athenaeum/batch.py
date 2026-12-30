@@ -74,7 +74,6 @@ import re
 import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 
@@ -3679,27 +3678,6 @@ def _states_for_classify_handle(
     return states, dropped
 
 
-def _rescreen_for_cards(
-    raw: RawFile, *, config: Any, root: Path, relevance_policy: Any
-) -> None:
-    """With ``privacy.labels``, screen and gate a re-read raw again (athenaeum#4490).
-
-    A card keeps a note as a compile screens it, so nothing may copy it before that.
-    """
-    if label_rule(config, root) is None:
-        return
-    screen_raw_for_read(raw, config=config, knowledge_root=root)
-    guard_for(raw, facade_for(root, config), config, root=root)
-    discarded = discarded_page_types(config)
-    if (relevance_policy is not None and relevance_policy.rules) or discarded:
-        raw._content = gate_raw_content(
-            relevance_policy,
-            raw.content,
-            jsonl=raw.path.suffix.lower() == ".jsonl",
-            discarded=discarded,
-        ).kept_content
-
-
 def _states_for_write_handle(
     handle: batch_state.PendingBatch, *, out: "BatchCollectResult", reader: ContentReader,
     rescreen: Callable[[RawFile], None],
@@ -4205,16 +4183,26 @@ def collect_pending_batches(
                 store=parent_store,
             )
         elif knob == "write":
+
+            def rescreen(raw: RawFile, policy: Any = relevance_policy) -> None:
+                # athenaeum#4490: a card keeps a note as a compile screens it, so a
+                # re-read raw is screened and gated again before anything may copy it.
+                knowledge = wiki_dir.parent
+                if label_rule(config, knowledge) is None:
+                    return
+                screen_raw_for_read(raw, config=config, knowledge_root=knowledge)
+                guard_for(raw, parent_store, config, root=knowledge)
+                discarded = discarded_page_types(config)
+                if (policy is not None and policy.rules) or discarded:
+                    raw._content = gate_raw_content(
+                        policy,
+                        raw.content,
+                        jsonl=raw.path.suffix.lower() == ".jsonl",
+                        discarded=discarded,
+                    ).kept_content
+
             states, dropped = _states_for_write_handle(
-                handle,
-                out=out,
-                reader=reader,
-                rescreen=partial(
-                    _rescreen_for_cards,
-                    config=config,
-                    root=wiki_dir.parent,
-                    relevance_policy=relevance_policy,
-                ),
+                handle, out=out, reader=reader, rescreen=rescreen
             )
         else:
             log.warning(

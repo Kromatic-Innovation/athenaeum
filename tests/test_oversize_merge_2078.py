@@ -516,7 +516,10 @@ class TestSpilledWriteBatchKeepsNeedsSplit:
                 work=doc,
             )
             states, dropped = _states_for_write_handle(
-                handle, out=BatchCollectResult(), reader=reader_over(tmp_path)
+                handle,
+                out=BatchCollectResult(),
+                reader=reader_over(tmp_path),
+                rescreen=lambda raw: None,
             )
             assert dropped == []
             restored_meta = states[0].merge_ids[0][3]
