@@ -220,8 +220,6 @@ itself. `athenaeum privacy put-back` lists how many wait, by page and rule, and 
 `athenaeum privacy put-back <uid>` or `--all` puts them back, after you typed `yes` at a
 terminal. It never touches a value nobody has decided about.
 
-A field that held a number comes back as text.
-
 ### Frontmatter fields
 
 A note that is taken in as it is, or that updates a page by sections, can bring frontmatter

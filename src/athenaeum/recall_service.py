@@ -704,9 +704,11 @@ def entity_read(
         # athenaeum#3524: the one seam. The store's own decision (policy, vault grant, audit) is
         # applied to every pointer.
         # The reader asks for the page unredacted; the store reinserts what the caller may read.
-        payload["body"] = facade_for(knowledge_path, store_config).vault.read_page(
+        opened = facade_for(knowledge_path, store_config)
+        payload["body"] = opened.vault.read_page(
             payload["body"], unredacted=True
         )
+        payload["frontmatter"] = opened.vault.read_fields(payload.get("frontmatter"))
     return json.dumps(payload, indent=2, default=pii.json_date_default)
 
 
