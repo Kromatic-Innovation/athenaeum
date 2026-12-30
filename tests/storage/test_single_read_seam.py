@@ -329,7 +329,8 @@ def _calls_by_function(path: Path, predicate: Any) -> set[str]:
 
 
 def test_only_the_delivery_edges_consult_the_class_policy() -> None:
-    """The store's class policy is read by ``VaultSpace.read`` alone, reached only from the edges.
+    """The store's class policy is read by ``VaultSpace.read``, reached only from the edges, and
+    by ``VaultSpace.may_show``, which reads no value (athenaeum#4510).
 
     The class policy therefore decides nothing for recall, decision or
     listing reads: those ask ``vault.read_check()`` / ``may_read``, the location authorizer,
@@ -353,7 +354,7 @@ def test_only_the_delivery_edges_consult_the_class_policy() -> None:
         class_checks |= _calls_by_function(path, class_check)
         if "storage" not in path.relative_to(SRC).parts:
             value_reads |= _calls_by_function(path, vault_value_read)
-    assert class_checks == {"storage/facade.py::read"}
+    assert class_checks == {"storage/facade.py::read", "storage/facade.py::may_show"}
     assert value_reads == {
         "recall_service.py::entity_read",
         "_cmd_query.py::_read_entity_to_stdout",

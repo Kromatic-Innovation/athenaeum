@@ -4430,6 +4430,7 @@ class KeywordBackend:
         store: Store | None = None,
         metadata_only: bool = False,
         readable: Callable[[str], bool] | None = None,
+        shown_as: Callable[[Any], Any] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Score every non-underscore wiki page and return the top-n hits.
 
@@ -4447,6 +4448,9 @@ class KeywordBackend:
         :class:`~athenaeum.storage.filestore.FilesystemStore` over the wiki directory, which
         always declares ``cheap_local_scan=True`` — so the zero-setup
         filesystem fallback this backend exists for is unaffected.
+
+        ``shown_as`` (issue athenaeum#4510) is what a page's texts are to the caller.
+        A word is counted inside others here, so a page is scored as it is shown.
         """
         wiki_dir = None
         if wiki_store is not None:
@@ -4507,6 +4511,8 @@ class KeywordBackend:
                 continue
 
             fm, body = parse_frontmatter(text)
+            if shown_as is not None:
+                fm, body = shown_as(fm), shown_as(body)
             # Issue athenaeum#191: skip inactive members (deprecated). Issue athenaeum#1493:
             # a declared ``superseded_by`` no longer skips here — it stays a
             # candidate and is demoted + marked at render (see

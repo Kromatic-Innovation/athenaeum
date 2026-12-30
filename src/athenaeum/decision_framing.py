@@ -93,6 +93,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable
 from typing import Any
 
 from athenaeum.calibration import (
@@ -1656,6 +1657,45 @@ def template_presentation(
             or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
     }
+
+
+#: Stands for a part of a recommendation that was stored cut short. Where the cut is
+#: depends on the length of a value before it.
+_CUT_PART = "(cut short; the whole text is on the computer that holds the knowledge folder)"
+
+
+def shown_presentation(
+    known: dict[str, Any] | None,
+    item: dict[str, Any],
+    shown_as: Callable[[Any], Any],
+) -> dict[str, Any] | None:
+    """The stored presentation *known* as a remote caller is shown it, ``None`` without one.
+
+    *item* is what that caller is shown of the item. Its framing is made from it anew,
+    because the stored one was cut before a value in it was withheld. Only the
+    recommendation is kept.
+    """
+    recommendation = (known or {}).get("recommendation")
+    if known is None or not isinstance(recommendation, dict):
+        return None
+
+    def whole(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {name: whole(value) for name, value in node.items()}
+        if isinstance(node, list):
+            return [whole(value) for value in node]
+        return _CUT_PART if isinstance(node, str) and node.endswith("…") else node
+
+    shown = shown_as(whole(recommendation))
+    # The quotes are looked up by the hash of the page, and the listing takes it out then.
+    for part, stored in zip(
+        shown.get("evidence") or [], recommendation.get("evidence") or [], strict=False
+    ):
+        if isinstance(part, dict) and isinstance(stored, dict) and "hash" in stored:
+            part.update({k: stored[k] for k in ("hash", "page", "uid") if k in stored})
+    framed_by = known.get("framed_by") or {}
+    framed = template_presentation(item, framed_at=str(framed_by.get("framed_at") or "") or None)
+    return {**framed, "recommendation": shown}
 
 
 def fingerprint_for(item: dict[str, Any], presentation: dict[str, Any], state_digest: str) -> str:

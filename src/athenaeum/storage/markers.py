@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -38,8 +39,10 @@ __all__ = [
     "placeholder_spans",
     "pointer_pattern",
     "pointer_text",
+    "pointer_view",
     "record_id_for",
     "render_vault_record",
+    "withheld_marker",
 ]
 
 
@@ -78,6 +81,47 @@ def pointer_pattern() -> re.Pattern[str]:
     """:data:`POINTER_RE`, for a caller outside the storage package (which imports names,
     not constants, from :mod:`athenaeum.storage`)."""
     return POINTER_RE
+
+
+#: A pointer in a text that is served, whole or cut short with an ellipsis. A line break may
+#: stand after the id, and a quotation mark ends it: the text can be JSON.
+_SERVED_POINTER_RE = re.compile(
+    rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):"
+    r"(?:[0-9a-f]{32}\s[^\[\]\"…]*\]|[0-9a-f]+(?:\s[^\[\]\"…]*)?…|[0-9a-f]+)"
+)
+
+
+def pointer_view(shown: Callable[[str], bool]) -> Callable[[Any], Any]:
+    """What a reader is served for a text, or for the lists and mappings that hold texts.
+
+    One value has one pointer wherever it stands, so two equal pointers say that two
+    withheld values are equal, also to a reader who may not read either (athenaeum#4510).
+    Each pointer whose rule or class *shown* answers false for becomes
+    :func:`withheld_marker`, the same for every value. A cut, a comparison, a count or a
+    hash is made after this, not before.
+    """
+
+    def text_shown(text: str) -> str:
+        return _SERVED_POINTER_RE.sub(
+            lambda found: found[0] if shown(found[1]) else withheld_marker(found[1]), text
+        )
+
+    def view(node: Any) -> Any:
+        if isinstance(node, str):
+            return text_shown(node)
+        if isinstance(node, (list, tuple)):
+            return [view(item) for item in node]
+        if isinstance(node, dict):
+            out: dict[Any, Any] = {}
+            for name, value in node.items():
+                key = first = view(name)
+                while key in out:  # two names can get one marker
+                    key = f"{key} {first}"
+                out[key] = view(value)
+            return out
+        return node
+
+    return view
 
 
 def record_id_for(raw_ref: str, sensitivity_class: str, start: int, end: int) -> str:
@@ -152,6 +196,11 @@ def discard_marker(sensitivity_class: str) -> str:
     Carries nothing derived from the value, the source or the span.
     """
     return f"[{POINTER_PREFIX}:{sensitivity_class} — value not stored (discarded)]"
+
+
+def withheld_marker(sensitivity_class: str) -> str:
+    """What a reader is shown in place of a value that has no pointer. Never stored."""
+    return f"[{POINTER_PREFIX}:{sensitivity_class} — value withheld]"
 
 
 def render_vault_record(

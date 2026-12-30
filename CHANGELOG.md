@@ -102,6 +102,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
+- A caller of the MCP server who may not read a withheld value now gets the fixed text
+  `[sensitive:<rule> — value withheld]` where the page holds a pointer, in every tool's
+  answer. One value has one pointer on every page, so two equal pointers would tell such a
+  caller that two values are equal. This covers a server with `serve.sensitive_reads: off`
+  (the `remote` profile) and a caller without read access to the place that keeps the
+  values. A search by any network caller ignores words of 32 hexadecimal digits, the form
+  of a pointer's id, and the review lists show no pointer to a network caller. Files, the
+  search index, the command line and the owner's local server are as before
+  (athenaeum#4510).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
   indexed, the ones marked `never` included. Compiled pages are indexed as

@@ -145,6 +145,21 @@ def _read_page_text(path: Path) -> str:
     return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
+#: What a text, or the lists and mappings that hold texts, is to the caller being answered
+#: (:func:`athenaeum.storage.pointer_view`). ``None``: as it is stored.
+ShownAs = Callable[[Any], Any] | None
+
+
+def _read_page(path: Path, shown_as: ShownAs) -> tuple[dict[str, Any], str]:
+    """The frontmatter and body of the page at *path* as the caller may see them."""
+    page = parse_frontmatter(_read_page_text(path))
+    return page if shown_as is None else (shown_as(page[0]), shown_as(page[1]))
+
+
+#: A record id as a word of a query.
+_RECORD_ID_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", re.IGNORECASE)
+
+
 # ---------------------------------------------------------------------------
 # Recall helpers
 # ---------------------------------------------------------------------------
@@ -273,6 +288,7 @@ def recall_search(
     session_resolver: Any | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
     contacts_pinned_off: bool = False,
+    shown_as: ShownAs = None,
 ) -> str:
     """Search the knowledge wiki for pages relevant to *query*.
 
@@ -457,6 +473,7 @@ def recall_search(
         tool_use_id=tool_use_id,
         session_resolver=session_resolver,
         vault_read_allowed=vault_read_allowed,
+        shown_as=shown_as,
     )
 
 
@@ -473,6 +490,7 @@ def entity_read(
     sensitive_reads: bool = True,
     vault_read_allowed: Callable[[str], bool] | None = None,
     contacts_pinned_off: bool = False,
+    shown_as: ShownAs = None,
 ) -> str:
     """Read one entity's page by uid, with excluded-field inclusion gated by a flag.
 
@@ -522,6 +540,8 @@ def entity_read(
             its value assembly on, so a withheld read never materialises an
             excluded value in this process at all -- rather than assembling
             one and editing it out of the rendered payload afterwards.
+        shown_as: What a text is to a caller who may not read every withheld value;
+            applied to the whole answer, after the values the caller may read are in it.
 
     Returns:
         A JSON string: the module's fail-closed refusal shape
@@ -707,6 +727,8 @@ def entity_read(
         payload["body"] = facade_for(knowledge_path, store_config).vault.read_page(
             payload["body"], payload.get("frontmatter"), unredacted=True
         )
+    if shown_as is not None:
+        payload = shown_as(payload)
     return json.dumps(payload, indent=2, default=pii.json_date_default)
 
 
@@ -775,13 +797,14 @@ def hit_frontmatter(
     store: storage.StorageFacade,
     indexed_roots: Sequence[IndexedRoot],
     location: str | None = None,
+    shown_as: ShownAs = None,
 ) -> dict[str, object] | None:
     """The frontmatter of one hit's page, or ``None`` when it cannot be read."""
     path, _ = resolve_hit_path(filename, store, indexed_roots, location=location)
     if path is None:
         return None
     try:
-        return parse_frontmatter(_read_page_text(path))[0]
+        return _read_page(path, shown_as)[0]
     except _PAGE_READ_ERRORS:
         return None
 
@@ -942,7 +965,9 @@ class _LinkNameIndex:
         surfaces: Sequence[Any] = (),
         *,
         location: str | None = None,
+        shown_as: ShownAs = None,
     ) -> None:
+        self._shown_as = shown_as
         self._wiki_root = store.directory("wiki", location=location)
         self._surfaces = tuple(surfaces)
         self._stems: dict[str, Path] | None = None
@@ -1005,7 +1030,7 @@ class _LinkNameIndex:
         resolved: dict[str, object] | None = None
         for path in self._candidates(uid):
             try:
-                meta, _ = parse_frontmatter(_read_page_text(path))
+                meta, _ = _read_page(path, self._shown_as)
             except _PAGE_READ_ERRORS:
                 continue
             # A ``<uid>-<slug>.md`` PREFIX match is only a candidate: uid
@@ -1689,6 +1714,7 @@ def _recall_via_backend(
     tool_use_id: str | None = None,
     session_resolver: Any | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    shown_as: ShownAs = None,
 ) -> str:
     """Delegate recall to a registered search backend, then format results.
 
@@ -1732,6 +1758,11 @@ def _recall_via_backend(
     (issue athenaeum#1514).
     """
     wiki_path = store.directory("wiki", location=location)
+    asked = query
+    if shown_as is not None:
+        # Every page is read as the caller sees it. The index holds pages as they are
+        # stored, so a record id is no word to look for.
+        query = _RECORD_ID_RE.sub(" ", query)
     from athenaeum import contact_patterns, pii
     from athenaeum.dimensions import scope_relation
     from athenaeum.models import parse_access
@@ -1774,7 +1805,11 @@ def _recall_via_backend(
         _readable_hits(store, indexed_roots, _refused, location=location) if _refused else None
     )
 
+    # The keyword engine scores the pages themselves, and its score is shown.
+    page_view = {} if shown_as is None or backend_name != "keyword" else {"shown_as": shown_as}
+
     def _query(engine: Any, **options: Any) -> list[tuple[str, str, float]]:
+        options.update(page_view)
         if may_show is not None:
             # Whatever the engine: one that does not take it fails.
             options["readable"] = functools.partial(_may_show_page, may_show)
@@ -1831,6 +1866,7 @@ def _recall_via_backend(
             backend_name=backend_name,
             top_k=window,
             type_filter=type_filter,
+            **page_view,
         )
         if off_corpus_result is not None:
             off_corpus_hits, off_corpus_root = off_corpus_result
@@ -2050,6 +2086,7 @@ def _recall_via_backend(
             store=store,
             indexed_roots=indexed_roots,
             location=location,
+            shown_as=shown_as,
         ),
         limit=window,
         types=normalized_types,
@@ -2062,7 +2099,7 @@ def _recall_via_backend(
     )
 
     if not hits:
-        return f"No wiki pages matched query: {query!r}{unrecognized_note}"
+        return f"No wiki pages matched query: {asked!r}{unrecognized_note}"
 
     # Issue athenaeum#904 (AC4/AC5): currency-aware reorder, skipped entirely in
     # history mode. Reorders only — never changes which hits are present or
@@ -2156,10 +2193,9 @@ def _recall_via_backend(
         if page_path is None or not local.probe(page_path).is_file:
             return None
         try:
-            text = _read_page_text(page_path)
+            fm, _ = _read_page(page_path, shown_as)
         except _PAGE_READ_ERRORS:
             return None
-        fm, _ = parse_frontmatter(text)
         return resolve_page_type(fm) or None
 
     with storage.scan_checks(_ranking_reads):
@@ -2204,7 +2240,10 @@ def _recall_via_backend(
     # from inside the loop, and inert (no filesystem access at all) for a
     # call whose hits carry no outbound links.
     link_names = _LinkNameIndex(
-        store, resolve_locator_surfaces(wiki_path.parent, config), location=location
+        store,
+        resolve_locator_surfaces(wiki_path.parent, config),
+        location=location,
+        shown_as=shown_as,
     )
     found_aliases: list[str] = []
     for filename, name, score in hits:
@@ -2216,14 +2255,13 @@ def _recall_via_backend(
             off_corpus_root=off_corpus_root,
         )
         body = ""
-        display_name: object = name
+        display_name: object = name if shown_as is None else shown_as(name)
         tags: object = "\u2014"
         fm: dict[str, object] = {}
         readable = False
         if page_path is not None and local.probe(page_path).is_file:
             try:
-                text = _read_page_text(page_path)
-                fm, body = parse_frontmatter(text)
+                fm, body = _read_page(page_path, shown_as)
                 display_name = fm.get("name", display_name)
                 tags = fm.get("tags", "\u2014")
                 readable = True
@@ -2449,7 +2487,7 @@ def _recall_via_backend(
     blocks: list[str] = [row.block for row in _rows]
     _pushed_hits: list[tuple[str, dict[str, object], int]] = [row.pushed_hit for row in _rows]
     if not blocks:
-        _no_match = f"No wiki pages matched query: {query!r}{unrecognized_note}"
+        _no_match = f"No wiki pages matched query: {asked!r}{unrecognized_note}"
         return _no_match
 
     parts: list[str] = [f"Found {len(blocks)} matching pages:\n"]
@@ -2497,7 +2535,7 @@ def _recall_via_backend(
         if session_id:
             record = push_metrics.build_push_record(
                 session_id=session_id,
-                query=query,
+                query=asked,
                 backend=backend_name,
                 hits=_pushed_hits,
                 session_attribution=attribution.attribution,

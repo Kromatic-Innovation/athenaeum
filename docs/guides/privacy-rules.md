@@ -65,7 +65,8 @@ description and the page, and decides:
   place, and a pointer stands where it stood:
   `[sensitive:contact-details:<id> — value withheld; read this page with
   include_sensitive=true to resolve]`. `read_entity` with `include_sensitive=true`
-  shows the value to a caller who may read that place.
+  shows the value to a caller who may read that place. A caller who may not gets
+  `[sensitive:contact-details — value withheld]`, the same text for every value.
 - **clear**: the page shows that the value is not what the rule describes. It stays on
   the page.
 - **unsure**: everything else, such as a failed model call, a spend limit that was
@@ -112,6 +113,15 @@ resolve. Back the folder up, or name a private location for the values. A locati
 `excluded` included, is committed like any other folder of the store, from the next run on.
 Your own files in these folders are committed as before. `athenaeum doctor` counts the values
 that stay here in its `attribution_files` row.
+
+One value has one pointer, on every page that names it. Equal pointers would tell a reader
+that two values are equal, so the MCP server shows them only to callers who may read the
+value. Everybody else gets the fixed text, before a page is searched word by word, sorted,
+filtered or cut. A rule can keep its values in more than one place; a caller then needs read
+access to each of them to see its pointers. For every network caller a search ignores words
+of 32 hexadecimal digits, the form of a pointer's id. The review lists show pointers to the owner's local server
+only. With the optional vector search the order of two results can still depend on the
+pointers in the indexed pages.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older

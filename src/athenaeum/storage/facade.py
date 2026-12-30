@@ -2336,6 +2336,24 @@ class VaultSpace:
             return False
         return True
 
+    def may_show(self, sensitivity_class: str) -> bool:
+        """Whether the ambient caller may read the values pointers name under this class or rule.
+
+        Asked for the name, not for one record, so the answer says nothing about a value: its
+        read policy, then each location its values are kept in, as :meth:`may_read` does.
+        """
+        facade = self._facade
+        caller = facade._caller()
+        found = _withheld.value_locations(sensitivity_class, facade._config)
+        places = [n for n in found if n in facade._locations]
+        if _withheld.kept_by_class(sensitivity_class, facade._config):
+            places = places[:1]
+        return (
+            bool(places)
+            and facade._class_read_allowed(caller, sensitivity_class)
+            and all(self.may_read(place, caller) for place in places)
+        )
+
     def read_check(self) -> VaultReadAsked:
         """A ``vault -> bool`` check for the ambient caller, asking the authorizer once per vault.
 
