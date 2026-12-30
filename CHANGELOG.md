@@ -230,9 +230,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   not be read, and `multi_target_divergence` counts the records it could not read. A
   committed link that leads out of the repository stays a warning until you take it out
   of git and list it in `.gitignore` (athenaeum#4508).
-- `athenaeum doctor` now contacts no remote and starts no file system monitor: an
-  object a partial clone lacks is reported as not read. In a parent repository it runs
-  no filters, and reports the files they cover as not read (athenaeum#4508).
+- `athenaeum doctor` now contacts no remote and starts no file system monitor, hook or
+  signature program: an object a partial clone lacks is reported as not read. In a
+  parent repository it runs no filters, and reports the files they cover as not read
+  (athenaeum#4508). A `raw` folder committed as a link to another folder of the
+  repository is read where it leads.
 - `athenaeum doctor` output is harder to misread: characters that do not print, such as
   a line break in a file name, are written as escapes, and the
   `undeclared_vault_data` and `multi_target_divergence` rows give counts and locations

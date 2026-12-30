@@ -480,17 +480,17 @@ breaking multi-writer sync: every store read of a file at a past revision goes
 through the repository's smudge filters, so `sync.mode: integrate` merges the
 plaintext a checkout would write and not the committed bytes.
 
-**That property means sync runs filter commands (athenaeum#3128).** A git
-clean or smudge filter is an arbitrary command. Store reads of a file as a
-commit holds it (`read_file_at_revision`, `read_files_at_revision`, and
-`read_blob` when given a path) run `git cat-file --filters`. That covers the
-`sync.mode: integrate` merge, the push-time filing checks and the
-`raw_values_in_history` row of `athenaeum doctor`, which reads committed raw
-files when a routing or discard rule is configured. Where the knowledge folder has no
-`.git` of its own and the row reads a parent repository, it runs no filter of that
-repository: a file with a `filter` attribute is reported as not read. `athenaeum doctor`
-also starts git with no file system monitor, no lazy fetch and no transport, so it
-contacts no remote; an object a partial clone lacks is reported as not read.
+**That property means sync runs filter commands (athenaeum#3128).** A git clean or
+smudge filter is an arbitrary command. Store reads of a file as a commit holds it
+(`read_file_at_revision`, `read_files_at_revision`, and `read_blob` when given a path)
+run `git cat-file --filters`. That covers the `sync.mode: integrate` merge, the
+push-time filing checks and the `raw_values_in_history` row of `athenaeum doctor`, which
+reads committed raw files when a routing or discard rule is configured. Where the
+knowledge folder has no `.git` of its own and the row reads a parent repository, it runs
+no filter of that repository: a file with a `filter` attribute is reported as not read.
+`athenaeum doctor` also starts git with no file system monitor, hook or signature
+program, no lazy fetch and no transport, so it contacts no remote; an object a partial
+clone lacks is reported as not read.
 Integrate-mode writes of a
 merged file (`build_merged_tree`) run `git hash-object --path`. Both execute whatever
 filter driver the store's attributes select for that path. The command runs
