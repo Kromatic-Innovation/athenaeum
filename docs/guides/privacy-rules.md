@@ -175,18 +175,30 @@ the page, the rule and the kind of value, never the value; `read_entity` with
 
 When one run finds more than three such values of one rule on one page, you get one question
 for all of them. It says how many there are. `private` and `not private` are then about all of
-them, and `one by one` gives you a question for each. Values that leave the same page while the
-question is open belong to it too. `athenaeum decisions list --include-sensitive` shows the
-values of every question.
+them, and `one by one` gives you a question for each. When more values leave the same page while
+the question is open, the question says the new number. An answer you gave to the old number is
+then refused as `stale`, so `not private` never covers a value you were not told about.
+`athenaeum decisions list --include-sensitive` shows the values of every question.
 
 Without an answer the value stays private, for good. No model is asked about it any more.
-Only a person can answer: an agent, triage and a client over HTTP cannot. Use `athenaeum
-decisions answer`. An answer that makes something public or adds a rule (`not private`,
-`approve`) needs that command on this machine, or the name of the person who gave it: that a
-tool calls itself a person is not enough. An answer you write into `wiki/_pending_questions.md`
-yourself is taken only when it keeps the value private and changes no setting, because that
-file is synced and does not show who wrote in it. For the others the question opens again and
-names the command to use.
+Only a person can answer: an agent, triage and a client over HTTP cannot.
+
+An answer that makes something public or adds a rule (`not private`, `approve`) is only taken
+from `athenaeum decisions answer` or `athenaeum decisions review` on this machine. A tool that
+answers over MCP gets the full command back, whatever it says about who answered; only a caller
+the server itself identified as a person, with a proof, is an exception. An answer file in
+`raw/answers/` with one of these two answers is refused too, because what it says about itself
+proves nothing. A refused answer is final: no later run applies it.
+
+An answer you write into `wiki/_pending_questions.md` yourself is taken only when it keeps the
+value private and changes no setting, because that file is synced and does not show who wrote in
+it. For the others the question opens again and names the command.
+
+    athenaeum decisions answer --type question --id <id> \
+      --answer '{"verdict": "not private"}' --shown-fingerprint current
+
+`current` stands for the question as it is now. The command prints it, with the number of values,
+and with `--include-sensitive` the values too.
 
 `athenaeum attribution` does not list these values. It answers another question: whose an
 address is, not whether it is private.
@@ -229,16 +241,19 @@ it in the same model call. If it is private, or not clear, a pointer replaces th
 number; the other items of a list, such as the rest of `tags` or `aliases`, stay as they are.
 **What no detector flags is not noticed**, whatever the name of the field says.
 
-Not looked at are the names of fields, fields a setting already keeps elsewhere, and those that
+Not looked at are the names of fields (a question says so when a name shows the value too), fields a setting already keeps elsewhere, and those that
 belong on every page (`name`, `type`, `uid`, ...) or that athenaeum reads itself: ids, times,
-sources and marks. These are
+sources and marks, and ids that adapters write. These are
 `asserter`, `audience`, `audit_findings`, `audit_version`, `basis`, `bucket`, `claim_kind`,
 `cluster_id`, `data_class`, `deprecated`, `disposition`, `do_not_email`, `ephemeral`,
-`folded_into`, `last_audited`, `memory_type`, `merge_rejected_with`, `merged_from`,
-`needs_split`, `on_behalf_of`, `originSessionId`, `originTurn`, `origin_session_id`,
-`origin_turn`, `parent`, `refines`, `related`, `retired`, `retired_prior`, `source_ref`,
-`source_type`, `sources`, `status`, `superseded_at`, `superseded_by`, `superseded_claim`,
-`supersedes`, `valid_from`, `valid_until`.
+`external_id`, `external_ids`, `folded_into`, `last_audited`, `memory_type`,
+`merge_rejected_with`, `merged_from`, `needs_split`, `on_behalf_of`, `originSessionId`,
+`originTurn`, `origin_session_id`, `origin_turn`, `parent`, `raised_from`, `refines`,
+`related`, `retired`, `retired_prior`, `source_object_id`, `source_ref`, `source_type`,
+`sources`, `status`, `superseded_at`, `superseded_by`, `superseded_claim`, `supersedes`,
+`valid_from`, `valid_until`, `apollo_id`, `apollo_organization_id`, `drive_folder_ids`,
+`google_contact_id`, `google_resource_name`, `hubspot_id`, `mural_board_ids`, `slack_channels`,
+`slack_user_ids`.
 Pages that are there already are not looked at either, and `emails`, `phones` and the other contact
 fields keep the settings they have.
 

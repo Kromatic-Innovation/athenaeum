@@ -107,6 +107,8 @@ _ENGINE_FIELDS = frozenset(
         "disposition",
         "do_not_email",
         "ephemeral",
+        "external_id",
+        "external_ids",
         "folded_into",
         "last_audited",
         "memory_type",
@@ -119,10 +121,12 @@ _ENGINE_FIELDS = frozenset(
         "origin_session_id",
         "origin_turn",
         "parent",
+        "raised_from",
         "refines",
         "related",
         "retired",
         "retired_prior",
+        "source_object_id",
         "source_ref",
         "source_type",
         "sources",
@@ -133,6 +137,20 @@ _ENGINE_FIELDS = frozenset(
         "supersedes",
         "valid_from",
         "valid_until",
+    }
+)
+#: Ids an adapter writes and athenaeum joins pages on: numbers and names of other systems.
+_ADAPTER_IDS = frozenset(
+    {
+        "apollo_id",
+        "apollo_organization_id",
+        "drive_folder_ids",
+        "google_contact_id",
+        "google_resource_name",
+        "hubspot_id",
+        "mural_board_ids",
+        "slack_channels",
+        "slack_user_ids",
     }
 )
 _RESERVED_NAMES = frozenset({"stricter-note"})
@@ -152,7 +170,7 @@ def may_be_private(field: str) -> bool:
     Not one that belongs on every page or that athenaeum itself reads, nor a field for
     contact details, which has settings of its own.
     """
-    return field not in _PAGE_ONLY_FIELDS | _ENGINE_FIELDS and field not in (
+    return field not in _PAGE_ONLY_FIELDS | _ENGINE_FIELDS | _ADAPTER_IDS and field not in (
         _CONTACT_GROUP,
         *DEFAULT_CONTACT_RULE_FIELDS,
     )

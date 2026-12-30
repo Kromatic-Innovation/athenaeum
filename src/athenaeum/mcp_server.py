@@ -3160,6 +3160,7 @@ def create_server(
 
         from athenaeum.decision_answers import (
             preflight_question,
+            proven_person,
             write_and_apply_decision_answer,
         )
         from athenaeum.storage import load_config
@@ -3193,6 +3194,7 @@ def create_server(
                 decision_id=id,
                 decision_type="question",
                 verdict=answer,
+                owner_said=proven_person(recorded_actor),
                 **_answer_record_kwargs(
                     shown_fingerprint, answerer, channel, evidence, acted_by=recorded_actor
                 ),

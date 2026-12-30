@@ -1955,6 +1955,45 @@ def raise_pending_question(
     }
 
 
+def reword_open_question(
+    pending_path: Path, question_id: str, *, question: str, context: str
+) -> bool:
+    """Give the open question *question_id* another text; ``False`` when it is not open.
+
+    For a question whose subject grew or moved (athenaeum#4000). An answer to the old text is
+    ``stale`` then, because the fingerprint of an item covers its text. A new *question* also
+    gives a new id.
+    """
+    for _attempt in range(RMW_ATTEMPTS):
+        text, version = read_versioned(pending_path)
+        if text is None:
+            return False
+        parts: list[str] = []
+        found = False
+        for block in split_question_blocks(text):
+            pq = parse_block(block, quiet=True)
+            if pq is None or pq.id != question_id:
+                parts.append(block if pq is None else pq.raw_block)
+                continue
+            head, mark, rest = pq.raw_block.partition("**Description**: ")
+            _, end, tail = rest.partition("\n\n**Fingerprint**:")
+            box = f"- [ ] {pq.question}"
+            if pq.answered or not mark or not end or box not in head:
+                return False
+            head = head.replace(box, f"- [ ] {one_line(question)}", 1)
+            parts.append(f"{head}{mark}{escape_block_text(context)}{end}{tail}")
+            found = True
+        if not found:
+            return False
+        try:
+            body = join_question_blocks(["# Pending Questions", *parts])
+            write_text(pending_path, body, expect=version)
+            return True
+        except storage.ConflictError:
+            continue
+    return False
+
+
 def resolve_by_id(
     pending_path: Path,
     question_id: str,

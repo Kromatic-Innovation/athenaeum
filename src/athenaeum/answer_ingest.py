@@ -292,7 +292,7 @@ def _privacy_outcome(
     if (pq.answered_by_agent or pq.answerer_unknown) and answer != JOINED:
         return "reopen", "only a person may answer this question"
     outcome, detail = settle_question(store, config, pq, answer)
-    return ("reopen" if outcome == "refused" else outcome), detail
+    return {"refused": "reopen", "forbidden": "held"}.get(outcome, outcome), detail
 
 
 def privacy_answer_command(store: storage.StorageFacade, question_id: str, verdict: str) -> str:
