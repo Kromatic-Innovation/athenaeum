@@ -407,9 +407,16 @@ have no `uid` and that no rule moves:
   of that kind out of `wiki/`.
 - Every other memory file, also one without a label, is compiled and committed as without the
   rule.
-- **A memory page that was written before you added the rule stays public.** It loses the text
-  of such a file only when it is compiled again from other files. Look through `wiki/auto-*.md`
-  once and delete what should not be there.
+- **A memory page that was written before you added the rule stays public**, with what it says
+  and its name, which can come from the name of such a file. The files that no rule picks can
+  get a new page beside it. Look through `wiki/auto-*.md` once and delete what should not be
+  there.
+- The list of memory groups that athenaeum commits, `raw/_librarian-clusters.jsonl`, does not
+  name such a file. After you add a rule, the next run takes it out. A file that was removed
+  from `raw/` because its page has all it says can no longer be asked for its label: its name
+  goes when the list is next made from all files (`librarian.full_compile_every_days`). Older
+  copies of the list (`raw/_librarian-clusters-<time>.jsonl`) and earlier commits still name
+  both.
 - The list `MEMORY.md` in such a folder has no label and is not committed while there is such a
   rule.
 

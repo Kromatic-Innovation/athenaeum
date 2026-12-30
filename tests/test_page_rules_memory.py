@@ -133,34 +133,60 @@ REPORT = "raw/_librarian-clusters.jsonl"
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("groups", [1, 2], ids=["one-group", "two-groups"])
 @pytest.mark.parametrize("all_picked", [False, True], ids=["one-of-two", "both"])
 @pytest.mark.parametrize("before", [False, True], ids=["rule-first", "report-first"])
 def test_the_committed_report_names_no_picked_memory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: bool, all_picked: bool, batch: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before: bool,
+    all_picked: bool,
+    groups: int,
+    batch: bool,
 ) -> None:
     """The report of the clusters is committed, and a file name can say what a note is about."""
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+
+    def chosen(*rules: dict[str, Any]) -> dict[str, Any]:
+        # The threshold alone decides the groups, whatever model there is: every pair is at
+        # least this alike, or none is. A file is kept when it is all in its page, so that its
+        # label can still be read.
+        alike = 0.0 if groups == 1 else 2.0
+        return {**_config(*rules), "librarian": {"cluster_threshold": alike, "retire": False}}
+
     private = "type: feedback\naccess: personal"
     other = private if all_picked else KINDS["type"]
-    root = _store(tmp_path / "k", _config(*(() if before else (LABEL_RULE,))), other, private)
+    root = _store(tmp_path / "k", chosen(*(() if before else (LABEL_RULE,))), other, private)
     folder = root / "raw" / "auto-memory" / "scope"
     kept = folder / "feedback_zzgarden.md"
     (folder / "feedback_1.md").rename(kept)
     kept.write_text(kept.read_text(encoding="utf-8") + "zzonlyhere\n", encoding="utf-8")
+    old: set[Path] = set()
     if before:
         assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
         assert "zzgarden" in (root / REPORT).read_text(encoding="utf-8")
-        _set(root, _config(LABEL_RULE))
+        old = set(_memory_pages(root))
+        assert len(old) == groups
+        _set(root, chosen(LABEL_RULE))
+    was = {page: page.read_bytes() for page in old}
     assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
     if before or not all_picked:
         assert "zzgarden" not in (root / REPORT).read_text(encoding="utf-8")
         assert "zzgarden" not in git(root, "show", f"HEAD:{REPORT}")
-    if not all_picked:  # the page is made again without it
-        (made,) = _memory_pages(root)
-        text = made.read_text(encoding="utf-8")
-        assert SAID in text and "zzonlyhere" not in text and "zzgarden" not in text
+    # No page is deleted. One from before the rule keeps its text, as the guide says.
+    now = set(_memory_pages(root))
+    assert old <= now
+    fresh = [page for page in now if page.read_bytes() != was.get(page)]
+    assert not [page for page in fresh if "zzonlyhere" in page.read_text(encoding="utf-8")]
+    assert not [page for page in fresh if "zzgarden" in page.name]
+    says = [page for page in now if SAID in page.read_text(encoding="utf-8")]
+    assert bool(says) is (before or not all_picked)
     if not before:
-        assert holding(root, "zzgarden") == set()
+        # The private record of a value names the file it came from; it is where the rest is.
+        elsewhere = {name for name in holding(root, "zzgarden") if not name.startswith("vault/")}
+        assert elsewhere == set()
+        found = ("log", "--all", "--format=%h", "-S", "zzgarden", "--", ".", ":(exclude)vault")
+        assert git(root, *found) == ""
         assert "zzgarden" not in git(root, "log", "--all", "--name-only")
 
 
