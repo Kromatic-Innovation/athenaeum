@@ -23,6 +23,7 @@ from typing import Any
 import yaml
 
 from athenaeum.config_core import StorageConfigError
+from athenaeum.page_labels import STRICTER_NOTE, parse_labels
 from athenaeum.schemas import WikiBase
 from athenaeum.sensitivity import (
     SensitivityConfigError,
@@ -89,7 +90,7 @@ _PAGE_ONLY_FIELDS = frozenset(WikiBase.model_fields) | {
     "linkedin_url",
     "preferred_name",
 }
-_RESERVED_NAMES = frozenset({"stricter-note"})
+_RESERVED_NAMES = frozenset({STRICTER_NOTE})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
 _DESTINATION_KEYS = ("field", "page_type", "store")
@@ -298,11 +299,10 @@ def parse_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
 
     Raises:
         PrivacyRuleError: a rule is malformed, two rules share a name, or the block
-            uses a part (whole-page rules, labels) this version does not support.
+            uses a part (whole-page rules) this version does not support.
     """
     block = _block(config)
-    if "labels" in block:
-        raise _unsupported("The privacy block")
+    parse_labels(block)
     raw = block.get("rules")
     if raw is None:
         return ()

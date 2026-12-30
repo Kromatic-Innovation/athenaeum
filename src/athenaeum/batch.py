@@ -167,6 +167,13 @@ from athenaeum.storage import (
     screen_raw_for_read,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import (
+    NoteGuard,
+    NotPlacedError,
+    guard_for,
+    keep_off_pages,
+    keep_pointers,
+)
 from athenaeum.structured_upsert import (
     STATUS_APPLIED,
     STATUS_REFUSED,
@@ -1857,6 +1864,16 @@ def process_batch_run(
         st.deferred = True
         return True
 
+    def _guard(raw: RawFile) -> NoteGuard | None:
+        return guard_for(
+            raw.ref,
+            raw.path,
+            raw.content,
+            wiki_res.store,
+            cast("dict[str, Any] | None", config),
+            location=wiki_res.location,
+        )
+
     for st in [] if _t3_seeded else states:
         late_left: dict[str, list[tuple[int, str]]] = {}
         if st.failed or st.done or st.deferred or st.in_flight:
@@ -2300,6 +2317,17 @@ def process_batch_run(
                     reason=_rel_reason,
                     run_id=run_id_var.get(),
                 )
+        # athenaeum#4490: before any page body is read for a merge request, a page the
+        # note may not join gets a pointer and the note's actions for it are dropped.
+        try:
+            guard = _guard(st.raw)
+            if guard is not None:
+                st.actions, kept_off = keep_off_pages(guard, st.actions, index)
+                st.updated_uids.extend(kept_off)
+        except NotPlacedError as exc:
+            log.warning("  %s; the note stays in raw/", exc)
+            st.failed = True
+            continue
         if not st.actions:
             log.info("  No actions needed for %s", st.raw.ref)
             st.done = True
@@ -2712,6 +2740,8 @@ def process_batch_run(
                 # ``st.done`` was set at classification time with nothing
                 # else to write. Flush the escalation(s) before unlinking —
                 # otherwise the raw file's deletion below destroys the fact.
+                if (guard := _guard(st.raw)) is not None:
+                    st.address_escalations = guard.redact(st.address_escalations)
                 tier4_escalate(
                     st.address_escalations,
                     wiki_dir / "_pending_questions.md",
@@ -2791,7 +2821,15 @@ def process_batch_run(
                     continue
                 new_entities.append(new_entity)
 
+            guard = _guard(st.raw)
             for cid, action, page_path, meta, existing_body in st.merge_ids:
+                if guard is not None:
+                    # A batch can be collected after the page or the settings changed.
+                    now = _read_page_text(page_path)
+                    if now is not None and not guard.accepts(now):
+                        guard.keep_off(page_path, index=index)
+                        st.updated_uids.append(action.existing_uid or "")
+                        continue
                 msg = t3_results.get(cid)
                 if msg is None:
                     raise _BatchItemError(cid)
@@ -2916,6 +2954,10 @@ def process_batch_run(
                     escalations.append(
                         unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                     )
+                    continue
+                if guard is not None and not guard.accepts(page_text):
+                    guard.keep_off(existing_path, index=index)
+                    st.updated_uids.append(action.existing_uid or "")
                     continue
                 meta, existing_body = parse_frontmatter(page_text)
 
@@ -3118,6 +3160,8 @@ def process_batch_run(
                 ):
                     _link_refused = True
                     continue
+                if guard is not None:
+                    content = keep_pointers(_read_page_text(path), content)
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
@@ -3167,6 +3211,8 @@ def process_batch_run(
                 if _create_root is None:
                     continue
                 rendered = entity.render()
+                if guard is not None:
+                    rendered = guard.label_new_page(rendered)
                 # Same schema gate as process_one: re-parse the rendered
                 # frontmatter so the validator sees the on-disk bytes.
                 rendered_meta, _ = parse_frontmatter(rendered)
@@ -3221,6 +3267,8 @@ def process_batch_run(
                 else:  # athenaeum#3174: a vault page's title and file name are not logged
                     log.info("  Created: 1 page in vault %s", _create_vault)
 
+            if guard is not None:
+                escalations = guard.redact(escalations)
             if escalations:
                 tier4_escalate(
                     escalations,
@@ -3233,7 +3281,7 @@ def process_batch_run(
             # Issue athenaeum#1949: a refused misroute is never counted as an
             # update — it never reached disk, same posture as the synchronous
             # transport's `result.updated` exclusion.
-            result.updated += len(_applied_updated_uids)
+            result.updated += len(_applied_updated_uids) + len(st.updated_uids)
             result.escalated += len(escalations)
             # Issue athenaeum#1248: derived from `escalations` by conflict_type,
             # mirroring athenaeum.compile_file._apply_tier3_results on the

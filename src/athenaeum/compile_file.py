@@ -15,7 +15,7 @@ import functools
 import inspect
 import logging
 from pathlib import Path
-from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
+from typing import Any, Callable, Concatenate, ParamSpec, TypeVar, cast
 
 from athenaeum import pii_attribution
 from athenaeum import storage as _storage
@@ -71,6 +71,7 @@ from athenaeum.storage import (
 )
 from athenaeum.storage_settings import resolve_storage_config_with_adapter
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import NoteGuard, guard_for, keep_off_pages, keep_pointers
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
@@ -193,6 +194,7 @@ def _apply_tier3_results(
     incoming_handles: dict[str, object] | None = None,
     raw: RawFile | None = None,
     excluded_index: ExcludedRecordIndex | None = None,
+    guard: NoteGuard | None = None,
 ) -> None:
     """Write a Tier-3 result set to disk and fold it into *result* in place.
 
@@ -398,6 +400,12 @@ def _apply_tier3_results(
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
             continue
+        if guard is not None:
+            _on_page = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
+            _update_content = keep_pointers(
+                None if _on_page is None else _on_page.decode("utf-8", "replace"),
+                _update_content,
+            )
         write_page_text(_update_path, _update_content)
         result.pages_written += 1
         if _update_idx < len(updated_uids):
@@ -470,6 +478,8 @@ def _apply_tier3_results(
             continue
         page_path = _create_root / entity.filename
         rendered = entity.render()
+        if guard is not None:
+            rendered = guard.label_new_page(rendered)
         # Schema-gate the LLM-produced entity before write. Re-parse the
         # rendered frontmatter so the validator sees exactly the bytes
         # that would land on disk — this round-trip catches YAML-render
@@ -631,6 +641,8 @@ def _apply_tier3_results(
     )
 
     # --- Tier 4: Escalation ---
+    if guard is not None:
+        escalations = guard.redact(escalations)
     if escalations:
         # wiki_root is <knowledge_root>/wiki; the config sits at the
         # knowledge_root level. Reuse the caller's resolved config when
@@ -756,6 +768,15 @@ def process_one(
     _wres, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
     effective_write_client = write_client if write_client is not None else client
     result = ProcessingResult(raw_file=raw)
+    # athenaeum#4490: built from the file as it is, before anything below changes the text.
+    guard = guard_for(
+        raw.ref,
+        raw.path,
+        raw.content,
+        _wres.store,
+        cast("dict[str, Any] | None", config),
+        location=_wres.location,
+    )
 
     # --- Sensitivity routing (issue athenaeum#1025; design note
     # docs/design/sensitivity-value-routing.md, the standing filter at raw-sweep
@@ -1153,9 +1174,11 @@ def process_one(
                 len(matched),
                 len(result.skipped),
             )
-            log.info(
-                "  [DRY RUN] Raw content preview: %s", raw.content[:120].replace("\n", " ")
-            )
+            if guard is None or not guard.restricted:
+                log.info(
+                    "  [DRY RUN] Raw content preview: %s",
+                    raw.content[:120].replace("\n", " "),
+                )
             return result
 
         # Deterministic self-resolving-document guard (issue athenaeum#300 follow-up,
@@ -1508,8 +1531,17 @@ def process_one(
                     incoming_handles=incoming_handles,
                     raw=raw,
                     excluded_index=excluded_index,
+                    guard=guard,
                 )
             return result
+
+    # athenaeum#4490: a page the note may not join gets a pointer here, and the note is
+    # not sent to the merge model for it.
+    if guard is not None:
+        actions, kept_off = keep_off_pages(guard, actions, index)
+        result.updated.extend(kept_off)
+        if kept_off:
+            incoming_handles = {}  # the handles are on the note's card, with the note
 
     # --- Tier 3: LLM-call phase (issue athenaeum#898: writes NOTHING yet) ---
     # Issue athenaeum#994: the per-file LLM-call / wall-clock bound is now
@@ -1585,6 +1617,7 @@ def process_one(
             config=config,
             raw=raw,
             excluded_index=excluded_index,
+            guard=guard,
         )
         raise
 
@@ -1618,5 +1651,6 @@ def process_one(
         incoming_handles=incoming_handles,
         raw=raw,
         excluded_index=excluded_index,
+        guard=guard,
     )
     return result

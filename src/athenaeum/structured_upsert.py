@@ -97,6 +97,7 @@ from athenaeum.storage import (
     write_file,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import guard_for
 
 if TYPE_CHECKING:
     from athenaeum.models import EntityIndex, RawFile
@@ -537,6 +538,13 @@ def tier0_structured_upsert(
             f"page {page_path.name} is type {existing_type!r}, raw is {etype!r}",
         )
 
+    # athenaeum#4490: the whole note, its frontmatter too, is kept off a looser page.
+    guard = guard_for(raw.ref, raw.path, raw.content, store, config, location=location)
+    if guard is not None and not guard.accepts(_read_text(page_path)):
+        if not dry_run:
+            guard.keep_off(page_path, index=index)
+        return StructuredUpsertOutcome(STATUS_APPLIED, uid, name)
+
     # Every raw frontmatter key must be handled: identity keys (the page's own
     # values win; a differing raw ``name`` is ignored because name and H1 are
     # identity), the provenance keys the ``remember`` MCP tool itself stamps
@@ -629,6 +637,11 @@ def tier0_structured_upsert(
     except ValueError as exc:
         return refuse(REASON_UNAPPLIABLE, str(exc))
     merged_meta = _merge_frontmatter(spec, existing_meta, meta)
+    if guard is not None:  # a note never changes the label of a page
+        key = guard.labels.key
+        merged_meta.pop(key, None)
+        if key in existing_meta:
+            merged_meta[key] = existing_meta[key]
     if new_body is None and merged_meta == existing_meta:
         log.info("  T0 structured-upsert: %s (%s): no delta, no-op", name, uid)
         return StructuredUpsertOutcome(STATUS_NOOP, uid, name)

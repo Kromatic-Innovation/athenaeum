@@ -76,6 +76,7 @@ from athenaeum._rights_port import store_rights_resolver
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.config_core import StorageConfigError, UnusableConfig
 from athenaeum.owner_settings import resolve_owner_asserter
+from athenaeum.page_labels import LabelConfigError, labels_of
 from athenaeum.storage import keep_local, load_config, local, paths
 from athenaeum.storage.backend import page_changes
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
@@ -1451,6 +1452,7 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     """
     refuse_removed_routing_keys(config)
     rules = privacy_rules.parse_rules(config)
+    _check_private_part(config)
     raw = resolve_storage_routes(config)
     if not raw and not rules:
         # No rules, but the other settings can still disagree with each other.
@@ -1518,6 +1520,21 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     else:
         build_placement_table(routes, config)
     return routes
+
+
+def _check_private_part(config: dict[str, Any] | None) -> None:
+    """``privacy.labels.private_part`` names a location that is private (athenaeum#4490)."""
+    labels = labels_of(config)
+    if labels is None:
+        return
+    adapters = available_adapters(config)
+    adapter = adapters.get(labels.store)
+    if adapter is None or not adapter.sensitive or adapter.corpus_policy.in_corpus:
+        raise LabelConfigError(
+            f"privacy.labels.private_part names location '{labels.store}', which is "
+            f"{'unknown' if adapter is None else 'not private'}. Name a location marked "
+            "sensitive: true that the corpus does not index."
+        )
 
 
 def warn_class_routes(config: dict[str, Any] | None) -> None:

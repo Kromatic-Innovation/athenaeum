@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 import athenaeum.storage.registry as _registry
 from athenaeum.config import resolve_access_declared
 from athenaeum.config_core import ConfigFileError, UnusableConfig
+from athenaeum.page_labels import STRICTER_NOTE
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -2758,6 +2759,8 @@ class StorageFacade:
         # location decides. A name that is neither, a rule since removed, is for the
         # install's owner (athenaeum#3999).
         owner = caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS
+        if sensitivity_class == STRICTER_NOTE:  # the location's grant decides, as for a rule
+            return True
         return owner or _withheld.rule_named(sensitivity_class, self._config) is not None
 
     def _sensitive(self, location: str) -> bool:

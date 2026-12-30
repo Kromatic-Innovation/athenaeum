@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from athenaeum.contact_patterns import normalize_identifier
+from athenaeum.page_labels import STRICTER_NOTE
 from athenaeum.privacy_rules import (
     SCRUBBED_DETECTORS,
     PrivacyRule,
@@ -89,8 +90,10 @@ def _widened(
 
 
 def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) -> set[str]:
-    """What a pointer may name: the rules in effect and the sensitivity classes."""
-    return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
+    """What a pointer may name: the rules in effect, the sensitivity classes and a kept-off
+    note."""
+    names = {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
+    return names | {STRICTER_NOTE}
 
 
 def _outermost(places: set[tuple[int, int]]) -> set[tuple[int, int]]:
