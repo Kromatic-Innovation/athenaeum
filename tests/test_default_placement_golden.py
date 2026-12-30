@@ -33,6 +33,7 @@ from athenaeum.storage import (
     placement_for,
     route_for,
 )
+from athenaeum.storage.facade import StorageFacade
 from athenaeum.storage.screen import ScreeningError
 from athenaeum.storage.value_routing import screen_note_for_intake
 
@@ -177,8 +178,11 @@ def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     cfg = load_config(root)
     store = facade_for(root, cfg)
-    for page_type, text in PAGES.items():
-        store.pages.put(f"{page_type}.md", text.encode("utf-8"), page_type=page_type)
+    with pytest.MonkeyPatch.context() as patch:
+        # Where values are placed, not whether the page may have them (athenaeum#4002).
+        patch.setattr(StorageFacade, "_hold_uncleared", lambda *_args, **_kwargs: None)
+        for page_type, text in PAGES.items():
+            store.pages.put(f"{page_type}.md", text.encode("utf-8"), page_type=page_type)
     engine = _engine_writes(store, cfg)
     files = {
         path.relative_to(root).as_posix(): _undated(path.read_text(encoding="utf-8"))

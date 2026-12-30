@@ -135,13 +135,20 @@ def test_missing_git_repository_fails_loudly_instead_of_reporting_false_zero(
     assert "TOTAL RESTORABLE" not in captured.out
 
 
-def test_apply_honours_configured_safe_email_exact(tmp_path: Path) -> None:
+@pytest.mark.parametrize("allowed", [True, False])
+def test_apply_honours_configured_safe_email_exact(tmp_path: Path, allowed: bool) -> None:
     """issue athenaeum#1284: pii.restore.safe_email_exact in athenaeum.yaml
     must actually be honoured end to end through the INSTALLED CLI, not
     just at the library layer -- this is the exact capability regression
     the issue names against the legacy repair script this module
-    superseded."""
+    superseded.
+
+    athenaeum#4002: the page is held, and the command says so, unless the address is also
+    in the owner's allowlist."""
     root = _build_fixture_repo(tmp_path)
+    if allowed:
+        entry = "- {value: jane.doe@example.com, reason: public}\n"
+        (root / "wiki" / "_pii-allowlist.yml").write_text(entry, encoding="utf-8")
     (root / "athenaeum.yaml").write_text(
         "storage:\n  mapping:\n    pii: excluded\n"
         "pii:\n  restore:\n    safe_email_exact:\n      - jane.doe@example.com\n"
@@ -149,10 +156,10 @@ def test_apply_honours_configured_safe_email_exact(tmp_path: Path) -> None:
 
     rc = _run(root, "--apply")
 
-    assert rc == 0
+    assert rc == (0 if allowed else 1)
     restored = (root / "wiki" / "person-a.md").read_text()
-    assert MARKER not in restored
-    assert "jane.doe@example.com" in restored
+    assert (MARKER not in restored) is allowed
+    assert ("jane.doe@example.com" in restored) is allowed
     # Phone axis is untouched by this key -- still redacted.
     assert MARKER in (root / "wiki" / "person-b.md").read_text()
 

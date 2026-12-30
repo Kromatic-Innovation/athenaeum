@@ -5377,6 +5377,16 @@ def apply_decision_answers(
                 message="waits for the spending limit",
                 quiet=True,
             )
+        except storage.HeldPublicWrite as exc:
+            # athenaeum#4002: this answer only; it stays pending and is tried again.
+            return DecisionAnswerOutcome(
+                path=path,
+                decision_id=answer.decision_id,
+                decision_type=answer.decision_type,
+                applied=False,
+                error_code="held_for_privacy",
+                message=str(exc),
+            )
 
     # athenaeum#4259: on a question answered by a person and by someone else, the
     # other's newest file is tried first. While a person's can apply it is held

@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Where a text has a value a privacy rule flags (athenaeum#3999).
+
+The decision step settles these places and the check before a page is written
+(athenaeum#4002) looks for the ones nobody settled, so both must find the same.
+
+Layering: the storage seam (tier 3).
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from athenaeum.contact_patterns import normalize_identifier
+from athenaeum.privacy_rules import (
+    SCRUBBED_DETECTORS,
+    PrivacyRule,
+    active_rules,
+    default_rule,
+    detect,
+)
+from athenaeum.sensitivity import available_classes
+from athenaeum.storage.markers import placeholder_spans
+from athenaeum.storage.withheld import discard_setting
+
+__all__ = ["Flags", "Span", "flagged_spans"]
+
+#: What the scrubber looks for, whatever the rules in effect are.
+_SCRUBBED = replace(default_rule(), detectors=tuple(sorted(SCRUBBED_DETECTORS)))
+
+
+@dataclass(frozen=True)
+class Span:
+    """One place a detector flagged. ``rule`` is ``None`` when only the scrubber looks for it.
+
+    ``dropped`` names the setting that stores the value nowhere.
+    """
+
+    start: int
+    end: int
+    rule: str | None
+    detector: str
+    dropped: str | None = None
+
+    @property
+    def scrubbed(self) -> bool:
+        return self.detector in SCRUBBED_DETECTORS
+
+
+@dataclass(frozen=True)
+class Flags:
+    """What the detectors found in one text. True when anything was found, or one failed."""
+
+    spans: list[Span]
+    #: The pointers and markers of ours in the text.
+    pointers: list[tuple[int, int]]
+    failed: bool
+
+    def __bool__(self) -> bool:
+        return bool(self.spans) or self.failed
+
+
+def _widened(
+    start: int,
+    end: int,
+    scrubbed: bool,
+    placeholders: Sequence[tuple[int, int, str]],
+    known: set[str],
+) -> tuple[int, int] | None:
+    """The span to settle for a hit at *start*, *end*; ``None`` when it needs none.
+
+    A hit inside a pointer or a discard marker is part of our own text. One that reaches
+    over a pointer's edge takes the whole pointer along, so what it withholds still leads
+    to the pointer's value. A name nobody knows may be a value, or a rule since removed: a
+    hit in such a pointer moves it whole. The patterns the scrubber looks for cannot reach
+    over an edge, so theirs stay as they are.
+    """
+    for a, b, name in placeholders:
+        if end <= a or b <= start:
+            continue
+        if a <= start and end <= b and name in known:
+            return None
+        if not scrubbed:
+            start, end = min(start, a), max(end, b)
+    return start, end
+
+
+def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) -> set[str]:
+    """What a pointer may name: the rules in effect and the sensitivity classes."""
+    return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
+
+
+def _outermost(places: set[tuple[int, int]]) -> set[tuple[int, int]]:
+    """Those of *places* that lie inside no other. One pass: a page can have thousands."""
+    out: set[tuple[int, int]] = set()
+    reach = -1
+    for start, end in sorted(places, key=lambda p: (p[0], -p[1])):
+        if end > reach:
+            out.add((start, end))
+            reach = end
+    return out
+
+
+def flagged_spans(
+    rules: Sequence[PrivacyRule],
+    text: str,
+    page_type: str | None,
+    config: dict[str, Any] | None,
+) -> Flags:
+    """What *rules* flag in *text*, and what the scrubber looks for besides.
+
+    A value that a setting stores nowhere under one rule is marked so at every place, under
+    every rule.
+    """
+    placeholders = placeholder_spans(text)
+    known = _known_names(rules, config) if placeholders else set()
+    by_name = {rule.name: rule for rule in rules}
+    hits = [(hit, by_name[hit.rule]) for hit in detect(rules, text)]
+    flagged = {(hit.detector, hit.span) for hit, _ in hits}
+    rest = [h for h in detect([_SCRUBBED], text) if (h.detector, h.span) not in flagged]
+    nowhere = functools.cache(
+        lambda rule, detector: discard_setting(rule, rule.field_of(detector), page_type, config)
+    )
+    failed = False
+    found: dict[Span, None] = {}
+    for hit, rule in [*hits, *((h, None) for h in rest)]:
+        if hit.span is None:
+            failed = True
+            continue
+        span = _widened(*hit.span, hit.detector in SCRUBBED_DETECTORS, placeholders, known)
+        if span is not None and span[0] < span[1]:
+            dropped = nowhere(rule or _SCRUBBED, hit.detector)
+            found[Span(*span, rule.name if rule else None, hit.detector, dropped)] = None
+    # The number in ``5550100177@example.com`` is a part of the address, not a value.
+    longest = _outermost({(s.start, s.end) for s in found if s.scrubbed})
+    spans = [s for s in found if not s.scrubbed or (s.start, s.end) in longest]
+
+    def norm(span: Span) -> str:
+        return normalize_identifier(text[span.start : span.end])
+
+    gone = {norm(s): s.dropped for s in spans if s.dropped is not None}
+    return Flags(
+        [replace(s, dropped=gone.get(norm(s))) for s in spans],
+        [(a, b) for a, b, name in placeholders if name in known],
+        failed,
+    )

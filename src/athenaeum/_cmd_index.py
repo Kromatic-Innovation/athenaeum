@@ -1262,7 +1262,9 @@ def _evaluate_ingest_trigger(
     raws = discover_raw_files(store, config, reader=reader, location=raw_location)
     # athenaeum#4159: a raw the entity tier holds out for good (stuck, or refused
     # by a never-ingest class) is not backlog; a tick can never drain it.
-    held = held_raw_refs(store, raws, stuck_threshold=librarian_stuck_file_threshold(config))
+    held = held_raw_refs(
+        store, raws, stuck_threshold=librarian_stuck_file_threshold(config), config=config
+    )
     # athenaeum#4222: nor is one waiting after a batch request error.
     waiting, due = request_error_waits(store, raws, config)
     held = {**held, **dict.fromkeys(waiting, "request-error")}

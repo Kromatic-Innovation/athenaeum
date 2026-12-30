@@ -431,9 +431,9 @@ def test_erase_file_takes_no_copy_and_forgets_earlier_ones(tmp_path: Path) -> No
 def test_redact_file_takes_no_copy_and_forgets_earlier_ones(tmp_path: Path) -> None:
     store, _root, cache = _open(tmp_path, "files")
     ref = Ref("pages", "people/alice.md", None, None)
-    store.put(ref, b"jane@example.com v1\n")
+    store.put(ref, b"what jane said v1\n")
     path = _view_path(store, ref)
-    dir_view(path.parent).files.put(path.name, b"jane@example.com v2\n")  # copies v1
+    dir_view(path.parent).files.put(path.name, b"what jane said v2\n")  # copies v1
     assert _entries(cache)
     redact_file(path, b"[redacted]\n")
     assert path.read_bytes() == b"[redacted]\n"

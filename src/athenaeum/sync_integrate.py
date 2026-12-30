@@ -61,6 +61,7 @@ command itself and imports nothing from :mod:`athenaeum.librarian`.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import random
 import re
@@ -86,6 +87,7 @@ from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
     DirView,
+    HeldPublicWrite,
     HistoryError,
     PushFailureReason,
     PushResult,
@@ -1374,8 +1376,9 @@ class HeldDecisionRefused(ValueError):
     """A held-page decision could not be answered; nothing was written.
 
     ``code`` is one of ``no_decision``, ``not_pending``, ``not_allowed``,
-    ``bad_answer``, ``stale``, ``unavailable``, ``invalid_text`` or ``no_compile``
-    (the store does not grant this install compile, so its page is not written from here).
+    ``bad_answer``, ``stale``, ``unavailable``, ``invalid_text``,
+    ``held_for_privacy`` (the text has a value nobody cleared) or ``no_compile`` (the store
+    does not grant this install compile, so its page is not written from here).
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -1533,6 +1536,16 @@ def answer_held_decision(
         )
 
 
+def _put_back(pages: Any, rel: str, before: bytes) -> None:
+    """Write a page's earlier text again after a failure, which the caller then reports.
+
+    One that is held (athenaeum#4002) stays as answered; its earlier text is the published
+    version in history.
+    """
+    with contextlib.suppress(HeldPublicWrite):
+        pages.put(rel, before)
+
+
 def _answer_held_decision(
     repo_view: DirView,
     store: storage.StorageFacade,
@@ -1616,6 +1629,8 @@ def _answer_held_decision(
         pages.put(rel, data)
     except AccessDenied as exc:
         raise _refused_for_grant(exc, store_id, decision_id) from exc
+    except HeldPublicWrite as exc:
+        raise HeldDecisionRefused("held_for_privacy", str(exc)) from exc
     message = (
         f"athenaeum sync: settle held page {detail.get('uid')} ({answer})\n\n"
         f"Athenaeum-Decision: {decision_id} answer={answer} "
@@ -1625,10 +1640,10 @@ def _answer_held_decision(
     try:
         commit = handle.commit_paths([rel], message, allow_empty=True)
     except HistoryError:
-        pages.put(rel, before)
+        _put_back(pages, rel, before)
         raise
     if commit is None:
-        pages.put(rel, before)
+        _put_back(pages, rel, before)
         raise HeldDecisionRefused("unavailable", "the pages are not in a git repository")
     resolve_decision(
         store, store_id=store_id, decision_id=decision_id, disposition=f"answered-{answer}"
