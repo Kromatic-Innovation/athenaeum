@@ -23,7 +23,6 @@ retire_targets -> off_corpus : OffCorpusConfigError
 retire_targets -> off_corpus : erase_off_corpus_record
 retire_targets -> off_corpus : off_corpus_root
 triage_measure -> storage : WRITE_OPERATIONS
-triage_measure -> storage : is_within_path
 
 [access]
 

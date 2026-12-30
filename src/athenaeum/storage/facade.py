@@ -2340,6 +2340,24 @@ class VaultSpace:
             return False
         return True
 
+    def may_show(self, sensitivity_class: str) -> bool:
+        """Whether the ambient caller may read the values pointers name under this class or rule.
+
+        Asked for the name, not for one record, so the answer says nothing about a value: its
+        read policy, then each location its values are kept in, as :meth:`may_read` does.
+        """
+        facade = self._facade
+        caller = facade._caller()
+        found = _withheld.value_locations(sensitivity_class, facade._config)
+        places = [n for n in found if n in facade._locations]
+        if _withheld.kept_by_class(sensitivity_class, facade._config):
+            places = places[:1]
+        return (
+            bool(places)
+            and facade._class_read_allowed(caller, sensitivity_class)
+            and all(self.may_read(place, caller) for place in places)
+        )
+
     def read_check(self) -> VaultReadAsked:
         """A ``vault -> bool`` check for the ambient caller, asking the authorizer once per vault.
 
@@ -3773,6 +3791,15 @@ class StorageFacade:
         keys = [m.key for m in _backend.list_all(backend, "raw", "")]
         return [key for key in keys if self._is_unadopted(key, ledger)]
 
+    def _raw_out_of_commits(self, location: str) -> list[Key]:
+        """:meth:`_unadopted_raw`, and what the store wrote and holds (athenaeum#4486)."""
+        held = self._unadopted_raw(location)
+        if not self._screening.active or location != DEFAULT_ADAPTER_NAME:
+            return held
+        known = self._screening.load().items()
+        names = [rel[4:] for rel, entry in known if entry.get("state") == _screen.STATE_HELD]
+        return list(dict.fromkeys([*held, *(Key("raw", name) for name in names)]))
+
     def _with_held(
         self,
         location: str,
@@ -3796,7 +3823,8 @@ class StorageFacade:
             and DEFAULT_ADAPTER_NAME in locations
             and self._screening.in_scope(ref.name)
         ):
-            self._screening.mark(ref.name, RawScreening.sha(data))
+            state = self._screening.written_state(ref.name, data)
+            self._screening.mark(ref.name, RawScreening.sha(data), state)
 
     def _adopt_raw(self, name: str | None) -> AdoptionReport:
         """Screen unadopted raw files in place, by compare-and-swap, and record them.
@@ -3847,8 +3875,9 @@ class StorageFacade:
                 continue
             from athenaeum.models import parse_frontmatter
 
+            said = parse_frontmatter(text)[0]
             if _screen.needs_processing(
-                parse_frontmatter(text)[0], screening.whole, held_back(self._config, text)
+                said, screening.whole, screening.labels, stricter=held_back(self._config, text)
             ):
                 report.needs_processing.append(item)
                 continue
@@ -4037,7 +4066,9 @@ class StorageFacade:
             meta = parse_frontmatter(text)[0]
         except UnicodeDecodeError as exc:
             raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
-        if _screen.needs_processing(meta, screening.whole, held_back(self._config, text)):
+        if _screen.needs_processing(
+            meta, screening.whole, screening.labels, stricter=held_back(self._config, text)
+        ):
             raise ScreeningError(
                 f"raw:{name} cannot be screened without being processed; it stays unadopted"
             )
@@ -4837,7 +4868,7 @@ class _HistoryAccess:
             caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "history")
-            held = self._facade._unadopted_raw(self._location)
+            held = self._facade._raw_out_of_commits(self._location)
             if held and name == "commit":
                 keys, rest = (args[0], args[1:]) if args else (kwargs.pop("keys"), ())
                 kept = [k for k in keys if k not in set(held)]
@@ -4872,7 +4903,7 @@ class _SyncAccess:
             caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "sync")
-            held = self._facade._unadopted_raw(self._location)
+            held = self._facade._raw_out_of_commits(self._location)
             if held and name == "push":
                 args, kwargs = self._facade._with_held(self._location, held, 0, args, kwargs)
             return getattr(inner, name)(*args, **kwargs)

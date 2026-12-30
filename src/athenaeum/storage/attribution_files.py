@@ -45,13 +45,14 @@ from athenaeum.storage import keep_local, local
 from athenaeum.storage.attribution_key import KEY_NAME, AttributionKeyError
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.git import has_repository, repository
+from athenaeum.storage.backends.gitexec import HistoryError
 from athenaeum.storage.config_file import require_usable_config_file
 from athenaeum.storage.facade import AccessDenied, StorageFacade
 from athenaeum.storage.filestore import atomic_write_bytes
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.paths import is_within_path
 from athenaeum.storage.place import Destination, location_destination, record_destination
-from athenaeum.storage.routing import EXCLUDED, chosen_private_root
+from athenaeum.storage.routing import EXCLUDED, available_adapters, chosen_private_root
 from athenaeum.storage.wiki_dir import (
     append_file,
     dir_view,
@@ -298,8 +299,10 @@ def move_old_attribution_files(
     except OSError as exc:
         _warn_ignore_file(fallback_root, exc)
     place, fallback = _configured(store, config, surface_class)
-    unmarked = fallback and not keep_local.is_marked(place.root) and bool(_names(place.root))
-    if unmarked or _old_places(store, place.root):
+    marked = keep_local.is_marked(place.root)
+    unmarked = fallback and not marked and bool(_names(place.root))
+    chosen_since = marked and not fallback  # its lines go before the first commit
+    if unmarked or chosen_since or _old_places(store, place.root):
         attribution_place(store, config, surface_class=surface_class)
 
 
@@ -518,6 +521,13 @@ class AttributionFiles:
     cards: int = 0
     cards_tracked: int = 0
     cards_in_history: int = 0
+    #: Folders whose git could not be read, so the counts from git may be short.
+    git_unread: tuple[Path, ...] = ()
+    #: ``(ignore file, count)``: private files in a place the settings chose that git
+    #: ignores, so no commit includes them.
+    skipped: tuple[tuple[Path, int], ...] = ()
+    #: Folders whose repository is a shallow clone, so older commits were not looked at.
+    shallow: tuple[Path, ...] = ()
 
 
 def describe_attribution_files(
@@ -531,26 +541,43 @@ def describe_attribution_files(
     in_history = tracked = fallback_in_history = 0
     cards_tracked = cards_in_history = 0
     under = f"{EXCLUDED.surface_root}/"
+    unread: list[Path] = []
+    shallow: list[Path] = []
     for folder in dict.fromkeys((wiki, store.directory())):
-        repo = repository(folder) if has_repository(folder) else None
-        if repo is None:
+        if not has_repository(folder):
             continue
-        prefix = "" if folder == wiki else "wiki/"
-        in_history += len(repo.added_paths(f":(icase){prefix}{_FOLDER}*"))
-        if folder != wiki:
-            cards_tracked = len(_cards(store.directory(), repo.tracked_paths()))
-            withheld = f":(icase){under}{keep_local.CARDS_FOLDER}/*"
-            cards_in_history = len(_cards(store.directory(), repo.added_paths(withheld)))
-        if fallback and folder != wiki:
-            kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
-            tracked = sum(
-                1
-                for path in keep_local.held_paths(store.directory(), repo.tracked_paths())
-                if path.casefold().startswith(under) and not keep_local.is_card_path(path)
-            )
-            fallback_in_history = len(
-                keep_local.held_paths(store.directory(), repo.added_paths(f":(icase){kept}*"))
-            )
+        try:
+            repo = repository(folder)
+            if repo is None or not is_within_path(repo.root, folder):
+                unread.append(folder)
+                continue
+            repo.committed_files()  # raises when HEAD cannot be read
+            if repo.is_shallow():
+                shallow.append(folder)
+            prefix = "" if folder == wiki else "wiki/"
+            in_history += len(repo.added_paths(f":(icase){prefix}{_FOLDER}*"))
+            if folder != wiki:
+                cards_tracked = len(_cards(store.directory(), repo.tracked_paths()))
+                withheld = f":(icase){under}{keep_local.CARDS_FOLDER}/*"
+                cards_in_history = len(_cards(store.directory(), repo.added_paths(withheld)))
+            if fallback and folder != wiki:
+                kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
+                tracked = sum(
+                    1
+                    for path in keep_local.held_paths(store.directory(), repo.tracked_paths())
+                    if path.casefold().startswith(under) and not keep_local.is_card_path(path)
+                )
+                fallback_in_history = len(
+                    keep_local.held_paths(
+                        store.directory(), repo.added_paths(f":(icase){kept}*")
+                    )
+                )
+        except AccessDenied:
+            raise
+        except (HistoryError, OSError):
+            unread.append(folder)
+    skipped, unasked = _skipped(store, config or own_config(store), place.root, fallback)
+    unread += [folder for folder in unasked if folder not in unread]
     return AttributionFiles(
         root=place.root,
         fallback=fallback,
@@ -569,7 +596,75 @@ def describe_attribution_files(
         cards=len(_cards(store.directory(), keep_local.files_in(store.directory()))),
         cards_tracked=cards_tracked,
         cards_in_history=cards_in_history,
+        git_unread=tuple(unread),
+        skipped=skipped,
+        shallow=tuple(shallow),
     )
+
+
+def _to_be_committed(
+    store: StorageFacade, config: dict[str, Any], root: Path, fallback: bool
+) -> dict[Path, list[Path]]:
+    """The private files athenaeum writes that no hold keeps out of its commits, by the
+    folder they are in: the attribution files of a chosen *root*, and the cards of every
+    name the settings chose a place for."""
+    found: dict[Path, list[Path]] = {}
+    if not fallback and not in_memory(root):
+        # the contact records themselves are in the place the settings chose too
+        records = [root / m.key.name for m in dir_view(root).pages.list(hidden=True)]
+        found[root] = [*(root / name for name in _names(root)), *records]
+    folders = [EXCLUDED.resolve_root(store.directory())]
+    folders += [
+        adapter.resolve_root(store.directory())
+        for adapter in available_adapters(config).values()
+        if adapter.sensitive and not adapter.corpus_policy.in_corpus
+    ]
+    for folder in {local.probe(each).resolved: each for each in folders}.values():
+        for name in keep_local.card_names(folder):
+            if keep_local.cards_held(folder, name):
+                continue
+            cards = folder / keep_local.CARDS_FOLDER / name
+            found.setdefault(folder, []).extend(
+                Path(directory) / file
+                for directory, _dirs, files in os.walk(cards)
+                for file in files
+                if keep_local.is_card_file(file)
+            )
+    return {folder: files for folder, files in found.items() if files}
+
+
+def _skipped(
+    store: StorageFacade, config: dict[str, Any], root: Path, fallback: bool
+) -> tuple[tuple[tuple[Path, int], ...], list[Path]]:
+    """``((ignore file, count), ...)`` of :func:`_to_be_committed` that git ignores, and the
+    folders git could not be asked about."""
+    counts: dict[Path, int] = {}
+    unasked: list[Path] = []
+    mine = store.directory()
+    for folder, files in _to_be_committed(store, config, root, fallback).items():
+        try:
+            # A location may be a link into another repository: ask where it leads.
+            there = local.probe(folder).resolved
+            # athenaeum commits into the store's repository, or the location's own.
+            holder = next((p for p in (there, *there.parents) if has_repository(p)), None)
+            if holder is None or not (is_within_path(mine, holder) or _one_place(holder, there)):
+                continue
+            repo = repository(there)
+            if repo is None or not _one_place(repo.root, holder):
+                unasked.append(folder)
+                continue
+            inside = [there / file.relative_to(folder) for file in files]
+            for source in repo.ignored_by(inside).values():
+                counts[source] = counts.get(source, 0) + 1
+        except AccessDenied:
+            raise
+        except (HistoryError, OSError, ValueError):
+            unasked.append(folder)
+    return tuple(sorted(counts.items())), unasked
+
+
+def _one_place(one: Path, other: Path) -> bool:
+    return is_within_path(one, other) and is_within_path(other, one)
 
 
 def _cards(root: Path, listed: Iterable[str]) -> list[str]:

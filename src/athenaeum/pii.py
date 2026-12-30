@@ -1767,7 +1767,17 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     root = Path(contacts_root)
     if not _is_directory(root):
         return []
-    return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
+    return sorted(
+        root / meta.key.name
+        for meta in dir_view(root).pages.list(hidden=True)
+        if not _in_whole_pages(meta.key.name)
+    )
+
+
+def _in_whole_pages(name: str) -> bool:
+    """Whether *name*, below a private location, is a page a privacy rule sent there whole
+    (athenaeum#4486). It has the uid of its person and is no contact record."""
+    return name.split("/", 1)[0] == storage.WHOLE_PAGES_DIR
 
 
 def contact_record_stamps(
@@ -1777,7 +1787,10 @@ def contact_record_stamps(
     root = Path(contacts_root)
     if not _is_directory(root):
         return None
-    return dir_view(root).pages.stamps(unreadable)
+    stamps = dir_view(root).pages.stamps(unreadable)
+    if stamps is None:
+        return None
+    return {name: stamp for name, stamp in stamps.items() if not _in_whole_pages(name)}
 
 
 def _log_collision_summary(
@@ -5166,10 +5179,29 @@ def _entity_read_from_indexes(
     page_path = entity_index.get_by_uid(uid)
     if page_path is None:
         return None
+    return _joined_read(
+        uid,
+        page_path,
+        contact_records.get(str(uid).strip()) if str(uid).strip() else None,
+        include_excluded=include_excluded,
+        wanted_classes=wanted_classes,
+        surface_class=surface_class,
+        config=config,
+    )
 
+
+def _joined_read(
+    uid: str,
+    page_path: Path,
+    record_path: Path | None,
+    *,
+    include_excluded: bool,
+    wanted_classes: frozenset[str] | None,
+    surface_class: str,
+    config: dict[str, Any] | None,
+) -> EntityRead:
+    """The read of the page at *page_path* joined to the contact record at *record_path*."""
     frontmatter, body = parse_frontmatter(_read_page_text(page_path))
-
-    record_path = contact_records.get(str(uid).strip()) if str(uid).strip() else None
     if record_path is None:
         record_meta: dict[str, Any] = {}
     elif include_excluded:
@@ -5920,6 +5952,9 @@ def read_entity(
         athenaeum.storage.UndeclaredVaultDataError: *include_excluded* is set
             and the installation has undeclared vault data (athenaeum#3170).
     """
+    #: A page in a private store is asked for with the caller's right to that store, which
+    #: is not the right to the contact record (athenaeum#4486).
+    page_included = include_excluded
     if contacts_withheld:
         include_excluded = False
         excluded_index = None
@@ -5992,7 +6027,16 @@ def read_entity(
         config=config,
     )
     if read is None:
-        return _vault_page_read(uid, store, include_excluded, config, find_vault_record)
+        return _vault_page_read(
+            uid,
+            store,
+            page_included,
+            config,
+            find_vault_record,
+            record_path=record_path,
+            surface_class=surface_class,
+            wanted_classes=frozenset(usage_classes) if usage_classes is not None else None,
+        )
     if contacts_withheld:
         return replace(
             read,
@@ -6035,8 +6079,20 @@ def vault_page_path(
     the type. With no such rule nothing is scanned. *find_record* finds
     the file in one vault; by default every file there is parsed. A caller with a cache
     dir passes :func:`athenaeum.contact_index_cache.record_for_uid` (athenaeum#4295).
+
+    A page a privacy rule sent whole to a vault is looked for first, in the folder that
+    holds only such pages (athenaeum#4486): there it is a page whatever its type is. A
+    caller who may not read the vault finds none there, as for a uid that no page has.
     """
     knowledge_path = store.directory()
+    for vault, folder in storage.whole_page_folders(config, knowledge_path):
+        # Asked before the uid is looked at: the answer is the same for any uid.
+        if store.read_refusal(vault) is not None:
+            continue
+        with internal_listing():
+            path = (find_record or resolve_contact_record_for_uid)(folder, uid)
+        if path is not None:
+            return path
     for vault, root in vault_page_roots(config, knowledge_path).items():
         with internal_listing():  # whether a file there carries the uid, not a value
             path = (find_record or resolve_contact_record_for_uid)(root, uid)
@@ -6055,6 +6111,9 @@ class VaultPageHolder(NamedTuple):
     """The vault holding a whole page: its name, ``None`` when no vault route names it."""
 
     vault: str | None
+    #: A privacy rule sent the page there (athenaeum#4486). Its contact record is still the
+    #: record of a page, with its own right to read.
+    by_rule: bool = False
 
 
 def vault_page_holder(
@@ -6072,7 +6131,9 @@ def vault_page_holder(
     page = vault_page_path(store, config, uid, find_record=find_record)
     if page is None:
         return None
-    return VaultPageHolder(storage.vault_of_page(store, config, page))
+    return VaultPageHolder(
+        storage.vault_of_page(store, config, page), page.parent.name == storage.WHOLE_PAGES_DIR
+    )
 
 
 def _vault_page_read(
@@ -6081,6 +6142,10 @@ def _vault_page_read(
     include_excluded: bool,
     config: dict[str, Any] | None,
     find_record: RecordFinder | None = None,
+    *,
+    record_path: Path | None = None,
+    surface_class: str = "",
+    wanted_classes: frozenset[str] | None = None,
 ) -> EntityRead | None:
     """The read of a whole page held in a vault (athenaeum#3174).
 
@@ -6089,11 +6154,41 @@ def _vault_page_read(
     found". With *include_excluded* the page's frontmatter and body are
     returned; without it the result says the page exists and is withheld, and
     carries no field value, no body and not the page's file name.
+
+    A page a privacy rule sent there (athenaeum#4486) was public before, joined to the
+    entity's contact record. *record_path* is that record, ``None`` when the caller may not
+    read it: then nothing it holds is reported, no mark and no count, as for a public page.
+    Its values are returned only when it is in the page's own vault, the one the caller was
+    checked for; elsewhere the read says that they exist. A do-not-email mark on the page
+    itself is reported also when the page is withheld.
     """
     page_path = vault_page_path(store, config, uid, find_record=find_record)
     if page_path is None:
         return None
+    by_rule = page_path.parent.name == storage.WHOLE_PAGES_DIR
+    if not by_rule:
+        record_path = None
+    if include_excluded:
+        storage.require_declared_for_sensitive_read(config)
+    if record_path is not None and include_excluded:
+        vault = storage.vault_of_page(store, config, page_path)
+        return _joined_read(
+            uid,
+            page_path,
+            record_path,
+            include_excluded=vault == storage.vault_of_page(store, config, record_path),
+            wanted_classes=wanted_classes,
+            surface_class=surface_class,
+            config=config,
+        )
     if not include_excluded:
+        marked = False
+        if by_rule:
+            with internal_listing():  # only whether a mark is there leaves
+                marked = do_not_email_state(
+                    read_bounce_record(record_path) if record_path is not None else None,
+                    parse_frontmatter(_read_page_text(page_path))[0],
+                ).marked
         return EntityRead(
             uid=uid,
             page_path=page_path.parent,
@@ -6103,6 +6198,7 @@ def _vault_page_read(
             redactions=(),
             contact_included=False,
             contact_record_path=None,
+            do_not_email=DoNotEmailState(marked=marked),
             withheld=True,
         )
     frontmatter, body = parse_frontmatter(_read_page_text(page_path))
@@ -6115,6 +6211,8 @@ def _vault_page_read(
         redactions=(),
         contact_included=True,
         contact_record_path=page_path,
+        do_not_email=do_not_email_state(None, frontmatter) if by_rule
+        else DoNotEmailState(marked=False),
     )
 
 

@@ -888,3 +888,169 @@ def test_a_whole_run_moves_the_old_files_before_its_first_commit(
     assert not _attribution_in_wiki(root)
     assert pii_attribution.read_suspect(root / "excluded", suspect_id) is not None
     assert not [p for p in _committed_paths(root) if "_attribution" in p]
+
+
+# -- git could not be read (athenaeum#4508) ----------------------------------
+
+
+def _row(root: Path) -> doctor.CheckResult:
+    return doctor.check_attribution_files(load_config(root), facade_for(root))
+
+
+def _head_object(root: Path) -> Path:
+    oid = _git(root, "rev-parse", "HEAD").strip()
+    return root / ".git" / "objects" / oid[:2] / oid[2:]
+
+
+@pytest.mark.parametrize("damage", ["missing-commit", "garbage-index", "no-git"])
+def test_doctor_is_not_ok_when_git_cannot_say_what_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    root = _knowledge(tmp_path, MAPPED)
+    _park(_context(root))
+    _snapshot(root)
+    store = facade_for(root)
+    config = load_config(root)
+    if damage == "missing-commit":
+        _head_object(root).unlink()
+    elif damage == "garbage-index":
+        (root / ".git" / "index").write_text("nonsense", encoding="utf-8")
+    else:
+        monkeypatch.setenv("PATH", str(tmp_path / "no-such-folder"))
+    row = doctor.check_attribution_files(config, store)
+    assert row.status == "warn"
+    assert "git could not" in row.detail
+    assert VALUE not in row.detail + row.fix
+
+def test_doctor_says_that_a_shallow_clone_hides_older_commits(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path, MAPPED)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "one")
+    _git(root, "commit", "-qm", "two", "--allow-empty")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", root.as_uri(), str(clone))
+    row = _row(clone)
+    assert row.status == "warn"
+    assert "shallow clone" in row.detail and "git could not" not in row.detail
+
+
+# -- git skips a file in the place the owner chose (athenaeum#4507) ----------
+
+
+def _chosen(tmp_path: Path) -> Path:
+    """A store that chose ``excluded``, with an attribution file there."""
+    root = _knowledge(tmp_path, MAPPED)
+    _park(_context(root))
+    _snapshot(root)
+    assert _row(root).status == "ok"
+    return root
+
+
+def _edit_block(root: Path, edit: str) -> Path:
+    """The ignore file as an unconfigured store wrote it, then edited by the owner."""
+    ignore = root / "excluded" / ".gitignore"
+    place_module.mark(root / "excluded")
+    text = ignore.read_text(encoding="utf-8")
+    if edit == "comment-inside":
+        text = text.replace("/_attribution/\n", "# mine\n/_attribution/\n")
+    else:
+        text = text.replace(keep_local.MARK + "\n", "")
+    ignore.write_bytes(text.encode("utf-8"))
+    return ignore
+
+
+@pytest.mark.parametrize("edit", ["comment-inside", "marker-deleted"])
+def test_doctor_warns_about_an_edited_ignore_file(tmp_path: Path, edit: str) -> None:
+    root = _chosen(tmp_path)
+    ignore = _edit_block(root, edit)
+    context = _context(root)  # takes out the lines that are still athenaeum's
+    _park(context, "another.parked.value@example.org")
+    assert "_attribution" in ignore.read_text(encoding="utf-8")  # lines left behind
+    before = ignore.read_bytes()
+    row = _row(root)
+    assert row.status == "warn"
+    assert "git ignores" in row.detail and str(ignore.name) in row.detail
+    assert "another.parked" not in row.detail + row.fix
+    assert ignore.read_bytes() == before
+
+
+def test_doctor_counts_what_an_owners_own_line_skips_and_keeps_the_line(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path, MAPPED)
+    mine = root / ".gitignore"
+    mine.write_text("excluded/_attribution/_key\n", encoding="utf-8")
+    _park(_context(root))
+    _snapshot(root)
+    row = _row(root)
+    assert row.status == "warn"
+    assert "git ignores 1 private file(s)" in row.detail
+    assert str(mine.resolve()) in row.detail
+    assert OLD_KEY not in row.detail and _key(root / "excluded") not in row.detail + row.fix
+    storage.move_old_attribution_files(facade_for(root), load_config(root), "pii")
+    assert mine.read_text(encoding="utf-8") == "excluded/_attribution/_key\n"
+
+
+def test_doctor_takes_an_exception_in_an_ignore_file_as_not_ignored(tmp_path: Path) -> None:
+    root = _chosen(tmp_path)
+    (root / ".gitignore").write_text("_key\n!_key\n", encoding="utf-8")
+    assert _row(root).status == "ok"
+
+
+def test_the_start_of_a_run_takes_the_lines_out_once_a_place_is_chosen(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path)
+    _park(_context(root))
+    ignore = root / "excluded" / ".gitignore"
+    assert keep_local.MARK in ignore.read_text(encoding="utf-8")
+    (root / "athenaeum.yaml").write_text(MAPPED, encoding="utf-8")
+    storage.move_old_attribution_files(facade_for(root), load_config(root), "pii")
+    assert not ignore.exists()
+    _snapshot(root)
+    assert "excluded/_attribution/_key" in _committed_paths(root)
+
+
+def test_doctor_counts_an_ignored_contact_record_in_a_chosen_place(tmp_path: Path) -> None:
+    """athenaeum#4507: the records are private files athenaeum writes there too."""
+    root = _knowledge(tmp_path, MAPPED)
+    (root / "excluded").mkdir(exist_ok=True)
+    (root / "excluded" / "u1.md").write_text("---\nuid: u1\ntype: person\n---\n")
+    (root / ".gitignore").write_text("excluded/*.md\n", encoding="utf-8")
+    row = _row(root)
+    assert row.status == "warn" and "git ignores 1 private file(s)" in row.detail
+    assert "u1.md" not in row.detail + row.fix
+    assert "outside any git repository" in row.fix
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["inside-another", "its-own"])
+def test_doctor_asks_only_a_repository_athenaeum_commits_to(tmp_path: Path, own: bool) -> None:
+    dotfiles = tmp_path / "dotfiles"
+    vault = dotfiles if own else dotfiles / "private"
+    vault.mkdir(parents=True)
+    _git(tmp_path, "init", "-q", str(dotfiles))
+    (dotfiles / ".gitignore").write_text("*\n", encoding="utf-8")
+    (vault / "u1.md").write_text("---\nuid: u1\ntype: person\n---\n")
+    (vault / "_attribution").mkdir()
+    (vault / "_attribution" / "_key").write_text("ab" * 32 + "\n")
+    config = (
+        "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        f"      surface_root: {vault}\n      sensitive: true\n      corpus_policy: "
+        "{embedded: false, recallable: false, merge_eligible: false}\n"
+        "  mapping:\n    pii: vault\n"
+    )
+    row = _row(_knowledge(tmp_path / "kb", config))
+    assert ("git ignores" in row.detail) is own
+
+
+def test_doctor_says_nothing_of_a_git_it_cannot_use_that_is_not_athenaeums(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "other" / "private"
+    (vault / "_attribution").mkdir(parents=True)
+    (vault / "_attribution" / "_key").write_text("ab" * 32 + "\n")
+    (tmp_path / "other" / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+    config = (
+        "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        f"      surface_root: {vault}\n      sensitive: true\n      corpus_policy: "
+        "{embedded: false, recallable: false, merge_eligible: false}\n"
+        "  mapping:\n    pii: vault\n"
+    )
+    row = _row(_knowledge(tmp_path / "kb", config))
+    assert "git could not read" not in row.detail

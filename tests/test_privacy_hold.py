@@ -510,3 +510,40 @@ def test_a_location_in_use_keeps_its_own_rights(tmp_path: Path, own: bool) -> No
                 storage.read_file(root / held)
         finally:
             storage.close_facade(store)
+
+
+def test_doctor_warns_when_git_skips_values_in_the_chosen_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#4507: an owner's own line keeps withheld values out of commits."""
+    root = _with_history(seed(tmp_path / "k", {"privacy": {"rules": [PLACES]}}))
+    _card(root, "places")
+    _card(root, "contact-details")  # held by athenaeum itself: not what this is about
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    with opened(root) as store:
+        assert "git ignores" not in doctor.check_attribution_files(load_config(root), store).detail
+        ignore = root / "excluded" / ".gitignore"
+        ignore.write_text(ignore.read_text() + "/sensitivity/places/\n/sensitivity/mine/\n")
+        (root / "excluded" / "sensitivity" / "places" / f"{'b' * 32}.md").write_text("y\n")
+        row = doctor.check_attribution_files(load_config(root), store)
+    assert row.status == "warn"
+    assert "git ignores 1 private file(s)" in row.detail
+    assert str(ignore.resolve()) in row.detail
+
+
+def test_doctor_warns_when_windows_line_endings_keep_a_chosen_card_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#4507: lines saved with CRLF count as the owner's, and stay."""
+    root = _with_history(seed(tmp_path / "k", {}))
+    _settle(root, f"She lives at {STREET}.")
+    ignore = root / "excluded" / ".gitignore"
+    ignore.write_bytes(ignore.read_bytes().replace(b"\n", b"\r\n"))
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(PII_THERE))
+    assert compile_store(root, two_page_model(), monkeypatch) == 0
+    before = ignore.read_bytes()
+    assert b"contact-details" in before
+    with opened(root) as store:
+        row = doctor.check_attribution_files(load_config(root), store)
+    assert row.status == "warn" and "git ignores" in row.detail
+    assert ignore.read_bytes() == before

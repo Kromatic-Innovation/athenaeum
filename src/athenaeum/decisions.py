@@ -113,6 +113,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -135,7 +136,9 @@ from athenaeum.decision_framing import (
     STATE_HELD,
     answerable_as,
     frame_decision,
+    shown_presentation,
     state_digest_for,
+    template_presentation,
 )
 from athenaeum.decision_presentations import (
     load_presentations,
@@ -226,9 +229,16 @@ _DECISIONS_MAX_SOURCES_DEFAULT = 20
 _DECISIONS_MAX_ITEM_CONTEXT_TOKENS_DEFAULT = 1500
 
 
+#: What a text is to the caller a listing is built for: set for a remote one, so that a text
+#: is changed before it is cut (:func:`athenaeum.storage.pointer_view`).
+_shown_as: ContextVar[Callable[[Any], Any] | None] = ContextVar("shown_as", default=None)
+
+
 def _one_line(text: str, *, limit: int = _GIST_LIMIT) -> str:
     """Collapse ``text`` to a single trimmed line, truncated to ``limit``."""
+    shown_as = _shown_as.get()
     collapsed = " ".join(text.split())
+    collapsed = collapsed if shown_as is None else shown_as(collapsed)
     if len(collapsed) > limit:
         return collapsed[: limit - 1].rstrip() + "…"
     return collapsed
@@ -1596,6 +1606,7 @@ def _list_pending_decisions_unresolved(
     stats: dict[str, int] | None = None,
     include_held: bool = False,
     view: QueueView | None = None,
+    shown_as: Callable[[Any], Any] | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
     if store is None:
@@ -1608,6 +1619,7 @@ def _list_pending_decisions_unresolved(
         stats=stats,
         include_held=include_held,
         view=view,
+        shown_as=shown_as,
     )
     narrowed = view is not None and not view.reads_everything
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
@@ -1624,19 +1636,41 @@ def _list_pending_decisions_unresolved(
     # A stored one may carry a recommendation drawn from any page, so a caller who may not
     # read them all is given the plain framing.
     stored = {} if narrowed else load_presentations(store, location=location)
+    known_as_shown = (
+        presentations_shown(
+            store,
+            stored,
+            shown_as,
+            location=location,
+            with_proposal=with_proposal,
+            max_sources_per_merge=max_sources_per_merge,
+        )
+        if shown_as is not None
+        and any(isinstance(e["presentation"].get("recommendation"), dict) for e in stored.values())
+        else {}
+    )
     fresh: dict[str, dict] = {}
     framed_items: list[dict] = []
     for d in decisions:
         digest = state_digest_for(d)
-        known = stored_presentation(stored, d.get("id"), digest)
+        if shown_as is None:
+            known = stored_presentation(stored, d.get("id"), digest)
+        else:
+            known = shown_presentation(known_as_shown.get(str(d.get("id"))), d, shown_as)
+        presented = known
+        if presented is None and (narrowed or shown_as is not None):
+            # athenaeum#4510: nothing is stored for this caller, so the time it was
+            # framed is not now: the same item reads the same on every call.
+            presented = template_presentation(d, framed_at=str(d.get("created_at") or ""))
         framed = frame_decision(
-            d, max_context_tokens=max_item_context_tokens, stored_presentation=known
+            d, max_context_tokens=max_item_context_tokens, stored_presentation=presented
         )
         if known is None and isinstance(d.get("id"), str):
             fresh[d["id"]] = {"state_digest": digest, "presentation": framed["presentation"]}
         framed_items.append(framed)
     decisions = framed_items
-    if not narrowed:  # else the list is a part of the queue, and would prune the rest
+    # Not for a part of the queue, which would prune the rest, nor for a remote view of it.
+    if not narrowed and shown_as is None:
         try:
             save_presentations(
                 store,
@@ -1677,12 +1711,15 @@ def _resolve_value_refs(
     location: str | None = None,
     include_sensitive: bool,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    shown_as: Callable[[Any], Any] | None = None,
 ) -> None:
     """Replace a field-correction reference in each item, in place (athenaeum#3180).
 
     Done on the page being returned, after the store and the framing, so the
     stored queue and presentations only ever hold the reference. The per-vault
     check (athenaeum#3220) is therefore asked only about values on that page.
+
+    With *shown_as*, for a remote caller, it is applied first.
     """
     from athenaeum.corrections import description_value_views
     from athenaeum.storage import load_config
@@ -1692,6 +1729,8 @@ def _resolve_value_refs(
     # The values are read through *store*: the store is the knowledge root, for its
     # default wiki and for a surface's wiki alike (athenaeum#3919).
     config = None
+    if shown_as is not None:
+        items[:] = shown_as(items)  # quotes of pages were added since
     for position, item in enumerate(items):
         payload = item.get("payload")
         description = payload.get("description") if isinstance(payload, dict) else None
@@ -1732,8 +1771,14 @@ def collect_unframed_decisions(
     include_held: bool = False,
     hide_gone: bool = True,
     view: QueueView | None = None,
+    shown_as: Callable[[Any], Any] | None = None,
+    read_only: bool = False,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
+
+    *shown_as* is for a remote caller, applied before a text is cut or counted
+    (:func:`athenaeum.storage.pointer_view`). Nothing is written then, nor with *read_only*:
+    the stored queue is everybody's.
 
     The assembly half of :func:`list_pending_decisions`, split out (issue
     athenaeum#2529) so the digest can count and rank the queue without
@@ -1752,6 +1797,24 @@ def collect_unframed_decisions(
     the stored queue is everybody's. ``None``: the whole queue, for the command line
     and the engine's own runs.
     """
+    if shown_as is not None and _shown_as.get() is None:
+        token = _shown_as.set(shown_as)
+        try:
+            built = collect_unframed_decisions(
+                store,
+                with_proposal=with_proposal,
+                max_sources_per_merge=max_sources_per_merge,
+                location=location,
+                stats=stats,
+                include_held=include_held,
+                hide_gone=hide_gone,
+                view=view,
+                shown_as=shown_as,
+            )
+        finally:
+            _shown_as.reset(token)
+        shown: list[dict] = shown_as(built)
+        return shown
     narrowed = view is not None and not view.reads_everything
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
@@ -1781,7 +1844,7 @@ def collect_unframed_decisions(
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         resolver=resolver,
-        persist=not narrowed,
+        persist=not narrowed and shown_as is None and not read_only,
         refusal_ok=True,
     )
     migrated = (
@@ -1932,6 +1995,39 @@ def collect_unframed_decisions(
     return [d for d in decisions if d.get("state") != STATE_HELD]
 
 
+def presentations_shown(
+    store: storage.StorageFacade,
+    stored: dict[str, dict[str, Any]],
+    shown_as: Callable[[Any], Any],
+    *,
+    location: str | None = None,
+    with_proposal: bool = False,
+    max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
+) -> dict[str, dict[str, Any]]:
+    """Stored presentations by shown id; *shown_as* is applied before a text is cut or counted.
+
+    *stored* is :func:`load_presentations`. An entry holds for the item as it is stored, so
+    the queue is built once more to compare it, and nothing is written.
+    """
+    if not stored:
+        return {}
+    items = collect_unframed_decisions(
+        store,
+        with_proposal=with_proposal,
+        max_sources_per_merge=max_sources_per_merge,
+        location=location,
+        include_held=True,
+        read_only=True,
+    )
+    found: dict[str, dict[str, Any]] = {}
+    for item in items:
+        known = stored_presentation(stored, item.get("id"), state_digest_for(item))
+        shown = None if known is None else shown_as({"id": item["id"]})["id"]
+        if known is not None and isinstance(shown, str):
+            found[shown] = known
+    return found
+
+
 def _store_decisions(store: storage.StorageFacade) -> list[dict]:
     """Items of every other store the owner may answer for (fail-soft read)."""
     knowledge_dir = store.directory()
@@ -1988,6 +2084,7 @@ def list_pending_decisions_page(
     limit: int | None = None,
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    shown_as: Callable[[Any], Any] | None = None,
     location: str | None = None,
     view: QueueView | None = None,
 ) -> dict:
@@ -2025,7 +2122,8 @@ def list_pending_decisions_page(
     check of athenaeum#3220 asked and audited -- only for an item the caller
     actually receives.
 
-    *view* is the caller the page is for: see :func:`collect_unframed_decisions`.
+    *view* is the caller the page is for, and *shown_as* what an item is to a remote one:
+    see :func:`collect_unframed_decisions`.
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
@@ -2041,6 +2139,7 @@ def list_pending_decisions_page(
         limit=None,
         include_held=True,
         view=view,
+        shown_as=shown_as,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
     envelope["held"] = sum(d.get("state") == STATE_HELD for d in all_decisions)
@@ -2052,6 +2151,7 @@ def list_pending_decisions_page(
         location=location,
         include_sensitive=include_sensitive,
         vault_read_allowed=vault_read_allowed,
+        shown_as=shown_as,
     )
     return envelope
 

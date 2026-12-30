@@ -75,7 +75,9 @@ this module cheap to import when only the render path is needed (e.g. from
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -1243,16 +1245,25 @@ class LiveQueue:
         self._store = store
         self._location = location
         self._config = config
-        self._views: dict[bool, dict[tuple[str, str], dict[str, Any]]] = {}
+        self._views: dict[tuple[bool, bool], dict[tuple[str, str], dict[str, Any]]] = {}
         self._stale = False
 
     def invalidate(self) -> None:
         """An answer changed the queue: rebuild before a fingerprint is compared."""
         self._stale = True
 
-    def _view(self, with_proposal: bool) -> dict[tuple[str, str], dict[str, Any]]:
-        """The queue as built; callers that need it current clear it first."""
-        if with_proposal not in self._views:
+    @functools.cached_property
+    def _remote(self) -> Callable[[Any], Any]:
+        from athenaeum.storage import pointer_view
+
+        return pointer_view(lambda _name: False)
+
+    def _view(
+        self, with_proposal: bool, remote: bool = False
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """The queue as built, or as a remote caller is shown it; callers that need it
+        current clear it first."""
+        if (with_proposal, remote) not in self._views:
             from athenaeum.decision_framing import STATE_HELD, answerable_as
             from athenaeum.decision_settings import (
                 resolve_decisions_max_sources_per_merge,
@@ -1266,6 +1277,7 @@ class LiveQueue:
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(self._config),
                 include_held=True,
                 hide_gone=False,  # athenaeum#4393: an answer finds its item
+                shown_as=self._remote if remote else None,
             )
             view: dict[tuple[str, str], dict[str, Any]] = {}
             for item in items:
@@ -1276,8 +1288,8 @@ class LiveQueue:
                     continue
                 if applier is not None and isinstance(item_id, str):
                     view[(applier, item_id)] = item
-            self._views[with_proposal] = view
-        return self._views[with_proposal]
+            self._views[with_proposal, remote] = view
+        return self._views[with_proposal, remote]
 
     def item(self, decision_type: str, decision_id: str) -> dict[str, Any] | None:
         """The pending item an answer of *decision_type* would resolve, or None.
@@ -1308,6 +1320,7 @@ class LiveQueue:
         """
         from athenaeum.decision_framing import (
             fingerprint_for,
+            shown_presentation,
             state_digest_for,
             template_presentation,
         )
@@ -1318,15 +1331,21 @@ class LiveQueue:
             self._stale = False
         stored = load_presentations(self._store, location=self._location)
         found: set[str] = set()
-        for with_proposal in (False, True):
+        # As it is, and as a remote caller was shown it.
+        for remote, with_proposal in itertools.product((False, True), (False, True)):
             item = self._view(with_proposal).get((decision_type, decision_id))
             if item is None:
                 continue
+            presentation = stored_presentation(stored, decision_id, state_digest_for(item))
+            if remote:
+                item = self._view(with_proposal, remote).get((decision_type, decision_id))
+                if item is None:
+                    continue
+                presentation = shown_presentation(presentation, item, self._remote)
             digest = state_digest_for(item)
-            presentation = stored_presentation(stored, decision_id, digest)
-            if presentation is None:
-                presentation = template_presentation(item)
-            found.add(fingerprint_for(item, presentation, digest))
+            found.add(fingerprint_for(item, presentation or template_presentation(item), digest))
+            if remote and presentation is not None:  # a caller who may not read all pages
+                found.add(fingerprint_for(item, template_presentation(item), digest))
             if stop_at is not None and stop_at in found:
                 break
         return found

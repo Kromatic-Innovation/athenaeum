@@ -356,8 +356,14 @@ def record_stuck_failure(
     threshold: int,
     now: datetime | None = None,
     error_detail: str | None = None,
+    wait: bool = False,
+    at_once: bool = False,
 ) -> dict[str, Any] | None:
     """Increment a raw file's consecutive-failure count in the ledger (athenaeum#663).
+
+    With *wait* the note is not at fault (athenaeum#4486): nothing is counted toward the
+    limit, and it is tried again as after a batch request error, one day later at most.
+    With *at_once* this failure alone reaches the limit.
 
     Keyed by ``raw.ref`` + content hash: a content change (author re-edited the
     file) resets the count. Returns the entry when this failure is the one that
@@ -405,7 +411,10 @@ def record_stuck_failure(
         entry["cache_failures"] = _cache_failures(entry) + 1
         if entry.get("last_error") not in (None, error):
             entry["other_error"] = entry["last_error"]
-    entry["failures"] = int(entry.get("failures", 0)) + 1
+    waits = int(entry.get("waits", 0)) + 1
+    entry["failures"] = int(entry.get("failures", 0)) + (0 if wait else 1)
+    if at_once:
+        entry["failures"] = max(entry["failures"], threshold)
     entry.setdefault("first_failed", now_str)
     entry.pop("no_model", None)
     entry.pop("wrote_pages", None)
@@ -415,6 +424,8 @@ def record_stuck_failure(
     else:
         entry.pop("counted_access_error", None)
     entry.pop("waits", None)
+    if wait:
+        entry["waits"] = waits
     entry.pop("faults", None)
     entry["last_failed"] = now_str
     entry["last_error"] = error
@@ -466,6 +477,44 @@ def record_machine_failure(
     else:
         ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
     return crossed
+
+
+def store_was_away(result: Any) -> str | None:
+    """The label that says *result*'s note was kept because a private store was not there
+    (athenaeum#4486), else ``None``. Nothing of such a note was written."""
+    label = stuck_ledger_mod.PRIVATE_STORE_AWAY
+    return next((said for said in result.skipped if said.endswith(label)), None)
+
+
+def set_aside_at_once(label: str | None, wrote: bool) -> bool:
+    """Whether a kept note is not tried again. One that names a page in a private store and
+    changed a public page is not: a second try would add its text to that page again
+    (athenaeum#4486)."""
+    return wrote and label == stuck_ledger_mod.PRIVATE_PAGE_EXISTS
+
+
+def record_kept_notes(ctx: Any, kept: dict[str, tuple[Any, str, bool]]) -> None:
+    """Put the notes a batch run kept for a private store, ``ref -> (raw, label, whether a
+    page was written)``, into the stuck ledger, as a live run does (athenaeum#4486)."""
+    ledger_wiki = wiki_res_or_none(ctx)
+    if not kept or ctx.dry_run or ledger_wiki is None:
+        return
+    ledger = load_stuck_ledger(*ledger_wiki)
+    threshold = librarian_stuck_file_threshold(ctx.config)
+    for raw, label, wrote in kept.values():
+        crossed = record_stuck_failure(
+            ledger,
+            raw,
+            error=label,
+            action="tier0_structured_upsert",
+            threshold=threshold,
+            at_once=set_aside_at_once(label, wrote),
+            now=ctx.now,
+            wait=label.endswith(stuck_ledger_mod.PRIVATE_STORE_AWAY),
+        )
+        if crossed is not None:
+            surface_newly_stuck(ctx, raw, crossed)
+    write_stuck_ledger(ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location)
 
 
 #: ``last_error`` prefix of a stuck-ledger entry a batch request error wrote.
@@ -592,6 +641,14 @@ def surface_newly_stuck(ctx: Any, raw: Any, entry: dict[str, Any]) -> None:
             "error_detail": entry.get("last_error_detail"),
         }
     )
+    if entry.get("last_error") in stuck_ledger_mod.PRIVATE_PAGE_LABELS:
+        log.warning(
+            "%s: %s names a page that is in a private store. Anything it says about public "
+            "pages is written; it is not tried again until its text changes",
+            STUCK_FILE_PREFIX,
+            raw.ref,
+        )
+        return
     log.warning(
         "%s: %s has now failed %d consecutive run(s) on action %s (%s) — STUCK; "
         "it will be skipped until its content changes or a human intervenes "

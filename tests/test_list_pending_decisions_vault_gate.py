@@ -16,6 +16,7 @@ values and the pending correction value.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import gc
 import json
 from pathlib import Path
@@ -174,6 +175,22 @@ class TestListPendingDecisionsPerVault:
         without = _decisions(served, ALICE)
         assert VALUE not in json.dumps(without)
         assert _decisions(served, BOB, include_sensitive=True) == without
+
+    def test_a_reply_does_not_change_with_the_clock(
+        self, served: _Served, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # athenaeum#4510: a network listing stores no framing, so it is made on each call.
+        first = _decisions(served, ALICE)
+        real = datetime.datetime
+
+        class Later(real):
+            @classmethod
+            def now(cls, tz: Any = None) -> Any:
+                return real.now(tz) + datetime.timedelta(minutes=5)
+
+        monkeypatch.setattr(datetime, "datetime", Later)
+
+        assert _decisions(served, ALICE) == first
 
     def test_ceiling_off_decides_before_any_grant_is_asked(self, ceiling_off: _Served) -> None:
         item = json.dumps(_correction(_decisions(ceiling_off, ALICE, include_sensitive=True)))

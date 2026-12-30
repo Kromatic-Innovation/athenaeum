@@ -1908,6 +1908,7 @@ def _perform_merge(
                 index=link_index,
                 source="dedupe-merge",
                 location=location,
+                text_from=[render_frontmatter(ameta) + "\n" + abody],
             )
         ):
             _add_counts(dropped, plan_dropped)

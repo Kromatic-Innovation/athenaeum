@@ -121,6 +121,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
+- A caller of the MCP server who may not read a withheld value now gets the fixed text
+  `[sensitive:<rule> — value withheld]` where the page holds a pointer, in every tool's
+  answer. One value has one pointer on every page, so two equal pointers would tell such a
+  caller that two values are equal. This covers a server with `serve.sensitive_reads: off`
+  (the `remote` profile) and a caller without read access to the place that keeps the
+  values. The full-text index, the vector index and the keyword search hold the fixed text
+  for every pointer, so no search finds a page by a pointer's id, the owner's included,
+  and the text a hook adds to a turn shows the fixed text. Run `athenaeum reindex` once
+  after the upgrade: until then an older index still holds the ids. That build writes
+  again only the pages with a pointer. Files, and the pages the owner reads on the command
+  line and the local server, are as before (athenaeum#4510).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
   indexed, the ones marked `never` included. Compiled pages are indexed as
@@ -175,6 +186,38 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- Whole pages can be kept in a private store. A privacy rule with
+  `select: {label: ...}` or `select: {page_type: ...}` and `to: {store: ...}` picks pages by
+  their label or type; `privacy.labels.key` names the frontmatter key of the label (default
+  `access`). `athenaeum run` moves the pages at its end: they leave `wiki/`, the search
+  index and the undo copies, and no page's label or text changes. Earlier git commits still
+  hold them, and there is no undo command, so look first with `athenaeum storage
+  move-private`, which lists the pages, what would stay and why, and the links to them, and
+  moves with `--apply`. **The first run after you add a rule moves every page it picks.** See
+  [Privacy rules](docs/guides/privacy-rules.md#keep-whole-pages-in-a-private-store)
+  (athenaeum#4486). With such a rule, and only then:
+  - No step starts a public page for one that is in a private store: a structured note, a merge
+    answer, a correction, `owner set` and a batch that was sent before the page moved all keep
+    what they have.
+  - A note that needs a private store that is read-only or on a disk that is not connected
+    waits, and is tried again until the store takes it; nothing of it is written before. A
+    note that names a private page adds its text to a public page once at most. `athenaeum
+    doctor` counts the notes that wait and those that were left, in live and batch mode.
+  - A note is not committed when a rule picks its label or type, or when it has none and there
+    is such a rule. It is deleted once it is compiled, as every note is, and can then be
+    brought back only within `librarian.undo_window_days`.
+  - A memory file under `raw/auto-memory/` that a rule picks is compiled into no page, stays in
+    `raw/` and is not committed; `athenaeum doctor` counts it, and the committed list of memory
+    groups does not name it. Every other memory file is treated as without the rule.
+  - `recall` and `enumerate_entities` show a raw file that a rule picks only to a caller who may
+    read the private location the rule names.
+  - A page that is private as a whole keeps the email addresses and phone numbers in its text.
+  - `read_entity` shows a moved page to a caller who may read its location, and joins the
+    contact record under the record's own right to read, as for a public page. Anyone else gets
+    the answer for a uid that no page has.
+  - A page that already links to a moved page can still be written. A link to a person whose
+    contact record is in the same location as whole pages is allowed when the person's page
+    is public.
 - Privacy rules: `privacy.rules` in `athenaeum.yaml`, or one rule per file in
   `privacy-rules/*.yaml` or `*.yml`. A rule has a name, a description, optional detectors and
   exactly one destination, and a bad rule is refused when it is loaded. One rule
@@ -217,6 +260,38 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `athenaeum doctor` now warns, in the `attribution_files` row, when a place your
+  settings chose holds attribution files or withheld values that git ignores, so they
+  are never committed: an edited `.gitignore` block, or a line of your own. It covers
+  contact records there too, gives a count and the ignore file, and changes nothing. A
+  folder inside some other repository than the store's is not checked. The start of a
+  run now takes out athenaeum's ignore lines for the attribution files once you have
+  chosen a place, instead of waiting for the next use of the key (athenaeum#4507).
+- `athenaeum doctor` no longer says `ok` when git could not look. The
+  `raw_values_in_history` row warns, and says how many committed raw files could not
+  be read and which raw folders git could not list (a damaged or partial repository,
+  a permission error, a timeout, no `git`). It now reads the files `HEAD` holds, so
+  one whose removal is only staged is still read. The `attribution_files` row warns
+  the same way when git cannot say what it tracks or what its commits hold, and
+  in a shallow clone, where older commits cannot be seen (athenaeum#4508).
+- More `athenaeum doctor` rows no longer answer over what they did not read.
+  `raw_values_in_history` now reads the history of a knowledge folder that sits inside
+  a parent repository, and of a folder committed in another letter case; it warns when
+  a repository has commits but the current branch has none, as after a lost ref.
+  `storage_history` warns when the `.git` at the knowledge root is one git cannot read.
+  `undeclared_vault_data` warns about records and folders outside the corpus that could
+  not be read, and `multi_target_divergence` counts the records it could not read. A
+  committed link that leads out of the repository stays a warning until you take it out
+  of git and list it in `.gitignore` (athenaeum#4508).
+- `athenaeum doctor` now contacts no remote and starts no file system monitor, hook or
+  signature program: an object a partial clone lacks is reported as not read. In a
+  parent repository it runs no filters, and reports the files they cover as not read
+  (athenaeum#4508). A `raw` folder committed as a link to another folder of the
+  repository is read where it leads.
+- `athenaeum doctor` output is harder to misread: characters that do not print, such as
+  a line break in a file name, are written as escapes, and the
+  `undeclared_vault_data` and `multi_target_divergence` rows give counts and locations
+  in place of record names (athenaeum#4508).
 - A note or page with a very long unbroken word, such as pasted base64 data, no longer holds
   up a run. The search for email addresses took time with the square of the word's length;
   now it grows with the length, and finds the same addresses. The same is true for a street

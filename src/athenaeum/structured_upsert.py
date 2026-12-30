@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.bounce_contract import check_tier0_bounce_conformance
 from athenaeum.intake import INTAKE_FORMAT_KEY
 from athenaeum.merge_settings import (
     STRUCTURED_UPSERT_PROTECTED_KEYS,
@@ -98,6 +99,7 @@ from athenaeum.storage import (
 )
 from athenaeum.store_links import admit_page_write
 from athenaeum.stricter_note import guard_for
+from athenaeum.stuck_ledger import PRIVATE_STORE_AWAY
 
 if TYPE_CHECKING:
     from athenaeum.models import EntityIndex, RawFile
@@ -112,6 +114,10 @@ STATUS_NOOP = "noop"
 STATUS_REFUSED = "refused"
 
 #: ``skipped`` entries recorded for a refused raw are ``structured-upsert-<reason>``.
+#: The page is in a private store, or belongs in one that cannot take it (athenaeum#4486).
+REASON_PRIVATE_STORE = "private-store"
+#: That store is not there now. The note is tried again until it is.
+REASON_PRIVATE_STORE_AWAY = PRIVATE_STORE_AWAY
 REASON_TYPE_MISMATCH = "type-mismatch"
 REASON_INELIGIBLE = "ineligible"
 REASON_UNRESOLVED_UID = "unresolved-uid"
@@ -160,6 +166,8 @@ class StructuredUpsertOutcome:
     #: with. Empty for every other status/reason, including every
     #: pre-athenaeum#2197 caller's outcome.
     field_group_misfits: tuple[FieldGroupMisfit, ...] = ()
+    #: Why, for the log: set for a note kept for a private store (athenaeum#4486).
+    detail: str = ""
 
     @property
     def skipped_label(self) -> str:
@@ -461,6 +469,36 @@ def _merge_frontmatter(
     return merged
 
 
+def kept_for_private_store(
+    raw: RawFile,
+    index: EntityIndex,
+    store: storage.StorageFacade,
+    config: dict[str, object] | None,
+    location: str | None,
+) -> StructuredUpsertOutcome | None:
+    """The refusal of a note whose ``uid`` is that of a page in a private store, or whose own
+    page belongs in one that cannot take it now (athenaeum#4486); ``None`` for any other.
+
+    For every page type: the note must reach no later step, which would start a public page.
+    A bounce report is let through: it is about an address and marks a contact record.
+    """
+    if location not in (None, storage.DEFAULT_ADAPTER_NAME):
+        return None
+    meta, _body = parse_frontmatter(raw.content)
+    uid = str(meta.get("uid") or "").strip() if meta else ""
+    if not uid or index.get_by_uid(uid) is not None:
+        return None
+    try:
+        storage.place_of_new_page(store, config or storage.store_config(store), meta)
+    except ReadOnlySurfaceError as exc:
+        if check_tier0_bounce_conformance(raw.content).conforms:
+            return None
+        away = not isinstance(exc, storage.PrivatePageExists)
+        reason = REASON_PRIVATE_STORE_AWAY if away else REASON_PRIVATE_STORE
+        return StructuredUpsertOutcome(STATUS_REFUSED, "", "", reason, detail=str(exc))
+    return None
+
+
 def tier0_structured_upsert(
     raw: RawFile,
     index: EntityIndex,
@@ -484,6 +522,10 @@ def tier0_structured_upsert(
     what the merged page's store-boundary check runs against; the target path comes
     from *index*.
     """
+    private = kept_for_private_store(raw, index, store, config, location)
+    if private is not None:
+        log.warning("  Raw %s is kept: %s", raw.ref, private.detail)
+        return private
     specs = resolve_structured_upsert(config)
     if not specs:
         return None

@@ -27,7 +27,11 @@ from athenaeum.compile_routing import PERSON_ENTITY_TYPE, classify_route, resolv
 from athenaeum.config_core import resolve_cache_dir
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import is_structured_jsonl_raw_file, tier0_passthrough
-from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.intake_destination import (
+    destination_for_new_entity,
+    store_away_for,
+    vault_page_exists,
+)
 from athenaeum.models import (
     EntityAction,
     EntityIndex,
@@ -59,6 +63,7 @@ from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.storage import (
     MISSING,
     BackendError,
+    PrivateStoreAway,
     ReadOnlySurfaceError,
     StorageConfigError,
     compile_wiki,
@@ -83,6 +88,7 @@ from athenaeum.stricter_note import (
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
+from athenaeum.stuck_ledger import PRIVATE_PAGE_EXISTS, PRIVATE_STORE_AWAY
 from athenaeum.tier0_marks import record_correspondent_contact, tier0_marks
 from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
@@ -129,7 +135,8 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
     """
     log.warning("  Refused (read-only surface): %s: %s", type(exc).__name__, exc)
     result.read_only_refused += 1
-    result.skipped.append("read-only-surface")
+    away = isinstance(exc, PrivateStoreAway)
+    result.skipped.append(PRIVATE_STORE_AWAY if away else "read-only-surface")
     result.retain_raw = True
     result.refused_otherwise = True
     return result
@@ -269,6 +276,13 @@ def _apply_tier3_results(
     disables the recording itself.
     """
     _wres, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
+    if guard is not None:  # athenaeum#4490: the label first, then where the page goes
+        for _new in new_entities:
+            guard.label_new_entity(_new)
+    away = store_away_for(new_entities, config or load_config(knowledge_root), store)
+    if away is not None:
+        _retain_raw_on_read_only(result, away)
+        return
     if incoming_handles:
         _written_metas: list[dict[str, object]] = []
         for _, _pending_content in pending_updates:
@@ -497,6 +511,8 @@ def _apply_tier3_results(
             ):
                 log.warning("  Refused (page already in vault %s)", _dest.vault)
                 result.retain_raw = True
+                if _dest.whole_pages:
+                    result.skipped.append(PRIVATE_PAGE_EXISTS)
                 result.refused_otherwise = True
                 _create_vaults.append(None)
                 _create_roots[-1] = None

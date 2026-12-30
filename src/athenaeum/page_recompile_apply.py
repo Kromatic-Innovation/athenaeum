@@ -1313,7 +1313,7 @@ def compute_apply(
                 issues.append(
                     PlanIssue(
                         "vault-page-exists",
-                        f"a page with this name is already in vault {dest.vault!r}",
+                        "a page with this name is already in a private store",
                     )
                 )
                 return None
@@ -2701,6 +2701,7 @@ def write_apply(
                 config=config,
                 source="page-recompile",
                 location=location,
+                text_from=[text],
             ):
                 return ApplyOutcome(
                     ok=False,

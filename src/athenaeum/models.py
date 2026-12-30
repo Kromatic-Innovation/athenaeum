@@ -2045,6 +2045,9 @@ class WikiEntity:
     # destination store is resolved; ``filename`` is then ``<uid>.md`` with no
     # slug of the name. Default ``False`` keeps ``<uid>-<slug>.md``.
     opaque_filename: bool = field(default=False, repr=False, compare=False)
+    # A label under a configured ``privacy.labels.key`` other than ``access``, which a new
+    # page made from a stricter note gets before its place is chosen (athenaeum#4490).
+    page_label: tuple[str, str] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Lazy import: only this one call needs the vocabulary, and
@@ -2152,6 +2155,8 @@ class WikiEntity:
             meta["claimed_scope"] = self.claimed_scope
         if self.subject is not None:
             meta["subject"] = self.subject
+        if self.page_label is not None:
+            meta[self.page_label[0]] = self.page_label[1]
         return render_frontmatter(meta) + "\n" + self.body
 
 

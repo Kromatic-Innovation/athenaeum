@@ -31,6 +31,7 @@ from athenaeum.models import (
     EntityAction,
     EscalationItem,
     RawFile,
+    WikiEntity,
     frontmatter_block,
     parse_frontmatter,
     render_frontmatter,
@@ -422,6 +423,19 @@ class NoteGuard:
                 description=description,
             )
         ]
+
+    def label_new_entity(self, entity: WikiEntity) -> None:
+        """Give *entity*, a new page made from this note, a label no looser than the note's
+        before a privacy rule is asked where the page goes."""
+        before = entity.render()
+        after = self.labels.no_looser(before, self.found)
+        if after == before:
+            return
+        value = str(parse_frontmatter(after)[0][self.labels.key])
+        if self.labels.key == "access":
+            entity.access = value
+        else:
+            entity.page_label = (self.labels.key, value)
 
     def label_new_page(self, rendered: str) -> str:
         """*rendered*, a new page made from this note, no looser than the note."""

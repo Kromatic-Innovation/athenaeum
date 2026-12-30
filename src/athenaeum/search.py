@@ -68,7 +68,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
@@ -613,7 +613,27 @@ _MANIFEST_REHASH_KEY = "last_full_rehash_at"
 #
 # 4: the recorded date is empty for a ``bucket: daily`` page (:func:`_index_until`).
 # A version 3 record holds one, which would drop the page once when it passes.
-_STORE_STATS_SCHEMA_VERSION = 4
+#
+# 5: the hash of a page with a pointer to a withheld value says how the page is indexed
+# (:func:`_index_hash`). The one re-hash this forces finds those pages changed, and only them.
+_STORE_STATS_SCHEMA_VERSION = 5
+
+#: A page's text as the search engines take it: one fixed marker for each pointer to a
+#: withheld value. An engine that held the id in a pointer would find, rank or place a page
+#: by it, and one value has one pointer on every page (athenaeum#4510).
+_indexed_text = storage.pointer_view(lambda _rule: False)
+
+
+def _index_hash(data: bytes, text: str) -> str:
+    """The hash an index records for a page: of its bytes, and of its form when indexed.
+
+    A page without a pointer keeps the plain hash of its bytes, so an index made before
+    pointers were left out stays good for it.
+    """
+    digest = hashlib.sha256(data)
+    if _indexed_text(text) != text:
+        digest.update(b"\0indexed without pointer ids")
+    return digest.hexdigest()
 
 
 def _now() -> float:
@@ -1014,8 +1034,8 @@ def _scan_indexed_records(
         data = contents.get(key)
         if data is None:  # pragma: no cover - defensive: vanished between list and read
             return None
-        content_hash = hashlib.sha256(data).hexdigest()
         text = data.decode("utf-8", errors="replace")
+        content_hash = _index_hash(data, text)
         meta, _ = parse_frontmatter(text)
         # Every reason a page stays out of the index and the manifest lives in
         # ONE helper, so enumeration (issue athenaeum#3321) can tell which pages
@@ -1541,7 +1561,12 @@ def surface_of(indexed_name: str) -> str:
 
 
 def _prune_manifest_surface(manifest_path: Path, surface: str) -> None:
-    """Drop one surface's entries from a manifest sidecar, keeping the rest verbatim.
+    """:func:`_prune_manifest` for the entries of one surface."""
+    _prune_manifest(manifest_path, lambda name: surface_of(name) == surface)
+
+
+def _prune_manifest(manifest_path: Path, gone: Callable[[str], bool]) -> None:
+    """Drop the entries *gone* names from a manifest sidecar, keeping the rest verbatim.
 
     Without this, a removed surface that is still mounted would be skipped by
     the next incremental build (hash unchanged -> not "added") and stay absent
@@ -1562,7 +1587,7 @@ def _prune_manifest_surface(manifest_path: Path, surface: str) -> None:
             section = manifest.get(key)
             if isinstance(section, dict):
                 manifest[key] = {
-                    k: v for k, v in section.items() if surface_of(str(k)) != surface
+                    k: v for k, v in section.items() if not gone(str(k))
                 }
         try:
             state.put(manifest, expect=found.version, sort_keys=False)
@@ -1570,8 +1595,8 @@ def _prune_manifest_surface(manifest_path: Path, surface: str) -> None:
             continue
         return
     raise local.VersionConflict(
-        f"manifest {manifest_path} kept changing; gave up pruning surface "
-        f"{surface!r} after {_MANIFEST_ATTEMPTS} attempts"
+        f"manifest {manifest_path} kept changing; gave up pruning it "
+        f"after {_MANIFEST_ATTEMPTS} attempts"
     )
 
 
@@ -1918,6 +1943,7 @@ class FTS5Backend:
         config: dict[str, Any] | None = None,
     ) -> tuple[str, str, str, str, str, str, str, str, str]:
         """Build the FTS5 row tuple for one page."""
+        text = _indexed_text(text)  # before a field is read or cut
         name, tags, aliases, description = _extract_frontmatter_fields(text)
         if not name:
             # For extra-root entries use the leaf stem (not the prefixed
@@ -2015,6 +2041,29 @@ class FTS5Backend:
                     conn.close()
             _prune_manifest_surface(cache_dir / _FTS5_MANIFEST, surface)
             return int(removed)
+
+    def remove_pages(self, cache_dir: Path, names: Collection[str]) -> int:
+        """Delete the rows of the wiki pages *names*, and their text from the file.
+
+        For pages that became private (athenaeum#4486). A deleted row's text stays in the
+        file until its space is used again, so the index is merged and rewritten.
+        """
+        with _fts5_build_lock(cache_dir, _FTS5_LOCK_WAIT_SEC):
+            removed = 0
+            if _index_present(cache_dir):
+                conn = _index_conn(cache_dir, read_only=False)
+                try:
+                    for name in names:
+                        removed += conn.execute(
+                            "DELETE FROM wiki WHERE filename = ?", (name,)
+                        ).rowcount
+                    conn.execute("INSERT INTO wiki(wiki) VALUES('optimize')")
+                    conn.commit()
+                    conn.execute("VACUUM")
+                finally:
+                    conn.close()
+            _prune_manifest(cache_dir / _FTS5_MANIFEST, frozenset(names).__contains__)
+            return removed
 
     def build_index(
         self,
@@ -3547,6 +3596,7 @@ class VectorBackend:
         documents: list[str] = []
         metadatas: list[dict[str, str]] = []
         for indexed_name, path, _h, text, meta, _s in records:
+            text = _indexed_text(text)  # before a field is read or cut
             name, _tags, _aliases, _description = _extract_frontmatter_fields(text)
             if not name:
                 name = path.stem
@@ -4505,7 +4555,7 @@ class KeywordBackend:
             except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
                 continue
 
-            fm, body = parse_frontmatter(text)
+            fm, body = parse_frontmatter(_indexed_text(text))
             # Issue athenaeum#191: skip inactive members (deprecated). Issue athenaeum#1493:
             # a declared ``superseded_by`` no longer skips here — it stays a
             # candidate and is demoted + marked at render (see
@@ -5101,6 +5151,26 @@ def remove_surface_derived_data(cache_dir: str | Path, surface: str) -> dict[str
             else 0
         ),
     }
+
+
+def remove_pages_derived_data(cache_dir: str | Path, names: Collection[str]) -> int:
+    """Remove the search rows and the embeddings of the wiki pages *names*.
+
+    For pages that became private (athenaeum#4486). Costs no embedding. An install whose
+    vector index exists and cannot be opened raises, as :func:`remove_surface_derived_data`
+    does: the embeddings are then still there.
+    """
+    cache = Path(cache_dir)
+    removed = FTS5Backend().remove_pages(cache, names)
+    if _vector_dir_present(cache):
+        with _vector_write_lock(cache):
+            collection = VectorBackend()._open_collection(cache)
+            if collection is None:
+                raise RuntimeError(f"the vector index at {cache / _VECTOR_DIR} cannot be opened")
+            collection.delete(ids=sorted(names))
+            _write_generation(cache / _VECTOR_DIR)
+            _prune_manifest(cache / _VECTOR_MANIFEST, frozenset(names).__contains__)
+    return removed
 
 
 # ---------------------------------------------------------------------------

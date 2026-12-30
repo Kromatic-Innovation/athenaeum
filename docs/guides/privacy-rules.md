@@ -5,7 +5,8 @@
 A privacy rule says what one kind of private information is and the one place it
 goes. When the librarian compiles a page, it looks at each value a rule's detectors
 flag and decides whether the rule describes it. `to.in` is not about matches: it
-applies to the named frontmatter field of new notes.
+applies to the named frontmatter field of new notes. A rule with `select` is about
+[whole pages](#keep-whole-pages-in-a-private-store).
 
 ## Write a rule
 
@@ -52,7 +53,7 @@ loading. So does any other file in that folder or in a folder inside it, such as
 | `name` | Lower-case letters, digits and hyphens, at most 64, starting with a letter. Keep it: a later release records it next to the values it files. |
 | `description` | Required. What is, and is not, this kind of information. |
 | `detectors` | Optional names of recognisers: `email`, `phone`, `street-address`, or one your code registers. A detector only flags. |
-| `to` | Exactly one of `field` or `page_type`. A field that belongs on the page, such as `uid`, `type` or `name`, is refused. |
+| `to` | Exactly one of `field` or `page_type` (or `store`, in a rule with `select`). A field that belongs on the page, such as `uid`, `type` or `name`, is refused. |
 | `to.in` | For a field: the location that keeps it. It must be `sensitive: true` and outside the corpus. |
 
 ## What happens to a flagged value
@@ -65,7 +66,8 @@ description and the page, and decides:
   place, and a pointer stands where it stood:
   `[sensitive:contact-details:<id> — value withheld; read this page with
   include_sensitive=true to resolve]`. `read_entity` with `include_sensitive=true`
-  shows the value to a caller who may read that place.
+  shows the value to a caller who may read that place. A caller who may not gets
+  `[sensitive:contact-details — value withheld]`, the same text for every value.
 - **clear**: the page shows that the value is not what the rule describes. It stays on
   the page.
 - **unsure**: everything else, such as a failed model call, a spend limit that was
@@ -111,7 +113,23 @@ one record for all pages. The pointers are committed, so on another machine they
 resolve. Back the folder up, or name a private location for the values. A location you name,
 `excluded` included, is committed like any other folder of the store, from the next run on.
 Your own files in these folders are committed as before. `athenaeum doctor` counts the values
-that stay here in its `attribution_files` row.
+that stay here in its `attribution_files` row. The same row warns when git ignores files in a
+location you named, because of an edited `.gitignore` block or a line of your own: it gives a
+count and the ignore file, and athenaeum does not remove lines it did not write.
+
+One value has one pointer, on every page that names it. Equal pointers would tell a reader
+that two values are equal, so the MCP server shows them only to callers who may read the
+value. Everybody else gets the fixed text, before a page is sorted, filtered or cut. A
+rule can keep its values in more than one place; a caller then needs read access to each
+of them to see its pointers.
+
+The search engines hold the fixed text in place of each pointer: the full-text index, the
+optional vector index and the keyword search. No search finds a page by a pointer's id,
+the owner's included. The text that a hook adds to a turn comes from the index, so it
+shows the fixed text as well. An index made by an older version still holds the ids until
+it is next built: run `athenaeum reindex` once after the upgrade. That build reads every
+page once and writes again only the pages with a pointer; a store without pointers
+rewrites nothing.
 
 A pointer keeps working when the contact record is renamed or the value moves to another
 contact field, such as `former_emails`. When you take a value off a contact record, older
@@ -273,8 +291,183 @@ another decision.
 
 A rule whose matches could stay public is refused, with the fix in the message.
 
-Whole-page rules (`select`, `to: {store: ...}`) are not supported yet and are
-refused.
+## Keep whole pages in a private store
+
+A rule with `select` picks pages by their label or their type and keeps each of them,
+whole, in one private location:
+
+```yaml
+privacy:
+  labels:
+    key: access
+  rules:
+    - name: personal-pages
+      select: {label: personal}
+      to: {store: private-vault}
+
+    - name: hr-pages
+      select: {page_type: hr-record}
+      to: {store: private-vault}
+```
+
+| Key | Meaning |
+|---|---|
+| `select` | Exactly one of `label` or `page_type`. Upper and lower case make no difference. A label written as a plain `yes`, `no`, `on`, `off`, `true` or `false` is read by YAML as true or false, so a rule for `yes` also picks pages labelled `on` or `true`, and one for `no` also `off` or `false`. |
+| `to.store` | The location. It must be `sensitive: true` and outside the corpus. |
+| `privacy.labels.key` | The frontmatter key that holds a page's label. Without it: `access`. |
+
+Such a rule takes no `detectors`, and needs no `description`. A label is your own setting
+that picks a rule. It does not say who may read a page, and athenaeum never changes the
+label of a page because of a rule. A page that a label rule and a type rule both pick
+follows the label rule, and one with two labels follows the rule that is written first; the
+report names the other rule when it sends the page to another location. Two rules that send
+one label, or one type, to two locations are refused.
+
+> **Look before the first run.** The first `athenaeum run` after you add a rule moves **every**
+> page the rule picks, at its end, without asking. There is no undo command. Run
+> `athenaeum storage move-private` first: it shows which pages would move, which would stay
+> and why, which links lead to them, and any rule that picks no page (a typing mistake,
+> perhaps). It changes nothing without `--apply`. `athenaeum doctor` does not check this.
+
+What happens to a page:
+
+- It goes to the folder `whole-pages/` of the location, with its text, name and uid
+  unchanged. A new page that a rule picks is written there from the start. If a file has its
+  name there already, it gets `-2` after its name; no file is ever replaced.
+- It leaves `wiki/`, `wiki/_index.md` and the search index, and its undo copies are deleted.
+  **There is no undo command.** To take a page back, change the rule or the label, then move
+  the file from `whole-pages/` to `wiki/` yourself. Do not leave a copy: while one is in
+  `whole-pages/`, no public page with its uid is started. Refused versions of the page
+  (`whole-pages/_type_rejected-<page>` and the like) and its questions in
+  `whole-pages/_questions.md` stay there; delete them or move them by hand.
+- A version of it that a write check had refused (`wiki/_type_rejected/`,
+  `wiki/_field_constraint_rejected/`, `wiki/_store_link_rejected/`) moves with it, as
+  `whole-pages/_type_rejected-<page>` and so on.
+- `read_entity` with `include_sensitive=true` shows it to a caller who may read the
+  location. Without that flag the same caller learns that the page exists and is withheld,
+  and whether the page itself has a do-not-email mark. Anyone else gets the answer for a uid
+  that no page has, **also when the page has such a mark**. The person's contact record
+  keeps its own right to read, as when the page was public: a caller who may not read the
+  record is told nothing it holds, not even a do-not-email mark that is only there, or how
+  many addresses there are. For a caller who may read it, the contact details are shown with
+  the page when they are in the same location; otherwise the answer says how many there are.
+- Links to it stay on the other pages, which can still be written. The report lists them. A
+  *new* link from a public page to a private one is refused, as before. If the location also
+  holds contact records, a link to a person whose own page is public is not such a link.
+- A question in the queue that quotes the page moves to `whole-pages/_questions.md`, word for
+  word. It is not asked any more, and an answer you had written into it is not applied. A
+  question that asks about several pairs of pages moves as one. A quote is six words in a row,
+  or the whole text of a page or field that is shorter, in a question that also has the page's
+  title, an alias, its uid or its file name. A shorter quote, a text of one word, or a quote in
+  a question that does not name the page is not found: **such a question stays in the public
+  queue.** The report names a queue file that still quotes the page when the file as a whole
+  names it. Read the queue once after a move.
+
+The run's log has counts only and names the file with the full report: the pages, the links and
+the records that still quote a page. The file is on this machine, outside the store.
+
+What stays behind:
+
+- **Earlier commits.** If the wiki is in a git repository, commits made before the move
+  still hold the page, and so does every copy they were pushed to. The report says so, or
+  that git could not say. Nothing here changes commits.
+- **Records and notes.** Run records in `wiki/` (files such as `_drops.jsonl`) that quote the
+  page are listed by the report and not rewritten. Raw notes under `raw/` are not looked at.
+- **Pages that cannot move** are listed with the reason: the location is read-only, is on a
+  disk that is not connected or is inside `wiki/` or `raw/`; the page has no `uid`; its
+  frontmatter cannot be read; `whole-pages/` already holds another version of it, for
+  example after a sync; or the file is in a folder of `wiki/`, has a name that starts with a
+  dot, or is a link to a file elsewhere. They stay public until you act.
+- **Pages in other searchable stores.** Only pages of `wiki/` move.
+
+A location inside the knowledge folder is committed and pushed with the rest. A location
+outside it is not: another machine then sees the page leave `wiki/`, and does not have it.
+
+A later note about a page that has moved does not change the page, and does not start a second
+one: the note stays in `raw/`. A note with the page's `uid` in its frontmatter is recognised
+without a model call. Any other is recognised by the name or alias the model reads in it, which
+takes model calls. After three tries a note is left until you change it. A note that also
+changed a public page is left after the first, so its text is not added there twice. **If you
+edit that note it is tried again, and adds its public text again.** Add its private part to the
+private page yourself and delete the note.
+`athenaeum doctor` counts the notes that are left, in live and batch mode. A note sent out in a batch before the page
+moved is asked about again when it may be about that page. A note that calls the page's subject by a
+name the page does not have can start a new public page. A merge or a correction that would
+start a public copy is refused. With such pages, or a rule for them, a merge that makes a new
+page with a `uid` can be approved only by someone who may read every private location: anyone
+else gets one and the same refusal, whether there is a private page with that `uid` or not.
+Someone who may add notes or approve merges can still notice that no public page appears for a
+name or `uid`, and guess that there is a private one.
+
+athenaeum does not commit a note in `raw/` that a rule may pick:
+
+- With a rule for a label: a note with that label, and a note with no label.
+- With a rule for a page type: a note with that `type:`, and a note with none.
+
+A note with a label or a type that no rule picks is committed as usual, before athenaeum knows
+which page it is about, also when that page turns out to be in the private store. A note that
+is not committed is deleted once it is compiled, as every note is, and is then in no commit:
+you can bring it back only within `librarian.undo_window_days`.
+`librarian.hold_unscreened_raw: false` turns all of this off. A note that is stricter than
+`unlabelled` under a label order (below) stays uncommitted either way.
+
+Memory files under `raw/auto-memory/` are different, because what they say goes into pages that
+have no `uid` and that no rule moves:
+
+- A memory file that a rule picks, by its label or its type, is compiled into no page. It stays
+  in `raw/`, is not committed, and `athenaeum doctor` counts it. `recall` still finds the file
+  itself for someone who may read the private location, and for nobody else. The same goes for a
+  note that waits in `raw/`. One without a label is found by everybody who may use `recall`, until
+  a run finds that it is about a page in a private location, or needs one that is away: from then
+  on, only by those who may read every private location.
+- The label must be at the top level of the file: `access:` inside `metadata:` is not seen.
+- A rule for `page_type: reference`, `project`, `user` or `feedback` also keeps every memory file
+  of that kind out of `wiki/`.
+- Every other memory file, also one without a label, is compiled and committed as without the
+  rule.
+- **A memory page that was written before you added the rule stays public**, with what it says
+  and its name, which can come from the name of such a file. The files that no rule picks can
+  get a new page beside it. Look through `wiki/auto-*.md` once and delete what should not be
+  there.
+- The list of memory groups that athenaeum commits, `raw/_librarian-clusters.jsonl`, does not
+  name such a file. After you add a rule, the next run takes it out. A file that was removed
+  from `raw/` because its page has all it says can no longer be asked for its label: its name
+  goes when the list is next made from all files (`librarian.full_compile_every_days`). Older
+  copies of the list (`raw/_librarian-clusters-<time>.jsonl`) and earlier commits still name
+  both.
+- The list `MEMORY.md` in such a folder has no label and is not committed while there is such a
+  rule.
+
+A page that is private as a whole keeps the email addresses and phone numbers in its text. They
+are not set aside on contact records, and the model is not asked about them. The whole page is
+shown only to a caller who may read the location.
+
+`athenaeum owner set` labels your own page `personal`. If a rule picks that label, the page is
+made in the private location. Once it is there, the command records a new alias in
+`athenaeum.yaml` only.
+
+When you remove a rule, its pages stay where they are and can still be read. The notes and
+memory files that waited in `raw/` are compiled and committed at the next run.
+
+If the location is on a disk that is not connected, this machine still knows which pages are
+there, and a note for one of them waits in `raw/`. So does a new page that belongs there, also
+while the location is read-only. Such a
+note is tried again after an hour, then after longer pauses, up to a day, so after the disk is
+back it can take a day until it is compiled. Until then nothing of the note is written, also not
+what it says about public pages. `athenaeum doctor` counts the notes that wait.
+
+The list is made at the end of each run and holds no names, only hashes. It is in athenaeum's
+cache directory, in `storage_moves/`. **If you clear the cache while the location is away, this
+machine no longer knows which pages are there, and a note can start a public page for one of
+them.** The next run with the location connected makes the list again. When the list is damaged,
+notes wait until every location your rules name is there. When you have deleted the folder
+`whole-pages/` for good, make an empty one, or those notes wait for ever. Another machine that
+never had the location has no such list.
+
+If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.
+Until then the page can be in both places.
+
+`select: {page_type: auto-memory}` is refused: those pages are built again from their notes.
 
 ## Keep a stricter note off a looser page
 
@@ -335,8 +528,20 @@ page's label changes. A new page made from a note
 gets a label at least as strict as the note's. If the card or the pointer cannot
 be written, the note stays in `raw/` and is tried again later, each time after a
 longer wait, for as long as it takes: a private location that is away never gets
-a note set aside. `athenaeum doctor` counts the notes waiting for it. A page whose label, or a note whose label, changes while the note is
-compiled is not written; the next run decides again.
+a note set aside. `athenaeum doctor` counts the notes waiting for it. A page
+whose label, or a note whose label, changes while the note is compiled is not
+written; the next run decides again.
+
+A page that a rule with `select` picks is private as a whole, so that rule comes
+first: a new page made from a stricter note gets the note's label, goes to the
+rule's location with all its text, and no card is made. An existing public page
+with a looser label gets the card and the pointer.
+
+`recall` and the listing of entities also find raw files. One that stays in
+`raw/` because it is stricter than `unlabelled`, because its label cannot be
+told, or because it waits for the private location, is shown only to a caller who
+may read `private_part.store`. Where a rule with `select` picks the file, that
+rule's location decides instead.
 
 A note stricter than `unlabelled` is not committed in `raw/`. This does not
 follow `librarian.hold_unscreened_raw`: that switch is about values not yet
@@ -345,7 +550,9 @@ are still held and other raw files are committed. Such a note that runs over a
 per-file bound is not quarantined, which would move it under `wiki/`: it stays
 in `raw/` and, after a model-call or time bound, is tried again a week later.
 Of a note too large to take in, only the frontmatter is read for its label (the
-records, for a structured note); an ordinary one is quarantined as before. The card is a file in the private
+records, for a structured note); an ordinary one is quarantined as before.
+
+The card is a file in the private
 location. When that location lies inside the repository and git does not ignore
 it, the card is committed like any other file there: put the location outside the
 repository, or ignore it, if the private part must not be in history.
