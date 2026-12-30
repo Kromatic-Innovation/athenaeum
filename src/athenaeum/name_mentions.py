@@ -199,6 +199,9 @@ class _Addresses:
     """The addresses, handles, URLs and file paths the mentions of a note are in."""
 
     def __init__(self, content: str, own: frozenset[str]):
+        # A segment is read hyphen by hyphen, so "jean-paul" is its two parts too.
+        own = own.union(*(w.split("-") for w in own))
+
         def names_more(segment: str) -> bool:
             parts = _EXTENSION.sub("", segment.rstrip("."))
             return any(w not in own for w in _words(re.sub(r"[._+-]", " ", parts)))

@@ -3498,6 +3498,15 @@ def _log_discard(reason: str, ref: str, batch_id: str) -> None:
     )
 
 
+def _recorded_hints(work: dict[str, Any] | None, custom_id: str) -> list[str] | None:
+    """The uids a classify handle recorded as hinted, or ``None`` if unreadable."""
+    hinted = (work or {}).get("hinted")
+    uids = hinted.get(custom_id) if isinstance(hinted, dict) else None
+    if isinstance(uids, list) and all(isinstance(uid, str) for uid in uids):
+        return uids
+    return None
+
+
 def _states_for_classify_handle(
     handle: batch_state.PendingBatch,
     index: EntityIndex,
@@ -3558,7 +3567,7 @@ def _states_for_classify_handle(
         raw._content = flag_self_resolving_claims(raw.content)
         st.matched = tier1_programmatic_match(raw, index, config=config)
         st.t2_id = custom_id
-        st.hinted_at_submit = ((handle.work or {}).get("hinted") or {}).get(custom_id)
+        st.hinted_at_submit = _recorded_hints(handle.work, custom_id)
         states.append(st)
     return states, dropped
 

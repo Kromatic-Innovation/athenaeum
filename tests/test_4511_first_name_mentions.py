@@ -638,3 +638,50 @@ def test_one_token_is_worked_out_once(monkeypatch: pytest.MonkeyPatch, unit: str
         _counted(unit * repeats)
         costs.append(len(seen))
     assert costs[1] < 8 * max(costs[0], 1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Write to jean-paul@example.com today",
+        "Ask @jean-paul today",
+        "See wiki/jean-paul.md today",
+        "See example.com/in/jean-paul today",
+    ],
+)
+def test_a_hyphenated_name_in_its_own_address_counts(text: str) -> None:
+    assert _jean_paul(text) == 1
+
+
+@pytest.mark.parametrize(
+    "own, text",
+    [
+        (("Alex",), "Write to alex-other@example.com today"),
+        (("Alex Smith-Jones", "Alex"), "Write to alex.other@example.com today"),
+    ],
+)
+def test_another_name_in_an_address_still_does_not_count(own: tuple, text: str) -> None:
+    assert _counted(text, own=own, others=("Jean Other",)) == 0
+
+
+def test_a_hyphenated_surname_in_an_address_is_the_page() -> None:
+    own = ("Alex Smith-Jones", "Alex")
+    assert _counted("Write to alex.smith-jones@example.com today", own=own) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Write to jean-paul-other@example.com today", "See wiki/jean-paul-other.md today"],
+)
+def test_another_name_beside_a_hyphenated_one_does_not_count(text: str) -> None:
+    assert _jean_paul(text) == 0
+
+
+def test_another_person_with_a_shared_part_does_not_count_for_the_page() -> None:
+    names = PersonNames([("Jean-Paul", "page"), ("Jean Other", "other")])
+    assert names.standalone("Write to jean-other@example.com", "jean-paul", "page")[:2] == (0, 0)
+
+
+def _jean_paul(text: str) -> int:
+    names = PersonNames([("Jean-Paul", "page"), ("Jean Other", "other")])
+    return names.standalone(text, "jean-paul", "page")[1]

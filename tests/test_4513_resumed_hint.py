@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from athenaeum import person_hints
+from athenaeum import batch_state, person_hints
 from athenaeum.batch import collect_pending_batches, process_batch_run
 from athenaeum.librarian import discover_raw_files
 from athenaeum.models import TokenUsage
@@ -53,6 +54,7 @@ def _requests(
     config: dict[str, Any] | None = None,
     created_after_submit: str = "",
     batches: list[list[dict[str, Any]]] | None = None,
+    handle_work: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """The params of every batched request one note costs."""
     root = _seed_root(tmp_path, "resumed" if resumed else "one", [note], with_acme=True)
@@ -86,6 +88,9 @@ def _requests(
     if resumed:
         assert first.in_flight_refs
         client.batches._never_end = False
+        if handle_work is not None:
+            (handle,) = batch_state.load(cache).values()
+            batch_state._save(cache, {handle.batch_id: replace(handle, work=handle_work)})
         if created_after_submit:
             _page(root / "wiki", "aaaa0003", created_after_submit)
             common["person_registry"] = PersonRegistry(root / "wiki")
@@ -186,3 +191,16 @@ def test_a_person_page_created_after_the_submit_is_matched(
     ]
     assert any("Body of Dana Newcomer." in text for text in merges)
     assert not any("Body of Alex Longname." in text for text in merges)
+
+
+@pytest.mark.parametrize(
+    "hinted", [["aaaa0001"], "aaaa0001", {"t2-0": 7}, {"t2-0": "aaaa0001"}, {"t2-0": [7]}]
+)
+def test_an_unreadable_hint_record_falls_back(
+    tmp_path: Path, content_reader, hinted: Any
+) -> None:
+    requests = _requests(
+        tmp_path, content_reader, resumed=True, handle_work={"hinted": hinted}
+    )
+
+    assert _merged_pages(requests) == {"Acme Corp"}
