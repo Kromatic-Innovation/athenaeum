@@ -750,7 +750,7 @@ def _out_of_reach(
             why = "it is a link to a file elsewhere, so no rule can be asked; it stays public"
             found.append((LeftPage(name, "", why), []))
         else:
-            judge(name, lambda text=text: text, "it is a link; only files move")
+            judge(name, partial(bytes, text), "it is a link; only files move")
     adapters = available_adapters(config)
     for location in store.locations():
         policy = adapters[location].corpus_policy if location in adapters else None

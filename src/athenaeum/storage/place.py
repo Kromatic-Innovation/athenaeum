@@ -78,6 +78,7 @@ __all__ = [
     "location_root",
     "move_record",
     "place_of_new_page",
+    "private_page_matches",
     "private_page_with",
     "put_record",
     "record_destination",
@@ -278,7 +279,7 @@ _PRIVATE_UIDS: weakref.WeakKeyDictionary[Any, dict[Path, dict[str, tuple[Any, st
 
 
 def private_page_with(
-    store: StorageFacade | None, config: dict[str, Any] | None, uid: str
+    store: StorageFacade, config: dict[str, Any] | None, uid: str
 ) -> Path | None:
     """The page with *uid* that a privacy rule sent whole to a private store, or ``None``.
 
@@ -287,14 +288,13 @@ def private_page_with(
     """
     if not uid:
         return None
-    facade = as_store(store)
-    known = _PRIVATE_UIDS.setdefault(facade, {})
-    for _name, folder in whole_page_folders(config, _knowledge_path(facade)):
+    known = _PRIVATE_UIDS.setdefault(as_store(store), {})
+    for _name, folder in whole_page_folders(config, _knowledge_path(store)):
         with internal_listing():
             pages = dir_view(folder).pages
-            stamps = pages.stamps()
+            stamps: Mapping[str, Any] | None = pages.stamps()
             if stamps is None:  # a link among them, or no folder on disk
-                stamps = {meta.key.name: (meta.version,) for meta in pages.list(hidden=True)}
+                stamps = {meta.key.name: meta.version for meta in pages.list(hidden=True)}
             before = known.get(folder, {})
             now = {
                 name: before[name]
@@ -309,8 +309,21 @@ def private_page_with(
     return None
 
 
+def private_page_matches(
+    store: StorageFacade, config: dict[str, Any] | None, matches: Callable[[bytes], bool]
+) -> bool:
+    """Whether *matches* says yes to the bytes of a page a privacy rule sent whole to a
+    private store. Reads them all as the store; only the answer leaves."""
+    for _name, folder in whole_page_folders(config, _knowledge_path(store)):
+        with internal_listing():
+            pages = dir_view(folder).pages
+            if any(matches(pages.read(m.key.name) or b"") for m in pages.list(hidden=True)):
+                return True
+    return False
+
+
 def place_of_new_page(
-    store: StorageFacade | None, config: dict[str, Any] | None, meta: Mapping[str, Any]
+    store: StorageFacade, config: dict[str, Any] | None, meta: Mapping[str, Any]
 ) -> WholePagePlace | None:
     """Where the page with the frontmatter *meta* starts when a privacy rule has a say
     (athenaeum#4486); ``None`` when none has. The one question before a page that is not

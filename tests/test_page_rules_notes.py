@@ -22,6 +22,7 @@ from athenaeum.storage_move import move_ruled_pages
 from athenaeum.store_links import admit_page_write
 from tests import test_page_rules as rules
 from tests.privacy_support import (
+    COMPANY_PAGE,
     PERSON_PAGE,
     PERSON_UID,
     VAULT_ADAPTER,
@@ -189,17 +190,49 @@ def test_a_merge_answer_starts_no_public_copy(root: Path, uid: str) -> None:
         assert _private_page_refusal(store, merge, None) is None
 
 
-def test_a_correction_starts_no_public_page_of_a_private_type(root: Path) -> None:
-    from athenaeum.corrections import _build_created_entity_meta
+@pytest.mark.parametrize("known", [True, False], ids=["moved-page", "private-type"])
+def test_a_correction_starts_no_public_page(root: Path, content_reader: Any, known: bool) -> None:
+    """One that names its page by a handle makes the page when no page has the handle."""
+    from athenaeum.corrections import process_correction_record
+    from tests.test_corrections import _envelope, _fields_config
 
-    cfg = config({**LABEL_RULE, "select": {"page_type": "person"}})
-    meta = _build_created_entity_meta(
-        entity_type="person", handle_key="linkedin_url", handle_value="x", source="s",
-        today="2026-01-01",
-    )  # fmt: skip
+    rule = LABEL_RULE if known else {**LABEL_RULE, "select": {"page_type": "company"}}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config(rule)), encoding="utf-8")
+    company = root / "wiki" / COMPANY_PAGE
+    if known:
+        text = company.read_text(encoding="utf-8")
+        text = text.replace("type: company\n", "type: company\naccess: personal\n")
+        company.write_text(text.replace("name:", "domains: [Acme.example]\nname:"), "utf-8")
+    else:
+        company.unlink()
+    move(root)
+    assert not company.exists()
+    record = {
+        "record": "correction",
+        "target": {"type": "company", "handle": {"domains": "acme.example"}},
+        "op": "set",
+        "field": "industry",
+        "value": "Software",
+        "source": "api:example",
+        "observed_at": "2026-08-06T00:00:00Z",
+    }
+    fields = _fields_config(industry={"shape": "scalar", "writers": ["feed"]})
     with opened(root) as store:
-        place = storage.place_of_new_page(store, cfg, meta)
+        result = process_correction_record(
+            record, _envelope(submitter="feed"), store=store, registry_entities={},
+            index=wiki_index(root / "wiki", reader=content_reader),
+            config={**load_config(root), **fields},
+        )  # fmt: skip
+    assert result.disposition == "raised-tier" and "private store" in result.reason
+    assert not [p for p in (root / "wiki").glob("*.md") if "acme" in p.name.lower()]
+
+
+def test_a_new_page_of_a_private_type_has_its_place(root: Path) -> None:
+    cfg = config({**LABEL_RULE, "select": {"page_type": "person"}})
+    with opened(root) as store:
+        place = storage.place_of_new_page(store, cfg, {"uid": "c9", "type": "person"})
         assert place is not None and place.root == root / MOVED
+        assert storage.place_of_new_page(store, cfg, {"uid": "c9", "type": "company"}) is None
 
 
 def test_the_uids_of_private_pages_follow_the_files(root: Path) -> None:

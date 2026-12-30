@@ -2310,7 +2310,6 @@ Move the pages your privacy rules keep in a private store (rules with `select`) 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--apply` | off (flag absent) | — | Perform the move. Without this flag nothing is written. |
-| `--cache-dir` | — | — | Where open moves are recorded and the search index is (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--json` | off (flag absent) | — | Emit the plan or report as JSON. |
 | `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |

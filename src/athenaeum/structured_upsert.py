@@ -512,9 +512,9 @@ def tier0_structured_upsert(
     what the merged page's store-boundary check runs against; the target path comes
     from *index*.
     """
-    kept = _kept_for_private_store(raw, index, store, config, location)
-    if kept is not None:
-        return kept
+    private = _kept_for_private_store(raw, index, store, config, location)
+    if private is not None:
+        return private
     specs = resolve_structured_upsert(config)
     if not specs:
         return None

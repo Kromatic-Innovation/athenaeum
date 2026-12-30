@@ -102,8 +102,6 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
-- A link from a public page to a private one is now refused only when the write adds it. A
-  page that had such a link before could not be written at all (athenaeum#4486).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
   indexed, the ones marked `never` included. Compiled pages are indexed as
@@ -165,9 +163,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   index and the undo copies, and no page's label or text changes. Earlier git commits still
   hold them, and there is no undo command, so look first with `athenaeum storage
   move-private`, which lists the pages, what would stay and why, and the links to them, and
-  moves with `--apply`. Without such a rule nothing changes. See
+  moves with `--apply`. **The first run after you add a rule moves every page it picks.** See
   [Privacy rules](docs/guides/privacy-rules.md#keep-whole-pages-in-a-private-store)
-  (athenaeum#4486).
+  (athenaeum#4486). With such a rule, and only then:
+  - No step starts a public page for one that is in a private store: a structured note, a merge
+    answer, a correction, `owner set` and a batch that was sent before the page moved all keep
+    what they have.
+  - `read_entity` shows a moved page to a caller who may read its location, and joins the
+    contact record under the record's own right to read, as for a public page.
+  - A page that already links to a moved page can still be written. A link to a person whose
+    contact record is in the same location as whole pages is allowed when the person's page
+    is public.
 - Privacy rules: `privacy.rules` in `athenaeum.yaml`, or one rule per file in
   `privacy-rules/*.yaml` or `*.yml`. A rule has a name, a description, optional detectors and
   exactly one destination, and a bad rule is refused when it is loaded. One rule

@@ -225,40 +225,52 @@ privacy:
 
 | Key | Meaning |
 |---|---|
-| `select` | Exactly one of `label` or `page_type`. Upper and lower case make no difference in a label. |
+| `select` | Exactly one of `label` or `page_type`. Upper and lower case make no difference. A label written as a plain `yes`, `no`, `on`, `off`, `true` or `false` is read by YAML as true or false, so a rule for `yes` also picks pages labelled `on` or `true`, and one for `no` also `off` or `false`. |
 | `to.store` | The location. It must be `sensitive: true` and outside the corpus. |
 | `privacy.labels.key` | The frontmatter key that holds a page's label. Without it: `access`. |
 
 Such a rule takes no `detectors`, and needs no `description`. A label is your own setting
 that picks a rule. It does not say who may read a page, and athenaeum never changes the
 label of a page because of a rule. A page that a label rule and a type rule both pick
-follows the label rule. Two rules that send one label, or one type, to two locations are
-refused.
+follows the label rule, and one with two labels follows the rule that is written first; the
+report names the other rule when it sends the page to another location. Two rules that send
+one label, or one type, to two locations are refused.
 
-**Look before the first run.** `athenaeum run` moves the pages at its end, all of them at
-once after you add a rule. `athenaeum storage move-private` shows which pages would move,
-which would stay and why, and which links lead to them. It changes nothing without
-`--apply`.
+> **Look before the first run.** The first `athenaeum run` after you add a rule moves **every**
+> page the rule picks, at its end, without asking. There is no undo command. Run
+> `athenaeum storage move-private` first: it shows which pages would move, which would stay
+> and why, which links lead to them, and any rule that picks no page (a typing mistake,
+> perhaps). It changes nothing without `--apply`. `athenaeum doctor` does not check this.
 
 What happens to a page:
 
 - It goes to the folder `whole-pages/` of the location, with its text, name and uid
-  unchanged. A new page that a rule picks is written there from the start.
+  unchanged. A new page that a rule picks is written there from the start. If a file has its
+  name there already, it gets `-2` after its name; no file is ever replaced.
 - It leaves `wiki/`, `wiki/_index.md` and the search index, and its undo copies are deleted.
   **There is no undo command.** To take a page back, change the rule or the label, then move
-  the file to `wiki/` yourself.
+  the file from `whole-pages/` to `wiki/` yourself. Do not leave a copy: while one is in
+  `whole-pages/`, no public page with its uid is started. Refused versions of the page
+  (`whole-pages/_type_rejected-<page>` and the like) and its questions in
+  `whole-pages/_questions.md` stay there; delete them or move them by hand.
 - A version of it that a write check had refused (`wiki/_type_rejected/`,
   `wiki/_field_constraint_rejected/`, `wiki/_store_link_rejected/`) moves with it, as
   `whole-pages/_type_rejected-<page>` and so on.
 - `read_entity` with `include_sensitive=true` shows it to a caller who may read the
-  location. Anyone else learns that the page exists and is withheld, and whether it has a
-  do-not-email mark. Contact details of the same person are shown with the page when they are
-  in the same location; otherwise the answer says how many there are.
+  location. Anyone else learns that the page exists and is withheld, and whether the page
+  itself has a do-not-email mark. The person's contact record keeps its own right to read, as
+  when the page was public: a caller who may not read the record is told nothing it holds, not
+  even a do-not-email mark that is only there, or how many addresses there are. For a caller
+  who may read it, the contact details are shown with the page when they are in the same
+  location; otherwise the answer says how many there are.
 - Links to it stay on the other pages, which can still be written. The report lists them. A
-  *new* link from a public page to a private one is refused, as before.
+  *new* link from a public page to a private one is refused, as before. If the location also
+  holds contact records, a link to a person whose own page is public is not such a link.
 - A question in the queue that quotes the page moves to `whole-pages/_questions.md`, word for
   word. It is not asked any more, and an answer you had written into it is not applied. A
-  question that asks about several pairs of pages moves as one.
+  question that asks about several pairs of pages moves as one. A quote is six words in a row,
+  or the whole text of a page or field that is shorter, next to the page's name. A shorter
+  quote, or a text of one word, is not found: such a question stays.
 
 The run's log has counts only and names the file with the full report: the pages, the links and
 the records that still quote a page. The file is on this machine, outside the store.
@@ -266,23 +278,33 @@ the records that still quote a page. The file is on this machine, outside the st
 What stays behind:
 
 - **Earlier commits.** If the wiki is in a git repository, commits made before the move
-  still hold the page, and so does every copy they were pushed to. The report says so.
-  Nothing here changes commits.
+  still hold the page, and so does every copy they were pushed to. The report says so, or
+  that git could not say. Nothing here changes commits.
 - **Records and notes.** Run records in `wiki/` (files such as `_drops.jsonl`) that quote the
   page are listed by the report and not rewritten. Raw notes under `raw/` are not looked at.
 - **Pages that cannot move** are listed with the reason: the location is read-only, is on a
   disk that is not connected or is inside `wiki/` or `raw/`; the page has no `uid`; its
-  frontmatter cannot be read; or `whole-pages/` already holds another version of it, for
-  example after a sync. They stay public until you act.
+  frontmatter cannot be read; `whole-pages/` already holds another version of it, for
+  example after a sync; or the file is in a folder of `wiki/`, has a name that starts with a
+  dot, or is a link to a file elsewhere. They stay public until you act.
 - **Pages in other searchable stores.** Only pages of `wiki/` move.
 
 A location inside the knowledge folder is committed and pushed with the rest. A location
 outside it is not: another machine then sees the page leave `wiki/`, and does not have it.
 
 A later note about a page that has moved does not change the page, and does not start a second
-one: the note stays in `raw/`, and each run compiles it again, with the model calls that takes.
-When you remove a rule, its pages stay
-where they are and can still be read.
+one: the note stays in `raw/`. A note with the page's `uid` in its frontmatter is recognised
+without a model call. Any other is recognised by the name or alias the model reads in it, so it
+is compiled again: up to three times, after which it is left until you change it, or, in batch
+mode, on every run, with the model calls that takes. A note that calls the page's subject by a
+name the page does not have can start a new public page. A merge or a correction that would
+start a public copy is refused.
+
+`athenaeum owner set` labels your own page `personal`. If a rule picks that label, the page is
+made in the private location. Once it is there, the command records a new alias in
+`athenaeum.yaml` only.
+
+When you remove a rule, its pages stay where they are and can still be read.
 
 If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.
 Until then the page can be in both places.

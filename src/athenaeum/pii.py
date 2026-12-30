@@ -6343,7 +6343,8 @@ def _vault_page_read(
         redactions=(),
         contact_included=True,
         contact_record_path=page_path,
-        do_not_email=do_not_email_state(None, frontmatter) if by_rule else DoNotEmailState(),
+        do_not_email=do_not_email_state(None, frontmatter) if by_rule
+        else DoNotEmailState(marked=False),
     )
 
 
