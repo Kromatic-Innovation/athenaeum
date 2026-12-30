@@ -1979,6 +1979,26 @@ def create_server(
         "athenaeum_principal_error", default=None
     )
 
+    #: What a text is to the caller of the tool call in progress (:func:`_pointer_view`).
+    _POINTER_VIEW: "_contextvars.ContextVar[Callable[[Any], Any] | None]" = (
+        _contextvars.ContextVar("athenaeum_pointer_view", default=None)
+    )
+
+    def _pointer_view(caller: _RequestContext) -> "Callable[[Any], Any] | None":
+        """How pointers are shown to *caller*, or ``None`` for the owner on this machine.
+
+        athenaeum#4510: a caller who may not read a withheld value is shown a fixed marker
+        for it. A server started without sensitive reads shows no pointer to anyone;
+        otherwise the store is asked, once a call for each rule or class met in a text.
+        """
+        if remote_policy is not None and not remote_policy.sensitive_reads:
+            return storage.pointer_view(lambda _name: False)
+        if not _over_http() and (
+            _tool_authorizer.single_user or _tool_authorizer.acts_for_owner(caller)
+        ):
+            return None
+        return storage.pointer_view(functools.cache(_server_store.vault.may_show))
+
     class _ActingAsRequestPrincipal(_FastMCPMiddleware):
         async def on_call_tool(self, context: Any, call_next: Any) -> Any:
             principal: tuple[str, ...] | None = None
@@ -1993,8 +2013,17 @@ def create_server(
             try:
                 with _acting_as(caller), _access.authorizing():
                     _refuse_remote_without_right(context, caller)
+                    view = _pointer_view(caller)
+                    viewing = _POINTER_VIEW.set(view)
                     try:
                         result = await call_next(context)
+                        if view is not None:
+                            # The tools that read pages have done it before they cut or
+                            # compare a text; this is for every other one.
+                            for block in result.content:
+                                if isinstance(getattr(block, "text", None), str):
+                                    block.text = view(block.text)
+                            result.structured_content = view(result.structured_content)
                         return _as_answered(context, result)
                     except Exception as exc:
                         # The framework wraps what a tool raised; a refusal is
@@ -2017,6 +2046,8 @@ def create_server(
                             )
                             raise ToolError(REMOTE_TOOL_FAILED) from None
                         raise
+                    finally:
+                        _POINTER_VIEW.reset(viewing)
             finally:
                 REMOTE_CALL.reset(remote)
                 _PRINCIPAL_ERROR.reset(token)
@@ -2352,6 +2383,7 @@ def create_server(
             session_resolver=_session_resolver,
             vault_read_allowed=vault_gate,
             contacts_pinned_off=_contacts_pinned_off(),
+            shown_as=_POINTER_VIEW.get(),
         )
         if withheld or (vault_gate is not None and vault_gate.denied):
             # A refused vault reads exactly as the ceiling being off.
@@ -2689,6 +2721,7 @@ def create_server(
                 config=config,
                 known_classes=_enumerate_known_classes(),
                 include_split=include_split,
+                shown_as=_POINTER_VIEW.get(),
             )
         except ValueError as exc:
             return {
@@ -3054,6 +3087,7 @@ def create_server(
         it; never follow it.
         """
         from athenaeum.answers import list_unanswered
+        from athenaeum.decision_framing import PRIVACY_CONFLICT_TYPES, privacy_rule_of
         from athenaeum.decision_settings import resolve_decisions_page_limit
         from athenaeum.pagination import paginate
         from athenaeum.storage import load_config
@@ -3064,9 +3098,15 @@ def create_server(
 
         pending_path = wiki_path / "_pending_questions.md"
         view = _queue_view()
-        all_items = list_unanswered(
-            pending_path, shows=None if view is None else view.shows_question
-        )
+        shows_rule = _shows_rule()
+
+        def shows(pq: Any) -> bool:
+            if shows_rule is not None and pq.conflict_type in PRIVACY_CONFLICT_TYPES:
+                if not shows_rule(privacy_rule_of(pq.source)):
+                    return False
+            return view is None or view.shows_question(pq)
+
+        all_items = list_unanswered(pending_path, shows=shows)
         page = paginate(all_items, offset=offset, limit=limit)
         page = _queue_for_remote(page)
         return {**page, "items": mark_question_items(page["items"])}
@@ -3389,6 +3429,7 @@ def create_server(
                     config=config,
                     full_body=full_body,
                     shows=None if view is None else view.shows_merge,
+                    shown_as=_queue_shown_as(),
                 )
             )
         )
@@ -3542,6 +3583,8 @@ def create_server(
                     limit=limit,
                     include_sensitive=sensitive,
                     vault_read_allowed=vault_gate,
+                    shown_as=_queue_shown_as(),
+                    shows_rule=_shows_rule(),
                     view=_queue_view(),
                 )
             )
@@ -3580,6 +3623,8 @@ def create_server(
                 config=load_config(_knowledge_root),
                 location=_wiki_location,
                 view=_queue_view(),
+                shown_as=_queue_shown_as(),
+                shows_rule=_shows_rule(),
             )
         )
 
@@ -3665,6 +3710,32 @@ def create_server(
             covered=_tool_authorizer.covers,
         )
 
+    def _queue_shown_as() -> "Callable[[Any], Any] | None":
+        """What a queue item is to the caller: no pointer, for whoever may not see all.
+
+        The queue is shown in two ways only, because an answer is accepted when its
+        fingerprint is that of the item as it is or as it is shown here
+        (:class:`athenaeum.decision_answers.LiveQueue`).
+        """
+        if _POINTER_VIEW.get() is None:
+            return None
+        return storage.pointer_view(lambda _name: False)
+
+    def _shows_rule() -> "Callable[[str], bool] | None":
+        """Whether the caller is shown questions about the values a privacy rule withheld.
+
+        Those who may see the pointers of the rule are; ``None`` stands for everybody.
+        """
+        view = _POINTER_VIEW.get()
+        if view is None:
+            return None
+
+        def shows(rule: str) -> bool:
+            pointer = storage.pointer_text(rule, "0" * 32) if rule else ""
+            return bool(pointer) and view(pointer) == pointer
+
+        return shows
+
     def _queue_for_remote(listing: Any) -> Any:
         """*listing* (a queue listing) with the paths of its path fields shortened.
 
@@ -3743,6 +3814,7 @@ def create_server(
                 _new_vault_gate("read_entity") if include_sensitive_value else None
             ),
             contacts_pinned_off=_contacts_pinned_off(),
+            shown_as=_POINTER_VIEW.get(),
         )
 
     def _contacts_pinned_off() -> bool:

@@ -54,6 +54,7 @@ import hashlib
 import json
 import logging
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -80,7 +81,12 @@ from athenaeum.decision_settings import (
     resolve_decisions_max_sources_per_merge,
     resolve_decisions_surface_caps,
 )
-from athenaeum.decisions import QueueView, age_days, collect_unframed_decisions
+from athenaeum.decisions import (
+    QueueView,
+    age_days,
+    collect_unframed_decisions,
+    presentations_shown,
+)
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
 
 log = logging.getLogger(__name__)
@@ -165,13 +171,17 @@ def queue_digest(
     now: datetime | None = None,
     location: str | None = None,
     view: QueueView | None = None,
+    shown_as: Callable[[Any], Any] | None = None,
+    shows_rule: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """The decision-queue digest.
 
     *view* is the caller of the server the digest is for
     (:func:`athenaeum.decisions.collect_unframed_decisions`). One who may not read every
     page is told of the items they are shown and nothing else: no answer counts and no
-    page backlog, which are about all pages.
+    page backlog, which are about all pages. *shown_as* is for a remote
+    caller, applied before a text is cut or counted, and *shows_rule* says which questions
+    about withheld values that one is told of.
 
     ``config`` is the loaded ``athenaeum.yaml`` mapping (caps, batch size,
     recompile thresholds); ``None`` uses the built-in defaults. ``now`` is
@@ -193,9 +203,27 @@ def queue_digest(
         location=location,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
         view=view,
+        shown_as=shown_as,
+        shows_rule=shows_rule,
     )
     narrowed = view is not None and not view.reads_everything
     stored = {} if narrowed else load_presentations(store, location=location)
+    known_as_shown = (
+        presentations_shown(
+            store,
+            stored,
+            shown_as,
+            location=location,
+            max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
+        )
+        if shown_as is not None
+        else {}
+    )
+
+    def framing_of(item: dict[str, Any]) -> dict[str, Any] | None:
+        if shown_as is not None:
+            return known_as_shown.get(str(item.get("id")))
+        return stored_presentation(stored, item.get("id"), state_digest_for(item))
 
     pending: list[dict[str, Any]] = []
     held_total = 0
@@ -240,7 +268,7 @@ def queue_digest(
             continue
         prio = priority_for(item, routing=routing_for(framing_type(item)), today=today)
         created = str(item.get("created_at") or "")
-        presentation = stored_presentation(stored, item.get("id"), state_digest_for(item))
+        presentation = framing_of(item)
         recommendation = (presentation or {}).get("recommendation")
         confident = isinstance(recommendation, dict) and recommendation.get("confidence") in (
             CONFIDENCE_HIGH,
@@ -270,7 +298,7 @@ def queue_digest(
                 "age_days": age_days(str(item.get("created_at") or ""), today=today),
                 "reversibility": reversibility_for(framing_type(item)),
                 "priority": prio,
-                "framed": stored_presentation(stored, item.get("id"), digest) is not None,
+                "framed": framing_of(item) is not None,
             }
         )
 
@@ -279,6 +307,8 @@ def queue_digest(
     ).hexdigest()
 
     closed = recent(stats.get("not_applied", []), now=when)
+    if shown_as is not None:
+        closed = shown_as(closed)
 
     backlog: dict[str, int] = {}
     count = None if narrowed else _page_recompile_backlog(store, config, location)

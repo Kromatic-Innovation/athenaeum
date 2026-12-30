@@ -1074,11 +1074,14 @@ def values_asked_about(
     """
     asked = f"{ASKED}{fingerprint}"
     found: dict[str, None] = {}
-    for cards, card in _every_card(store, config):
-        if asked in card.statuses.values() and (allowed is None or allowed(cards.location)):
-            value = store.vault.read(cards.rule, card.record_id)
-            if value is not None:
-                found[value] = None
+    try:
+        for cards, card in _every_card(store, config):
+            if asked in card.statuses.values() and (allowed is None or allowed(cards.location)):
+                value = store.vault.read(cards.rule, card.record_id)
+                if value is not None:
+                    found[value] = None
+    except AccessDenied:
+        return []  # this caller may not read the records at all
     return list(found)
 
 
