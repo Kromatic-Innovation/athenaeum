@@ -7,6 +7,7 @@ uid, name and address of a page that is there and for ones that no page has.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import shutil
@@ -204,11 +205,18 @@ def _mark(name: str) -> str:
     return "zz" + "".join(c for c in Path(name).stem if c.isalpha()).lower()
 
 
+def _pointer(name: str) -> str:
+    """The pointer to a withheld value in the raw file *name*: each file has another value."""
+    record = hashlib.sha256(name.encode()).hexdigest()[:32]
+    return f"[sensitive:contact-details:{record} — value withheld]"
+
+
 def _raw(root: Path, files: dict[str, str]) -> None:
     for name, meta in files.items():
         path = root / "raw" / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = f"---\n{meta}\ndescription: about the kettle\n---\n\nzzkettle {_mark(name)}.\n"
+        body = f"zzkettle {_mark(name)}. {_pointer(name)}"
+        text = f"---\n{meta}\ndescription: about the kettle\n---\n\n{body}\n"
         path.write_text(text, encoding="utf-8")
 
 
@@ -245,6 +253,7 @@ def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
                         async with _mcp_client(app, issuer.mint(sub=subject)) as client:
                             for tool, given in _raw_questions():
                                 reply = await client.call_tool(tool, given, raise_on_error=False)
+                                assert "sensitive:contact-details:" not in _text(reply)
                                 got.setdefault(subject, []).append(_same(_text(reply), THERE))
                                 more = "limit" in given and json.loads(_text(reply))["next_cursor"]
                                 if more:
@@ -266,6 +275,9 @@ def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
     assert '"Wanda Waiting"' not in shut
     if backend == "fts5":  # the other engine searches the wiki, and here finds names only
         assert not [name for name in OPEN if _mark(name) not in shut]
+        # Of a value nobody here may read, a file that is shown has the fixed marker only
+        # (athenaeum#4510).
+        assert "[sensitive:contact-details — value withheld]" in shut
         assert not [name for name in PICKED if _mark(name) not in open_]
         assert '"Wanda Waiting"' in open_
 
