@@ -2141,6 +2141,27 @@ class Repository:
         entries = (entry.partition(b"\t") for entry in raw.split(b"\0") if entry)
         return sorted(os.fsdecode(name) for meta, _, name in entries if meta.split()[1] == b"blob")
 
+    def ignored_by(self, paths: Collection[str | os.PathLike[str]]) -> dict[str, Path]:
+        """Which of *paths* an ignore rule keeps out of a commit, each with the file the rule
+        is in (``git check-ignore``, one process for all). A tracked path is not one.
+        """
+        self._ask("history.read")
+        rels = {self._rel(path): os.fspath(path) for path in paths}
+        if not rels:
+            return {}
+        args = ("check-ignore", "-v", "-z", "--stdin")
+        asked = b"".join(os.fsencode(rel) + b"\0" for rel in rels)
+        result = run_git(self.root, *args, input=asked, check=False)
+        if result.returncode not in (0, 1):
+            raise _exit_error(result, *args)
+        fields = iter(result.stdout.split(b"\0")[:-1])
+        found: dict[str, Path] = {}
+        # source, line, pattern, path; a pattern that starts with "!" keeps the path in
+        for source, _line, pattern, name in zip(fields, fields, fields, fields, strict=True):
+            if not pattern.startswith(b"!"):
+                found[rels[os.fsdecode(name)]] = self.root / os.fsdecode(source)
+        return found
+
     def is_ignored(self, path: str | os.PathLike[str]) -> bool:
         """Whether an ignore rule excludes *path* (``git check-ignore``)."""
         self._ask("history.read")

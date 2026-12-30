@@ -932,3 +932,76 @@ def test_doctor_says_that_a_shallow_clone_hides_older_commits(tmp_path: Path) ->
     row = _row(clone)
     assert row.status == "warn"
     assert "shallow clone" in row.detail and "git could not" not in row.detail
+
+
+# -- git skips a file in the place the owner chose (athenaeum#4507) ----------
+
+
+def _chosen(tmp_path: Path) -> Path:
+    """A store that chose ``excluded``, with an attribution file there."""
+    root = _knowledge(tmp_path, MAPPED)
+    _park(_context(root))
+    _snapshot(root)
+    assert _row(root).status == "ok"
+    return root
+
+
+def _edit_block(root: Path, edit: str) -> Path:
+    """The ignore file as an unconfigured store wrote it, then edited by the owner."""
+    ignore = root / "excluded" / ".gitignore"
+    place_module.mark(root / "excluded")
+    text = ignore.read_text(encoding="utf-8")
+    if edit == "comment-inside":
+        text = text.replace("/_attribution/\n", "# mine\n/_attribution/\n")
+    else:
+        text = text.replace(keep_local.MARK + "\n", "")
+    ignore.write_bytes(text.encode("utf-8"))
+    return ignore
+
+
+@pytest.mark.parametrize("edit", ["comment-inside", "marker-deleted"])
+def test_doctor_warns_about_an_edited_ignore_file(tmp_path: Path, edit: str) -> None:
+    root = _chosen(tmp_path)
+    ignore = _edit_block(root, edit)
+    context = _context(root)  # takes out the lines that are still athenaeum's
+    _park(context, "another.parked.value@example.org")
+    assert "_attribution" in ignore.read_text(encoding="utf-8")  # lines left behind
+    before = ignore.read_bytes()
+    row = _row(root)
+    assert row.status == "warn"
+    assert "git ignores" in row.detail and str(ignore.name) in row.detail
+    assert "another.parked" not in row.detail + row.fix
+    assert ignore.read_bytes() == before
+
+
+def test_doctor_counts_what_an_owners_own_line_skips_and_keeps_the_line(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path, MAPPED)
+    mine = root / ".gitignore"
+    mine.write_text("excluded/_attribution/_key\n", encoding="utf-8")
+    _park(_context(root))
+    _snapshot(root)
+    row = _row(root)
+    assert row.status == "warn"
+    assert "git ignores 1 private file(s)" in row.detail
+    assert str(mine.resolve()) in row.detail
+    assert OLD_KEY not in row.detail and _key(root / "excluded") not in row.detail + row.fix
+    storage.move_old_attribution_files(facade_for(root), load_config(root), "pii")
+    assert mine.read_text(encoding="utf-8") == "excluded/_attribution/_key\n"
+
+
+def test_doctor_takes_an_exception_in_an_ignore_file_as_not_ignored(tmp_path: Path) -> None:
+    root = _chosen(tmp_path)
+    (root / ".gitignore").write_text("_key\n!_key\n", encoding="utf-8")
+    assert _row(root).status == "ok"
+
+
+def test_the_start_of_a_run_takes_the_lines_out_once_a_place_is_chosen(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path)
+    _park(_context(root))
+    ignore = root / "excluded" / ".gitignore"
+    assert keep_local.MARK in ignore.read_text(encoding="utf-8")
+    (root / "athenaeum.yaml").write_text(MAPPED, encoding="utf-8")
+    storage.move_old_attribution_files(facade_for(root), load_config(root), "pii")
+    assert not ignore.exists()
+    _snapshot(root)
+    assert "excluded/_attribution/_key" in _committed_paths(root)

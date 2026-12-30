@@ -3029,6 +3029,15 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
             f"git already tracks {found.tracked} of those in excluded/; it keeps the versions "
             "that are committed, and athenaeum commits no change to them"
         )
+    for source, count in found.skipped:
+        problems.append(
+            f"git ignores {count} private file(s) athenaeum writes where the settings chose "
+            f"to keep them (rule in {source}), so no commit includes them"
+        )
+        fixes.append(
+            f"if they should be committed, take the lines that match them out of {source}; "
+            "athenaeum takes out only lines it wrote"
+        )
     if found.kept_keys:
         problems.append(
             f"{found.kept_keys} other key(s) are kept in {found.root / '_attribution'} as "

@@ -176,6 +176,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `athenaeum doctor` now warns, in the `attribution_files` row, when a place your
+  settings chose holds attribution files or withheld values that git ignores, so they
+  are never committed: an edited `.gitignore` block, or a line of your own. It gives a
+  count and the ignore file, and changes nothing. The start of a run now takes out
+  athenaeum's ignore lines for the attribution files once you have chosen a place,
+  instead of waiting for the next use of the key (athenaeum#4507).
 - `athenaeum doctor` no longer says `ok` when git could not look. The
   `raw_values_in_history` row warns, and says how many committed raw files could not
   be read and which raw folders git could not list (a damaged or partial repository,
