@@ -301,11 +301,15 @@ DISMISS_VERDICT = "dismiss"
 PRIVACY_VALUE_CONFLICT_TYPE = "privacy-value"
 #: The same for a whole frontmatter field, with the offer of a rule for the field.
 PRIVACY_RULE_CONFLICT_TYPE = "privacy-rule"
+#: The same for several values of one page at once.
+PRIVACY_GROUP_CONFLICT_TYPE = "privacy-values"
 #: The answers to them. ``approve`` and ``reject`` are about the rule; both keep the value
 #: private.
 PRIVATE_VERDICT, NOT_PRIVATE_VERDICT = "private", "not private"
 RULE_VERDICT, NO_RULE_VERDICT = "approve", "reject"
+ONE_BY_ONE_VERDICT = "one by one"
 _PRIVACY_VERDICTS: dict[str, tuple[str, ...]] = {
+    PRIVACY_GROUP_CONFLICT_TYPE: (PRIVATE_VERDICT, NOT_PRIVATE_VERDICT, ONE_BY_ONE_VERDICT),
     PRIVACY_VALUE_CONFLICT_TYPE: (PRIVATE_VERDICT, NOT_PRIVATE_VERDICT),
     PRIVACY_RULE_CONFLICT_TYPE: (RULE_VERDICT, NO_RULE_VERDICT, NOT_PRIVATE_VERDICT),
 }
@@ -1109,6 +1113,17 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
                 ),
             }
             return schema
+        if conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
+            schema["properties"]["verdict"] = {
+                "type": "string",
+                "enum": list(_PRIVACY_VERDICTS[conflict_type]),
+                "description": (
+                    f"{PRIVATE_VERDICT!r} = all of these values stay off this page; "
+                    f"{NOT_PRIVATE_VERDICT!r} = all of them may stand on it; "
+                    f"{ONE_BY_ONE_VERDICT!r} = a question for each value."
+                ),
+            }
+            return schema
         if conflict_type == PRIVACY_RULE_CONFLICT_TYPE:
             schema["properties"]["verdict"] = {
                 "type": "string",
@@ -1153,6 +1168,21 @@ _QUESTION_FRAMING: dict[str, dict[str, Any]] = {
             "Only a person may say that it can be public."
         ),
         "job": "Decide whether a value the librarian took off a page is private.",
+    },
+    PRIVACY_GROUP_CONFLICT_TYPE: {
+        "reversibility": REVERSIBILITY_IRREVERSIBLE,
+        "routing": ROUTING_AUTHORITY,
+        "schema": _question_schema(),
+        "default_action": "leave the values private",
+        "default_consequences": (
+            "The values stay off the page, in their private place, and pointers stand where "
+            "they were."
+        ),
+        "rationale": (
+            "A model could not tell whether the values are what the privacy rule describes. "
+            "Only a person may say that they can be public."
+        ),
+        "job": "Decide whether values the librarian took off a page are private.",
     },
     PRIVACY_RULE_CONFLICT_TYPE: {
         "reversibility": REVERSIBILITY_IRREVERSIBLE,
@@ -1479,6 +1509,21 @@ _GENERIC_OPTION: dict[str, _Opt] = {
 #: Per-``(type, verdict)`` option copy. Keys are the exact verdict tokens the
 #: type's response schema accepts.
 _OPTION_COPY: dict[tuple[str, str], _Opt] = {
+    (PRIVACY_GROUP_CONFLICT_TYPE, PRIVATE_VERDICT): (
+        "All private",
+        ["None of these values comes back on this page, and nobody is asked again."],
+        ["Nobody who reads the page sees them."],
+    ),
+    (PRIVACY_GROUP_CONFLICT_TYPE, NOT_PRIVATE_VERDICT): (
+        "None private",
+        ["All of these values may stand on this page."],
+        ["Whoever can read the page can read them; that cannot be taken back."],
+    ),
+    (PRIVACY_GROUP_CONFLICT_TYPE, ONE_BY_ONE_VERDICT): (
+        "One by one",
+        ["You decide about each value. All stay private until you do."],
+        ["One question for each value."],
+    ),
     (PRIVACY_RULE_CONFLICT_TYPE, RULE_VERDICT): (
         "Private on every page",
         ["New notes with this field are taken in with it kept private."],

@@ -19,18 +19,18 @@ Layering: the storage seam (tier 3).
 
 from __future__ import annotations
 
-import json
 import logging
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import backend as _backend
 from athenaeum.storage.backend import BackendError, Key, LeaseLostError
 from athenaeum.storage.hold_net import READ_ERRORS, HeldPublicWrite
-from athenaeum.storage.markers import POINTER_PREFIX, POINTER_RE, field_text
+from athenaeum.storage.markers import POINTER_PREFIX, POINTER_RE
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 from athenaeum.storage.txn import TXN_LEASE, StepHook, TransactionConflict
-from athenaeum.storage.withheld import WHOLE_FIELD, Card
+from athenaeum.storage.withheld import NUMBER_FIELD, Card, own_field
 
 if TYPE_CHECKING:
     from athenaeum.storage.cards import Cards
@@ -53,14 +53,24 @@ BUSY = "busy"
 _TRIES = 3
 
 
-def _as_it_was(value: str) -> Any:
-    """A whole field from its text (:func:`~athenaeum.storage.markers.field_text`)."""
-    if value.startswith("["):
-        try:
-            return json.loads(value)
-        except ValueError:
-            pass
+def _as_it_was(card: Card, value: str) -> str | int | float:
+    """A text or number of a frontmatter field from its text on *card*."""
+    if card.rule_field.startswith(NUMBER_FIELD):
+        for number in (int, float):
+            try:
+                return number(value)
+            except ValueError:
+                continue
     return value
+
+
+def _leaves(part: Any) -> Iterator[str]:
+    """The text of everything in *part* that is no list and no mapping."""
+    if isinstance(part, dict | list):
+        for one in part.values() if isinstance(part, dict) else part:
+            yield from _leaves(one)
+    else:
+        yield str(part)
 
 
 def _restored(text: str, card: Card, value: str) -> str | None:
@@ -86,18 +96,13 @@ def _restored(text: str, card: Card, value: str) -> str | None:
         if isinstance(part, dict):
             return {name: in_field(one) for name, one in part.items()}
         if isinstance(part, list):
-            out: list[Any] = []
-            for one in part:
-                back = in_field(one)
-                # A list whose items were added to this one goes back as its items.
-                out += back if isinstance(back, list) and not isinstance(one, list) else [back]
-            return out
+            return [in_field(one) for one in part]
         if not isinstance(part, str):
             return part
         match = POINTER_RE.fullmatch(part.strip())
-        if match and match.group(2) == card.record_id and card.rule_field.startswith(WHOLE_FIELD):
+        if match and match.group(2) == card.record_id and own_field(card.rule_field) is not None:
             found = True
-            return _as_it_was(value)
+            return _as_it_was(card, value)
         return in_text(part)
 
     if card.record_id in head:
@@ -111,11 +116,9 @@ def _restored(text: str, card: Card, value: str) -> str | None:
 
 def _is_there(text: str, card: Card, value: str) -> bool:
     """Whether *text*, a page without the pointer, has the value: somebody wrote it there."""
-    if not card.rule_field.startswith(WHOLE_FIELD):
+    if own_field(card.rule_field) is None:
         return bool(value.strip()) and value in text
-    meta, _ = parse_frontmatter(text)
-    name = card.rule_field.removeprefix(WHOLE_FIELD)
-    return isinstance(meta, dict) and name in meta and field_text(meta[name]) == value
+    return value in _leaves(parse_frontmatter(text)[0])
 
 
 def _pointed_to(store: StorageFacade, card: Card, *, but: set[tuple[str, str]]) -> bool:

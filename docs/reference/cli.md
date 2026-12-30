@@ -696,7 +696,7 @@ Answer one queue item with a JSON object, validated against that item's publishe
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--refuse-on-pending-conflict` | off (flag absent) | — | By default, an unapplied answer file already on disk for this id (or, for a merge, for another proposal whose sources overlap) is reported as a warning and the new answer is still written. Pass this to refuse instead — nothing is written. |
-| `--shown-fingerprint` | `` | — | The item's `fingerprint` as `athenaeum decisions list --json` showed it. Makes the record answer_version 2. An answer naming a fingerprint the item no longer has is refused as `stale`. Without it the answer applies as unverified on a competence-routed item and is held for re-confirmation on an authority-routed one. |
+| `--shown-fingerprint` | `` | — | The item's `fingerprint` as `athenaeum decisions list --json` showed it. Makes the record answer_version 2. An answer naming a fingerprint the item no longer has is refused as `stale`. Without it the answer applies as unverified on a competence-routed item and is held for re-confirmation on an authority-routed one. `current` stands for the item as it is now, and prints it. |
 | `--type` | — | — | The item's decision type, as reported by `athenaeum decisions list` — it selects the response schema the answer is checked against. |
 | `--wait` | — | — | For an immediate answer that needs the run lock (coordinate): block up to SECONDS for it, like `ingest-answers --wait`. If the lock is still held the answer falls back to deferred and says so. Default: ATHENAEUM_LOCK_TIMEOUT env, then librarian.lock_timeout, then 0 (fail fast). |
 
@@ -748,7 +748,7 @@ List pending decisions, oldest first; held ones last.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker). |
+| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker), and the values a privacy question is about (default: left out). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--limit` | `0` | — | Truncate to first N (default: 0 = unlimited). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
@@ -769,7 +769,7 @@ Show the oldest pending decision (single block).
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker). |
+| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker), and the values a privacy question is about (default: left out). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--with-proposal` | off (flag absent) | — | Include the (optional) `**Proposed resolution**` block on question items. |

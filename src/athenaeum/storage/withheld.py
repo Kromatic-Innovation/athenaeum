@@ -68,14 +68,26 @@ ASKED = "asked:"
 STATE_BESIDE = "beside"
 #: Not private after all. The pointer still stands on the page (athenaeum#4001).
 STATE_PUT_BACK = "put-back"
-#: In front of the name of a frontmatter field whose whole value a card holds (``rule_field``).
+#: Not decided, and the owner wants a question for this value alone.
+STATE_SINGLE = "unsure-single"
+#: In front of the name of a frontmatter field, in ``rule_field``, when the card has a value
+#: that was all of the field or of one item in it; and the same for one that was a number.
 WHOLE_FIELD = "field:"
+NUMBER_FIELD = "number-field:"
 #: How often a model may fail to answer about a value before the owner is asked.
 MAX_TRIES = 3
 _BODY_LEAD = (
     "A value kept off the page it was found on, by a privacy rule. This record is "
     "outside the corpus: not embedded, recalled, or merge-eligible."
 )
+
+
+def own_field(rule_field: str) -> str | None:
+    """The frontmatter field *rule_field* names, when the value was a whole one or an item."""
+    for lead in (WHOLE_FIELD, NUMBER_FIELD):
+        if rule_field.startswith(lead):
+            return rule_field.removeprefix(lead)
+    return None
 
 
 @dataclass(frozen=True)

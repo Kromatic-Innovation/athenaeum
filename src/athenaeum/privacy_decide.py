@@ -75,11 +75,13 @@ from athenaeum.storage import (
     DECISIONS,
     DEFAULT_ADAPTER_NAME,
     NOT_RECORDED,
+    NUMBER_FIELD,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
     STATE_BESIDE,
     STATE_MATCHED,
     STATE_PUT_BACK,
+    STATE_SINGLE,
     STATE_UNSURE,
     UNNAMED_PAGE,
     UNREADABLE,
@@ -101,12 +103,12 @@ from athenaeum.storage import (
     allowed_values,
     append_clears,
     field_destination,
-    field_text,
     flagged_spans,
     is_sensitive,
     local,
     note_discard,
     open_value_key,
+    own_field,
     placement_for,
     read_clears,
     recent_holds,
@@ -166,7 +168,8 @@ class UndecidedText(Exception):
     """
 
 
-#: Stands for the detector of a value that is a whole frontmatter field, before its name.
+#: Stands for the detector of a value that is a whole frontmatter field or an item of one,
+#: before the name of the field.
 FIELD = WHOLE_FIELD
 
 
@@ -645,7 +648,7 @@ def _whole_fields(
         for (start, end), name in fields.items():
             if start <= span.start and span.end <= end and span.dropped is None:
                 if span.rule is not None:
-                    out[Span(start, end, span.rule, f"{FIELD}{name}")] = None
+                    out[Span(start, end, span.rule, name)] = None
                 break
         else:
             out[span] = None
@@ -894,7 +897,7 @@ class _Page:
         if status is not None and card.private_on(self.uid):
             return status, True
         gone = [s for uid, s in card.statuses.items() if self._gone(uid)]
-        if any(s == STATE_UNSURE or s.startswith(ASKED) for s in gone):
+        if any(s in (STATE_UNSURE, STATE_SINGLE) or s.startswith(ASKED) for s in gone):
             return STATE_UNSURE, False
         whole = gone and len(gone) == len(card.pages) and card.state == STATE_MATCHED
         return (STATE_MATCHED if whole else None), False
@@ -1230,7 +1233,7 @@ def _withhold(page: _Page, item: Flagged, state: str) -> str:
     if (
         state == STATE_MATCHED
         and name in pii.RECORDABLE_CONTACT_FIELDS
-        and not item.detector.startswith(FIELD)
+        and own_field(item.detector) is None
         and cards.find(cards.key_of(item.value, exact=item.exact)) is None
     ):
         held_in = _file_contact(page, item, name)
@@ -1239,7 +1242,7 @@ def _withhold(page: _Page, item: Flagged, state: str) -> str:
         page=page.uid,
         rule_field=(
             item.detector
-            if item.detector.startswith(FIELD)
+            if own_field(item.detector) is not None
             else name or rule.page_type or item.detector
         ),
         state=state,
@@ -1446,7 +1449,8 @@ def settle_parts(
     For a writer whose text is not scrubbed. *parts* are settled together, so a page costs at
     most one call. Outside :func:`deciding` the parts come back as they are. *context* gives the
     attribution context when the caller has one for many pages. *fields* names those of
-    *parts*, by their number, that are the value of a frontmatter field.
+    *parts*, by their number, that are the value of a frontmatter field, as a card does
+    (:func:`~athenaeum.storage.own_field`).
 
     Raises:
         UndecidedText: as :func:`settle_text`; nothing may be written.
@@ -1466,16 +1470,7 @@ def settle_parts(
         if context is not None
         else pii_attribution.build_attribution_context(store, config, entity_index=entity_index)
     )
-    # The name of a field is read with it: it can say what the value is.
-    lead = [f"{name}: " if (name := (fields or {}).get(n)) else "" for n in range(len(given))]
-    joined = mark.join(map("".join, zip(lead, given, strict=True)))
-    whole: dict[tuple[int, int], str] = {}
-    at = 0
-    for number, part in enumerate(given):
-        at += len(lead[number])
-        if fields and number in fields:
-            whole[at, at + len(part)] = fields[number]
-        at += len(part) + len(mark)
+    joined, whole, lead = _as_one_text(given, fields or {}, mark, rules, config)
     settled = settle_text(
         joined,
         page=page,
@@ -1496,40 +1491,89 @@ def settle_note(
 ) -> tuple[dict[str, Any], str]:
     """:func:`settle_parts` for the *body* of a note and the frontmatter it brings along.
 
-    A field no setting keeps anywhere else is looked at when it holds a text, a number or a
-    list of these. When a value in it is private, or nobody is sure, a pointer stands for the
-    whole field (athenaeum#4000). A field no detector flags is not noticed.
+    Each text and number in a field is looked at on its own, also inside lists and mappings;
+    the rest of the field stays as it is. When it is private, or nobody is sure, a pointer
+    stands for it (athenaeum#4000). What no detector flags is not noticed, nor is the name of
+    a field, nor a field athenaeum reads itself or a setting keeps anywhere else.
     """
     decider = _DECIDER.get()
-    looked_at = {} if decider is None else _own_fields(meta, page_type, decider.config)
+    config = None if decider is None else decider.config
+    leaves: list[tuple[tuple[Any, ...], str, str]] = []
+    rules = awake_rules(config) if decider is not None else ()
+    for name, value in meta.items() if decider is not None else ():
+        if (
+            isinstance(name, str)
+            and may_be_private(name)
+            and placement_for(config, page_type=page_type, field=name).stays_on_page
+        ):
+            for path, leaf in _leaves(value, (name,)):
+                shown = ".".join(str(part) for part in path if not isinstance(part, int))
+                written = str(leaf)
+                # Only what is flagged goes into the question, so a long list costs nothing.
+                if flagged_spans(rules, _lead(shown, rules, config) + written, page_type, config):
+                    kind = WHOLE_FIELD if isinstance(leaf, str) else NUMBER_FIELD
+                    leaves.append((path, written, f"{kind}{shown}"))
     text, *values = settle_parts(
-        [body, *looked_at.values()],
+        [body, *(written for _, written, _ in leaves)],
         store=store,
         page_type=page_type,
-        fields=dict(enumerate(looked_at, start=1)),
+        fields={n: named for n, (_, _, named) in enumerate(leaves, start=1)},
         **page,
     )
-    changed = {
-        name: value
-        for (name, before), value in zip(looked_at.items(), values, strict=True)
-        if value != before
-    }
-    return {**meta, **changed}, text
+    changed = dict(meta)
+    for (path, before, _), after in zip(leaves, values, strict=True):
+        if after != before:
+            changed = _with_leaf(changed, path, after)
+    return changed, text
 
 
-def _own_fields(
-    meta: Mapping[str, Any], page_type: str | None, config: dict[str, Any] | None
-) -> dict[str, str]:
-    """The text of each field of *meta* that stays on the page and could be private."""
+def _as_one_text(
+    parts: Sequence[str],
+    fields: Mapping[int, str],
+    mark: str,
+    rules: Sequence[PrivacyRule],
+    config: dict[str, Any] | None,
+) -> tuple[str, dict[tuple[int, int], str], list[str]]:
+    """*parts* as one text, with *mark* between them: the text, where in it each of *fields*
+    is, and what was put before each part. The name of a field is read with its value: it can
+    say what the value is."""
+    named = {n: _lead(own_field(name) or "", rules, config) for n, name in fields.items()}
+    lead = [named.get(n, "") for n in range(len(parts))]
+    whole: dict[tuple[int, int], str] = {}
+    at = 0
+    for number, part in enumerate(parts):
+        at += len(lead[number])
+        if number in fields:
+            whole[at, at + len(part)] = fields[number]
+        at += len(part) + len(mark)
+    return mark.join(map("".join, zip(lead, parts, strict=True))), whole, lead
 
-    def simple(value: Any) -> bool:
-        return isinstance(value, str | int | float) and not isinstance(value, bool)
 
-    return {
-        name: field_text(value)
-        for name, value in meta.items()
-        if isinstance(name, str)
-        and may_be_private(name)
-        and (simple(value) or (isinstance(value, list) and value and all(map(simple, value))))
-        and placement_for(config, page_type=page_type, field=name).stays_on_page
-    }
+def _lead(name: str, rules: Sequence[PrivacyRule], config: dict[str, Any] | None) -> str:
+    """What stands before the value of the field *name* in a question. Nothing when the name
+    itself has something flagged in it: a pointer cannot stand in a name."""
+    lead = f"{' '.join(name.split())}: "
+    return "" if flagged_spans(rules, lead, None, config) else lead
+
+
+def _leaves(
+    value: Any, path: tuple[Any, ...]
+) -> Iterator[tuple[tuple[Any, ...], str | int | float]]:
+    """The texts and numbers in *value*, the value of a field, each with where it is."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield from _leaves(inner, (*path, key))
+    elif isinstance(value, list):
+        for number, inner in enumerate(value):
+            yield from _leaves(inner, (*path, number))
+    elif isinstance(value, str | int | float) and not isinstance(value, bool):
+        yield path, value
+
+
+def _with_leaf(within: Any, path: tuple[Any, ...], value: str) -> Any:
+    """A copy of *within* that has *value* at *path*."""
+    if not path:
+        return value
+    copied = list(within) if isinstance(within, list) else dict(within)
+    copied[path[0]] = _with_leaf(within[path[0]], path[1:], value)
+    return copied

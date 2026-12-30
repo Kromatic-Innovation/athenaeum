@@ -42,6 +42,7 @@ from athenaeum.storage.withheld import (
     STATE_BESIDE,
     STATE_MATCHED,
     STATE_PUT_BACK,
+    STATE_SINGLE,
     STATE_UNSURE,
     WAITING,
     Card,
@@ -62,6 +63,10 @@ log = logging.getLogger(__name__)
 
 _INDEX_FILENAME = "_index.jsonl"
 _ID_TRIES = 8
+#: What the text of a card has in it when a status on it is not a final one.
+_OPEN_MARKS = tuple(
+    mark.encode("ascii") for mark in (STATE_UNSURE, STATE_PUT_BACK, WAITING, ASKED)
+)
 
 
 def tries_of(status: str) -> int:
@@ -78,13 +83,13 @@ def _status_after(old: str | None, new: str) -> str:
     if new.startswith(WAITING):
         tries = tries_of(new) + tries_of(old or "")
         new = STATE_UNSURE if tries >= MAX_TRIES else f"{WAITING}{tries}"
-        if old == STATE_UNSURE:
+        if old in (STATE_UNSURE, STATE_SINGLE):
             return old
     if new == STATE_MATCHED or old is None:
         return new
-    if new == STATE_PUT_BACK or new.startswith(ASKED):
+    if new in (STATE_PUT_BACK, STATE_SINGLE) or new.startswith(ASKED):
         return new  # what the owner said, or is asked now
-    if old == STATE_MATCHED or old.startswith(ASKED) or new == STATE_BESIDE:
+    if new == STATE_BESIDE or old.startswith(ASKED) or old in (STATE_MATCHED, STATE_SINGLE):
         return old
     return new
 
@@ -280,6 +285,16 @@ class Cards:
             card = self._read(listed.key.name.rpartition("/")[2].removesuffix(".md"))
             if card is not None:
                 yield card
+
+    def with_open_ones(self) -> Iterator[Card]:
+        """The cards that wait for something on a page. The others are read, but not parsed,
+        because there can be thousands."""
+        for listed in dir_view(self._dest.root).pages.list(f"{self._folder}/"):
+            raw = dir_view(self._dest.root).pages.read(listed.key.name)
+            if raw is not None and any(mark in raw for mark in _OPEN_MARKS):
+                card = self._read(listed.key.name.rpartition("/")[2].removesuffix(".md"))
+                if card is not None and any(s != STATE_MATCHED for s in card.statuses.values()):
+                    yield card
 
     def card(self, record_id: str) -> Card | None:
         """The card *record_id*, or ``None`` when it is not here or cannot be read."""
