@@ -151,7 +151,11 @@ def test_an_address_withheld_by_an_earlier_version_comes_back(
 # --- a frontmatter field ---
 
 
-@pytest.mark.parametrize("value", [NUMBER, ["ext. 4", NUMBER]], ids=["text", "list"])
+@pytest.mark.parametrize(
+    "value",
+    [NUMBER, ["ext. 4", NUMBER], 4155550134, {"desk": {"line": NUMBER}, "hours": [9, True]}],
+    ids=["text", "list", "number", "nested"],
+)
 def test_a_field_goes_back_as_it_was(
     root: Path, monkeypatch: pytest.MonkeyPatch, value: Any
 ) -> None:

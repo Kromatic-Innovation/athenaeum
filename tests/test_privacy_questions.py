@@ -398,12 +398,13 @@ def test_a_store_without_settings_works_the_same(
     mapped = "storage" in load_config(root) and (root / "vault").exists()
     assert asked["Fern"].conflict_type == ("privacy-rule" if mapped else "privacy-value")
     assert answer(root, asked["Moss"], verdict).applied
-    assert EMAIL not in text_of(root, PAGE)
+    back = verdict == "not private"
+    assert (EMAIL in text_of(root, PAGE)) is back
     assert [r["outcome"] for r in ledger_rows(root)] == [
         "clear" if verdict == "not private" else "revoked"
     ]
     places = {f.split("/")[0] for f in files_holding(root, EMAIL) if ".git/" not in f}
-    assert places == {"vault" if mapped else "excluded"}
+    assert places == {"wiki" if back else "vault" if mapped else "excluded"}
 
 
 def test_a_field_named_like_a_rule_is_offered_no_rule(
@@ -721,12 +722,14 @@ def test_one_by_one_opens_the_single_questions(
 
 
 def test_all_of_a_group_may_be_not_private(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    many(root, 4)
+    values = many(root, 4)
     compile_store(root, Model({}), monkeypatch)
     (asked,) = questions(root)
     assert answer(root, asked, "not private").applied
     with opened(root) as store:
-        assert len(list(awaiting_put_back(store, load_config(root)))) == 4
+        assert list(awaiting_put_back(store, load_config(root))) == []
+    text = text_of(root, PAGE)
+    assert all(f"- {value}" in text for value in values) and "[sensitive:" not in text
 
 
 @pytest.mark.parametrize("carried", [True, False], ids=["with-the-answer", "without"])
@@ -734,12 +737,16 @@ def test_a_value_that_may_go_back_follows_its_pointer(
     root: Path, monkeypatch: pytest.MonkeyPatch, carried: bool
 ) -> None:
     """A merge takes the answer along. Text moved by hand is a question on its new page."""
+    from athenaeum import privacy_questions
     from athenaeum.storage.clears import carry_clears
+    from athenaeum.storage.restore_value import BUSY
 
     moss(root, EMAIL)
     compile_store(root, Model({}), monkeypatch)
     (asked,) = questions(root)
-    assert answer(root, asked, "not private").applied
+    with monkeypatch.context() as busy:  # the page cannot be written now
+        busy.setattr(privacy_questions, "put_value_back", lambda *a, **k: BUSY)
+        assert answer(root, asked, "not private").applied
     old, other = root / "wiki" / PAGE, root / "wiki" / COMPANY_PAGE
     text = old.read_text(encoding="utf-8").partition("Write to")[2]
     old.unlink()
@@ -750,9 +757,7 @@ def test_a_value_that_may_go_back_follows_its_pointer(
         with opened(root) as store:
             carry_clears(store, [UID], COMPANY_UID)
     compile_store(root, Model({}), monkeypatch)
-    with opened(root) as store:
-        back = [b.page for b in awaiting_put_back(store, load_config(root))]
-    assert back == ([COMPANY_UID] if carried else [])
+    assert (EMAIL in text_of(root, COMPANY_PAGE)) is carried
     assert len([q for q in questions(root) if not q.answered]) == (0 if carried else 1)
 
 
