@@ -347,7 +347,8 @@ _LONGEST_NAME = 80
 def _name_words(written: str, parts: list[str], word: str) -> str:
     """The words of the known name *parts* as *written* has them, in the order it does.
 
-    At most :data:`_EXTRA_WORDS` on each side of *word* are kept. Nothing else of *written* is taken: what stands between the parts of a name is
+    At most :data:`_EXTRA_WORDS` on each side of *word* are kept. Nothing else of
+    *written* is taken: what stands between the parts of a name is
     free text of the note, and the name is said outside the note.
     """
     found = [re.search(re.escape(part), written, re.IGNORECASE) for part in parts]
