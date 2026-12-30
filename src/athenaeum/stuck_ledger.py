@@ -100,6 +100,10 @@ _OS_ERROR_NAMES = frozenset({"OSError", "PermissionError", "AccessDenied"})
 #: there (athenaeum#4486). The note is not at fault, so it waits and is never set aside.
 PRIVATE_STORE_AWAY = "private-store-away"
 
+#: The ``skipped`` label of a note that names a page which is in a private store: no compile
+#: can add to that page, so the note is kept (athenaeum#4486).
+PRIVATE_PAGE_EXISTS = "private-page-exists"
+
 
 def is_machine_failure(exc: BaseException) -> bool:
     """Whether *exc* is the file system refusing, which is no fault of the note.

@@ -304,6 +304,7 @@ from athenaeum.run_bookkeeping import (
     record_request_errors,
     record_stuck_failure,
     rekey_content_records,
+    set_aside_at_once,
     store_was_away,
     stuck_backoff_window_open,
     stuck_content_hash,
@@ -7468,6 +7469,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
     record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
+    record_kept_notes(ctx, outcome.kept_notes)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -7997,7 +7999,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # athenaeum#4486: a note still there is asked about once more, so that
                     # one kept for a private store is counted as in a live run.
                     _kept_notes = {
-                        r.ref: (r, kept.skipped_label)
+                        r.ref: (r, kept.skipped_label, False)
                         for r in ctx.raw_files
                         if r.ref not in _unfinished
                         and _path_is_file(r.path)
@@ -8006,7 +8008,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 r, index, _batch_wiki.store, ctx.config, _batch_wiki.location
                             )
                         )
-                    }
+                    } | outcome.kept_notes
                     record_request_errors(
                         ctx,
                         outcome.request_errors,
@@ -8018,7 +8020,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     record_kept_notes(ctx, _kept_notes)
                     for _raw in ctx.raw_files:
-                        if _raw.ref not in _unfinished:
+                        if _raw.ref not in _unfinished and _raw.ref not in _kept_notes:
                             raw_screening.mark_processed(
                                 run_knowledge_store(ctx), ctx.config, _raw.path
                             )
@@ -8904,6 +8906,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     ),
                                     action="tier0_structured_upsert",
                                     threshold=stuck_threshold,
+                                    at_once=set_aside_at_once(
+                                        result.skipped[-1] if result.skipped else None,
+                                        bool(result.created or result.updated),
+                                    ),
                                     now=ctx.now,
                                     wait=store_was_away(result) is not None,
                                 )

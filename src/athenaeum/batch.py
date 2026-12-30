@@ -102,7 +102,11 @@ from athenaeum.intake import (
     is_structured_jsonl_raw_file,
     tier0_passthrough,
 )
-from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.intake_destination import (
+    destination_for_new_entity,
+    store_away_for,
+    vault_page_exists,
+)
 from athenaeum.intake_settings import resolve_drop_log
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
@@ -946,6 +950,9 @@ class BatchRunResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
+    #: ``ref -> (raw, label, whether a page was written)`` of notes kept for a private store
+    #: (athenaeum#4486), for the ledger a live run keeps of them.
+    kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
     #: wall-clock deadline arrived. Kept SEPARATE from ``failed_refs`` (which
@@ -3002,6 +3009,15 @@ def process_batch_run(
             # write-boundary behaviour belongs on both or on neither.
             # The lookup shares the run's excluded-record index (athenaeum#4191).
             _release(st.raw.ref)
+            _away = store_away_for(new_entities, resolved_config, parent_store)
+            if _away is not None:  # as compile_file._apply_tier3_results (athenaeum#4486)
+                log.warning("  Refused (read-only surface): %s", _away)
+                log.warning("  Retained (not deleted): %s", st.raw.path)
+                result.read_only_refused += 1
+                result.kept_notes[st.raw.ref] = (
+                    st.raw, stuck_ledger_mod.PRIVATE_STORE_AWAY, False
+                )
+                continue
             # The same last guard as ``compile_file._apply_tier3_results``: a merge
             # that would drop most of a page is queued instead of written.
             _admitted: list[int] = []
@@ -3072,6 +3088,7 @@ def process_batch_run(
             # athenaeum#2619: set when the store-boundary link guard refuses a
             # write; the raw is then retained, never deleted.
             _link_refused = False
+            _private_exists = False
             _prevented_uids: list[str] = []
             _ro_refused = 0
             for _update_idx, (path, content) in enumerate(pending_updates):
@@ -3134,6 +3151,7 @@ def process_batch_run(
                     ):
                         log.warning("  Refused (page already in vault %s)", _dest.vault)
                         _link_refused = True
+                        _private_exists = _private_exists or bool(_dest.whole_pages)
                         _create_roots[-1] = None
                         _create_vaults.append(None)
                     else:
@@ -3228,6 +3246,12 @@ def process_batch_run(
                 1 for _e in escalations if _e.conflict_type == "oversize_log_demote"
             )
             result.skipped += len(st.skipped)
+            if _private_exists:
+                result.kept_notes[st.raw.ref] = (
+                    st.raw,
+                    stuck_ledger_mod.PRIVATE_PAGE_EXISTS,
+                    bool(written_entities or _applied_updated_uids),
+                )
             # Issue athenaeum#2468 removed the durable per-file compile-route
             # ledger row the synchronous transport used to write here too
             # (issue athenaeum#1949's `compile_routing.record_compile_route`)
@@ -3325,6 +3349,8 @@ class BatchCollectResult:
     #: (athenaeum#4486).
     #: Nothing is written for them; the raw stays on disk. No failure.
     kept_refs: list[str] = field(default_factory=list)
+    #: As :attr:`BatchRunResult.kept_notes`.
+    kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).
     in_flight_refs: list[str] = field(default_factory=list)
@@ -4172,8 +4198,10 @@ def collect_pending_batches(
         out.failed_refs.extend(applied.failed_refs)
         out.request_errors.update(applied.request_errors)
         out.in_flight_refs.extend(applied.in_flight_refs)
+        out.kept_notes.update(applied.kept_notes)
         unresolved = (
             set(applied.failed_refs)
+            | set(applied.kept_notes)
             | set(applied.deferred_refs)
             | set(applied.in_flight_refs)
         )

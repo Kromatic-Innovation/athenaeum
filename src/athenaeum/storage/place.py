@@ -53,7 +53,7 @@ from typing import Any, NamedTuple
 from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter
-from athenaeum.privacy_rules import PageRule
+from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import internal_listing
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import area as local_area
@@ -85,6 +85,7 @@ __all__ = [
     "location_destination",
     "location_root",
     "may_mean_page_moved_since",
+    "mend_private_pages",
     "move_record",
     "name_key",
     "place_of_new_page",
@@ -333,8 +334,9 @@ def _memory(store: StorageFacade) -> dict[str, Any]:
         return {"places": places, "moved": dict(found["moved"])}
     except (ValueError, KeyError, TypeError, AttributeError):
         log.warning(
-            "the list of pages in private stores is damaged. It is made again once every such "
-            "store is there; until then notes that may be about their pages wait"
+            "the list of pages in private stores is damaged. It is made again at the end of a "
+            "run in which every such store is there; until then notes that may be about their "
+            "pages wait"
         )
         return {"places": {}, "moved": {}, "damaged": True}
 
@@ -414,6 +416,13 @@ def remember_private_pages(
         area.put(f"places-{store_key(store)}.json", after.encode("utf-8"))
 
 
+def mend_private_pages(store: StorageFacade, config: dict[str, Any] | None) -> None:
+    """Make a damaged list again. For a store with no page rule: there no page is kept back
+    for the list, and no move makes it again."""
+    if "damaged" in _memory(store):
+        remember_private_pages(store, config)
+
+
 def private_names_away(store: StorageFacade, config: dict[str, Any] | None) -> frozenset[str]:
     """The :func:`name_key` of each page name in a private store that is not there now."""
     return frozenset(key for kept in _away(store, config).values() for key in kept["names"])
@@ -451,7 +460,7 @@ def may_mean_page_moved_since(
     """
     since = parse_ts(when)
     memory = _memory(store)
-    if "damaged" in memory:
+    if "damaged" in memory and page_rules(config):
         return True
     moved = {
         key

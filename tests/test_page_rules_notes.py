@@ -57,10 +57,14 @@ class Creating(Counting):
     """Reads one new person in every note. A rule keeps a page labelled personal private."""
 
     def __init__(
-        self, answers: Any, name: str = "Neo Newcomer", access: str = "personal"
+        self,
+        answers: Any,
+        name: str = "Neo Newcomer",
+        access: str = "personal",
+        also: str | None = None,
     ) -> None:
-        super().__init__(answers)
-        self.name, self.access = name, access
+        super().__init__(answers, merge={"# Larkspur Press": LATER})
+        self.name, self.access, self.also = name, access, also
 
     def respond(self, params: dict[str, Any]) -> str:
         self.questions += 1
@@ -72,7 +76,8 @@ class Creating(Counting):
                 "name": self.name, "entity_type": "person", "tags": [], "access": self.access,
                 "observations": LATER,
             }  # fmt: skip
-            return json.dumps([found])
+            other = {**found, "name": self.also, "entity_type": "concept", "access": "internal"}
+            return json.dumps([found, other] if self.also else [found])
         return super().respond(params)
 
 
@@ -433,8 +438,6 @@ def _doctor(root: Path) -> str:
 def test_a_note_that_waits_for_a_store_is_taken_when_the_store_is_back(
     root: Path, away: Path, monkeypatch: pytest.MonkeyPatch, free_text: bool, batch: bool
 ) -> None:
-    if batch and free_text:
-        pytest.skip("batch mode has no such count: it asks again on every run")
     _no_pauses(root)
     structured = page("cccc0001", "person", "Neo Newcomer", LATER)
     note(root, 0, f"Neo Newcomer {LATER}.\n" if free_text else structured.replace(
@@ -449,6 +452,47 @@ def test_a_note_that_waits_for_a_store_is_taken_when_the_store_is_back(
     compile_store(root, model, monkeypatch, batch=batch)
     assert _raws(root) == [] and len(list((away / "whole-pages").glob("*newcomer.md"))) == 1
     assert _doctor(root) == "no note is held"
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_note_that_waits_adds_nothing_to_a_public_page_meanwhile(
+    root: Path, away: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """The note is about a private page, a new public one and one that is there already."""
+    _no_pauses(root)
+    note(root, 0, f"Larkspur Press: {LATER}.\n")
+    model = Creating({}, also="Gadget")
+    for _ in range(5):
+        compile_store(root, model, monkeypatch, batch=batch)
+    assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
+    detail = _doctor(root)
+    assert "1 note(s) wait for a private store" in detail and "held" not in detail
+    shutil.rmtree(away)
+    (root.parent / "unplugged").rename(away)
+    for _ in range(2):
+        compile_store(root, model, monkeypatch, batch=batch)
+    public = (root / "wiki" / COMPANY_PAGE).read_text(encoding="utf-8")
+    assert public.count(LATER) == 1 and len(list((root / "wiki").glob("*gadget.md"))) == 1
+    assert _raws(root) == []
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize("public", [False, True], ids=["private-only", "and-a-public-page"])
+def test_a_note_that_names_a_private_page_has_a_limit_and_is_added_once(
+    root: Path, monkeypatch: pytest.MonkeyPatch, public: bool, batch: bool
+) -> None:
+    _no_pauses(root)
+    move(root)
+    note(root, 0, ("Larkspur Press: " if public else "") + f"Ada Quill {LATER}.\n")
+    model = Creating({}, "Ada Quill", access="internal")
+    asked = []
+    for _ in range(5):
+        compile_store(root, model, monkeypatch, batch=batch)
+        asked.append(model.questions)
+    company = (root / "wiki" / COMPANY_PAGE).read_text(encoding="utf-8")
+    assert company.count(LATER) == int(public)
+    assert len(_raws(root)) == 1 and asked[-1] == asked[0 if public else 2]
+    assert "private-page-exists=1" in _doctor(root)
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
@@ -484,6 +528,35 @@ def test_a_damaged_list_makes_the_notes_wait(
     (root.parent / "unplugged").rename(away)
     move(root)
     assert json.loads(listed.read_bytes())["places"] == whole  # made again
+
+
+def test_a_damaged_list_without_a_page_rule_stops_nothing_and_is_mended(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    move(root)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config()), encoding="utf-8")
+    (listed,) = (cache / "storage_moves").glob("places-*.json")
+    listed.write_text("{", encoding="utf-8")
+    with opened(root) as store:
+        cfg, asked = load_config(root), ("2026-01-01T00:00:00Z", "Ada Quill a@example.com")
+        assert not storage.may_mean_page_moved_since(store, cfg, *asked)
+    assert compile_store(root, Counting({}), monkeypatch) == 0
+    assert set(json.loads(listed.read_bytes())["places"]) == {"vault"}
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_note_kept_for_a_private_store_is_not_committed(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    rule = {"name": "people", "select": {"page_type": "person"}, "to": {"store": "vault"}}
+    cfg = config(rule, history="git")
+    (git_root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert compile_store(git_root, Counting({}), monkeypatch) == 0
+    note(git_root, 0, labelled(body=LATER))
+    for _ in range(3):
+        compile_store(git_root, Counting({}), monkeypatch, batch=batch)
+    assert len(_raws(git_root)) == 1
+    assert git(git_root, "log", "--all", "--format=%h", "-S", LATER) == ""
 
 
 def test_a_uid_that_reads_as_a_number_is_the_same_uid(

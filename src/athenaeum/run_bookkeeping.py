@@ -279,11 +279,13 @@ def record_stuck_failure(
     now: datetime | None = None,
     error_detail: str | None = None,
     wait: bool = False,
+    at_once: bool = False,
 ) -> dict[str, Any] | None:
     """Increment a raw file's consecutive-failure count in the ledger (athenaeum#663).
 
     With *wait* the note is not at fault (athenaeum#4486): nothing is counted toward the
     limit, and it is tried again as after a batch request error, one day later at most.
+    With *at_once* this failure alone reaches the limit.
 
     Keyed by ``raw.ref`` + content hash: a content change (author re-edited the
     file) resets the count. Returns the entry when this failure is the one that
@@ -330,6 +332,8 @@ def record_stuck_failure(
             entry["other_error"] = entry["last_error"]
     waits = int(entry.get("waits", 0)) + 1
     entry["failures"] = int(entry.get("failures", 0)) + (0 if wait else 1)
+    if at_once:
+        entry["failures"] = max(entry["failures"], threshold)
     entry.setdefault("first_failed", now_str)
     entry.pop("no_model", None)
     entry.pop("wrote_pages", None)
@@ -395,29 +399,35 @@ def record_machine_failure(
 
 
 def store_was_away(result: Any) -> str | None:
-    """The label that says *result*'s note was kept only because a private store was not
-    there (athenaeum#4486), else ``None``. A try that wrote a page has no such label: the next
-    one merges the note into that page again, so it must not go on for ever."""
-    if result.created or result.updated:
-        return None
+    """The label that says *result*'s note was kept because a private store was not there
+    (athenaeum#4486), else ``None``. Nothing of such a note was written."""
     label = stuck_ledger_mod.PRIVATE_STORE_AWAY
     return next((said for said in result.skipped if said.endswith(label)), None)
 
 
-def record_kept_notes(ctx: Any, kept: dict[str, tuple[Any, str]]) -> None:
-    """Put the notes a batch run kept for a private store, ``ref -> (raw, label)``, into the
-    stuck ledger, as a live run does (athenaeum#4486)."""
+def set_aside_at_once(label: str | None, wrote: bool) -> bool:
+    """Whether a kept note is not tried again. One that names a page in a private store and
+    changed a public page is not: a second try would add its text to that page again
+    (athenaeum#4486)."""
+    return wrote and label == stuck_ledger_mod.PRIVATE_PAGE_EXISTS
+
+
+def record_kept_notes(ctx: Any, kept: dict[str, tuple[Any, str, bool]]) -> None:
+    """Put the notes a batch run kept for a private store, ``ref -> (raw, label, whether a
+    page was written)``, into the stuck ledger, as a live run does (athenaeum#4486)."""
     ledger_wiki = wiki_res_or_none(ctx)
     if not kept or ctx.dry_run or ledger_wiki is None:
         return
     ledger = load_stuck_ledger(*ledger_wiki)
-    for raw, label in kept.values():
+    threshold = librarian_stuck_file_threshold(ctx.config)
+    for raw, label, wrote in kept.values():
         crossed = record_stuck_failure(
             ledger,
             raw,
             error=label,
             action="tier0_structured_upsert",
-            threshold=librarian_stuck_file_threshold(ctx.config),
+            threshold=threshold,
+            at_once=set_aside_at_once(label, wrote),
             now=ctx.now,
             wait=label.endswith(stuck_ledger_mod.PRIVATE_STORE_AWAY),
         )

@@ -26,7 +26,7 @@ Layering: L3. Imports :mod:`athenaeum.storage` (L1) and
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -208,6 +208,24 @@ def destination_for_new_entity(
             "a page with the name of a new page is in a private store that is not there"
         )
     return replace(dest, whole_pages=folders) if folders else dest
+
+
+def store_away_for(
+    entities: Iterable[WikiEntity], config: dict[str, Any] | None, store: StorageFacade
+) -> PrivateStoreAway | None:
+    """Why a note with the new pages *entities* has to wait: one of them needs a private store
+    that is not there now (athenaeum#4486); ``None`` when none does.
+
+    Asked before anything of the note is written, so a later try adds nothing twice.
+    """
+    for entity in entities:
+        try:
+            destination_for_new_entity(entity, config, store)
+        except PrivateStoreAway as exc:
+            return exc
+        except StorageConfigError:
+            continue  # answered where the page is written
+    return None
 
 
 def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) -> bool:

@@ -1334,6 +1334,7 @@ def move_ruled_pages(
     report = mover.report
     started = mover.open_records()
     if not page_rules(config) and not started:
+        storage.mend_private_pages(store, config)
         return report
     for move in started:
         try:
