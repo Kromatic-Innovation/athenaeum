@@ -238,27 +238,6 @@ def test_doctor_flags_a_leftover_the_kept_destination_lacks(tmp_path: Path) -> N
     assert "only on 'vault_b'" in doctor.check_multi_target_divergence(cfg, _detached(root)).detail
 
 
-def test_multi_target_divergence_finds_owner_keyed_records(tmp_path: Path) -> None:
-    """A class's record at ``records/<type>/<uid>/<id>.md`` is found by its class field
-    (athenaeum#3664): the path no longer carries the class."""
-    cfg = _cfg(tmp_path, [{"sensitivity_class": "secret", "to": ["vault_a", "vault_b"]}])
-    owned = f"records/person/0123456789abcdef/{'ab' * 16}.md"
-    foreign = f"records/person/0123456789abcdef/{'cd' * 16}.md"
-    for vault in ("vault_a", "vault_b"):
-        _write_record(tmp_path, vault, owned, "---\nsensitivity_class: secret\n---\nvalue\n")
-    # Another class: not this route's concern.
-    _write_record(tmp_path, "vault_b", foreign, "---\nsensitivity_class: other-class\n---\nv\n")
-    both = doctor.check_multi_target_divergence(cfg, _detached(tmp_path))
-    assert both.status == "fail" and owned in both.detail and foreign not in both.detail
-    assert "only on" not in both.detail
-
-    (tmp_path / "vault_a" / owned).unlink()
-    result = doctor.check_multi_target_divergence(cfg, _detached(tmp_path))
-    assert result.status == "fail"
-    assert owned in result.detail and "only on 'vault_b'" in result.detail
-    assert foreign not in result.detail
-
-
 def test_doctor_is_ok_without_a_multi_destination_rule(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a"]}])
     assert doctor.check_multi_target_divergence(cfg, _detached(tmp_path)).status == "ok"

@@ -442,10 +442,8 @@ def test_the_scan_bites_on_a_reintroduced_offending_call(tmp_path: Path) -> None
 VAULT_PATH_NAMES = frozenset(
     {
         "VAULT_RECORD_DIR",
-        "OWNED_RECORD_DIR",
         "vault_record_key",
         "unowned_record_key",
-        "owner_record_key",
         "card_location",
     }
 )

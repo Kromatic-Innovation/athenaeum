@@ -705,7 +705,7 @@ def entity_read(
         # applied to every pointer.
         # The reader asks for the page unredacted; the store reinserts what the caller may read.
         payload["body"] = facade_for(knowledge_path, store_config).vault.read_page(
-            payload["body"], payload.get("frontmatter"), unredacted=True
+            payload["body"], unredacted=True
         )
     return json.dumps(payload, indent=2, default=pii.json_date_default)
 

@@ -2351,13 +2351,8 @@ class VaultSpace:
         record_id: str,
         *,
         authorized: Callable[[str], bool] | None = None,
-        owner: _screen.PageOwner | None = None,
     ) -> str | None:
         """The value of one record, or ``None``.
-
-        With *owner* (the page being read), the record is looked for under that page's
-        key first and then at the unowned location older stores keep it at
-        (athenaeum#3664); either is subject to the same checks below.
 
         The class's ``read_policy`` is always applied (see
         ``open_store(class_read_policy_unrestricted=...)``), then any *authorized* check
@@ -2383,13 +2378,7 @@ class VaultSpace:
             return None
         if authorized is not None and not authorized(sensitivity_class):
             return None
-        keys = []
-        if owner is not None:
-            try:
-                keys.append(_screen.owner_record_key(owner, record_id))
-            except _screen.ScreeningError:
-                pass  # an id the owned layout does not hold: the unowned key only
-        keys.append(_screen.unowned_record_key(sensitivity_class, record_id))
+        key = _screen.unowned_record_key(sensitivity_class, record_id)
         raw = None
         for location in self._read_order(sensitivity_class):
             try:
@@ -2397,14 +2386,11 @@ class VaultSpace:
             except AccessDenied:
                 continue
             backend = facade._locations[location].backend
-            for key in keys:
-                try:
-                    raw = backend.read(key)
-                    break
-                except (OSError, KeyError, ValueError):
-                    continue
-            if raw is not None:
+            try:
+                raw = backend.read(key)
                 break
+            except (OSError, KeyError, ValueError):
+                continue
         if raw is None:
             return None
         try:
@@ -2475,17 +2461,15 @@ class VaultSpace:
         text: str,
         *,
         authorized: Callable[[str], bool] | None = None,
-        owner: _screen.PageOwner | None = None,
     ) -> str:
         """Replace each resolvable pointer in *text* with its value (:meth:`_reveal_pointers`)."""
-        return self._reveal_pointers(text, authorized=authorized, owner=owner)
+        return self._reveal_pointers(text, authorized=authorized)
 
     def _reveal_pointers(
         self,
         text: str,
         *,
         authorized: Callable[[str], bool] | None = None,
-        owner: _screen.PageOwner | None = None,
     ) -> str:
         """Replace each resolvable pointer in *text* with its value; leave the rest.
 
@@ -2498,8 +2482,7 @@ class VaultSpace:
         A pointer that is withheld, missing or mismatched stays exactly as it was, so the
         three cannot be told apart. Each revealed value is prefixed with
         :data:`~athenaeum.storage.screen.REVEALED_MARK`, and a write refuses text that
-        carries it, so revealed text is never stored back. *owner* is the page the text
-        was read from (see :meth:`read`).
+        carries it, so revealed text is never stored back.
         """
 
         left = _NESTED_READS
@@ -2512,7 +2495,7 @@ class VaultSpace:
                     if (name, record_id) in following or left <= 0:
                         return match.group(0)
                     left -= 1
-                value = self.read(name, record_id, authorized=authorized, owner=owner)
+                value = self.read(name, record_id, authorized=authorized)
                 if value is None:
                     return match.group(0)
                 inner = reveal(value, (*following, (name, record_id)))
@@ -2525,26 +2508,21 @@ class VaultSpace:
     def read_page(
         self,
         body: str,
-        frontmatter: Mapping[str, Any] | None,
         *,
         unredacted: bool,
         authorized: Callable[[str], bool] | None = None,
     ) -> str:
-        """The text of the page whose *frontmatter* and *body* a reader holds, redacted or not.
+        """The text of the page whose *body* a reader holds, redacted or not.
 
         A reader never fetches a withheld value itself (athenaeum#3664): it asks for the
         page redacted (*unredacted* false, the body as it is stored, pointers in place) or
         unredacted. Unredacted, this layer puts back each value the ambient caller is
-        allowed to read, finding the record from the page's own type and uid
-        (:func:`~athenaeum.storage.screen.owner_of`) and, for a record not yet moved,
-        from the location older stores use. Every refusal, failure and mismatch leaves the
+        allowed to read. Every refusal, failure and mismatch leaves the
         pointer in place, so the result is never more revealing than :meth:`resolve`.
         """
         if not unredacted:
             return body
-        return self._reveal_pointers(
-            body, authorized=authorized, owner=_screen.owner_of(frontmatter)
-        )
+        return self._reveal_pointers(body, authorized=authorized)
 
 
 class VaultReadAsked:

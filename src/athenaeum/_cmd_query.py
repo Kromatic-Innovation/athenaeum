@@ -1150,7 +1150,7 @@ def _read_entity_to_stdout(
             # athenaeum#3163: the same flag resolves routed-value pointers in
             # the page body, as the MCP `read_entity` tool does.
             entity_dict["body"] = facade_for(knowledge_root, config).vault.read_page(
-                entity_dict["body"], entity_dict.get("frontmatter"), unredacted=True
+                entity_dict["body"], unredacted=True
             )
         payload = json.dumps(entity_dict, indent=2, default=json_date_default)
     except Exception as exc:  # noqa: BLE001 — deliberately broad, see docstring above

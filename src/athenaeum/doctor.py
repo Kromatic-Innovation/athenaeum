@@ -92,7 +92,6 @@ from athenaeum.storage import (
     BackendKeyError,
     dir_view,
     has_repository,
-    is_vault_record_name,
     local,
     rules_configured,
 )
@@ -2726,13 +2725,8 @@ def check_intake_roots(
     )
 
 
-def _vault_records(
-    root: Path, scope: str | None, *, only: Callable[[str], bool] | None = None
-) -> dict[str, dict[str, Any]]:
-    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory).
-
-    With *only*, a name that does not match it is never read or parsed.
-    """
+def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
+    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory)."""
     from athenaeum.models import parse_frontmatter
 
     base = root / scope if scope else root
@@ -2742,8 +2736,6 @@ def _vault_records(
         return records
     for path in sorted(base / m.key.name for m in view.pages.list(hidden=True)):
         name = path.relative_to(base).as_posix()
-        if only is not None and not only(path.relative_to(root).as_posix()):
-            continue
         try:
             # A hidden listing also returns ``_schema/*.md``, which only ``schema`` reads.
             head, _, rest = name.partition("/")
@@ -2755,21 +2747,6 @@ def _vault_records(
             continue
         records[str(path.relative_to(root))] = meta if isinstance(meta, dict) else {}
     return records
-
-
-def _vault_class_records(root: Path, sensitivity_class: str) -> dict[str, dict[str, Any]]:
-    """The records of *sensitivity_class* under *root*, in either layout (athenaeum#3664).
-
-    An unowned record is found by its path (``sensitivity/<class>/``); a page-owned one
-    (``records/<page type>/<uid>/<id>.md``) carries no class in its path, so it is found
-    by the ``sensitivity_class`` field of its own frontmatter.
-    """
-    found = _vault_records(root, f"sensitivity/{sensitivity_class}")
-    for rel, meta in _vault_records(root, "records", only=is_vault_record_name).items():
-        held = str(meta.get("sensitivity_class", "")).strip()
-        if rel.endswith(".md") and held == sensitivity_class:
-            found[rel] = meta
-    return found
 
 
 def _held(meta: dict[str, Any], field: str) -> set[str]:
@@ -2817,7 +2794,7 @@ def check_multi_target_divergence(
 
         def records_of(location: str, klass: str | None = klass) -> dict[str, dict[str, Any]]:
             root = target_root(location, config, knowledge_dir)
-            return _vault_class_records(root, klass) if klass else _vault_records(root, None)
+            return _vault_records(root, f"sensitivity/{klass}" if klass else None)
 
         try:
             primary = records_of(kept)
