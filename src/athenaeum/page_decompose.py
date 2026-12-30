@@ -1210,7 +1210,9 @@ def apply_report(
         source_meta_now = _read_page(source_path)[0]
         for bullet, target_path in plans:
             target_meta, _ = _read_page(target_path)
-            if not may_join(rule.of_meta(source_meta_now), rule.of_meta(target_meta), rule.order):
+            if not may_join(rule.of(render_frontmatter(source_meta_now)),
+                rule.of(render_frontmatter(target_meta)),
+                rule.order,):
                 problems.append(
                     f"{bullet.id}: the target's label does not take the source's text "
                     "(privacy.labels)"

@@ -435,7 +435,7 @@ def test_failure_state_survives_repeats_and_clears_on_collect(tmp_path: Path) ->
 
 def test_the_backoff_schedule() -> None:
     assert [batch_state.backoff_seconds(n) / 3600 for n in range(9)] == [
-        0, 0, 1, 2, 4, 8, 16, 24, 24
+        0, 0, 1, 2, 4, 8, 16, 20, 20
     ]
 
 

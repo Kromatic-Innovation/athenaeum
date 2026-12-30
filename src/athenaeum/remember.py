@@ -619,13 +619,19 @@ def _inject_provenance_frontmatter(
         if labels is None or labels.key != "access" or not existing:
             meta["access"] = more_restrictive(existing, screened_access)
         else:  # athenaeum#4490: the configured order says which of the two is stricter
-            own = labels.of_meta({"access": existing})
-            screened = labels.of_meta({"access": screened_access})
+            own = labels.read(render_frontmatter({"access": existing})).label
+            screened = labels.read(render_frontmatter({"access": screened_access})).label
             if own is not None and (screened is None or may_join(own, screened, labels.order)):
                 meta["access"] = screened_access
     if has_frontmatter:
-        return render_frontmatter(meta) + body
-    # No prior frontmatter — prepend a fresh block. Preserve a blank
-    # line between frontmatter and body for readability.
-    body_text = content if not content.startswith("\n") else content
-    return render_frontmatter(meta) + "\n" + body_text
+        rendered = render_frontmatter(meta) + body
+    else:
+        # No prior frontmatter — prepend a fresh block, a blank line before the body.
+        rendered = render_frontmatter(meta) + "\n" + content
+    if labels is not None:
+        # athenaeum#4490: a label the block on top would hide, or that was never clean,
+        # is taken into that block, so that the note is no looser than it was.
+        found = labels.read(content)
+        if labels.restricts(found):
+            rendered = labels.no_looser(rendered, found)
+    return rendered

@@ -540,9 +540,7 @@ def tier0_structured_upsert(
 
     # athenaeum#4490: the whole note, its frontmatter too, is kept off a looser page.
     guard = guard_for(
-        raw.ref,
-        raw.path,
-        raw.content,
+        raw,
         store,
         config,
         root=wiki_path.parent,

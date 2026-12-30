@@ -781,7 +781,9 @@ def access_widening_reason(
     access cannot be established is refused rather than assumed safe.
     """
     if labels is not None and not may_join(
-        labels.of_meta(source_meta), labels.of_meta(target_meta), labels.order
+        labels.of(render_frontmatter(dict(source_meta))),
+        labels.of(render_frontmatter(dict(target_meta))),
+        labels.order,
     ):
         return "the target's label does not take the source's text (privacy.labels)"
     source_access = str(source_meta.get("access") or "")

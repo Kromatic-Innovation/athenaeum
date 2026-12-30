@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from athenaeum.models import AutoMemoryFile, ClassifiedEntity, EntityIndex
     from athenaeum.person_registry import PersonRegistry
     from athenaeum.storage import StorageFacade
+from athenaeum.stricter_note import label_rule
 
 log = logging.getLogger(__name__)
 
@@ -200,6 +201,12 @@ def bridge_owner_memories(
         }
         if am.origin_session_id:
             note_meta["origin_session_id"] = am.origin_session_id
+        # athenaeum#4490: the bridged note keeps the memory's label.
+        rule = label_rule(config)
+        if rule is not None:
+            found = rule.read(text)
+            if rule.key in meta or rule.restricts(found):
+                note_meta[rule.key] = found.written or found.label or rule.order[-1]
         try:
             write_raw_intake(
                 store.directory("raw") / BRIDGE_SOURCE,

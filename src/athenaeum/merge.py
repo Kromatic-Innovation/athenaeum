@@ -77,6 +77,7 @@ Out of scope (deliberate — later lanes):
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import logging
 import re
@@ -143,7 +144,12 @@ from athenaeum.storage import (
     read_file,
     require_writable_paths,
 )
-from athenaeum.stricter_note import label_rule, note_fits_unlabelled, refuses_rewrite
+from athenaeum.stricter_note import (
+    keep_label_and_pointers,
+    label_rule,
+    note_fits_unlabelled,
+    refuses_rewrite,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1733,6 +1739,7 @@ def merge_clusters_to_wiki(
         for entry in entries:
             starting()
             given = _settled_from(entry)
+            digest = hashlib.sha256(given).hexdigest()
             known = held_before.held(entry.filename, lambda: given) if held_before else None
             if known is not None:
                 # athenaeum#4002: nothing that decides about it has changed, so nobody is
@@ -1759,7 +1766,10 @@ def merge_clusters_to_wiki(
             try:
                 if out_wiki_root is None:
                     settle_entry(entry, store, attribution)
-                text = render_merged_entry(entry)
+                # athenaeum#4490: a rewrite keeps the page's label and its pointers.
+                text = keep_label_and_pointers(
+                    existing, render_merged_entry(entry), label_rule(resolved_config)
+                )
                 page_path = _route_merged_entry_write(
                     entry,
                     text,
@@ -1782,7 +1792,7 @@ def merge_clusters_to_wiki(
                 held += 1
                 held_members += [am.path for am in entry.resolved_members]
                 if held_before is not None:
-                    remember_held(held_before, subject=entry.filename, content=given)
+                    remember_held(held_before, subject=entry.filename, digest=digest)
                 log.warning("merge: cluster %s is held: %s", entry.cluster_id, exc)
                 write_heartbeat.tick(entry.cluster_id or "held", error=1)
                 continue

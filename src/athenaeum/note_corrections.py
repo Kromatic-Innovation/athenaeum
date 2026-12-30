@@ -125,7 +125,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter
 from athenaeum.page_decompose import (
     BULLET_RE,
     Definition,
@@ -1047,7 +1047,9 @@ def _plan_and_commit(
     rule = label_rule(store.loaded_config())
     if rule is not None and any(
         not may_join(
-            rule.of_meta(meta), rule.of_meta(_read_page_versioned(t)[0]), rule.order
+            rule.of(render_frontmatter(meta)),
+            rule.of(render_frontmatter(_read_page_versioned(t)[0])),
+            rule.order,
         )
         for t in resolution.move_targets.values()
     ):

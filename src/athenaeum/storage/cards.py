@@ -163,7 +163,7 @@ class Cards:
             rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
             ids = {str(row["key"]): str(row["id"]) for row in rows}
             return ids, {str(row["id"]) for row in rows}, False
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             return {}, set(), True  # every card is read
 
     def find(self, key: str) -> Card | None:

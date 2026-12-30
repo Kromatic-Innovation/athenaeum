@@ -64,6 +64,7 @@ from athenaeum.storage import (
     compile_wiki,
     content_reader_for,
     discarded_page_types,
+    hold_counts,
     load_config,
     note_vault_page,
     off_page_fields,
@@ -71,7 +72,14 @@ from athenaeum.storage import (
 )
 from athenaeum.storage_settings import resolve_storage_config_with_adapter
 from athenaeum.store_links import admit_page_write
-from athenaeum.stricter_note import WITHHELD, NoteGuard, guard_for, keep_off_pages, keep_pointers
+from athenaeum.stricter_note import (
+    WITHHELD,
+    NoteGuard,
+    guard_for,
+    keep_off_pages,
+    keep_pointers,
+    private_ref,
+)
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
@@ -123,6 +131,7 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
     result.read_only_refused += 1
     result.skipped.append("read-only-surface")
     result.retain_raw = True
+    result.refused_otherwise = True
     return result
 
 
@@ -310,9 +319,11 @@ def _apply_tier3_results(
             _update_meta or {},
             source="tier3-merge",
             location=_wres.location,
+            private_ref=private_ref(guard),
         )
         if not _update_admitted:
             result.field_constraint_rejected += 1
+            result.retain_raw |= private_ref(guard) is not None  # nothing was parked
             continue
         _current = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
         _shrunk = refuse_merge_that_drops_page(
@@ -338,6 +349,7 @@ def _apply_tier3_results(
             escalations.append(_shrunk)
             if raw is None:
                 result.retain_raw = True
+                result.refused_otherwise = True
             continue
         _field_admitted.append(_update_idx)
 
@@ -409,12 +421,14 @@ def _apply_tier3_results(
             log.warning("  Refused (read-only surface): %s", _ro_refusal)
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
             continue
+        _held = hold_counts()
         if not admit_page_write(
             _wres.store, _update_path, _update_content, index=index, config=config,
             source="tier3-merge", location=_wres.location,
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
+            result.refused_otherwise |= hold_counts() == _held
             continue
         if guard is not None and not guard.may_write(_update_path, _update_content):
             _retain_on_label_change(result, raw, _update_path)
@@ -483,6 +497,7 @@ def _apply_tier3_results(
             ):
                 log.warning("  Refused (page already in vault %s)", _dest.vault)
                 result.retain_raw = True
+                result.refused_otherwise = True
                 _create_vaults.append(None)
                 _create_roots[-1] = None
             else:
@@ -529,8 +544,10 @@ def _apply_tier3_results(
             rendered_meta,
             source="tier3-create",
             location=_wres.location,
+            private_ref=private_ref(guard),
         ):
             result.type_rejected += 1
+            result.retain_raw |= private_ref(guard) is not None
             continue
         # Write-boundary field-constraint guard (issue athenaeum#1416),
         # same shape as the type guard immediately above: a declared
@@ -553,9 +570,11 @@ def _apply_tier3_results(
             rendered_meta,
             source="tier3-create",
             location=_wres.location,
+            private_ref=private_ref(guard),
         )
         if not _create_admitted:
             result.field_constraint_rejected += 1
+            result.retain_raw |= private_ref(guard) is not None
             log.info(
                 "  Refused (field constraint): %s -- %d violation(s)",
                 "a vault page" if _create_vault else entity.name,
@@ -570,6 +589,7 @@ def _apply_tier3_results(
             continue
         # Store-boundary link guard (athenaeum#2619): refuse a page that links
         # to a page on a more private surface than the one it lands on.
+        _held = hold_counts()
         if not admit_page_write(
             _wres.store,
             page_path,
@@ -581,6 +601,7 @@ def _apply_tier3_results(
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
+            result.refused_otherwise |= hold_counts() == _held
             continue
         write_page_text(page_path, rendered)
         result.pages_written += 1

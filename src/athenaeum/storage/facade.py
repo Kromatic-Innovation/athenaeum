@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 import athenaeum.storage.registry as _registry
 from athenaeum.config import resolve_access_declared
 from athenaeum.config_core import ConfigFileError, UnusableConfig
-from athenaeum.page_labels import STRICTER_NOTE
+from athenaeum.page_labels import STRICTER_NOTE, held_back
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -3334,7 +3334,7 @@ class StorageFacade:
 
     def _uncleared(
         self, ref: Ref, data: bytes, locations: Sequence[str], chunk: bool | None = None
-    ) -> tuple[str, tuple[_hold_net.Held, ...]]:
+    ) -> _hold_net.Checked:
         """The first of *locations* that must not get *data*, as the page's name in a report
         and what is held; nothing held when every one may (athenaeum#4002). Settings that
         cannot be used are an error, not a hold: the rules in them are not known."""
@@ -3353,7 +3353,7 @@ class StorageFacade:
                 current = stored or b""
                 gap = _backend.line_break(current[-1:], data) if chunk else b""
                 whole = current + gap + data
-            page, held = _hold_net.uncleared(
+            found = _hold_net.uncleared(
                 self,
                 self._config,
                 ref.name,
@@ -3361,9 +3361,9 @@ class StorageFacade:
                 stored,
                 routed=self._classifier is not None,
             )
-            if held:
-                return page, held
-        return "", ()
+            if found.held:
+                return found
+        return _hold_net.Checked("", ())
 
     def _hold_uncleared(
         self,
@@ -3376,9 +3376,11 @@ class StorageFacade:
     ) -> None:
         """Raise :class:`~athenaeum.storage.hold_net.HeldPublicWrite` for a page that gets a
         value nobody cleared (athenaeum#4002). Never changes *data*."""
-        page, held = self._uncleared(ref, data, locations, chunk)
+        page, held, state = self._uncleared(ref, data, locations, chunk)
         if held:
-            _hold_net.record_hold(page, held, writer=caller.label(), cache_dir=self._cache_dir)
+            _hold_net.record_hold(
+                page, held, writer=caller.label(), cache_dir=self._cache_dir, state=state
+            )
             raise _hold_net.HeldPublicWrite(page, held)
 
     def _hold_for_view(
@@ -3402,9 +3404,10 @@ class StorageFacade:
         """
         self._gate(self._caller(), "read", [DEFAULT_ADAPTER_NAME])
         self._require_usable_settings()
-        return _hold_net.uncleared(
+        page, held, _ = _hold_net.uncleared(
             self, self._config, name, data, None, routed=self._classifier is not None
         )
+        return page, held
 
     def would_hold(self, target: Ref | Path, data: bytes) -> bool:
         """Whether a write of *data* to *target* would be held (athenaeum#4002).
@@ -3423,9 +3426,11 @@ class StorageFacade:
             return False
         locations = [loc for loc, _ in targets]
         self._gate(caller, "put", locations)
-        page, held = self._uncleared(ref, data, locations)
+        page, held, state = self._uncleared(ref, data, locations)
         if held:
-            _hold_net.record_hold(page, held, writer=caller.label(), cache_dir=self._cache_dir)
+            _hold_net.record_hold(
+                page, held, writer=caller.label(), cache_dir=self._cache_dir, state=state
+            )
         return bool(held)
 
     def _stamp_raw(
@@ -3840,7 +3845,9 @@ class StorageFacade:
                 continue
             from athenaeum.models import parse_frontmatter
 
-            if _screen.needs_processing(parse_frontmatter(text)[0], screening.whole):
+            if _screen.needs_processing(
+                parse_frontmatter(text)[0], screening.whole, held_back(self._config, text)
+            ):
                 report.needs_processing.append(item)
                 continue
             ref = Ref("raw", item, None, home)
@@ -4024,10 +4031,11 @@ class StorageFacade:
         if screening.max_bytes and len(data) > screening.max_bytes:
             raise ScreeningError(f"raw:{name} is over the size limit; it stays unadopted")
         try:
-            meta = parse_frontmatter(data.decode("utf-8"))[0]
+            text = data.decode("utf-8")
+            meta = parse_frontmatter(text)[0]
         except UnicodeDecodeError as exc:
             raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
-        if _screen.needs_processing(meta, screening.whole):
+        if _screen.needs_processing(meta, screening.whole, held_back(self._config, text)):
             raise ScreeningError(
                 f"raw:{name} cannot be screened without being processed; it stays unadopted"
             )

@@ -58,6 +58,7 @@ from athenaeum.intake_settings import (
     resolve_raw_file_max_bytes,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.page_labels import labelled
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.markers import (  # the facade reads these names from here
@@ -230,6 +231,8 @@ def rules_configured(config: dict[str, Any] | None) -> bool:
             return True
     except ValueError:
         return True
+    if labelled(config):  # athenaeum#4490: a stricter note is never committed in raw/
+        return True
     try:
         return bool(configured_routes(config))
     except StorageConfigError:
@@ -280,12 +283,16 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     return frozenset(types)
 
 
-def needs_processing(meta: Mapping[str, Any], whole: frozenset[str]) -> bool:
+def needs_processing(
+    meta: Mapping[str, Any], whole: frozenset[str], stricter: bool = False
+) -> bool:
     """A raw that cannot be screened without being processed.
 
     On an installation that routes or discards a whole page type: a file with no
     declared page type and a file whose declared type is one of those page types.
     """
+    if stricter:  # athenaeum#4490, :func:`athenaeum.page_labels.held_back`
+        return True
     if not whole:
         return False
     if HOLD_ALL in whole:

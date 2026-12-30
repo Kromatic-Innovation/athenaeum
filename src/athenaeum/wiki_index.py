@@ -22,6 +22,8 @@ from athenaeum.storage import local as _storage_local
 
 __all__ = ["rebuild_index"]
 
+from athenaeum.stricter_note import label_rule
+
 log = logging.getLogger(__name__)
 
 _STORAGE_REFUSALS = (
@@ -53,6 +55,9 @@ def rebuild_index(
     wiki_root = root_arg(store, "wiki_root", location=location)
     from datetime import date
 
+    # athenaeum#4490: this list is one file for every reader, so it does not name a
+    # page whose label is stricter than text with none.
+    rule = label_rule(config, wiki_root.parent)
     by_type: dict[str, list[tuple[str, str, str]]] = {}
     for _listed in _storage.dir_view(wiki_root).files.list(
         "", recursive=False, pattern="*.md"
@@ -68,6 +73,8 @@ def rebuild_index(
         # EntityIndex, this reads meta["type"] directly rather than through
         # resolve_page_type, so "metadata" is deliberately not requested) --
         # a selective parse skips constructing every other frontmatter key.
+        if rule is not None and rule.restricts(rule.read(text)):
+            continue
         meta, _ = parse_frontmatter_selective(text, {"uid", "name", "type", "status"})
         if not meta or not meta.get("name"):
             continue

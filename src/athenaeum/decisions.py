@@ -1658,15 +1658,15 @@ def _list_pending_decisions_unresolved(
     return [with_quotes(store, d, location=location, pages=page_map) for d in page]
 
 
-def _replace_in_strings(node: object, views: dict[str, str]) -> object:
+def _replace_in_strings(node: object, views: dict[str, str], prefix: str = "vault:") -> object:
     if isinstance(node, str):
         for ref, shown in views.items():
-            node = node.replace(f"vault:{ref}", shown)
+            node = node.replace(f"{prefix}{ref}", shown)
         return node
     if isinstance(node, list):
-        return [_replace_in_strings(x, views) for x in node]
+        return [_replace_in_strings(x, views, prefix) for x in node]
     if isinstance(node, dict):
-        return {k: _replace_in_strings(v, views) for k, v in node.items()}
+        return {k: _replace_in_strings(v, views, prefix) for k, v in node.items()}
     return node
 
 
@@ -1686,6 +1686,7 @@ def _resolve_value_refs(
     """
     from athenaeum.corrections import description_value_views
     from athenaeum.storage import load_config
+    from athenaeum.stricter_note import card_views
 
     knowledge_root = store.directory("wiki", location=location).parent
     # The values are read through *store*: the store is the knowledge root, for its
@@ -1694,6 +1695,16 @@ def _resolve_value_refs(
     for position, item in enumerate(items):
         payload = item.get("payload")
         description = payload.get("description") if isinstance(payload, dict) else None
+        if include_sensitive and isinstance(description, str):
+            # athenaeum#4490: the card of a stricter note has the question's details.
+            config = config or load_config(knowledge_root)
+            shown = card_views(
+                description, store, config, vault_read_allowed=vault_read_allowed
+            )
+            if shown:
+                replaced = _replace_in_strings(item, shown, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
         if not isinstance(description, str) or "vault:" not in description:
             continue
         if config is None:

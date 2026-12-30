@@ -56,6 +56,7 @@ from athenaeum import sensitivity_routing, storage
 from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
+from athenaeum.page_labels import held_back
 from athenaeum.storage import (
     ConflictError,
     HistoryError,
@@ -447,7 +448,7 @@ def screen_raw_intake(
             log.warning("raw screening: %s is not UTF-8 text; it stays unscreened", rel)
             return False
         meta, _body = parse_frontmatter(text)
-        if _needs_processing(meta, whole):
+        if held_back(config, text) or _needs_processing(meta, whole):
             report.needs_processing.append(rel)
             return False
         rewrite: RawRewrite | None = None
@@ -579,7 +580,8 @@ def mark_processed(
     if not raw_hold.in_scope(rel, raw_hold.out_of_scope_sources(config), _prefixes(store)):
         return False
     meta, _body = parse_frontmatter(text)
-    if not _needs_processing(meta, whole_page_types(config)):
+    # athenaeum#4490: processing a stricter note does not make its file one to commit.
+    if held_back(config, text) or not _needs_processing(meta, whole_page_types(config)):
         return False
     entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
 

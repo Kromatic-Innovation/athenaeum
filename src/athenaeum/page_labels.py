@@ -15,6 +15,7 @@ Layering: tier 2 (policy).
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -41,6 +42,8 @@ __all__ = [
 
 #: The name the cards and pointers of kept-off notes go under. No privacy rule may have it.
 STRICTER_NOTE = "stricter-note"
+
+log = logging.getLogger(__name__)
 
 _KEY = "access"
 _BLOCK_KEYS = ("key", "order", "unlabelled", "private_part")
@@ -82,7 +85,9 @@ class LabelRead:
 
 #: A line a frontmatter block can have: a key, an indented line, a list item, a comment or
 #: the end of a flow value.
-_YAML_LINE_RE = re.compile(r"""^(\s+\S.*|-(\s.*)?|#.*|[\[\]{}].*|["']?[\w .\-]+["']?\s*:(\s.*)?)$""")
+_YAML_LINE_RE = re.compile(
+    r"""^(\s+\S.*|-(\s.*)?|#.*|[\[\]{}].*|["']?[\w .\-]+["']?\s*:(\s.*)?)$"""
+)
 
 
 def _block_lines(lines: list[str], start: int) -> list[int]:
@@ -238,6 +243,43 @@ def _text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+#: Levels athenaeum itself writes on notes and pages, under ``access``.
+_OWN_LEVELS = ("internal", "confidential", "personal")
+_warned: set[tuple[str, ...]] = set()
+
+
+def _warn_of_missing_levels(labels: Labels) -> None:
+    """Say once when the order leaves out a level athenaeum itself uses: a page with it
+    takes no note."""
+    missing = [level for level in _OWN_LEVELS if level not in labels.order]
+    if labels.key != _KEY or not missing or labels.order in _warned:
+        return
+    _warned.add(labels.order)
+    log.warning(
+        "privacy.labels.order lacks %s, which athenaeum itself writes: a page labelled so "
+        "takes no note, and a note labelled so counts as the strictest",
+        ", ".join(missing),
+    )
+
+
+def held_back(config: Mapping[str, Any] | None, text: str) -> bool:
+    """Whether the raw note *text* is stricter than text with no label, so that it is never
+    committed where it lies. Rules that cannot be read hold every note."""
+    try:
+        labels = labels_of(config)
+    except StorageConfigError:
+        return True
+    return labels is not None and labels.restricts(labels.read(text))
+
+
+def labelled(config: Mapping[str, Any] | None) -> bool:
+    """Whether a label rule is configured; an unreadable one reads as configured."""
+    try:
+        return labels_of(config) is not None
+    except StorageConfigError:
+        return True
+
+
 def parse_labels(block: Mapping[str, Any]) -> Labels | None:
     """The rule of the ``privacy`` *block*; ``None`` when it asks for none.
 
@@ -285,7 +327,9 @@ def parse_labels(block: Mapping[str, Any]) -> Labels | None:
             "privacy.labels.private_part must be {store: <location>}: the private location "
             "that keeps a note's private part."
         )
-    return Labels(key, order, _norm(unlabelled), store)
+    labels = Labels(key, order, _norm(unlabelled), store)
+    _warn_of_missing_levels(labels)
+    return labels
 
 
 def labels_of(config: Mapping[str, Any] | None) -> Labels | None:

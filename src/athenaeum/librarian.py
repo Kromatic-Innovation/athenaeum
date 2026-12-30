@@ -300,10 +300,12 @@ from athenaeum.run_bookkeeping import (
     name_vector_cache,
     note_privacy_hold,
     quarantine_content_hash,
+    record_batch_holds,
     record_machine_failure,
     record_model_wait,
     record_request_errors,
     record_stuck_failure,
+    record_unplaced,
     rekey_content_records,
     stuck_backoff_window_open,
     stuck_content_hash,
@@ -411,6 +413,7 @@ from athenaeum.stricter_note import (
     guard_for,
     label_rule,
     ledger_text,
+    log_failure,
     note_fits_unlabelled,
 )
 from athenaeum.t1_census import get_t1_census, reset_t1_census
@@ -7399,6 +7402,8 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
     record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
+    record_batch_holds(ctx, outcome.privacy_held)
+    record_unplaced(ctx, outcome.unplaced)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -7600,7 +7605,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             if not log_only_held_files(ctx):
                 log.info("No raw files to process%s. Nothing to do.", _under)
             # athenaeum#4159: commit what the collect phase applied.
-            if ctx.collected_refs and not ctx.dry_run:
+            # athenaeum#4002: also when the note stays, held, and another page of it was written.
+            _applied = ctx.collected_refs or ctx.total_created or ctx.total_updated
+            if _applied and not ctx.dry_run:
                 _cwiki = run_wiki(ctx)
                 if ctx.total_created or ctx.total_updated:
                     rebuild_index(_cwiki.store, config=ctx.config, location=_cwiki.location)
@@ -7932,12 +7939,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         set(outcome.failed_refs)
                         | set(outcome.deferred_refs)
                         | set(outcome.in_flight_refs)
+                        | set(outcome.privacy_held)
                     )
                     record_request_errors(
                         ctx,
                         outcome.request_errors,
                         [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
                     )
+                    record_batch_holds(ctx, outcome.privacy_held)
+                    record_unplaced(ctx, outcome.unplaced)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
@@ -8619,7 +8629,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     "traceback for %s", raw.ref, exc_info=True
                                 )
                             else:
-                                log.exception("Failed to process %s", raw.ref)
+                                log_failure(log, raw)
                             # Issue athenaeum#800: WARNING-level failure reason (file
                             # path + exception type/message), distinct from the
                             # ERROR-level traceback above and from the trailing
@@ -8630,7 +8640,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 ENTITY_FILE_FAILURE_PREFIX,
                                 raw.ref,
                                 type(exc).__name__,
-                                exc,
+                                # athenaeum#4490: a message can carry the note's text.
+                                "(withheld)"
+                                if raw.note_guard is not None and raw.note_guard.restricted
+                                else exc,
                             )
                             entity_heartbeat.tick(raw.ref, error=1)
                             if isinstance(exc, UnreadableClassificationError):
@@ -8818,8 +8831,17 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # toward the stuck-file threshold/backoff: every
                             # never-ingest file would otherwise inevitably
                             # cross it purely by being what it is.
-                            if privacy_decide.was_held():  # athenaeum#4002
-                                note_privacy_hold(ctx, stuck_ledger, raw)
+                            # athenaeum#4002: not when another page was refused for
+                            # another reason, which would then wait as well.
+                            if privacy_decide.was_held() and not getattr(
+                                result, "refused_otherwise", False
+                            ):
+                                note_privacy_hold(
+                                    ctx,
+                                    stuck_ledger,
+                                    raw,
+                                    written=bool(getattr(result, "pages_written", 0)),
+                                )
                             elif not getattr(result, "retain_raw_by_design", False):
                                 _crossed = record_stuck_failure(
                                     stuck_ledger,
@@ -8864,9 +8886,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     try:  # athenaeum#4490: no stricter text in the ledger
                                         _ni_text = ledger_text(
                                             guard_for(
-                                                raw.ref,
-                                                raw.path,
-                                                raw.content,
+                                                raw,
                                                 _drops_store,
                                                 ctx.config,
                                                 root=ctx.knowledge_root,
@@ -8936,6 +8956,28 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # raw under ``drop_action: delete`` is unlinked only
                             # after its rows are written (below); a refused row
                             # leaves the raw in place for the next run.
+                            # athenaeum#4490: a ledger row never holds the text of a
+                            # note with a stricter label; it points to the note's card.
+                            # The card is written before the note is moved or removed:
+                            # when it cannot be, the note failed and stays in raw/.
+                            _ledger_guard = None
+                            if ctx.drop_log_enabled and (
+                                _is_drop or getattr(result, "relevance_drops", [])
+                            ):
+                                _ledger_guard = guard_for(
+                                    raw,
+                                    _drops_store,
+                                    ctx.config,
+                                    root=ctx.knowledge_root,
+                                )
+                                try:
+                                    ledger_text(_ledger_guard, "")
+                                except NotPlacedError as exc:
+                                    log.warning("  %s; the note stays in raw/", exc)
+                                    ctx.failed_files.append(raw.ref)
+                                    ctx.note_outcome(raw, "failed", "NotPlacedError")
+                                    record_unplaced(ctx, [raw], ledger=stuck_ledger)
+                                    continue
                             _delete_after_rows = _is_drop and ctx.drop_log_enabled
                             _edited = raw.changed_on_disk()
                             if _edited:
@@ -8972,25 +9014,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 and not result.skipped
                                 and getattr(result, "relevance_drops", [])
                             )
-                            # athenaeum#4490: a ledger row never holds the text of a
-                            # note with a stricter label; it points to the note's card.
-                            _ledger_content, _ledger_guard = ctx.drop_log_enabled, None
-                            if ctx.drop_log_enabled and (
-                                _is_drop or getattr(result, "relevance_drops", [])
-                            ):
-                                try:
-                                    _ledger_guard = guard_for(
-                                        raw.ref,
-                                        raw.path,
-                                        raw.content,
-                                        _drops_store,
-                                        ctx.config,
-                                        root=ctx.knowledge_root,
-                                    )
-                                    ledger_text(_ledger_guard, "")
-                                except NotPlacedError as exc:
-                                    log.warning("  %s; the note stays in raw/", exc)
-                                    _ledger_content, _delete_after_rows = False, False
+                            _ledger_content = ctx.drop_log_enabled
                             if _ledger_content and not _rel_whole:
                                 for _rd in getattr(result, "relevance_drops", []):
                                     drops_mod.record_drop(

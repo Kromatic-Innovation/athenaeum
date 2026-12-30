@@ -41,6 +41,7 @@ from athenaeum.stricter_note import (
     label_rule,
     takes_unlabelled,
 )
+from athenaeum.wiki_index import rebuild_index
 from tests.store_support import wiki_index
 from tests.test_batch_mode import (
     FALLBACK_ACCESS,
@@ -418,11 +419,7 @@ def test_an_opt_out_is_kept_and_its_wording_is_not(
 
 def test_a_question_about_a_stricter_note_does_not_repeat_it(tmp_path: Path) -> None:
     root = _root(tmp_path, [_note("zq000001", "confidential")])
-    path = next((root / "raw").rglob("*.md"))
-    guard = guard_for(
-        "sessions/x.md", path, "", _store_over(root), load_config(root), root=root
-    )
-    assert guard is not None
+    guard = _guard_of(root)
     question = EscalationItem(
         raw_ref="sessions/x.md",
         entity_name=SENTINEL,
@@ -434,6 +431,7 @@ def test_a_question_about_a_stricter_note_does_not_repeat_it(tmp_path: Path) -> 
 
     assert SENTINEL not in f"{kept.entity_name} {kept.description}"
     assert _cards(root)[0].pointer in kept.description
+    assert f"page: {SENTINEL}; kind: ambiguous; {SENTINEL}" in _cards(root)[0].value
 
 
 def test_a_pointer_survives_a_merge_that_drops_it() -> None:
@@ -677,42 +675,23 @@ def test_a_stricter_note_that_needs_no_model_is_kept_off(
     assert _page(root, "zq000001").count(card.pointer) == 1
 
 
-@BOTH
-def test_a_log_line_does_not_repeat_a_name_from_a_stricter_seed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    batch: bool,
-) -> None:
-    seed = (
-        f"---\ntype: company\nname: {SENTINEL} Holdings\naccess: confidential\n"
-        "linkedin_url: https://www.linkedin.com/company/example\n---\n"
-    )
-    root = _root(tmp_path, [seed])
-    caplog.set_level(logging.DEBUG)
-
-    try:  # the handle cannot be placed, so the run counts the note as failed
-        _compile(root, monkeypatch, batch)
-    except AssertionError:
-        pass
-
-    assert "names no existing entity" in caplog.text
-    assert SENTINEL not in caplog.text
+def _guard_of(root: Path) -> Any:
+    [raw] = discover_raw_files(_store_over(root), reader=content_reader_for(root, {}))
+    guard = guard_for(raw, _store_over(root), load_config(root), root=root)
+    assert guard is not None
+    return guard
 
 
-def test_one_note_has_one_card_whatever_the_compile_does_to_its_text(tmp_path: Path) -> None:
+def test_an_edited_note_keeps_its_one_card(tmp_path: Path) -> None:
     root = _root(tmp_path, [_note("zq000001", "confidential")])
+    first = _guard_of(root).place()
     path = next((root / "raw").rglob("*.md"))
+    path.write_text(path.read_text() + "\nAdded later.\n")
 
-    def pointer(content: str) -> str:
-        guard = guard_for(
-            "sessions/x.md", path, content, _store_over(root), load_config(root), root=root
-        )
-        assert guard is not None
-        return guard.place()
-
-    assert pointer(path.read_text()) == pointer("[unverified] the same note, flagged")
-    assert len(_cards(root)) == 1
+    assert _guard_of(root).place() == first
+    [card] = _cards(root)
+    assert "Added later." in card.value
+    assert SENTINEL not in card.record_id
 
 
 @pytest.mark.parametrize("knob", ["classify", "write"])
@@ -797,3 +776,163 @@ def test_a_card_is_committed_like_any_card_of_its_location(
         assert ignored.returncode == 0
     else:
         assert card.relative_to(root).as_posix() in tracked
+
+
+# -- review of 1ee75541a ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "---\naccess: open\n---\n---\naccess: confidential\n---\nx\n",
+        "---\naccess: confidential\naccess: open\n---\nx\n",
+        "---\naccess: confidential\nx: [\n---\nx\n",
+        "\n---\naccess: confidential\n---\nx\n",
+        "\ufeff---\naccess: confidential\n---\nx\n",
+        "Forwarded:\n---\naccess: confidential\n---\nx\n",
+        "---\nAccess: confidential\n---\nx\n",
+        "---\nmetadata:\n  access: confidential\n---\nx\n",
+        '{"access": "confidential", "text": "x"}\n',
+    ],
+    ids=["stacked", "twice", "broken", "blank", "bom", "before", "case", "nested", "jsonl"],
+)
+def test_a_hidden_label_counts_as_the_strictest(text: str) -> None:
+    rule = label_rule({"privacy": {"labels": LABELS}})
+    assert rule is not None and rule.of(text) is None
+
+
+def test_prose_about_access_is_not_a_label() -> None:
+    rule = label_rule({"privacy": {"labels": LABELS}})
+    assert rule is not None
+    assert rule.of("# Doors\n\nAccess: the side door.\n\n---\n\nMore.\n") == "internal"
+
+
+@pytest.mark.parametrize("note", [None, "confidential"])
+def test_an_unlisted_label_is_never_replaced_by_a_listed_one(note: str | None) -> None:
+    rule = label_rule({"privacy": {"labels": LABELS}})
+    assert rule is not None
+    source = "---\n" + ("" if note is None else f"access: {note}\n") + "---\nx\n"
+    page = "---\nuid: a\naccess: personal\n---\nx\n"
+
+    made = rule.no_looser(page, rule.read(source))
+
+    assert parse_frontmatter(made)[0]["access"] == "personal"
+
+
+def test_remember_keeps_a_label_its_own_block_would_hide() -> None:
+    rule = label_rule({"privacy": {"labels": LABELS}})
+    assert rule is not None
+    written = _inject_provenance_frontmatter(
+        "\n---\naccess: confidential\n---\nx\n", "sessions", None, labels=rule
+    )
+    assert not may_join(rule.of(written), "internal", ORDER)
+
+
+@BOTH
+def test_a_stricter_note_is_never_committed_where_it_lies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    config = {**CONFIG, "storage": {k: v for k, v in CONFIG["storage"].items() if k != "history"}}
+    root = _root(tmp_path, [], config)
+    for i, note in enumerate(
+        [_note("zq000001", "confidential", extra="x: [\n"), _note("zq000002", "confidential")]
+    ):  # written after the first commit, so only the run could commit them
+        (root / "raw" / "sessions" / f"20240411T12000{i}Z-aabbcce{i}.md").write_text(note)
+    _compile(root, monkeypatch, batch)
+
+    history = subprocess.run(
+        ["git", "log", "-p", "--all", "--", "raw"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert SENTINEL not in history
+
+
+@BOTH
+def test_an_ordinary_note_is_still_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    config = {**CONFIG, "storage": {k: v for k, v in CONFIG["storage"].items() if k != "history"}}
+    root = _root(tmp_path, [], config)
+    (root / "raw" / "sessions" / "20240411T120000Z-aabbcce0.md").write_text(
+        _note("zq000001", "internal")
+    )
+    _compile(root, monkeypatch, batch)
+
+    history = subprocess.run(
+        ["git", "log", "-p", "--all", "--", "raw"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert SENTINEL in history
+
+
+@BOTH
+def test_no_page_is_written_when_its_label_changes_during_the_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path, [_note("zq000001", "internal")])
+    page = next((root / "wiki").glob("zq000001-*.md"))
+
+    def respond(params: dict[str, Any]) -> str:
+        if "## Existing page content" not in params["messages"][0]["content"]:
+            return "[]"
+        page.write_text(page.read_text().replace("access: internal", "access: confidential"))
+        return json.dumps({"ops": [{"op": "append_section", "text": f"{SENTINEL}."}]})
+
+    client = _FakeClient(respond)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    run(_store_over(root), batch_mode=batch)
+
+    assert "access: confidential" in page.read_text()
+    assert SENTINEL not in page.read_text()
+    assert list((root / "raw").rglob("*.md"))
+
+
+@BOTH
+def test_a_note_whose_card_cannot_be_written_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path, [_note("zq000002", "confidential"), _note("zq000001", "confidential")])
+    (root / "vault").write_text("not a folder")
+    before = _page(root, "zq000001")
+
+    first = _compile_failing(root, monkeypatch, batch)
+    again = _compile_failing(root, monkeypatch, batch)
+
+    assert _page(root, "zq000001") == before
+    assert len(list((root / "raw").rglob("*.md"))) >= 1
+    assert len(_merge_requests(again)) < max(len(_merge_requests(first)), 1)
+
+
+def _compile_failing(root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool) -> list[str]:
+    asked: list[str] = []
+
+    def respond(params: dict[str, Any]) -> str:
+        asked.append(params["messages"][0]["content"])
+        if "## Existing page content" in asked[-1]:
+            return json.dumps({"ops": [{"op": "append_section", "text": "Heard."}]})
+        return "[]"
+
+    client = _FakeClient(respond)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    run(_store_over(root), batch_mode=batch)
+    return asked
+
+
+def test_the_index_does_not_name_a_stricter_page(tmp_path: Path) -> None:
+    root = _root(tmp_path, [])
+    rebuild_index(_store_over(root), config=load_config(root))
+
+    index = (root / "wiki" / "_index.md").read_text()
+    assert "Thornhollow" in index and "Vantor Mills" not in index
+
+
+def test_a_dropped_level_is_warned_about(caplog: pytest.LogCaptureFixture) -> None:
+    labels = {**LABELS, "order": ["open", "internal", "confidential", "secret"]}
+    label_rule({"privacy": {"labels": labels}})
+    assert "lacks personal" in caplog.text

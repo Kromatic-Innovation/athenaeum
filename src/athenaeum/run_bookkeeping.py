@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -269,6 +269,40 @@ def write_never_ingest_holdouts(
         stuck_ledger_mod.write_never_ingest_holdouts(store, ledger, location)
 
 
+def _is_private(raw: Any) -> bool:
+    """Whether *raw* is stricter than text with no label (athenaeum#4490)."""
+    guard = getattr(raw, "note_guard", None)
+    return guard is not None and guard.restricted
+
+
+def record_unplaced(
+    ctx: Any, raws: list[Any], *, ledger: dict[str, dict[str, Any]] | None = None
+) -> None:
+    """Count the notes whose private card could not be written, so that each waits longer
+    before the model is asked about it again (athenaeum#4490). *ledger* is the list the
+    live loop holds; without it the list is read and written here."""
+    ledger_wiki = wiki_res_or_none(ctx)
+    if ctx.dry_run or not raws or (ledger is None and ledger_wiki is None):
+        return
+    entries = load_stuck_ledger(*ledger_wiki) if ledger is None else ledger
+    threshold = librarian_stuck_file_threshold(ctx.config)
+    for raw in raws:
+        crossed = record_stuck_failure(
+            entries,
+            raw,
+            error="NotPlacedError",
+            action=None,
+            threshold=threshold,
+            now=ctx.now,
+        )
+        if crossed is not None:
+            surface_newly_stuck(ctx, raw, crossed)
+    if ledger is None:
+        write_stuck_ledger(
+            ledger_wiki.store, entries, config=ctx.config, location=ledger_wiki.location
+        )
+
+
 def record_stuck_failure(
     ledger: dict[str, dict[str, Any]],
     raw: Any,
@@ -307,6 +341,9 @@ def record_stuck_failure(
     described — a caller that stops passing a detail (or a failure that
     genuinely has none) must not leave a mismatched leftover behind.
     """
+    # athenaeum#4490: this list is committed, so it repeats nothing of a stricter note.
+    if _is_private(raw):
+        action, error_detail = None, None
     key = raw.ref
     content_hash = stuck_content_hash(raw)
     now_str = now_iso(now)
@@ -361,7 +398,7 @@ def record_machine_failure(
     """Record that the machine refused a write while *raw* compiled.
 
     Nothing is counted toward the limit; the note waits as after a batch request error,
-    longer each time and one day at most. A try that had already written some of the
+    longer each time and less than a day. A try that had already written some of the
     note's pages does count: the next one merges the note into them again, so it must
     not go on for ever. Returns what :func:`record_stuck_failure` does.
     """
@@ -1180,37 +1217,70 @@ def note_privacy_hold(
     ctx: Any,
     ledger: dict[str, dict[str, Any]],
     raw: Any,
+    *,
+    written: bool = False,
 ) -> None:
-    """Record that a page of *raw* was held for privacy. That is never counted as a failure.
+    """Record that a page of *raw* was held for privacy.
 
     It is left alone until something that decides about it changes
-    (:func:`hold_out_privacy`). When nobody answered the question about its values, it
-    waits as after a batch request error: longer each time, one day at most.
+    (:func:`hold_out_privacy`). When nobody answered the question about its values, or
+    something the check needs could not be read, see :func:`wait_for_privacy`. *written*:
+    another page of the note was.
     """
     store = _storage.facade_for(ctx.knowledge_root, ctx.config)
     kept = privacy_decide.remember_held(
         privacy_decide.held_memory(store, ctx.config),
         subject=raw.ref,
-        content=_storage.read_file(raw.path),
+        digest=raw.read_hash,
+        written=written,
     )
     if kept:
         ledger.pop(raw.ref, None)
-        return
+    else:
+        wait_for_privacy(ctx, ledger, raw, written=written)
+
+
+def wait_for_privacy(
+    ctx: Any, ledger: dict[str, dict[str, Any]], raw: Any, *, written: bool
+) -> None:
+    """Let *raw* wait as after a batch request error: longer each time, less than a day.
+
+    That is never counted as a failure, unless another page of the note was *written*. That
+    page gets the note again on each try, so the note has as many as any that fails.
+    """
     entry = ledger.get(raw.ref)
     digest = stuck_content_hash(raw)
     earlier = entry if isinstance(entry, dict) and entry.get("hash") == digest else {}
     # Read now: the call below changes the entry in place.
     failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
-    record_stuck_failure(
+    crossed = record_stuck_failure(
         ledger,
         raw,
         error="HeldPublicWrite",
         action="privacy decision",
-        threshold=sys.maxsize,
+        threshold=librarian_stuck_file_threshold(ctx.config) if written else sys.maxsize,
         now=ctx.now,
-        error_detail="nobody could be asked about the values on its page",
+        error_detail="the values on its page could not be decided about this time",
     )
-    ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    if not written:
+        ledger[raw.ref] |= {"failures": failures, "waits": waits + 1}
+    elif crossed is not None:
+        surface_newly_stuck(ctx, raw, crossed)
+
+
+def record_batch_holds(ctx: Any, held: Mapping[str, Any]) -> None:
+    """:func:`note_privacy_hold` for the notes a batch kept (``BatchRunResult.privacy_held``),
+    which it has let the record of holds know about itself."""
+    ledger_wiki = wiki_res_or_none(ctx)
+    if ctx.dry_run or not held or ledger_wiki is None:
+        return
+    ledger = load_stuck_ledger(*ledger_wiki)
+    for ref, note in held.items():
+        if note.remembered:
+            ledger.pop(ref, None)
+        elif note.waits:
+            wait_for_privacy(ctx, ledger, note.raw, written=note.written)
+    write_stuck_ledger(ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location)
 
 
 def log_only_held_files(ctx: Any) -> bool:

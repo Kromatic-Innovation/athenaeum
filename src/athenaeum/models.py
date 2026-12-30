@@ -1787,6 +1787,11 @@ class RawFile:
             self._content = decode_text(data)
         return self._content
 
+    @property
+    def read_hash(self) -> str | None:
+        """SHA-256 of the bytes this file was compiled from; ``None`` when it was not read."""
+        return self._read_hash
+
     def changed_on_disk(self) -> bool:
         """Whether the file holds other bytes now than when it was first read.
 
@@ -3540,6 +3545,9 @@ class ProcessingResult:
     #: file would inevitably cross the stuck threshold purely by being what
     #: it is. Ignored when ``retain_raw`` is False.
     retain_raw_by_design: bool = False
+    #: True when a page of this raw was refused for another reason than privacy
+    #: (athenaeum#4002), so that a held page beside it does not make the raw wait.
+    refused_otherwise: bool = False
     #: Items of a MIXED raw the relevance policy dropped while the rest of the
     #: raw compiled (issue athenaeum#2644): :class:`athenaeum.relevance_policy.
     #: RelevanceDrop` records the entity loop turns into drop-ledger rows. Empty

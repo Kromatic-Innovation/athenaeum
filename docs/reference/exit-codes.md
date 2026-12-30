@@ -335,8 +335,8 @@ that holds it exits `1` when the note was taken in as it is, and `0` when the li
 written the page from it: the note is then reported as retained. Later runs leave the note alone, ask no model about it and exit `0`,
 until the note, the allowlist, a decision about its page, a privacy rule, another setting or
 the version of athenaeum changes; then the next run tries it again. When the model could not
-be asked, the note waits as after a failure, one day at most (with the batch transport it is
-tried again on the next run), and is never set aside. See
+be asked, the note waits as after a failure, 20 hours at most, and is not set aside unless another page
+of it was written. See
 [A page that is held](../guides/privacy-rules.md#a-page-that-is-held).
 
 A disk that takes no write is no fault of the file either, and counts no failure:
@@ -347,7 +347,7 @@ A disk that takes no write is no fault of the file either, and counts no failure
   The same happens when the folder stops taking writes during a run. The next run
   after it is fixed compiles the files.
 - **Only one page, or another disk that some pages are on, takes no write:** the
-  file waits, one hour at first and one day at most; the other files go on. It is
+  file waits, one hour at first and 20 hours at most; the other files go on. It is
   not set aside for good, unless some of its pages were already written: each
   further try merges it into those pages again, so it keeps the limit of three.
 

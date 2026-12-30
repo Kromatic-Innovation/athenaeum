@@ -17,9 +17,8 @@ Layering: tier 6 (routines).
 from __future__ import annotations
 
 import logging
-import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +28,7 @@ from athenaeum.models import (
     EscalationItem,
     RawFile,
     parse_frontmatter,
+    render_frontmatter,
 )
 from athenaeum.page_labels import (
     STRICTER_NOTE,
@@ -38,8 +38,8 @@ from athenaeum.page_labels import (
     may_join,
 )
 from athenaeum.pii_attribution import store_value_key
-from athenaeum.relevance_policy import gate_raw_content
 from athenaeum.privacy_rules import active_rules, default_rule, detect
+from athenaeum.relevance_policy import gate_raw_content
 from athenaeum.storage import (
     ConflictError,
     StorageFacade,
@@ -103,6 +103,19 @@ def keep_pointers(current: str | None, new: str) -> str:
     return new.rstrip("\n") + "\n\n" + "\n\n".join(lost) + "\n"
 
 
+def keep_label_and_pointers(page: Path, new: str, labels: Labels | None) -> str:
+    """*new*, a page compiled afresh over *page*, with the label and the pointers *page*
+    has."""
+    text = None if labels is None else _page(page)[1]
+    if labels is None or text is None:
+        return new
+    old, _body = parse_frontmatter(text)
+    if labels.key in old:
+        meta, body = parse_frontmatter(new)
+        new = render_frontmatter({**meta, labels.key: old[labels.key]}) + "\n" + body
+    return keep_pointers(text, new)
+
+
 class NoteGuard:
     """What one note may join, and where the rest of it goes."""
 
@@ -136,6 +149,8 @@ class NoteGuard:
         self._questions: dict[str, None] = {}
         self._said: set[str] = set()
         self._id: str | None = None
+        #: Set when the card could not be written, so that the run backs off the note.
+        self.unplaced = False
 
     def accepts(self, page_text: str) -> bool:
         return may_join(self.found.label, self.labels.of(page_text), self.labels.order)
@@ -193,6 +208,10 @@ class NoteGuard:
         listed = "\n".join(self._questions)
         return f"{self._text.rstrip()}\n\n## Questions about this note\n\n{listed}\n"
 
+    def move_to(self, location: str) -> None:
+        """Keep the card through the surface *location* of the store."""
+        self._location = location
+
     def place(self, page: str = "") -> str:
         """Put the note on its card; the pointer to it. *page* is the ref of a page.
 
@@ -215,6 +234,7 @@ class NoteGuard:
                 page=page,
             )
         except (OSError, ValueError, RuntimeError, ConflictError, StorageConfigError) as exc:
+            self.unplaced = True
             if isinstance(exc, NotPlacedError):
                 raise
             # The type only: a message can have text of the note in it.
@@ -300,7 +320,9 @@ class NoteGuard:
             EscalationItem(
                 raw_ref=self.ref,
                 entity_name=self.ref,
-                conflict_type=fresh[0].conflict_type,
+                # Not the first question's kind: an answer to some kinds puts the
+                # question's own text back into intake.
+                conflict_type="ambiguous",
                 description=description,
             )
         ]
@@ -325,6 +347,8 @@ def guard_for(
     as the compile screened it, without the items of a page type that is stored nowhere.
     """
     if raw.note_guard is not None:
+        if location is not None:
+            raw.note_guard.move_to(location)
         return raw.note_guard
     cfg = load_config(root) if config is None else config
     labels = labels_of(cfg)
@@ -447,6 +471,12 @@ def ledger_text(guard: NoteGuard | None, text: str) -> str:
     return text if guard is None or not guard.restricted else guard.place()
 
 
+def private_ref(guard: NoteGuard | None) -> str | None:
+    """The ref that stands for the note of *guard* where names are kept or served; ``None``
+    for a note no stricter than text with no label."""
+    return guard.ref if guard is not None and guard.restricted else None
+
+
 def log_failure(logger: logging.Logger, raw: RawFile) -> None:
     """Log that *raw* failed. For a stricter note only the type of the error is logged: a
     message, and so a traceback, can carry its text."""
@@ -455,6 +485,22 @@ def log_failure(logger: logging.Logger, raw: RawFile) -> None:
         return
     error = sys.exc_info()[0]
     logger.error("Failed to process %s (%s)", raw.ref, getattr(error, "__name__", "error"))
+
+
+def card_views(
+    text: str,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    vault_read_allowed: Callable[[str], bool] | None = None,
+) -> dict[str, str]:
+    """``{pointer: card text}`` for each pointer to a kept-off note in *text* that this
+    caller may read."""
+    labels = labels_of(config)
+    if labels is None or (vault_read_allowed and not vault_read_allowed(labels.store)):
+        return {}
+    shown = {p: store.vault.resolve(p) for p in _pointers(text)}
+    return {pointer: value for pointer, value in shown.items() if value != pointer}
 
 
 def label_as(rendered: str, source: Path, labels: Labels | None) -> str:

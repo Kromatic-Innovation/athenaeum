@@ -76,7 +76,7 @@ from athenaeum._rights_port import store_rights_resolver
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.config_core import StorageConfigError, UnusableConfig
 from athenaeum.owner_settings import resolve_owner_asserter
-from athenaeum.page_labels import LabelConfigError, labels_of
+from athenaeum.page_labels import LabelConfigError, labelled, labels_of
 from athenaeum.storage import keep_local, load_config, local, paths
 from athenaeum.storage.backend import page_changes
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
@@ -2520,6 +2520,8 @@ def rules_configured(config: dict[str, Any] | None) -> bool:
         if resolve_sensitivity_routing(config).get("enabled", False):
             return True
     except ValueError:
+        return True
+    if labelled(config):  # athenaeum#4490
         return True
     try:
         return bool(configured_routes(config))
