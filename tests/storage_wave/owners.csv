@@ -31,6 +31,7 @@ wx-shared,tests/evals/test_eval_hook_resolution_1887.py
 wx-shared,tests/evals/test_eval_token_budgets.py
 wx-shared,tests/evals/test_evals_concurrency_wiring.py
 wx-shared,tests/evals/test_evals_yml_north_star_model_2309.py
+wa2-models,tests/evals/test_first_name_eval.py
 wx-shared,tests/evals/test_floor_scan_hardening.py
 wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py

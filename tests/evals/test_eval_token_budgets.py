@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.evals import test_comparator_conflict_eval as comparator
+from tests.evals import test_first_name_eval as first_name
 from tests.evals import test_merge_escalate_quote_eval as quote
 from tests.evals import test_privacy_decide_eval as privacy
 from tests.evals import test_t1_merge_screen_eval as screen
@@ -34,6 +35,8 @@ _SUPPLIED_TOKENS = 5_234 / 10
 _SCREEN_TOKENS = 46_553 / 55
 #: The module used 139,903 in run 51894083846, about 3,400 a call, taken high.
 _QUOTE_TOKENS = 3_500
+#: One first-name case, two or three calls, taken high: not yet run.
+_FIRST_NAME_TOKENS = 8_000
 #: Every file on the shared session together, in run 51881029525, plus 12,000 for
 #: the two long-note cases added since (estimated from their request sizes, taken high).
 _SHARED_TOKENS = 197_596 + 12_000
@@ -63,6 +66,7 @@ SHARED_FILES = {
 }
 OWN_CEILING_FILES = {
     "test_comparator_conflict_eval.py",
+    "test_first_name_eval.py",
     "test_merge_escalate_quote_eval.py",
     "test_privacy_decide_eval.py",
     "test_t1_merge_screen_eval.py",
@@ -104,6 +108,10 @@ def test_each_module_stays_under_its_ceiling_with_room() -> None:
         "comparator": (_comparator(), COMPARATOR_TOKEN_CEILING),
         "merge screen": (screened * _SCREEN_TOKENS, PROBE_TOKEN_CEILING),
         "escalation quotes": (_quote(), quote.QUOTE_TOKEN_CEILING),
+        "first names": (
+            len(first_name.load_cases()) * _FIRST_NAME_TOKENS,
+            first_name.FIRST_NAME_TOKEN_CEILING,
+        ),
         "shared session": (_SHARED_TOKENS, EVAL_TOKEN_CEILING),
         "privacy decisions": (
             len(privacy.load_cases()) * privacy.TRIALS * _PRIVACY_TOKENS,

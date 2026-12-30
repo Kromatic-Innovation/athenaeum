@@ -521,3 +521,22 @@ class TestSkippedOnlyPastTheReadLimit:
         text = "x " * (before // 2) + "Alex Other called. Alex Other left."
         assert _matched(tmp_path / "wiki", text, content_reader) == []
         assert discard_counts().get(self.rule, 0) == (1 if before else 0)
+
+
+def test_the_eval_cases_show_the_model_what_the_rule_decides(
+    tmp_path: Path, content_reader
+) -> None:
+    from tests.evals.test_first_name_eval import load_cases, run_case, score
+
+    asked = {}
+    for case in load_cases():
+        client = _QueuedClient(["[]"] * 3)
+        gained = run_case(case, client, tmp_path / case["id"], content_reader)
+        asked[case["id"]] = str(client.calls[0])
+        assert gained == ""
+        assert score(case, gained)[0] == bool(case.get("unchanged"))
+
+    # The page is put to the classifier only when the note is about that Quillon.
+    assert "fn-person-quillon" not in asked["first_name_other_person"]
+    assert "fn-person-quillon" in asked["first_name_right_person"]
+    assert "fn-person-quillon" in asked["first_name_both"]
