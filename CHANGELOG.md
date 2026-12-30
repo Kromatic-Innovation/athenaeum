@@ -154,6 +154,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `athenaeum doctor` no longer starts git for every committed raw file, which took
+  minutes on a store with thousands of them. With a routing or discard rule
+  configured, the `raw_values_in_history` row now reads them through a few shared git
+  processes, and reports the same paths and classes. Files git fails to read, and
+  files with unusual names (such as one with a line break), still get git processes
+  of their own. Permission is still asked file by file (athenaeum#4504).
 - A search index rebuild now removes a raw note the relevance policy marks
   `never` when an earlier build let it in: after the policy changed, or after a
   build that ran without it. With a policy in place, the first rebuild after

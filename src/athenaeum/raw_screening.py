@@ -685,23 +685,21 @@ def committed_raw_with_values(
         except PermissionError:  # storage's AccessDenied
             # Fail closed: history that cannot be read is reported, never read as clean.
             found.append((prefix, [REFUSED_CLASS]))
-    for rel in sorted(tracked):
-        if not raw_hold.in_scope(rel, excluded, prefixes):
+    in_scope = [rel for rel in sorted(tracked) if raw_hold.in_scope(rel, excluded, prefixes)]
+    rows: list[tuple[str, list[str]]] = []
+    contents = repo.read_paths_at(
+        in_scope, "HEAD", on_refused=lambda rel: rows.append((rel, [REFUSED_CLASS]))
+    )
+    for rel, raw in contents:
+        if raw is None or isinstance(raw, HistoryError):
             continue
-        try:
-            raw = repo.read_path_at(rel, "HEAD")
-        except HistoryError:
-            continue
-        except PermissionError:  # storage's AccessDenied
-            found.append((rel, [REFUSED_CLASS]))
-            continue
-        text = "" if raw is None else raw.decode("utf-8", errors="replace")
+        text = raw.decode("utf-8", errors="replace")
         if not text:
             continue
         classes = sensitivity_routing.routed_classes_in(text, config=config)
         if classes:
-            found.append((rel, classes))
-    return found
+            rows.append((rel, classes))
+    return found + sorted(rows)
 
 
 _EMITTED: set[tuple[str, str]] = set()
