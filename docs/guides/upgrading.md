@@ -565,6 +565,10 @@ fields. `athenaeum doctor` already checks this, read-only, so run it once after
   there is nothing to declare for them.
 - `[OK] undeclared_vault_data`: nothing to declare.
 
+The row also warns, or adds to a `[FAIL]`, when a record or folder outside the
+corpus could not be read: its fields were not checked. A location whose parent
+folder is closed stops earlier, at `[FAIL] knowledge_store`.
+
 To declare it, run `athenaeum storage status --suggest-routes` and paste the
 printed `storage.routes` entries into `athenaeum.yaml`. An entry printed for a
 field in a `[WARN]` also keeps that field off pages of the named type from then

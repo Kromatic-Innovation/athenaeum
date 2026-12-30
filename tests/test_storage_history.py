@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 
 from athenaeum import doctor
 from athenaeum.config_core import StorageConfigError
+from athenaeum.doctor import check_storage_history
 from athenaeum.init import init_knowledge_dir
 from athenaeum.storage import StorageConfigError as StorageReexport
 from athenaeum.storage import facade_for, load_config, open_store
@@ -165,10 +167,35 @@ def test_doctor_reports_history(tmp_path: Path) -> None:
     none_cfg = {"storage": {"history": "none"}}
     r = doctor.check_storage_history(none_cfg, facade_for(root, none_cfg))
     assert r.status == "ok" and "history: none" in r.detail
-    (root / ".git").mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
     r = doctor.check_storage_history({}, facade_for(root, {}))
     assert r.status == "ok" and "history: git" in r.detail
     bad_cfg = {"storage": {"history": "x"}}
     # The store opens with a valid config; the doctor judges the invalid one it is given.
     r = doctor.check_storage_history(bad_cfg, facade_for(root, {}))
     assert r.status == "fail" and r.fix
+
+
+@pytest.mark.parametrize("damage", ["empty-git-folder", "missing-commit", "garbage-index"])
+def test_doctor_is_not_ok_over_a_repository_git_cannot_use(tmp_path: Path, damage: str) -> None:
+    """athenaeum#4508: a ``.git`` being there is not history."""
+    root = init_knowledge_dir(tmp_path / "kb")
+    config = load_config(root)
+    store = facade_for(root, config)
+    assert check_storage_history(config, store).status == "ok"
+    if damage == "empty-git-folder":
+        shutil.rmtree(root / ".git")
+        (root / ".git").mkdir()
+    elif damage == "missing-commit":
+        oid = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        (root / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+    else:
+        (root / ".git" / "index").write_text("nonsense", encoding="utf-8")
+    result = check_storage_history(config, store)
+    assert result.status == "warn"
+    assert "could not read the current branch" in result.detail

@@ -101,10 +101,11 @@ same value is never copied to several stores; backups are the storage medium's j
 - **Multi-destination routes were removed in 0.36.0.** Nothing relied on them. Every
   write now goes to the one destination.
 - **`athenaeum doctor` still reads an old multi-destination config for one release**
-  (`multi_target_divergence`): it fails, names the rule, and lists by path each record
-  left on the other destinations. A record, or a value of a named field, that the
-  kept destination lacks is marked `only on '<location>'`: copy it into the kept
-  destination before deleting the leftover.
+  (`multi_target_divergence`): it fails, names the rule, and counts the records left on
+  the other destinations, without their file names; the fix gives the command that lists
+  them (`diff -rqs <kept> <other>`, which also names identical copies). A record, or a value of a named field, that the kept destination lacks is counted
+  as `only on '<location>'`: copy it into the kept destination before deleting the
+  leftover. Records that could not be read are counted too.
 - **`athenaeum status`** shows the destination of each rule and warns when it is inside
   a git repository, where an erasure does not reach history.
 

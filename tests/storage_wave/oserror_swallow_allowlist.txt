@@ -50,7 +50,6 @@ unfold::_source_matches:1
 unfold::_source_matches:2
 unfold::_wiki_relpath:1
 vault_declaration::_is_page_root:1
-vault_declaration::scan_undeclared_fields:1
 verdicts::page_id_for_path:1
 wiki_dedupe::_open_embed_cache:1
 yesno::read_temperature:1

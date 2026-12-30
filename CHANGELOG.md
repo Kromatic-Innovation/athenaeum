@@ -207,6 +207,38 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `athenaeum doctor` now warns, in the `attribution_files` row, when a place your
+  settings chose holds attribution files or withheld values that git ignores, so they
+  are never committed: an edited `.gitignore` block, or a line of your own. It covers
+  contact records there too, gives a count and the ignore file, and changes nothing. A
+  folder inside some other repository than the store's is not checked. The start of a
+  run now takes out athenaeum's ignore lines for the attribution files once you have
+  chosen a place, instead of waiting for the next use of the key (athenaeum#4507).
+- `athenaeum doctor` no longer says `ok` when git could not look. The
+  `raw_values_in_history` row warns, and says how many committed raw files could not
+  be read and which raw folders git could not list (a damaged or partial repository,
+  a permission error, a timeout, no `git`). It now reads the files `HEAD` holds, so
+  one whose removal is only staged is still read. The `attribution_files` row warns
+  the same way when git cannot say what it tracks or what its commits hold, and
+  in a shallow clone, where older commits cannot be seen (athenaeum#4508).
+- More `athenaeum doctor` rows no longer answer over what they did not read.
+  `raw_values_in_history` now reads the history of a knowledge folder that sits inside
+  a parent repository, and of a folder committed in another letter case; it warns when
+  a repository has commits but the current branch has none, as after a lost ref.
+  `storage_history` warns when the `.git` at the knowledge root is one git cannot read.
+  `undeclared_vault_data` warns about records and folders outside the corpus that could
+  not be read, and `multi_target_divergence` counts the records it could not read. A
+  committed link that leads out of the repository stays a warning until you take it out
+  of git and list it in `.gitignore` (athenaeum#4508).
+- `athenaeum doctor` now contacts no remote and starts no file system monitor, hook or
+  signature program: an object a partial clone lacks is reported as not read. In a
+  parent repository it runs no filters, and reports the files they cover as not read
+  (athenaeum#4508). A `raw` folder committed as a link to another folder of the
+  repository is read where it leads.
+- `athenaeum doctor` output is harder to misread: characters that do not print, such as
+  a line break in a file name, are written as escapes, and the
+  `undeclared_vault_data` and `multi_target_divergence` rows give counts and locations
+  in place of record names (athenaeum#4508).
 - A note or page with a very long unbroken word, such as pasted base64 data, no longer holds
   up a run. The search for email addresses took time with the square of the word's length;
   now it grows with the length, and finds the same addresses. The same is true for a street

@@ -99,7 +99,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     # Several checks load the configuration; in one pass it is parsed, and its
     # notices are logged, once (athenaeum#4430).
-    with one_pass():
+    from athenaeum.storage import offline_git
+
+    # athenaeum#4508: doctor only looks, so no git it starts may fetch.
+    with one_pass(), offline_git():
         return _doctor(args)
 
 
