@@ -2912,6 +2912,7 @@ class StorageFacade:
         """
         if op in WRITE_OPERATIONS:
             self._require_usable_settings()
+            note_settings(self._knowledge_root)
         for name in locations:
             if name not in self._locations:
                 raise AccessDenied(op, name, "unknown location")
@@ -2952,7 +2953,6 @@ class StorageFacade:
                 f"{self._config.reason} when this process started. It can be used now, but "
                 "this process still has the default settings; start it again to write"
             )
-        note_settings(self._knowledge_root)
 
     def read_refusal(self, location: str | None = None) -> str | None:
         """Why the ambient caller may not read *location* (the default one), or ``None``.

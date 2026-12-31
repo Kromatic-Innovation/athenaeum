@@ -3390,13 +3390,16 @@ def history_stamp(root: Path | str) -> tuple[int, int] | None:
 
 
 def has_settings_record(root: Path | str) -> bool:
-    return (Path(root) / SETTINGS_RECORD_RELPATH).is_file()
+    try:
+        return (Path(root) / SETTINGS_RECORD_RELPATH).is_file()
+    except OSError:
+        return False  # a folder that cannot be looked at: doctor and the page checks say so
 
 
 def write_settings_record(root: Path | str) -> None:
     """Write the record at *root* once; a store without a ``wiki/`` has none."""
     path = Path(root) / SETTINGS_RECORD_RELPATH
-    if not path.parent.parent.is_dir() or path.is_file():
+    if not path.parent.parent.is_dir() or has_settings_record(root):
         return
     path.parent.mkdir(exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)

@@ -470,7 +470,8 @@ def test_a_run_goes_on_when_the_record_cannot_be_written(
     _key(monkeypatch, tmp_path)
     root = tmp_path / "k"
     assert main(["init", "--path", str(root)]) == 0
-    (root / "athenaeum.yaml").write_text(yaml.safe_dump({"storage": {"adapters": {"mine": _private("mine")}}}), encoding="utf-8")
+    mine = {"storage": {"adapters": {"mine": _private("mine")}}}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(mine), encoding="utf-8")
     folder = root / "wiki" / "_store"
     folder.mkdir(exist_ok=True)
     folder.chmod(0o500)
@@ -479,3 +480,13 @@ def test_a_run_goes_on_when_the_record_cannot_be_written(
     finally:
         folder.chmod(0o700)
     assert "could not record" in caplog.text
+
+
+def test_a_read_through_the_store_writes_no_record(tmp_path: Path) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS))
+    _pages(root)
+    store = storage.facade_for(root, storage.load_config(root))
+
+    store.undecided_values("plain.md", (root / "wiki" / "plain.md").read_bytes())
+
+    assert not (root / _RECORD).exists()

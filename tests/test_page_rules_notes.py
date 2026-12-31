@@ -150,7 +150,8 @@ def test_a_new_selected_note_goes_straight_to_the_private_store(
     assert _raws(git_root) == []
     _only_private_or_raw(git_root, LATER)
     assert not any("Newcomer" in r.getMessage() for r in caplog.records)
-    assert not any("newcomer" in p.read_text().lower() for p in (git_root / "wiki").glob("_*"))
+    written = [p for p in (git_root / "wiki").glob("_*") if p.is_file()]  # _store/ is a folder
+    assert not any("newcomer" in p.read_text().lower() for p in written)
 
 
 def test_a_new_note_waits_while_its_store_takes_no_page(
