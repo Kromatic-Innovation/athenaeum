@@ -26,6 +26,7 @@ from athenaeum.storage import (
     stored_key,
     txn,
 )
+from athenaeum.storage.backends import files as files_backend
 from tests.privacy_support import (
     COMPANY_PAGE,
     MAPPED,
@@ -795,6 +796,10 @@ def test_one_answer_reads_the_pages_once(
         return real(self, at)
 
     monkeypatch.setattr(restore_value.PointedTo, "_read", counted)
+    # A file written just now is listed by its content, an older one by its stat, and one
+    # that gets older while it is read looks changed and is read again. All by content here,
+    # so that only a page that really changed is read twice, however slow the machine is.
+    monkeypatch.setattr(files_backend, "RACY_WINDOW_NS", 10**18)
     assert answer(root, asked, "not private").applied
     assert all(value in text_of(root, PAGE) for value in values)
     assert reads and len(set(reads)) == len(reads)
