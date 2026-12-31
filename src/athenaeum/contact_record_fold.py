@@ -712,7 +712,7 @@ def _plan_canonical_fold(
     version: str | None = None
     if canonical_path is None:
         canonical_path = pii.free_record_path(
-            pii.default_uid_record_path(root, canonical_uid), canonical_uid
+            pii.default_uid_record_path(root, canonical_uid), canonical_uid, damaged=True
         )
         # A record minted by a writer that raced us is the canonical now.
         if local.probe(canonical_path).exists:

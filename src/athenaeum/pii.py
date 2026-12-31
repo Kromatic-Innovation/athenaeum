@@ -172,6 +172,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import random
@@ -1645,34 +1646,56 @@ def default_bounce_record_path(contacts_root: Path, identifier: str) -> Path:
     return Path(contacts_root) / f"contact-{slugify(identifier)}.md"
 
 
-def free_record_path(preferred: Path, uid: str | None, identifier: str | None = None) -> Path:
+def free_record_path(
+    preferred: Path, uid: str | None, identifier: str | None = None, *, damaged: bool = False
+) -> Path:
     """*preferred*, or the first name after it (``<name>-2.md``) that is not somebody else's.
 
     A file name says nothing about whose record it is (athenaeum#4545): two addresses can give
     one name, and a record keeps its name when its address is replaced. Only the ``uid`` in it
-    counts. A record that names nobody can be used when *identifier*, if one is given, is the
-    address it is about. One that cannot be read is answered as it is: no caller writes to it.
+    counts. A record that names nobody is *uid*'s when its file is called that, and can be used
+    when *identifier* is an address it is about. One whose fields cannot be read is taken.
+
+    One that is not text at all is answered as it is, for a caller that looks for that before
+    it writes; with *damaged* it is taken too.
     """
-    wanted, n = _normalize_frontmatter_uid(uid), 1
-    path = preferred
-    while _present(path) and not _is_record_for(path, wanted, identifier):
-        n += 1
-        path = preferred.with_name(f"{preferred.stem}-{n}{preferred.suffix}")
-    return path
+    for path in _names_from(preferred):
+        if not _present(path) or _is_record_for(path, uid, identifier, damaged=damaged):
+            return path
+    raise AssertionError("unreachable")
 
 
-def _is_record_for(path: Path, uid: str, identifier: str | None) -> bool:
+def _names_from(preferred: Path) -> Iterator[Path]:
+    yield preferred
+    for n in itertools.count(2):
+        yield preferred.with_name(f"{preferred.stem}-{n}{preferred.suffix}")
+
+
+def _is_record_for(
+    path: Path, uid: str | None, identifier: str | None, *, damaged: bool = False
+) -> bool:
+    wanted = _normalize_frontmatter_uid(uid)
     try:
         meta, _ = parse_frontmatter(_read_page_text(path))
     except UnicodeDecodeError:
-        return True
-    meta = meta if isinstance(meta, dict) else {}
-    there = _normalize_frontmatter_uid(meta.get("uid"))
-    if there or identifier is None:
-        return there in ("", uid)
+        return not damaged
+    if not isinstance(meta, dict) or not meta:
+        return False  # its fields cannot be read, so nobody knows whose it is
+    if there := _normalize_frontmatter_uid(meta.get("uid")):
+        return there == wanted
     about = [*identifiers_on_record(meta), str(meta.get("identifier") or "")]
-    named = {normalize_identifier(value) for value in about} - {""}
-    return not named or normalize_identifier(identifier) in named
+    named = {normalize_identifier(value) for value in about}
+    return (wanted != "" and path.stem == wanted) or (
+        identifier is not None and normalize_identifier(identifier) in named - {""}
+    )
+
+
+def _look_again_if_listed(preferred: Path, target: Path, identifier: str) -> None:
+    """Raise when a record whose name was passed over on the way to *target* has *identifier*:
+    another process filed it since the lookup, so there must be no second one."""
+    for path in itertools.takewhile(lambda name: name != target, _names_from(preferred)):
+        if record_lists_identifier(read_bounce_record(path), identifier):
+            raise storage.ConflictError(f"{path.name} was made by another process")
 
 
 #: List-valued frontmatter fields on a contacts-surface record that hold the
@@ -3480,6 +3503,7 @@ def record_contact_value(
     # the uid's own record instead.
     if field == "emails":
         target = free_record_path(preferred, wanted_uid, identifier)
+        _look_again_if_listed(preferred, target, identifier)
     else:
         target = resolve_contact_record_for_uid(
             contacts_root, wanted_uid, filing=True
@@ -3498,7 +3522,8 @@ def record_contact_value(
                 ", ".join(path.name for path in unreadable),
             )
     version = _version_of(target)
-    if version is not None and not _is_record_for(target, wanted_uid, identifier):
+    about = identifier if field == "emails" else None  # as the name was chosen
+    if version is not None and not _is_record_for(target, wanted_uid, about):
         raise storage.ConflictError(f"{target.name} is another person's by now")
     existing_meta = read_bounce_record(target)
     existing_body = ""
@@ -4299,8 +4324,9 @@ def mark_bounced(
     listed = target is not None  # else the file name is all that leads to it
     if target is None:
         target = free_record_path(preferred, None, identifier)
+        _look_again_if_listed(preferred, target, identifier)
     version = _version_of(target)
-    if version is not None and not listed and not _is_record_for(target, "", identifier):
+    if version is not None and not listed and not _is_record_for(target, None, identifier):
         raise storage.ConflictError(f"{target.name} is another person's by now")
     existing_meta = read_bounce_record(target)
     existing_body = ""
@@ -5603,7 +5629,8 @@ def read_surface_record(
       untouched; or
     - the deterministic ``{uid}.md`` path with empty ``meta``/``body`` when
       neither exists (the mint case); another name when a record of somebody
-      else has that one (:func:`free_record_path`).
+      else has that one (:func:`free_record_path`). A ``{uid}.md`` that names
+      nobody is read as it is, so that a writer keeps what is in it.
 
     *index* (athenaeum#3995) is an already-built :class:`ExcludedRecordIndex` over
     *surface_root*, so a caller reading many records pays the surface scan once
@@ -5619,7 +5646,10 @@ def read_surface_record(
         meta, body = parse_frontmatter(_read_page_text(existing_path))
         return existing_path, (meta if isinstance(meta, dict) else {}), body
 
-    canonical_path = free_record_path(surface_root / f"{uid}.md", uid)
+    canonical_path = free_record_path(surface_root / f"{uid}.md", uid, damaged=True)
+    if _present(canonical_path):  # named after *uid*, and names nobody else
+        meta, body = parse_frontmatter(_read_page_text(canonical_path))
+        return canonical_path, (meta if isinstance(meta, dict) else {}), body
     legacy_path = surface_root / f"{uid}.json"
     if _present(legacy_path):
         try:

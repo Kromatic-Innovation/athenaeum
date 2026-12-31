@@ -258,15 +258,119 @@ def test_two_processes_that_need_one_file_name(root: Path, tmp_path: Path) -> No
     assert len(found) == 2
 
 
-def test_two_processes_that_file_one_address_for_two_people(root: Path, tmp_path: Path) -> None:
+def test_two_processes_that_file_the_same_addresses_for_two_people(
+    root: Path, tmp_path: Path
+) -> None:
     """The first one has it; the other is told that it is somebody else's."""
     with opened(root) as store:
         build_attribution_context(store, load_config(root))
-    said = _together(
-        tmp_path, (str(root), JOE, "Joe", VALUE), (str(root), PERSON_UID, "Ada", VALUE)
-    )
-    assert sorted(said) == ["minted", "other-entity"]
-    assert [found for found in records(root).values() if found] == [[VALUE]]
+    values = [f"joe.brown@home{n}.example.com" for n in range(12)]
+    both = ((str(root), JOE, "Joe", *values), (str(root), PERSON_UID, "Ada", *values))
+    said = [each.split() for each in _together(tmp_path, *both)]
+    assert [sorted(pair) for pair in zip(*said, strict=True)] == [["minted", "other-entity"]] * 12
+    assert sorted(value for each in records(root).values() for value in each) == sorted(values)
+
+
+def _filed_just_before(
+    store: Any, root: Path, monkeypatch: pytest.MonkeyPatch, value: str = VALUE
+) -> None:
+    """Another process files *value* for Joe after it was looked up and before a name is
+    chosen."""
+    choose = pii.free_record_path
+
+    def first(*args: Any, **kwargs: Any) -> Path:
+        monkeypatch.setattr(pii, "free_record_path", choose)
+        file_for(store, root, JOE, "Joe Brown", value)
+        return choose(*args, **kwargs)
+
+    monkeypatch.setattr(pii, "free_record_path", first)
+
+
+def test_an_address_filed_in_between_is_not_filed_for_a_second_person(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with opened(root) as store:
+        _filed_just_before(store, root, monkeypatch)
+        done = file_for(store, root, PERSON_UID, "Ada Quill")
+    assert (done.outcome, records(root)) == ("other-entity", {JOE: [VALUE]})
+
+
+def test_a_bounce_goes_on_the_record_that_was_made_in_between(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with opened(root) as store:
+        _filed_just_before(store, root, monkeypatch)
+        place = build_attribution_context(store, load_config(root)).contacts_place
+        path, _ = pii.mark_bounced(place, VALUE, diagnostic="550", observed_at="x", source="n")
+        assert pii.uid_on_record(path) == JOE
+    assert len(list((root / "vault").glob("*.md"))) == 1
+
+
+# --- a record whose fields cannot be read, or that names nobody ---
+
+UNREADABLE = {
+    "yaml": f"---\nuid: {JOE}\nname: [Joe\n---\n\nKeep this.\n",
+    "text": "Keep this.\n",
+    "no-end": f"---\nuid: {JOE}\n\nKeep this.\n",
+    "mark": f"\ufeff---\nuid: {JOE}\n---\n\nKeep this.\n",
+}
+
+
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE)
+def test_a_record_that_cannot_be_read_as_fields_is_left_alone(root: Path, text: str) -> None:
+    from athenaeum.contact_record_fold import fold_absorbed_contact_records
+
+    (root / "vault").mkdir(exist_ok=True)
+    named = pii.default_bounce_record_path(root / "vault", VALUE)
+    own = root / "vault" / f"{PERSON_UID}.md"
+    for path in (named, own):
+        path.write_text(text, encoding="utf-8")
+    with opened(root) as store:
+        place = build_attribution_context(store, load_config(root)).contacts_place
+        mark = {"diagnostic": "550", "observed_at": "2024-01-02", "source": "a note"}
+        pii.mark_bounced(place, SAME_NAME, **mark)
+        file_for(store, root, JOE, "Joe Brown")
+        path, meta, body = pii.read_surface_record(root / "vault", PERSON_UID)
+        assert (path.name, meta, body) == (f"{PERSON_UID}-2.md", {}, "")
+        fold_absorbed_contact_records(place, [(JOE, PERSON_UID)])
+    assert {named.read_text(encoding="utf-8"), own.read_text(encoding="utf-8")} == {text}
+    assert records(root)[PERSON_UID] == [VALUE]
+
+
+@pytest.mark.parametrize("field", ["phones", "alt_emails"])
+def test_a_file_named_after_the_person_that_has_no_uid_is_theirs(root: Path, field: str) -> None:
+    (root / "vault").mkdir(exist_ok=True)
+    own = root / "vault" / f"{PERSON_UID}.md"
+    text = render_frontmatter({"pii": True, "emails": [LATER], "note": "keep"}) + "\nKeep this.\n"
+    own.write_text(text, encoding="utf-8")
+    path, meta, body = pii.read_surface_record(root / "vault", PERSON_UID)
+    assert path == own and meta["note"] == "keep" and "Keep this." in body
+    value = "+1 415 555 0134" if field == "phones" else VALUE
+    with opened(root) as store:
+        done = file_for(store, root, PERSON_UID, "Ada Quill", value, field)
+    assert (done.outcome, done.path) == ("minted", own)
+    meta, body = parse_frontmatter(own.read_text(encoding="utf-8"))
+    assert meta[field] == [value] and meta["emails"] == [LATER] and "Keep this." in body
+
+
+def test_a_rename_that_was_stopped_before_the_old_page_went_is_finished(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import storage_migrate
+
+    argv = _named_by_address(root)
+
+    def end(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage_migrate, "erase_file", end)
+        with pytest.raises(KeyboardInterrupt):
+            main(argv)
+    assert (root / "wiki" / "jane-doe.md").exists()
+    assert main(argv) == 0
+    assert not (root / "wiki" / "aaaa0005-jane-doe-at-acme.md").exists()
+    assert records(root) == {"aaaa0005": ["jane.doe@acme.example.com"]}
 
 
 # --- doctor ---
@@ -313,6 +417,49 @@ def test_doctor_reads_the_pointers_when_the_record_has_no_name(root: Path) -> No
     card.write_text(render_frontmatter({"record_id": "1" * 32, "held_in": held}) + "\n", "utf-8")
     row = _row(root)
     assert row.status == "warn" and f"Joe Brown ({JOE})" in row.detail
+
+
+@pytest.mark.parametrize("title", [LATER, "+1 415 555 0134"])
+@pytest.mark.parametrize("has_uid", [True, False])
+def test_doctor_shows_no_page_name_that_is_an_address_or_a_number(
+    root: Path, title: str, has_uid: bool
+) -> None:
+    text = page(JOE, "person", "Joe Brown").replace("name: Joe Brown", f'name: "{title}"')
+    path = root / "wiki" / JOE_PAGE
+    path.write_text(text if has_uid else text.replace(f"uid: {JOE}\n", ""), encoding="utf-8")
+    (root / "vault").mkdir(exist_ok=True)
+    meta = {"uid": PERSON_UID, "contact_of": title, "pii": True, "emails": [VALUE]}
+    (root / "vault" / "contact-x.md").write_text(render_frontmatter(meta) + "\n", "utf-8")
+    row = _row(root)
+    assert row.status == "warn" and title not in row.detail
+    named = JOE if has_uid else "a page whose name looks like an address or a number"
+    assert f"{named}: now under Ada Quill" in row.detail
+
+
+def test_doctor_is_quiet_after_the_repair_the_guide_describes(root: Path) -> None:
+    from athenaeum.contact_record_check import _stored_key
+
+    with opened(root) as store:
+        joes = file_for(store, root, JOE, "Joe Brown", LATER).path
+        file_for(store, root, PERSON_UID, "Ada Quill")
+        key = _stored_key(store, load_config(root))
+    assert joes is not None and key is not None
+    # Her pointer still names the file that is Joe's again.
+    held = {"uid": PERSON_UID, "field": "emails", "key": key.of(VALUE), "location": "vault"}
+    card = root / "vault" / "sensitivity" / "contact-details" / f"{'1' * 32}.md"
+    card.parent.mkdir(parents=True)
+    meta = {"record_id": "1" * 32, "held_in": {**held, "record": joes.name}}
+    card.write_text(render_frontmatter(meta) + "\n", "utf-8")
+    assert _row(root).status == "ok"
+    meta["held_in"]["key"] = key.of("gone@home.example.com")
+    card.write_text(render_frontmatter(meta) + "\n", "utf-8")
+    assert _row(root).status == "warn"
+
+
+def test_doctor_counts_a_record_with_a_value_yaml_refuses(root: Path) -> None:
+    (root / "vault").mkdir(exist_ok=True)
+    (root / "vault" / "contact-x.md").write_text("---\nuid: !!bool x\n---\n", encoding="utf-8")
+    assert "1 could not be read" in _row(root).detail
 
 
 def test_doctor_takes_a_new_name_of_a_page_for_nothing_else(root: Path) -> None:

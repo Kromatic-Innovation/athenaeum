@@ -892,6 +892,13 @@ def _name_email_deferred_reason(email: str) -> str:
     return "ambiguous local-part (initial-blob or too short to name confidently)"
 
 
+def _is_page_of(data: bytes, uid: object) -> bool:
+    """Whether the page with the text *data* has the uid *uid*."""
+    meta, _ = parse_frontmatter(data.decode("utf-8", "replace"))
+    there = str(meta.get("uid") or "").strip() if isinstance(meta, dict) else ""
+    return there != "" and there == str(uid or "").strip()
+
+
 def plan_name_email_rename(
     page_path: Path,
     config: dict[str, Any] | None,
@@ -966,7 +973,9 @@ def plan_name_email_rename(
     new_slug = slugify(display_name)
     new_filename = f"{new_slug}.md"
     new_page_path = page_path.with_name(new_filename)
-    if new_page_path != page_path and read_file(new_page_path) is not None:
+    there_now = read_file(new_page_path) if new_page_path != page_path else None
+    # A rename that was stopped halfway has made the new page and not removed the old one.
+    if there_now is not None and not _is_page_of(there_now, meta.get("uid")):
         # The rename would replace that page, and no undo copy is kept of it.
         return NameEmailRenamePlan(
             page_path=page_path,
@@ -995,7 +1004,9 @@ def plan_name_email_rename(
     excluded_page_text = _render_excluded_record(entity, [email], [])
     if is_pii_class_excluded(config):
         # One of that name can be somebody else's; one of this person is added to.
-        excluded_page_path = free_record_path(excluded_page_path, str(meta.get("uid") or ""))
+        excluded_page_path = free_record_path(
+            excluded_page_path, str(meta.get("uid") or ""), email, damaged=True
+        )
         existing = read_file(excluded_page_path)
         if existing is not None:
             there, there_body = parse_frontmatter(existing.decode("utf-8"))
