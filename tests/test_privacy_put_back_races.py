@@ -97,7 +97,7 @@ def many_statuses(go: str, root: str, record_id: str, pages: str) -> None:
 def together(tmp_path: Path, what: Callable[..., None], *args: tuple[str, ...]) -> list[str]:
     """What *what* prints, called in one process for each of *args* at the same time."""
     go = tmp_path / "go"
-    code = f"import sys; from {__name__} import {what.__name__} as f; f(*sys.argv[1:])"
+    code = f"import sys; from {what.__module__} import {what.__name__} as f; f(*sys.argv[1:])"
     running = [
         subprocess.Popen(
             [sys.executable, "-c", code, str(go), *each],

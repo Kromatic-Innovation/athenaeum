@@ -1403,6 +1403,8 @@ def _owner_let(
     return row is not None and (row.by, row.outcome) == (BY_OPERATOR, OUTCOME_CLEAR)
 
 
+#: What the name of a suspect file has in it.
+SUSPECTS_FOLDER = "/_attribution/suspects/"
 #: The page or the card was changed by another process, and the value is not on the page.
 CHANGED = "changed"
 #: What the owner is told about a value that was to go back.
@@ -1536,6 +1538,8 @@ def _remove_returned(
             return
         pages = _Pointers(store, config)
         for one in needed:
+            if any(SUSPECTS_FOLDER in f"/{name}" for _, _, name in found.get(one, ())):
+                left[one].keep(one[1])  # until the suspect is placed (athenaeum#4517)
             for location, namespace, name in found.get(one, ()):
                 if namespace != "pages" or (location, name) not in pages.files:
                     continue

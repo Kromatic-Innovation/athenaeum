@@ -218,11 +218,15 @@ def _resolve_roots(
     return knowledge_root, config, contacts_place
 
 
+#: What is shown for a suspect whose value cannot be read any more.
+NO_RECORD = "(its private record is gone or cannot be read, or its contact record lost it)"
+
+
 def _suspect_to_json(suspect: Any) -> dict[str, Any]:
     return {
         "suspect_id": suspect.suspect_id,
         "path": str(suspect.path),
-        "value": suspect.value,
+        "value": suspect.value or None,
         "value_key": suspect.value_key,
         "target_uid": suspect.target_uid,
         "target_name": suspect.target_name,
@@ -239,7 +243,7 @@ def _suspect_to_json(suspect: Any) -> dict[str, Any]:
 def _render_suspect(suspect: Any) -> str:
     lines = [
         f"## {suspect.suspect_id}",
-        f"  value:       {suspect.value}",
+        f"  value:       {suspect.value or NO_RECORD}",
         f"  value_key:   {suspect.value_key}",
         f"  target:      {suspect.target_name or '(unnamed)'} (uid={suspect.target_uid})",
         f"  writer:      {suspect.writer or '(unrecorded)'}",
@@ -277,19 +281,23 @@ def cmd_attribution(args: argparse.Namespace) -> int:
 def _cmd_show(args: argparse.Namespace) -> int:
     from athenaeum.pii import PII_ENTITY_CLASS, ExcludedSurfaceUnavailable
     from athenaeum.pii_attribution import SuspectIdError, read_suspect
+    from athenaeum.suspect_records import reader
 
     knowledge_root, config, contacts_place = _resolve_roots(args)
     contacts_root = _root_path(contacts_place)
     suspect = None
+    store = facade_for(knowledge_root, config)
     try:
         # Reads the old place too: showing a value moves nothing.
         for contacts_root in attribution_roots_for_read(
-            facade_for(knowledge_root, config),
+            store,
             config,
             surface_class=PII_ENTITY_CLASS,
             given=contacts_place,
         ):
-            suspect = read_suspect(contacts_root, args.suspect_id)
+            suspect = read_suspect(
+                contacts_root, args.suspect_id, read=reader(store, config)
+            )
             if suspect is not None:
                 break
     except SuspectIdError as exc:
@@ -453,6 +461,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
     from athenaeum.clock import now_iso
     from athenaeum.pii import ExcludedSurfaceUnavailable
     from athenaeum.storage import content_reader_for, load_entity_index
+    from athenaeum.suspect_records import reader
 
     knowledge_root, config, contacts_place = _resolve_roots(args)
     wiki_root = knowledge_root / "wiki"
@@ -473,13 +482,22 @@ def _cmd_place(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        suspect = pii_attribution.read_suspect(contacts_root, args.suspect_id)
+        suspect = pii_attribution.read_suspect(
+            contacts_root, args.suspect_id, read=reader(store, config)
+        )
     except (pii_attribution.SuspectIdError, ExcludedSurfaceUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if suspect is None:
         print(
             f"error: no parked suspect {args.suspect_id!r} under {contacts_root}",
+            file=sys.stderr,
+        )
+        return 1
+    if not suspect.value:
+        print(
+            f"error: suspect {args.suspect_id!r} was not placed. Its value cannot be read: "
+            f"{NO_RECORD.strip('()')}",
             file=sys.stderr,
         )
         return 1
@@ -579,6 +597,8 @@ def _cmd_place(args: argparse.Namespace) -> int:
                 else None
             ),
         )
+        if placement.path is not None:
+            pii_attribution.settle_suspect(context, suspect.suspect_id, placement.placed_uid)
     except _NothingFiled as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

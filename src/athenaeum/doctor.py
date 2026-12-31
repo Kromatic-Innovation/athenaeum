@@ -3135,7 +3135,7 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
     counts and folders, never a value or the key. Read-only.
     """
     from athenaeum.pii import PII_ENTITY_CLASS
-    from athenaeum.pii_attribution import require_usable_key
+    from athenaeum.pii_attribution import count_suspects_with_value, require_usable_key
     from athenaeum.storage import (
         AttributionKeyError,
         StorageConfigError,
@@ -3145,6 +3145,7 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
     name = "attribution_files"
     try:
         found = describe_attribution_files(store, config, PII_ENTITY_CLASS)
+        old = count_suspects_with_value(store, config)
     except StorageConfigError as exc:
         return CheckResult(name, "skip", f"the storage settings cannot be used: {exc}")
     except (AccessDenied, local.LocalRefusal, BackendKeyError):
@@ -3267,6 +3268,10 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
             "`_key.from-*`; the one in use is `_key`"
         )
         fixes.append("keep them: they still match hashes logged under them")
+    waiting = (
+        f"{old} parked value(s) are still stored in their suspect file; each `athenaeum run` "
+        "changes some of these files to name the private record instead"
+    )
     if not problems:
         detail = "no attribution file is misplaced or uncommitted"
         if found.committed and found.files:
@@ -3274,7 +3279,9 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
                 f"; the {found.files} in {found.root}, the location storage.mapping.pii names, "
                 "are inside this repository, so every commit and push includes them"
             )
-        return CheckResult(name, "ok", detail)
+        return CheckResult(name, "ok", f"{detail}; {waiting}" if old else detail)
+    if old:
+        problems.append(waiting)
     return CheckResult(
         name, "fail" if unusable else "warn", "; ".join(problems), fix="; ".join(fixes)
     )

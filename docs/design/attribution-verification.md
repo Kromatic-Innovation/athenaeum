@@ -163,8 +163,10 @@ left out of commits (`athenaeum.storage.attribution_files`,
 moved there. `<contacts_root>` below is whichever of the two applies:
 
 - `<contacts_root>/_attribution/suspects/<value_key>-<target_uid>.md`, one per
-  parked (value, target) pair. It holds the value, the target uid, the writer,
-  the source ref, the fired checks and the candidates. Re-parking the same pair
+  parked (value, target) pair. It names the private record of the value
+  (`record`, athenaeum#4517) and holds the target uid, the writer, the source ref,
+  the fired checks and the candidates. A file from before holds the value itself
+  and works as before until a run changes it. Re-parking the same pair
   merges into the same file, so parking is idempotent.
 - `<contacts_root>/_attribution_log.jsonl`. One row per verdict, carrying
   `value_key`, uids, writer, disposition, check ids and mode, but no value.

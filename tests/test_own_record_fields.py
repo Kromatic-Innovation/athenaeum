@@ -171,6 +171,26 @@ def _routed_value(root: Path) -> None:
     _record(root, text, f"sensitivity/secret/{'0' * 32}.md")
 
 
+def _withheld(root: Path) -> None:
+    from athenaeum.storage.withheld import Card, HeldIn
+
+    held_in = HeldIn(UID, "emails", "0" * 64, "excluded", f"{UID}.md")
+    card = Card(
+        "1" * 32, "contact-details", "emails", "matched", (UID, "page-b"), held_in,
+        on=(("page-b", "unsure"),), seems=(("page-b", "a work address"),),
+    )
+    text = card.render("somebody@example.org")
+    _record(root, text, f"sensitivity/contact-details/{'1' * 32}.md")
+
+
+def _suspect_from_before(root: Path) -> None:
+    _suspect(root)
+    (path,) = (root / "excluded" / "_attribution" / "suspects").glob("*.md")
+    text = path.read_text(encoding="utf-8")
+    before = "---\nvalue: x@example.org\nplaced_on: uid-a\n"
+    path.write_text(text.replace("---\n", before, 1), encoding="utf-8")
+
+
 WRITERS: dict[str, Callable[[Path], None]] = {
     "migration": _migrate,
     "contact": _mint_contact,
@@ -180,7 +200,9 @@ WRITERS: dict[str, Callable[[Path], None]] = {
     "fold": _fold,
     "section": _section,
     "suspect": _suspect,
+    "suspect-from-before": _suspect_from_before,
     "routed-value": _routed_value,
+    "withheld-value": _withheld,
 }
 
 #: Each function that renders such a record, and the writer above that runs it.
@@ -268,7 +290,7 @@ def test_every_writer_is_run_here() -> None:
             if calls & {"render_frontmatter", "write_surface_record"}:
                 found.add(f"{module}.{func.name}")
     assert found == set(RENDERERS) | NOT_A_RECORD_WRITER
-    assert set(RENDERERS.values()) == set(WRITERS)
+    assert set(RENDERERS.values()) | {"suspect-from-before", "withheld-value"} == set(WRITERS)
 
 
 def test_a_field_counts_only_on_its_own_kind_of_record() -> None:

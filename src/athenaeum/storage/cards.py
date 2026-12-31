@@ -114,6 +114,8 @@ def _put_for(card: Card, page: str, state: str, seems: str) -> Card:
     if page:
         put = card.with_statuses({page: _status_after(card.status(page), state)})
         return put.with_view(page, seems) if seems else put
+    if card.state == STATE_RETURNED:
+        return replace(card, state=state)  # something else needs it again
     return replace(card, state=STATE_MATCHED) if state == STATE_MATCHED else card
 
 
@@ -143,6 +145,7 @@ class Cards:
         *,
         field: str | None,
         warned: set[str] | None = None,
+        location: str | None = None,
     ) -> None:
         #: The damaged cards a warning has named; the caller keeps it for a whole run.
         self._warned = set() if warned is None else warned
@@ -151,7 +154,8 @@ class Cards:
         self._rule = rule
         self.rule = rule.name
         self._key = key
-        self.location = card_location(rule, field, config)
+        #: *location* is for a caller that looks for cards from before a setting changed.
+        self.location = location or card_location(rule, field, config)
         self._dest: Destination = location_destination(store, config, location=self.location)
         self._folder = f"{VAULT_RECORD_DIR}/{rule.name}"
         self._ids: dict[str, str] | None = None
@@ -350,6 +354,46 @@ class Cards:
         meta, _ = parse_frontmatter((raw or b"").decode("utf-8"))
         return self._held_value(card.held_in, meta)
 
+    def leave_to(self, record_id: str, held_in: HeldIn) -> bool:
+        """Take the value out of the card and name the contact record that has it too.
+
+        ``False`` when the card has none any more, or the value cannot be read there as the
+        card has it; then nothing is written.
+        """
+        for wait in _waits():
+            card = self._read(record_id)
+            if card is None or card.value is None:
+                return False
+            there = replace(card, held_in=held_in, value=None)
+            if self._value_at(there, card.value) != card.value:
+                return False
+            if self._change(record_id, card, there, value=card.value):
+                return True
+            wait()
+        raise ConflictError(f"{self._name(record_id)} kept changing")
+
+    def take_back(self, record_id: str, value: str) -> None:
+        """Hold *value* in the card itself: the contact record it names is about to go."""
+        for wait in _waits():
+            card = self._read(record_id)
+            if card is None or card.held_in is None:
+                return
+            if self._change(
+                record_id, card, replace(card, held_in=None, value=value), value=value
+            ):
+                return
+            wait()
+        raise ConflictError(f"{self._name(record_id)} kept changing")
+
+    def keep(self, record_id: str) -> None:
+        """The card stays although no page has its pointer, because a suspect names it."""
+        self._alter(
+            record_id,
+            lambda card: replace(card, state=STATE_UNSURE)
+            if card.state == STATE_RETURNED
+            else card,
+        )
+
     def returned(self) -> Iterator[Card]:
         """The cards whose value is back on the last page they knew."""
         pages = dir_view(self._dest.root).pages
@@ -461,8 +505,11 @@ class Cards:
             wait()
         raise ConflictError(f"{self._name(record_id)} kept changing")
 
-    def _change(self, record_id: str, card: Card, changed: Card) -> bool:
-        """Write *changed* over *card*; ``False`` when the card is not that one any more."""
+    def _change(
+        self, record_id: str, card: Card, changed: Card, *, value: str | None = None
+    ) -> bool:
+        """Write *changed* over *card*; ``False`` when the card is not that one any more. With
+        *value*, the whole card is written, else what it says of its pages."""
         if changed == card:
             return True
         pages, name = dir_view(self._dest.root).pages, self._name(record_id)
@@ -471,7 +518,7 @@ class Cards:
         if meta is None or raw is None or card_from(raw.decode("utf-8"), self._rule.name) != card:
             return False
         try:
-            text = _with_statuses_of(raw, changed)
+            text = _with_statuses_of(raw, changed) if value is None else changed.render(value)
             put_record(self._dest, name, text, expect=meta.version)
         except ConflictError:
             return False

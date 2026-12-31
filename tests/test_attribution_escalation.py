@@ -1976,7 +1976,11 @@ class TestReadSuspect:
             shadow=True,
         )
         suspect_id = pii_attribution.suspect_id_for(verdict.value_key, _TARGET_UID)
-        suspect = pii_attribution.read_suspect(context.contacts_root, suspect_id)
+        suspect = pii_attribution.read_suspect(
+            context.contacts_root,
+            suspect_id,
+            read=pii_attribution.suspect_value_reader(context),
+        )
         assert suspect is not None
         assert suspect.value == _VALUE
         assert suspect.target_uid == _TARGET_UID

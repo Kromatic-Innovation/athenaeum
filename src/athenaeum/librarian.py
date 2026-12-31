@@ -7551,6 +7551,7 @@ def _run_privacy_review_phase(ctx: RunContext) -> None:
         return
     with _deciding_privacy(ctx):
         privacy_questions.review(run_knowledge_store(ctx), ctx.config)
+        pii_attribution.settle_suspects(run_knowledge_store(ctx), ctx.config)
 
 
 def _run_entity_tier_phase(ctx: RunContext) -> None:

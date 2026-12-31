@@ -152,9 +152,13 @@ a read that could say whether somebody may be contacted stops with an error unti
 file is repaired.
 
 A **matched** email address or number whose owner is not clear is also set aside as a suspect
-(`athenaeum attribution`), so for now it is stored in two private places. One nobody is sure
-about is not: it has its record, and the question below. Suspects from before stay as they
-are, and the `attribution` commands work on them as before.
+(`athenaeum attribution`). The suspect names the private record and does not hold the value, so
+the value is stored once. The record stays while a suspect names it, also when you call the value
+not private. `athenaeum attribution place` puts the value on a contact record, and the private
+record then names that one. When the value is taken off that contact record later, the suspect
+and older pointers do not lead to it any more: `athenaeum attribution show` says so, and `place`
+refuses. Suspects from before are changed by the next runs, at most 500 in one run.
+`athenaeum doctor` counts the ones that are left in its `attribution_files` row.
 
 Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed hash of the
 value, never the value. It holds for that page only, and it goes along when the page is merged

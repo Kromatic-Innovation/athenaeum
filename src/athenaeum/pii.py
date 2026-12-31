@@ -4603,6 +4603,7 @@ OWN_RECORD_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         ("value_key", "target_uid"),
         frozenset(
             {
+                "record",
                 "value",
                 "value_key",
                 "target_uid",
@@ -4614,6 +4615,7 @@ OWN_RECORD_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
                 "shadow",
                 "updated_at",
                 "judgement",
+                "placed_on",
             }
         ),
     ),
@@ -4629,6 +4631,11 @@ OWN_RECORD_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
                 "created",
             }
         ),
+    ),
+    # One value a privacy rule took off a page (:class:`athenaeum.storage.withheld.Card`).
+    (
+        ("record_id", "rule_field"),
+        frozenset({"rule_field", "pages", "state", "on", "seems", "held_in"}),
     ),
 )
 

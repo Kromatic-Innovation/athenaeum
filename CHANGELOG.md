@@ -267,6 +267,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   took off a page while nobody could decide about it. An answer that cannot be carried out at
   once is tried again on every run, and `athenaeum privacy holds` lists it. See
   [Putting a value back](docs/guides/privacy-rules.md#putting-a-value-back) (athenaeum#4001).
+- A contact value whose owner is unclear is stored once: the suspect file names the private record
+  and holds no value. `athenaeum attribution show` and `place` work as before. Each run changes at
+  most 500 suspect files from earlier versions, and `athenaeum doctor` counts the ones that are
+  left (athenaeum#4517).
 - Frontmatter fields a note brings along are checked against the privacy rules too, each text
   and number in them on its own. One that is private, or not clear, leaves a pointer, and the
   rest of the field stays. When a setting names a private location for such values, the first

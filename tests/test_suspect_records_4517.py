@@ -1,0 +1,550 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The value of an attribution suspect is in its private record, once (athenaeum#4517).
+
+Every person, organisation and address here is invented."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from athenaeum import doctor, pii, pii_attribution, suspect_records
+from athenaeum._cmd_attribution import NO_RECORD
+from athenaeum.cli import main
+from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.storage import PointedTo, load_config
+from tests.privacy_support import (
+    MAPPED,
+    PERSON_PAGE,
+    PERSON_UID,
+    Model,
+    compile_store,
+    message,
+    note,
+    opened,
+    page,
+    seed,
+    text_of,
+)
+from tests.test_privacy_put_back import cards_of, copies
+from tests.test_privacy_put_back_races import POINTER, ready, together
+from tests.test_privacy_questions import answer, questions
+
+#: On Ada's page, with a name in it that is somebody else's.
+VALUE = "joe.brown@home.example.com"
+JOE_UID = "aaaa0003"
+WRITERS = [
+    pii_attribution.WRITER_PROSE_COMPILE,
+    pii_attribution.WRITER_CORRECTION_ADD,
+    pii_attribution.WRITER_PII_MIGRATION,
+    pii_attribution.WRITER_CONTACT_FOLD,
+]
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", "0")
+    pages = {
+        PERSON_PAGE: page(PERSON_UID, "person", "Ada Quill"),
+        f"{JOE_UID}-joe-brown.md": page(JOE_UID, "person", "Joe Brown"),
+    }
+    return seed(tmp_path / "k", MAPPED, pages=pages)
+
+
+def context_of(store: Any, root: Path) -> pii_attribution.AttributionContext:
+    return pii_attribution.build_attribution_context(store, load_config(root))
+
+
+def park(
+    store: Any,
+    root: Path,
+    value: str = VALUE,
+    uid: str = PERSON_UID,
+    writer: str = pii_attribution.WRITER_CORRECTION_ADD,
+    shadow: bool = True,
+) -> Path:
+    context = context_of(store, root)
+    verdict = pii_attribution.AttributionVerdict(
+        disposition=pii_attribution.DISPOSITION_SUSPECT,
+        checks=(pii_attribution.CheckEvidence(check_id=pii_attribution.CHECK_D2_HELD_ELSEWHERE),),
+        candidates=(JOE_UID,),
+        value_key=pii_attribution.value_key_for(context, value),
+    )
+    return pii_attribution.park_suspect(
+        context,
+        value,
+        verdict,
+        target_uid=uid,
+        target_name="Ada Quill",
+        writer=writer,
+        source_ref="raw/sessions/note.md",
+        shadow=shadow,
+    )
+
+
+def with_its_value(path: Path, value: str = VALUE) -> str:
+    """Make the suspect file at *path* one as earlier versions wrote it."""
+    meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+    meta.pop("record", None)
+    text = render_frontmatter({"value": value, **meta}) + "\n" + body
+    path.write_text(text, encoding="utf-8")
+    return text
+
+
+def suspects(root: Path) -> list[Path]:
+    return sorted(root.rglob("_attribution/suspects/*.md"))
+
+
+def met(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A run takes the value off Ada's page and parks it; the suspect."""
+    note(root, 0, "Ada Quill gave another address today.\n")
+    model = Model({VALUE: "match"}, merge={"Ada Quill": f"Write to {VALUE} on weekdays."})
+    compile_store(root, model, monkeypatch)
+    (suspect,) = suspects(root)
+    return suspect
+
+
+def shown(root: Path, suspect: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    capsys.readouterr()
+    assert main(["attribution", "show", suspect.stem, "--path", str(root), "--json"]) == 0
+    found: dict[str, Any] = json.loads(capsys.readouterr().out)
+    return found
+
+
+def place(root: Path, suspect: Path, how: str) -> int:
+    return main(["attribution", "place", suspect.stem, "--as", how, "--path", str(root)])
+
+
+def through_the_pointer(root: Path) -> str | None:
+    """What the pointer on Ada's page leads to."""
+    (record_id,) = POINTER.findall(" ".join(text_of(root, PERSON_PAGE).split()))
+    with opened(root) as store:
+        value: str | None = store.vault.read("contact-details", record_id)
+    return value
+
+
+# --- a new suspect ---
+
+
+def test_a_run_stores_the_value_once_and_the_suspect_names_its_record(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suspect = met(root, monkeypatch)
+    (card,) = cards_of(root)
+    assert copies(root, VALUE) == {card.relative_to(root).as_posix()}
+    assert card.stem in suspect.read_text(encoding="utf-8")
+    assert card.stem in text_of(root, PERSON_PAGE)
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
+def file_on(store: Any, root: Path, uid: str, value: str = VALUE) -> None:
+    """The contact record of *uid* has *value*."""
+    pii.record_contact_value(
+        context_of(store, root).contacts_place,
+        value,
+        uid=uid,
+        name="Somebody",
+        usage_class=pii.USAGE_CLASS_UNCLASSIFIED,
+        field="emails",
+        source="a note",
+        observed_at="2024-01-01T00:00:00Z",
+    )
+
+
+@pytest.mark.parametrize("filed", [None, PERSON_UID], ids=["nowhere", "on-the-persons-record"])
+@pytest.mark.parametrize("writer", WRITERS)
+def test_each_writer_leaves_one_copy(
+    root: Path, capsys: pytest.CaptureFixture[str], writer: str, filed: str | None
+) -> None:
+    with opened(root) as store:
+        if filed is not None:
+            file_on(store, root, filed)
+        suspect = park(store, root, writer=writer)
+        before = suspect.read_bytes()
+        assert park(store, root, writer=writer) == suspect and suspect.read_bytes() == before
+    (card,) = cards_of(root)
+    (copy,) = copies(root, VALUE)
+    assert ("sensitivity/" in copy) is (filed is None)
+    assert card.stem in suspect.read_text(encoding="utf-8")
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
+def put_down(go: str, root: str) -> None:
+    with opened(Path(root)) as store:
+        ready(go)
+        park(store, Path(root))
+    print("done")
+
+
+def test_two_processes_that_park_one_value_make_one_suspect(root: Path, tmp_path: Path) -> None:
+    with opened(root) as store:
+        context_of(store, root)  # makes the key, which is not what is raced for here
+    assert together(tmp_path, put_down, (str(root),), (str(root),)) == ["done", "done"]
+    (suspect,) = suspects(root)
+    with opened(root) as store:
+        assert pii_attribution.settle_suspects(store, load_config(root)) == 0
+        (found,) = pii_attribution.iter_parked_suspects(
+            suspect.parents[2], read=pii_attribution.suspect_value_reader(context_of(store, root))
+        )
+    assert found.value == VALUE
+
+
+def test_a_fold_that_takes_the_contact_record_away_keeps_the_value(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record of a page's value named the contact record that is folded into another, and
+    the value is not carried over."""
+    from athenaeum.contact_record_fold import fold_absorbed_contact_records
+
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, f"other:{JOE_UID}") == 0
+    assert "sensitivity/" not in next(iter(copies(root, VALUE)))
+    narrow = pii_attribution.AttributionVerdict(
+        disposition=pii_attribution.DISPOSITION_NON_PERSONAL,
+        checks=(pii_attribution.CheckEvidence(check_id=pii_attribution.CHECK_D1_NARROW),),
+        candidates=(),
+        value_key=suspect.stem.partition("-")[0],
+    )
+    monkeypatch.setattr(pii_attribution, "check_contact_attribution", lambda *a, **k: narrow)
+    monkeypatch.setattr(pii_attribution, "is_d1_narrow", lambda verdict: verdict is narrow)
+    with opened(root) as store:
+        context = context_of(store, root)
+        folded = fold_absorbed_contact_records(
+            context.contacts_place, [(JOE_UID, PERSON_UID)], attribution_context=context
+        )
+    assert folded.records_folded == 1
+    # The retired contact record is kept aside by the fold, as before.
+    (copy,) = [name for name in copies(root, VALUE) if not name.endswith(".retired")]
+    assert "sensitivity/" in copy
+    assert through_the_pointer(root) == VALUE
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
+def test_a_place_chosen_later_leaves_the_suspects_readable(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import yaml
+
+    from tests.privacy_support import UNMAPPED
+
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(UNMAPPED), encoding="utf-8")
+    with opened(root) as store:
+        suspect = park(store, root)
+    before = cards_of(root)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(MAPPED), encoding="utf-8")
+    assert shown(root, suspect, capsys)["value"] == VALUE
+    with opened(root) as store:
+        moved = park(store, root)
+    assert moved.name == suspect.name and cards_of(root) == before
+    assert shown(root, moved, capsys)["value"] == VALUE
+
+
+# --- placing it ---
+
+
+@pytest.mark.parametrize("how", ["own", f"other:{JOE_UID}", "alias:role-inbox"])
+def test_placing_leaves_one_copy_and_the_page_still_leads_to_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, how) == 0
+    (copy,) = copies(root, VALUE)
+    assert "sensitivity/" not in copy
+    assert through_the_pointer(root) == VALUE
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
+def _contact(root: Path) -> Path:
+    """The only copy, a contact record; under a name that says nothing of its address, as
+    the file of a person who has had others."""
+    (copy,) = copies(root, VALUE)
+    return (root / copy).rename((root / copy).with_name(f"contact-{len(copy)}.md"))
+
+
+def _taken_off(contact: Path) -> None:
+    text = contact.read_text(encoding="utf-8")
+    contact.write_text(text.replace(VALUE, "other@home.example.com"), encoding="utf-8")
+
+
+def _to_former(contact: Path) -> None:
+    meta, body = parse_frontmatter(contact.read_text(encoding="utf-8"))
+    meta |= {"former_emails": meta["emails"], "emails": ["new@home.example.com"]}
+    contact.write_text(render_frontmatter(meta) + "\n" + body, encoding="utf-8")
+
+
+def _renamed(contact: Path) -> None:
+    contact.rename(contact.with_name("renamed-contact-record.md"))
+
+
+@pytest.mark.parametrize("change", [_to_former, _renamed])
+def test_a_contact_record_that_is_changed_still_leads_to_the_value(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: Any
+) -> None:
+    """A newer address moves the old one to ``former_emails``; a merge renames the record."""
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, "own") == 0
+    change(_contact(root))
+    assert through_the_pointer(root) == VALUE
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["new", "known-from-the-other-page"])
+@pytest.mark.parametrize("change", [_taken_off, Path.unlink], ids=["taken-off", "erased"])
+def test_a_suspect_does_not_rely_on_the_contact_record_of_somebody_else(
+    root: Path, monkeypatch: pytest.MonkeyPatch, change: Any, known: bool
+) -> None:
+    """The address is on Joe's contact record by mistake and is taken off there, by hand or by
+    a sync that brings another version of the file. Then it can still be placed on Ada's."""
+    with opened(root) as store:
+        file_on(store, root, JOE_UID)
+    contact = _contact(root)
+    if known:  # a page has it, and its private record names Joe's contact record
+        note(root, 0, page("bbbb0001", "company", "Moss", f"Write to {VALUE} on weekdays."))
+        compile_store(root, Model({VALUE: "match"}), monkeypatch)
+        assert len(copies(root, VALUE)) == 1 and len(cards_of(root)) == 1
+    with opened(root) as store:
+        suspect = park(store, root)
+    assert _settled(root) == 0 and len(copies(root, VALUE)) == 2 and len(cards_of(root)) == 1
+    change(contact)
+    assert place(root, suspect, "own") == 0
+    (copy,) = copies(root, VALUE)
+    assert "sensitivity/" not in copy and copy != contact.relative_to(root).as_posix()
+
+
+def test_a_suspect_for_a_page_that_is_no_person_leaves_one_copy_when_it_is_placed(
+    root: Path,
+) -> None:
+    (root / "wiki" / "bbbb0001-moss.md").write_text(page("bbbb0001", "company", "Moss"))
+    with opened(root) as store:
+        suspect = park(store, root, uid="bbbb0001")
+    assert place(root, suspect, f"other:{JOE_UID}") == 0
+    (copy,) = copies(root, VALUE)
+    assert "sensitivity/" not in copy
+    assert f"placed_on: {JOE_UID}" in suspect.read_text(encoding="utf-8")
+
+
+def test_placing_one_suspect_leaves_the_value_to_another_one(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with opened(root) as store:
+        for_joe, for_ada = park(store, root, uid=JOE_UID), park(store, root)
+    assert place(root, for_joe, "own") == 0
+    (filed,) = [name for name in copies(root, VALUE) if "sensitivity/" not in name]
+    _taken_off((root / filed).rename(root / "vault" / "contact-joe.md"))
+    assert shown(root, for_ada, capsys)["value"] == VALUE and place(root, for_ada, "own") == 0
+    assert len(copies(root, VALUE)) == 1
+
+
+@pytest.mark.parametrize("keeps", [True, False], ids=["duplicate", "no-page-left"])
+def test_a_contact_record_that_is_retired(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], keeps: bool
+) -> None:
+    """A duplicate goes and the kept one has the value. A record whose person has no page any
+    more goes with what is on it."""
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, "own") == 0
+    contact = _contact(root)
+    kept = contact.with_name("contact-the-other-one.md")
+    if keeps:
+        kept.write_bytes(contact.read_bytes())
+    with opened(root) as store:
+        pii.retire_contact_record(
+            context_of(store, root).contacts_place,
+            contact,
+            folded_into=PERSON_UID if keeps else None,
+            reason="test",
+            canonical_record=kept if keeps else None,
+        )
+    left = VALUE if keeps else None
+    assert through_the_pointer(root) == left and shown(root, suspect, capsys)["value"] == left
+
+
+@pytest.mark.parametrize("change", [_taken_off, Path.unlink], ids=["taken-off", "erased"])
+def test_what_is_taken_off_the_contact_record_does_not_come_back(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: Any
+) -> None:
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, "own") == 0
+    change(_contact(root))
+    assert through_the_pointer(root) is None and shown(root, suspect, capsys)["value"] is None
+    assert main(["attribution", "show", suspect.stem, "--path", str(root)]) == 0
+    assert NO_RECORD in capsys.readouterr().out
+    assert place(root, suspect, "own") == 1
+    assert "was not placed" in capsys.readouterr().err
+    compile_store(root, Model({}), monkeypatch)
+    assert copies(root, VALUE) == set()
+
+
+def test_a_suspect_whose_record_is_gone_is_not_guessed_about(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suspect = met(root, monkeypatch)
+    (card,) = cards_of(root)
+    card.unlink()
+    assert shown(root, suspect, capsys)["value"] is None and place(root, suspect, "own") == 1
+    assert copies(root, VALUE) == set()
+
+
+def test_the_record_stays_when_the_owner_lets_the_value_on_the_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with opened(root) as store:
+        suspect = park(store, root)
+    text = page("bbbb0001", "company", "Moss", f"Write to {VALUE} on weekdays.")
+    note(root, 0, text)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert answer(root, asked, "not private").applied
+    assert VALUE in text_of(root, "bbbb0001-moss.md") and len(cards_of(root)) == 1
+    assert shown(root, suspect, capsys)["value"] == VALUE
+    read: list[int] = []
+    monkeypatch.setattr(PointedTo, "by_card", lambda self: read.append(1))
+    compile_store(root, Model({}), monkeypatch)
+    assert read == [] and len(cards_of(root)) == 1  # it is not looked for again on each run
+
+
+# --- suspects from before ---
+
+
+def _settled(root: Path, limit: int = 500) -> int:
+    with opened(root) as store:
+        return pii_attribution.settle_suspects(store, load_config(root), limit=limit)
+
+
+def _row(root: Path) -> str:
+    with opened(root) as store:
+        detail: str = doctor.check_attribution_files(load_config(root), store).detail
+    return detail
+
+
+def test_suspects_from_before_are_changed_a_few_at_a_time(
+    root: Path, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    values = [f"joe.brown{n}@home.example.com" for n in range(3)]
+    with opened(root) as store:
+        files = [park(store, root, value) for value in values]
+    for card in cards_of(root):
+        card.unlink()
+    for path, value in zip(files, values, strict=True):
+        with_its_value(path, value)
+    assert "3 parked value(s)" in _row(root)
+    assert shown(root, files[0], capsys)["value"] == values[0]
+    assert (_settled(root, limit=2), "1 parked value(s)" in _row(root)) == (2, True)
+    assert (_settled(root), "parked value(s)" in _row(root)) == (1, False)
+    before = [path.read_bytes() for path in files]
+    assert _settled(root) == 0 and [path.read_bytes() for path in files] == before
+    for path, value in zip(files, values, strict=True):
+        assert shown(root, path, capsys)["value"] == value
+        (copy,) = copies(root, value)
+        assert "sensitivity/" in copy
+    assert "joe.brown" not in caplog.text
+
+
+def test_a_run_changes_them_and_a_dry_run_does_not(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with opened(root) as store:
+        suspect = park(store, root)
+    for card in cards_of(root):
+        card.unlink()
+    before = with_its_value(suspect)
+    assert main(["run", "--dry-run", "--path", str(root)]) == 0
+    assert suspect.read_text(encoding="utf-8") == before and cards_of(root) == []
+    compile_store(root, Model({}), monkeypatch)
+    assert VALUE not in suspect.read_text(encoding="utf-8") and len(cards_of(root)) == 1
+
+
+class _Killed(BaseException):
+    pass
+
+
+def test_a_stop_between_the_record_and_the_file_loses_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with opened(root) as store:
+        suspect = park(store, root)
+    for card in cards_of(root):
+        card.unlink()
+    before = with_its_value(suspect)
+
+    def killed(*args: Any) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(suspect_records, "refer", killed)
+        with pytest.raises(_Killed):
+            _settled(root)
+    assert suspect.read_text(encoding="utf-8") == before
+    (card,) = cards_of(root)
+    assert VALUE in card.read_text(encoding="utf-8")
+    assert _settled(root) == 1 and cards_of(root) == [card]
+    assert copies(root, VALUE) == {card.relative_to(root).as_posix()}
+
+
+@pytest.mark.parametrize("broken", ["file", "key"])
+def test_what_cannot_be_read_is_left_as_it_is(root: Path, broken: str) -> None:
+    with opened(root) as store:
+        suspect = park(store, root)
+    for card in cards_of(root):
+        card.unlink()
+    with_its_value(suspect)
+    if broken == "file":
+        suspect.write_bytes(b"---\nvalue: \xff\n---\n")
+    else:
+        (key,) = root.rglob("_attribution/_key")
+        key.unlink()
+    before = suspect.read_bytes()
+    assert _settled(root) == 0
+    assert suspect.read_bytes() == before and cards_of(root) == []
+
+
+def test_a_file_an_older_version_wrote_again_is_changed_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It parks the same suspect: it takes the rest of the file along, writes the value in and
+    drops the field it does not know. A reference alone it passes over."""
+    suspect = met(root, monkeypatch)
+    (card,) = cards_of(root)
+    with_its_value(suspect)
+    assert _settled(root) == 1 and cards_of(root) == [card]
+    assert copies(root, VALUE) == {card.relative_to(root).as_posix()}
+    assert card.stem in suspect.read_text(encoding="utf-8")
+
+
+# --- the question to the model ---
+
+
+def _requests(root: Path) -> list[dict[str, Any]]:
+    asked: list[dict[str, Any]] = []
+
+    def create(**params: Any) -> Any:
+        asked.append(params)
+        return message("no answer")  # nothing is written down about it
+
+    client: Any = SimpleNamespace(messages=SimpleNamespace(create=create))
+    with opened(root) as store:
+        context = context_of(store, root)
+        pii_attribution.escalate_shadow_suspects(context, client=client, config=context.config)
+    return asked
+
+
+def test_the_model_is_sent_what_it_was_sent_before(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suspect = met(root, monkeypatch)
+    (card,) = cards_of(root)
+    text = suspect.read_text(encoding="utf-8").replace("shadow: false", "shadow: true")
+    suspect.write_text(text, encoding="utf-8")
+    now = _requests(root)
+    with_its_value(suspect)
+    assert len(now) == 1 and _requests(root) == now
+    assert VALUE in json.dumps(now) and card.stem not in json.dumps(now)
+    suspect.write_text(text, encoding="utf-8")
+    card.unlink()
+    assert _requests(root) == []  # nothing is asked about a value that is gone

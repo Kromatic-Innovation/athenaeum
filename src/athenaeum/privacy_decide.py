@@ -1241,6 +1241,7 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
                 writer=pii_attribution.WRITER_PROSE_COMPILE,
                 source_ref=page.source_ref,
                 shadow=not pii_attribution.should_enforce_verdict(verdict, context),
+                cards=page.cards(item),
             )
         return None
     written = pii.record_contact_value(

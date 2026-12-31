@@ -110,6 +110,7 @@ from athenaeum import (
     pii,
     spend_settings,
     storage,
+    suspect_records,
 )
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
@@ -1752,6 +1753,16 @@ def _suspect_path(
     )
 
 
+def _records(context: AttributionContext) -> suspect_records.Records:
+    return suspect_records.Records(
+        context.store,
+        context.config,
+        storage.open_value_key(lambda: context.value_key_secret),
+        context.contacts_destination,
+        index=context.excluded_index,
+    )
+
+
 def park_suspect(
     context: AttributionContext,
     value: str,
@@ -1763,6 +1774,8 @@ def park_suspect(
     source_ref: str | dict[str, Any] | None,
     shadow: bool,
     where: "storage.Destination | Path | None" = None,
+    cards: storage.Cards | None = None,
+    leaving: Path | None = None,
 ) -> Path:
     """Park *value* for *target_uid* on the excluded surface (design §4.3).
 
@@ -1778,8 +1791,23 @@ def park_suspect(
     re-park must never make it look merely observed again). A re-park whose
     merged result is byte-identical to what is already on disk writes
     nothing.
+
+    The file names the private record of the value and does not hold it
+    (:mod:`athenaeum.suspect_records`, athenaeum#4517). *cards* are those of a caller
+    about to put the value away for a page, so that both name one record. Only when no
+    record can be written now does the file hold the value, until a later run. *leaving* is
+    a contact record that has the value and is about to go.
     """
     path = _suspect_path(context, verdict, target_uid, where)
+    records, read = _records(context), suspect_value_reader(context)
+
+    def record_of(existing: dict[str, Any]) -> str | None:
+        """The record the file names already, while it leads to the value; else the one there is
+        or a new one."""
+        named = existing.get(suspect_records.RECORD_FIELD)
+        if named and leaving is None and read(existing) == value:
+            return str(named)
+        return records.pointer_for(value, target_uid, cards, leaving)
 
     def plan(existing_text: str | None) -> str | None:
         existing_meta: dict[str, Any] = {}
@@ -1800,8 +1828,9 @@ def park_suspect(
         existing_shadow = bool(existing_meta.get("shadow", True))
         merged_shadow = existing_shadow and shadow
 
+        record = record_of(existing_meta)
         meta: dict[str, object] = {
-            "value": value,
+            **({"value": value} if record is None else {suspect_records.RECORD_FIELD: record}),
             "value_key": verdict.value_key,
             "target_uid": target_uid,
             "target_name": target_name,
@@ -3109,7 +3138,7 @@ def record_attribution_memo(
 #: dependency. What :func:`park_suspect` genuinely must know is this list of
 #: key NAMES -- not the judgement's shape, which stays this section's
 #: business.
-_SUSPECT_CARRIED_FORWARD_KEYS: tuple[str, ...] = ("judgement",)
+_SUSPECT_CARRIED_FORWARD_KEYS: tuple[str, ...] = ("judgement", suspect_records.PLACED_FIELD)
 
 #: Discriminator on the attribution-log rows this section appends. A row
 #: WITHOUT a ``kind`` key is a :func:`log_attribution_verdict` row -- the
@@ -3176,6 +3205,7 @@ class ParkedSuspect:
 
     suspect_id: str
     path: Path
+    #: Empty when the private record the suspect names is gone or cannot be read.
     value: str
     value_key: str
     target_uid: str
@@ -3189,7 +3219,13 @@ class ParkedSuspect:
     judgement: dict[str, Any] | None = None
 
 
-def _parked_suspect_from_path(path: Path) -> ParkedSuspect | None:
+#: Gives the value of a suspect from its frontmatter (:func:`athenaeum.suspect_records.reader`).
+SuspectReader = Callable[["dict[str, Any]"], str]
+
+
+def _parked_suspect_from_path(
+    path: Path, read: SuspectReader | None = None
+) -> ParkedSuspect | None:
     try:
         text = _read_text_at(path)
     except (*_READ_ERRORS, UnicodeDecodeError) as exc:
@@ -3203,10 +3239,11 @@ def _parked_suspect_from_path(path: Path) -> ParkedSuspect | None:
         log.warning("pii_attribution: suspect at %s has no frontmatter; skipped", path)
         return None
     meta = cast("dict[str, Any]", raw_meta)
-    value = str(meta.get("value") or "")
+    value = (read or suspect_records.reader(None, None))(meta)
     value_key = str(meta.get("value_key") or "")
     target_uid = str(meta.get("target_uid") or "")
-    if not value or not value_key or not target_uid:
+    named = bool(value) or suspect_records.RECORD_FIELD in meta
+    if not named or not value_key or not target_uid:
         log.warning(
             "pii_attribution: suspect at %s is missing value/value_key/target_uid; skipped",
             path,
@@ -3231,7 +3268,9 @@ def _parked_suspect_from_path(path: Path) -> ParkedSuspect | None:
     )
 
 
-def read_suspect(contacts_root: Path, suspect_id: str) -> ParkedSuspect | None:
+def read_suspect(
+    contacts_root: Path, suspect_id: str, *, read: SuspectReader | None = None
+) -> ParkedSuspect | None:
     """Read one parked suspect THROUGH the excluded-surface gate.
 
     The sanctioned read for a suspect, and the only place the raw value is
@@ -3249,6 +3288,10 @@ def read_suspect(contacts_root: Path, suspect_id: str) -> ParkedSuspect | None:
     a suspect as absent. A false "no such suspect" is exactly the
     fail-closed case that gate exists for.
 
+    *read* gives the value, which is in the private record the suspect names
+    (:func:`suspect_value_reader`). Without it only a file from before athenaeum#4517
+    has one.
+
     Returns ``None`` only when the surface IS readable and no suspect file
     with that id exists.
 
@@ -3262,11 +3305,11 @@ def read_suspect(contacts_root: Path, suspect_id: str) -> ParkedSuspect | None:
     files, name = _file_at(path)
     if files.meta(name) is None:
         return None
-    return _parked_suspect_from_path(path)
+    return _parked_suspect_from_path(path, read)
 
 
 def iter_parked_suspects(
-    contacts_root: Path, *, shadow_only: bool = False
+    contacts_root: Path, *, shadow_only: bool = False, read: SuspectReader | None = None
 ) -> list[ParkedSuspect]:
     """Every parked suspect under *contacts_root*, in sorted filename order.
 
@@ -3292,13 +3335,138 @@ def iter_parked_suspects(
     found: list[ParkedSuspect] = []
     for listed in dir_view(suspects_dir).files.list(recursive=False, pattern="*.md"):
         path = suspects_dir / listed.key.name
-        suspect = _parked_suspect_from_path(path)
+        suspect = _parked_suspect_from_path(path, read)
         if suspect is None:
             continue
         if shadow_only and not suspect.shadow:
             continue
         found.append(suspect)
     return found
+
+
+def suspect_value_reader(context: AttributionContext) -> SuspectReader:
+    """How the values of the suspects of *context* are read."""
+    return suspect_records.reader(context.store, context.config)
+
+
+#: How many suspects one run changes at most (athenaeum#4517).
+SUSPECTS_CHANGED_PER_RUN = 500
+
+
+def settle_suspect(context: AttributionContext, suspect_id: str, placed_on: str | None) -> None:
+    """After a suspect was placed on the contact record of *placed_on*: write that down, and
+    leave one copy of its value. A failure stops nothing, the next run does it."""
+    path = suspect_path_for_id(context.private_root, suspect_id)
+
+    def plan(text: str | None) -> str | None:
+        meta, body = parse_frontmatter(text or "")
+        if text is None or not meta or meta.get(suspect_records.PLACED_FIELD) == placed_on:
+            return None
+        placed = {**meta, suspect_records.PLACED_FIELD: placed_on}
+        return render_frontmatter(placed) + "\n" + body.lstrip("\n")
+
+    try:
+        if placed_on:
+            _read_modify_write(path, plan)
+    except (*_READ_ERRORS, ConflictError, ValueError) as exc:
+        log.warning("attribution: where a value went is not noted (%s)", type(exc).__name__)
+        return
+    _settle_file(path, replace(_records(context), index=None))
+
+
+def _needed_by_others(path: Path, owner: str) -> bool:
+    """Whether another suspect with the value of the one at *path* waits to be placed, and was
+    parked for somebody else than *owner*. Such a one cannot rely on *owner*'s record."""
+    value_key = path.name.partition("-")[0]
+    for listed in dir_view(path.parent).files.list(recursive=False, pattern=f"{value_key}-*.md"):
+        if listed.key.name != path.name:
+            meta, _ = parse_frontmatter(_read_text_at(path.parent / listed.key.name) or "")
+            if not meta.get(suspect_records.PLACED_FIELD) and meta.get("target_uid") != owner:
+                return True
+    return False
+
+
+def _settle_file(path: Path, records: suspect_records.Records) -> bool:
+    """Make the suspect file at *path* name the record of its value, and that record the
+    contact record that has the value too. Whether anything was written."""
+
+    def plan(text: str | None) -> str | None:
+        meta = parse_frontmatter(text)[0] if text is not None else None
+        value = meta.get("value") if isinstance(meta, dict) else None
+        if text is None or not value or not isinstance(meta, dict):
+            return None
+        pointer = records.pointer_for(str(value), str(meta.get("target_uid") or ""))
+        return None if pointer is None else suspect_records.refer(text, pointer)
+
+    try:
+        if _read_modify_write(path, plan):
+            return True
+        meta, _ = parse_frontmatter(_read_text_at(path) or "")
+        return isinstance(meta, dict) and records.settle(
+            meta, lambda owner: _needed_by_others(path, owner)
+        )
+    except (*_READ_ERRORS, ConflictError, StorageConfigError, ValueError) as exc:
+        log.warning("attribution: a suspect is left for the next run (%s)", type(exc).__name__)
+        return False
+
+
+def settle_suspects(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    limit: int = SUSPECTS_CHANGED_PER_RUN,
+) -> int:
+    """Turn suspect files from before into references, and leave one copy of a value a contact
+    record has too (athenaeum#4517): how many were changed, at most *limit*.
+
+    Without the store's key nothing is changed, because no record could be found again.
+    """
+    try:
+        key = storage.stored_key(store, config)
+        place = storage.record_destination(store, config, page_type=pii.PII_ENTITY_CLASS)
+        folder = _suspects_folders(store, config, place)[0]
+        names = [m.key.name for m in dir_view(folder).files.list(recursive=False, pattern="*.md")]
+    except (*_READ_ERRORS, StorageConfigError, ValueError) as exc:
+        log.warning("attribution: suspects are left for the next run (%s)", type(exc).__name__)
+        return 0
+    if key is None or not names:
+        return 0
+    index = pii.ExcludedRecordIndex(place.root, filing=True)
+    records = suspect_records.Records(store, config, key, place, index=index)
+    changed = 0
+    for name in names:
+        if changed >= limit:
+            break
+        changed += _settle_file(folder / name, records)
+    if changed:
+        log.info("attribution: %d suspect(s) name the private record of their value now", changed)
+    return changed
+
+
+def _suspects_folders(
+    store: storage.StorageFacade, config: dict[str, Any] | None, place: storage.Destination
+) -> list[Path]:
+    """The folders suspect files are in, the one in use first. Moves nothing."""
+    roots = storage.attribution_roots_for_read(
+        store, config, surface_class=pii.PII_ENTITY_CLASS, given=place
+    )
+    return [root / ATTRIBUTION_SUSPECTS_DIRNAME for root in roots]
+
+
+def count_suspects_with_value(
+    store: storage.StorageFacade, config: dict[str, Any] | None
+) -> int:
+    """How many suspect files hold the value itself (athenaeum#4517). Reads only."""
+    place = storage.record_destination(store, config, page_type=pii.PII_ENTITY_CLASS)
+    count = 0
+    for folder in _suspects_folders(store, config, place):
+        for listed in dir_view(folder).files.list(recursive=False, pattern="*.md"):
+            try:
+                meta, _ = parse_frontmatter(_read_text_at(folder / listed.key.name) or "")
+            except UnicodeDecodeError:
+                continue
+            count += isinstance(meta, dict) and bool(meta.get("value"))
+    return count
 
 
 def verdict_from_parked_suspect(suspect: ParkedSuspect) -> AttributionVerdict:
@@ -4069,6 +4237,8 @@ def _escalate_suspect_inner(
             propose_merge=_propose if propose_merge is not None else None,
             index=index,
         )
+        if placement.path is not None:
+            settle_suspect(context, suspect_id, placement.placed_uid)
         merge_proposal = captured[0] if captured else None
         if placement.outcome == pii.PLACEMENT_QUEUED:
             queue_reason = (
@@ -4308,8 +4478,10 @@ def record_attribution_audit_review(
     # `athenaeum attribution place <suspect-id> --as ...`, which the
     # suspect file (untouched by this failure) still supports.
     try:
-        suspect = read_suspect(context.private_root, suspect_id)
-        if suspect is None:
+        suspect = read_suspect(
+            context.private_root, suspect_id, read=suspect_value_reader(context)
+        )
+        if suspect is None or not suspect.value:
             raise AttributionAuditReviewError(
                 f"cannot re-file overturned audit {audit_id!r}: suspect "
                 f"{suspect_id!r} is no longer readable under {context.private_root}"
@@ -4343,6 +4515,8 @@ def record_attribution_audit_review(
             propose_merge=propose_merge,
             index=index,
         )
+        if placement.path is not None:
+            settle_suspect(context, suspect_id, placement.placed_uid)
     except AttributionAuditReviewError:
         raise
     except Exception as exc:
@@ -4362,10 +4536,12 @@ def _still_filed(context: AttributionContext, suspect_id: str) -> str:
     """Where the suspect's address is filed now, for a person to act on; else ``""``."""
     root = context.contacts_root
     try:
-        suspect = read_suspect(context.private_root, suspect_id)
+        suspect = read_suspect(
+            context.private_root, suspect_id, read=suspect_value_reader(context)
+        )
     except (SuspectIdError, pii.ExcludedSurfaceUnavailable):
         return ""  # the review stands; there is no record to name
-    if suspect is None:
+    if suspect is None or not suspect.value:
         return ""
     index = pii.ExcludedRecordIndex(root)
     holding = index.all_by_identifier(suspect.value)
@@ -4608,7 +4784,9 @@ def escalate_shadow_suspects(
         return ShadowEscalationSummary()
     if limit is not None and limit <= 0:
         return ShadowEscalationSummary()
-    suspects = iter_parked_suspects(context.private_root, shadow_only=True)
+    suspects = iter_parked_suspects(
+        context.private_root, shadow_only=True, read=suspect_value_reader(context)
+    )
     return _escalate_parked_suspects(
         context, suspects, apply=False, client=client, config=config, usage=usage, limit=limit
     )
@@ -4651,7 +4829,9 @@ def escalate_enforced_suspects(
         return ShadowEscalationSummary()
     suspects = [
         s
-        for s in iter_parked_suspects(context.private_root, shadow_only=False)
+        for s in iter_parked_suspects(
+            context.private_root, shadow_only=False, read=suspect_value_reader(context)
+        )
         if not s.shadow and s.disposition == DISPOSITION_SUSPECT
     ]
     return _escalate_parked_suspects(
@@ -4676,6 +4856,7 @@ def _escalate_parked_suspects(
     documented on :func:`escalate_shadow_suspects` is written once, and so
     an edit to it cannot silently diverge between the two modes.
     """
+    suspects = [s for s in suspects if s.value]  # nothing is asked about a value that is gone
     considered = len(suspects)
     memo = read_attribution_memo(
         default_attribution_memo_path(context.private_root)
