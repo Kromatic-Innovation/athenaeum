@@ -124,10 +124,58 @@ def pages_named(store: StorageFacade, ref: str | None) -> Iterator[str]:
 
 def pages_to_settle(store: StorageFacade, names: Iterable[str]) -> Iterator[PageValues]:
     """Those of the pages *names* that have undecided values."""
+    labels: dict[str, str] | None = None
     for name in names:
         found = undecided(store, name)
-        if found is not None:
-            yield found
+        if found is None:
+            continue
+        if found.ref.startswith("name:"):
+            labels = nameless_pages(store) if labels is None else labels
+            found = replace(found, shown=labels.get(name, NAMELESS_GONE))
+        yield found
+
+
+# -- a page without a uid, in what a command prints --------------------------------------
+
+#: A page without a uid that is not among the wiki's pages now.
+NAMELESS_GONE = "a page without a uid (no longer in the wiki)"
+
+
+def nameless_label(place: int) -> str:
+    """What a command calls the page without a uid that is number *place* by file name."""
+    return f"a page without a uid (number {place} of the wiki's pages by file name)"
+
+
+def listed_pages(store: StorageFacade) -> list[str]:
+    """The wiki's pages by file name, without the lists and logs kept beside them."""
+    return sorted(
+        name
+        for name in pages_named(store, None)
+        if not any(part.startswith("_") for part in name.split("/"))
+    )
+
+
+def nameless_pages(store: StorageFacade) -> dict[str, str]:
+    """``{file name: what it is called}`` for every page without a uid. Its file name may be
+    a value, so no command prints it."""
+    found: dict[str, str] = {}
+    for place, name in enumerate(listed_pages(store), start=1):
+        data = _read(store, name)
+        if data is not None and _page_ref(name, data).startswith("name:"):
+            found[name] = nameless_label(place)
+    return found
+
+
+def without_names(text: str, labels: Mapping[str, str]) -> str:
+    """*text* with every page of *labels* (:func:`nameless_pages`) called by its label."""
+    spellings: dict[str, str] = {}
+    for name, label in labels.items():
+        stem = name.rpartition("/")[2].removesuffix(".md")
+        for spelled in (f"wiki/{name}", name, f"name:{stem}"):
+            spellings.setdefault(spelled, label)
+    for spelled in sorted(spellings, key=len, reverse=True):
+        text = text.replace(spelled, spellings[spelled])
+    return text
 
 
 def settle_page(store: StorageFacade, page: PageValues, context: AttributionContext) -> str:
@@ -271,7 +319,7 @@ def plan_scrub(
         return None
     ref = _page_ref(name, data)
     if ref.startswith("name:"):
-        shown = f"a page without a uid (number {place} of the wiki's pages by file name)"
+        shown = nameless_label(place)
     else:
         shown = store.undecided_values(name, data)[0]
     try:

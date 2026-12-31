@@ -412,7 +412,7 @@ page's own record. A parked one is a file under `_attribution/suspects/` there, 
 
 A page without a `uid` in its front matter is left alone, because nothing can be recorded for
 it. `scrub` counts its values and names it by its place among the wiki's pages sorted by file
-name, since a file name can itself be an address or a number. Give the page a `uid` and run
+name, since a file name can itself be an address or a number. `settle`, `holds` and `put-back` name it the same way. Give the page a `uid` and run
 `scrub` again, or run `athenaeum privacy settle`, which leaves pointers on it for what a rule
 flags. Such a page does not make `--apply` fail: it exits 1 only when something failed.
 

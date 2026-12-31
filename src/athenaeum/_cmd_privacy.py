@@ -8,12 +8,15 @@ Presentation for :mod:`athenaeum.privacy_settle`. Neither command prints a value
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
+import logging
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import (
     _acquire_or_exit,
@@ -103,6 +106,13 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 
 def cmd_privacy(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum privacy``. No mode prints help and returns 2."""
+    if getattr(args, "privacy_target", None) is None:
+        return _dispatch(args)
+    with _nameless_in_logs(args):
+        return _dispatch(args)
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     target = getattr(args, "privacy_target", None)
     if target == "holds":
         return _cmd_holds(args)
@@ -130,7 +140,9 @@ def _cmd_holds(args: argparse.Namespace) -> int:
     groups = grouped_holds(hold_rows(args.cache_dir))
     root = _resolve_knowledge_root(args)
     config = load_config(root)
-    counts = open_counts(facade_for(root, config), config)
+    store = facade_for(root, config)
+    counts = open_counts(store, config)
+    groups = [{**g, "page": _called(g["page"], _nameless(store))} for g in groups]
     if args.json:
         print(json.dumps({"holds": groups, "withheld": counts}, indent=2))
         return 0
@@ -179,7 +191,10 @@ def _put_back(args: argparse.Namespace) -> int:
         if not waiting:
             print("error: no value waits to go back on such a page", file=sys.stderr)
             return 1
-    groups = Counter((one.shown, one.rule, one.said) for one in waiting)
+    labels = _nameless(store)
+    groups = Counter(
+        (_called(one.page, labels, one.shown), one.rule, one.said) for one in waiting
+    )
     rows: list[dict[str, object]] = [
         {"page": page, "rule": rule, "said_by": "you" if said else "a model", "values": count}
         for (page, rule, said), count in sorted(groups.items())
@@ -224,6 +239,60 @@ def _put_back(args: argparse.Namespace) -> int:
         if not args.json:
             print(f"{count}: {privacy_questions.WHAT_HAPPENED[outcome]}")
     return 0 if counts[BACK] == len(waiting) else 1
+
+
+def _nameless(store: StorageFacade) -> dict[str, str]:
+    """:func:`athenaeum.privacy_settle.nameless_pages`; empty for a caller who may not list
+    the pages, for whom :func:`_called` then names none of them."""
+    from athenaeum.privacy_settle import nameless_pages
+    from athenaeum.storage import AccessDenied
+
+    try:
+        return nameless_pages(store)
+    except AccessDenied:
+        return {}
+
+
+def _called(ref: str, labels: dict[str, str], otherwise: str = "") -> str:
+    """What a command prints for the page a row names *ref*: *otherwise* (or *ref*) for a
+    page with a uid, never the file name of one without."""
+    from athenaeum.privacy_settle import NAMELESS_GONE
+
+    if not ref.startswith("name:"):
+        return otherwise or ref
+    stem = ref.removeprefix("name:")
+    for name, label in labels.items():
+        if name.rpartition("/")[2].removesuffix(".md") == stem:
+            return label
+    return NAMELESS_GONE
+
+
+@contextlib.contextmanager
+def _nameless_in_logs(args: argparse.Namespace) -> Iterator[None]:
+    """While a ``privacy`` command runs, its log lines too call a page without a uid as its
+    output does."""
+    from athenaeum.privacy_settle import without_names
+    from athenaeum.storage import facade_for, load_config
+
+    try:
+        root = _resolve_knowledge_root(args)
+        labels = _nameless(facade_for(root, load_config(root)))
+    except Exception:  # noqa: BLE001 — the command says what is wrong with the store itself
+        labels = {}
+    before = logging.getLogRecordFactory()
+
+    def make(*fields: Any, **more: Any) -> logging.LogRecord:
+        record = before(*fields, **more)
+        said = record.getMessage()
+        if (plain := without_names(said, labels)) != said:
+            record.msg, record.args = plain, ()
+        return record
+
+    logging.setLogRecordFactory(make)
+    try:
+        yield
+    finally:
+        logging.setLogRecordFactory(before)
 
 
 def _names_page(page: str, refs: set[str]) -> bool:
@@ -413,11 +482,7 @@ def _scrub(args: argparse.Namespace) -> int:
     stopped = ""
     plans: list[privacy_settle.Scrub] = []
     try:
-        listed = sorted(
-            name
-            for name in privacy_settle.pages_named(store, None)
-            if not any(part.startswith("_") for part in name.split("/"))
-        )
+        listed = privacy_settle.listed_pages(store)
         places = {name: number for number, name in enumerate(listed, start=1)}
         names = listed
         if args.page:

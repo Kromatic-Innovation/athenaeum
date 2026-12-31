@@ -12,6 +12,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+import anthropic as anthropic_mod
 import pytest
 
 import athenaeum
@@ -36,6 +37,7 @@ from athenaeum.storage.clears import (
     append_clears,
     rule_revision,
 )
+from athenaeum.storage.hold_net import Held, record_hold
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE
 from tests.privacy_support import (
@@ -470,6 +472,44 @@ def test_scrub_prints_no_value_and_counts_a_page_with_no_uid(
     assert ('"values": 2' if "--json" in flags else "2 value(s)") in said
     assert "athenaeum privacy settle" in said
     assert EMAIL in text_of(root, "4155550134.md")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["settle", "--all", "--dry-run"],
+        ["settle", "--all", "--dry-run", "--json"],
+        ["settle", "--all"],
+        ["holds"],
+        ["holds", "--json"],
+        ["put-back"],
+    ],
+    ids=["count", "count-json", "settle", "holds", "holds-json", "put-back"],
+)
+def test_no_privacy_command_names_a_page_with_no_uid_by_its_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    argv: list[str],
+) -> None:
+    root = _with_a_nameless_page(tmp_path, monkeypatch, MAPPED)
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    held = [Held("contact-details", "email", 1)]
+    record_hold("name:4155550134", held, writer="t", cache_dir=cache)
+    model = Model({EMAIL: "match", OTHER: "match"})
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: model.client)
+    caplog.set_level("DEBUG")
+    caplog.clear()
+
+    main(["privacy", *argv, "--path", str(root)])
+
+    out = capsys.readouterr()
+    said = out.out + out.err + "".join(r.getMessage() for r in caplog.records)
+    assert "4155550134" not in said
+    if argv[0] != "put-back":
+        assert "a page without a uid (number 1 of the wiki's pages by file name)" in said
 
 
 def test_scrub_says_where_what_it_took_off_is_kept(
