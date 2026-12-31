@@ -633,6 +633,7 @@ wx-shared,tests/test_measure_session_shapes.py
 wb24-metrics,tests/test_measurement_docs.py
 wb05-mcp-memory,tests/test_memory_class_backfill.py
 wb05-mcp-memory,tests/test_memory_discovery.py
+wb10-merge-dedupe,tests/test_memory_expiry_days.py
 wx-shared,tests/test_memory_index.py
 wa2-models,tests/test_memory_taxonomy.py
 wb10-merge-dedupe,tests/test_merge_drop_guard_4152.py

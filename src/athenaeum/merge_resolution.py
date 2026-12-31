@@ -73,13 +73,16 @@ from athenaeum.fold_bodies import (
 )
 from athenaeum.merge_provenance import record_merge_provenance
 from athenaeum.models import (
+    BUCKET_DURABILITY,
     UnreadableFrontmatterError,
     alias_key,
     aliases_of,
     has_stacked_frontmatter,
     has_unreadable_frontmatter,
     is_tombstone,
+    parse_bucket,
     parse_frontmatter,
+    parse_valid_until,
     render_frontmatter,
     slugify,
     stamp_tombstone,
@@ -762,6 +765,35 @@ def write_coordinate(meta: dict[str, Any], dimension: Dimension, value: Any) -> 
         meta[key] = value
 
 
+def _keep_longest_lived_expiry(meta: dict[str, Any], pages: list[dict[str, Any]]) -> None:
+    """Give the merged page *meta* the longest life any of *pages* has (athenaeum#4541).
+
+    A page with no ``valid_until`` has no end, so then neither has the merged one. A page
+    with no bucket is kept, so a shorter-lived page's bucket is not taken over.
+    """
+    ends = [parse_valid_until(page) for page in pages]
+    if any(end is None for end in ends):
+        meta.pop("valid_until", None)
+        meta.pop("valid_until_derived", None)
+    elif "valid_until" in meta:
+        meta["valid_until"] = max(end for end in ends if end).isoformat()
+    # The date is the compile's only if each page's own was; else it is an owner's.
+    recorded = any("valid_until_derived" in page for page in pages)
+    ours = "valid_until" in meta and all(
+        page.get("valid_until_derived")
+        and parse_valid_until({"valid_until": page["valid_until_derived"]}) == end
+        for page, end in zip(pages, ends, strict=True)
+    )
+    meta.pop("valid_until_derived", None)
+    if recorded:
+        meta["valid_until_derived"] = meta["valid_until"] if ours else ""
+    buckets = [parse_bucket(page) for page in pages]
+    if not all(buckets):
+        meta.pop("bucket", None)
+    elif "bucket" in meta:
+        meta["bucket"] = max(buckets, key=lambda b: BUCKET_DURABILITY.get(b, 0))
+
+
 def _widen_over_metas(dimension: Dimension, metas: list[dict[str, Any]]) -> Any:
     """Fold :func:`widen_dimension` across *metas* in order.
 
@@ -1407,6 +1439,8 @@ def _apply_fold_into_existing(
     # there. Backfill from the folded sources FIRST, here in the preflight,
     # so the repair reaches a fold that has never applied — the only kind
     # that can be stuck.
+    # athenaeum#4541: the pages that become one, as they are before any backfill.
+    merged_pages = [dict(prior_meta)] + [source_metas[s] for s in folded_sources]
     backfilled_coordinates = _backfill_stub_canonical_coordinates(
         prior_meta,
         [source_metas[s] for s in folded_sources] + [draft_meta],
@@ -1453,6 +1487,12 @@ def _apply_fold_into_existing(
         metas_in_order = [prior_meta, draft_meta] + [
             source_metas[s] for s in folded_sources
         ]
+        if (
+            dimension.kind == DimensionKind.INTERVAL
+            and parsed_coordinate(dimension, draft_meta) is None
+        ):
+            # The draft is not a page: one without dates says nothing about them.
+            metas_in_order.remove(draft_meta)
         try:
             widened_value = _widen_over_metas(dimension, metas_in_order)
             # Every side agreed, or widened cleanly into one covering
@@ -1702,6 +1742,7 @@ def _apply_fold_into_existing(
                     "value_b": _json_safe_coordinate(source_value),
                 }
 
+    _keep_longest_lived_expiry(widened_draft_meta, merged_pages)
     if widened_draft_meta != draft_meta:
         effective_draft_body = (
             render_frontmatter(widened_draft_meta) + draft_body_text
