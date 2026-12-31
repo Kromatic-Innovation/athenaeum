@@ -20,6 +20,7 @@ from athenaeum.privacy_decide import deciding, settle_text
 from athenaeum.storage import filestore, keep_local, load_config
 from athenaeum.storage.backends import git as git_backend
 from athenaeum.storage.backends.files import FilesBackend
+from athenaeum.storage.hold_net import Held, describe
 from athenaeum.storage.screen import VAULT_RECORD_DIR
 from tests.privacy_support import (
     GENERAL_EMAIL,
@@ -549,3 +550,9 @@ def test_doctor_warns_when_windows_line_endings_keep_a_chosen_card_ignored(
         row = doctor.check_attribution_files(load_config(root), store)
     assert row.status == "warn" and "git ignores" in row.detail
     assert ignore.read_bytes() == before
+
+
+def test_a_hold_says_how_to_rename_a_page() -> None:
+    held = [Held("contact-details", "phone", 1)]
+    assert "entity rename --uid abc123 " in describe("abc123", held)
+    assert "entity rename" not in describe("name:Pine", held)

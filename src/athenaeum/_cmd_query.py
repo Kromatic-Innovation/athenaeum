@@ -1034,6 +1034,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
 
     from athenaeum.entity_rename import apply_rename, build_rename_preview, pages_linking_to
     from athenaeum.storage import load_config
+    from athenaeum.wiki_index import rebuild_index
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -1105,6 +1106,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
         if result.reslugged:
             print(f"  reslugged to {result.page_path.name}; {result.links_rewritten} "
                   "inbound-wikilink file(s) rewritten")
+        rebuild_index(store, config=cfg)  # it says each page's name and file
         if args.drop_old_name and (linking := pages_linking_to(store, preview)):
             print(f"  {len(linking)} page(s) still link to it by the old name:")
             for name in linking:

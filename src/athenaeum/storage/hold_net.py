@@ -205,10 +205,15 @@ def describe(page: str, held: Sequence[Held]) -> str:
             "The log says which record it is"
         )
     named = page.removeprefix("name:") if page != UNNAMED_PAGE else "--all"
+    renamed = "" if page == UNNAMED_PAGE or page.startswith("name:") else (
+        f". If a value is in its name, 'athenaeum entity rename --uid {page} --name \"...\" "
+        "--reslug --drop-old-name --apply' gives it another"
+    )
     return (
         start + "nobody has decided about them. A page from before may have some too, "
         "because the rules now find more. "
         f"If the page exists, 'athenaeum privacy settle {named}' decides about what is on it"
+        + renamed
     )
 
 

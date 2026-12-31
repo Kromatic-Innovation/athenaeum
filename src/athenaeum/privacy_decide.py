@@ -794,9 +794,12 @@ class _Reading:
         page_type: str | None,
         config: dict[str, Any] | None,
         fields: Mapping[tuple[int, int], str] | None = None,
+        linked: Sequence[tuple[int, int]] = (),
     ) -> None:
         flags = flagged_spans(rules, text, page_type, config)
         found, self.failed, self._kept = flags.spans, flags.failed, flags.pointers
+        # A link to a page that is there is left as it is: its name is public already.
+        found = [s for s in found if not any(a <= s.start and s.end <= b for a, b in linked)]
         if fields:
             found = _whole_fields(found, fields)
         places = self._all_places(text, found)
@@ -1405,6 +1408,24 @@ def _rewritten(
     return "".join(out), tuple(sorted(moved))
 
 
+#: The target of a ``[[link]]``, or of a markdown link to a page.
+_LINK_TARGET = re.compile(r"\[\[([^\[\]|#\n]+)|\]\(([^()\s#]+)\.md(?=[)#\s])")
+
+
+def _page_links(text: str, context: AttributionContext) -> list[tuple[int, int]]:
+    """Where *text* names a page that is there, inside a link."""
+    assert context.store is not None
+    out: list[tuple[int, int]] = []
+    for found in _LINK_TARGET.finditer(text):
+        group = 1 if found[1] is not None else 2
+        name = found[group].strip()
+        if "/" in name or name.startswith("."):
+            continue
+        if context.store.pages.meta(f"{name}.md", location=context.location) is not None:
+            out.append(found.span(group))
+    return out
+
+
 def settle_text(
     text: str,
     *,
@@ -1437,7 +1458,8 @@ def settle_text(
         return Settled(text)
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
-    reading = _Reading(rules, text, page_type, context.config, fields)
+    linked = _page_links(text, context)
+    reading = _Reading(rules, text, page_type, context.config, fields, linked)
     items = reading.items
     if reading.failed:
         if decider is None:

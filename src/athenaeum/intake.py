@@ -102,7 +102,13 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
-from athenaeum.page_names import public_links, public_name, with_cut_values, without_slugs
+from athenaeum.page_names import (
+    public_links,
+    public_name,
+    repeatable_id,
+    with_cut_values,
+    without_slugs,
+)
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry, PersonRegistryEntry
 from athenaeum.privacy_decide import settle_note
 from athenaeum.recovery_yield import evaluate as evaluate_recovery_yield
@@ -1938,6 +1944,17 @@ def tier0_passthrough(
     else:
         config = storage.store_config(store)
         cut: list[str] = []
+        # The uid starts the file name, so a flagged value in it is left out like one in a name.
+        named = public_name(
+            uid, page_id=uid, store=store, config=config, page_type=etype, location=location
+        )
+        if named.count:
+            uid = repeatable_id(store, config, "uid", uid)
+            meta["uid"] = uid
+            cut += named.cut
+            registry = target_registry
+            if (registry.get_by_uid(uid) if registry else index.get_by_uid(uid)) is not None:
+                return None
         for field in ("name", "preferred_name"):
             named = public_name(
                 str(meta.get(field) or "").strip(),

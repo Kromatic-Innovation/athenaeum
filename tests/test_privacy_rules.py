@@ -18,6 +18,7 @@ from athenaeum.privacy_rules import (
     Hit,
     PrivacyRuleError,
     active_rules,
+    default_rule,
     detect,
     parse_rules,
 )
@@ -868,3 +869,20 @@ def test_doctor_names_the_rules_a_class_route_puts_to_sleep() -> None:
     assert row.status == "ok"
     assert "'contact-details' does not act on email" in row.detail
     assert "class 'pii' routes those values by pattern" in row.detail
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("Clone git@github.com:team/code.git today.", []),
+        ("Clone git@host.example.com:team/code.git today.", []),
+        ("Then ssh deploy@host.example.com and look.", []),
+        ("Write git@host.example.com: she reads it.", ["git@host.example.com"]),
+        ("Write deploy@host.example.com today.", ["deploy@host.example.com"]),
+        ("She lives at 12 Harbour Road.", ["12 Harbour Road"]),
+        ("She lives at 12 Harbour St. today.", ["12 Harbour St."]),
+    ],
+)
+def test_what_is_no_value(text: str, values: list[str]) -> None:
+    hits = detect([default_rule()], text)
+    assert [text[h.span[0] : h.span[1]] for h in hits if h.span] == values

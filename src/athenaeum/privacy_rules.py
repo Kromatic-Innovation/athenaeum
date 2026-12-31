@@ -649,6 +649,33 @@ def awake_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
     return tuple(rule for rule in rules if rule.detectors)
 
 
+#: What stands after a name of this account is a place on a host: ``git@host:team/code``.
+_HOST_PATH = re.compile(r":[\w.~/-]")
+_SSH = re.compile(r"(?:^|[^\w-])ssh[ \t]+\Z")
+#: A street can end in one of these with its full stop.
+_STREET_SHORT = frozenset(
+    "apt av ave blvd cir ct dr e hwy ln n ne nw pkwy pl rd s se sq st sw ter w".split()
+)
+
+
+def _meant(detector: str, text: str, span: tuple[int, int]) -> tuple[int, int] | None:
+    """The span of a match as it is meant; ``None`` when it is no value at all."""
+    start, end = span
+    if detector == "email":
+        from athenaeum.pii import is_service_address  # pii imports this module
+
+        value = text[start:end]
+        if is_service_address(value) or _SSH.search(text, max(0, start - 8), start):
+            return None
+        if value.startswith("git@") and _HOST_PATH.match(text, end):
+            return None
+    elif detector == "street-address" and text[start:end].endswith("."):
+        words = text[start : end - 1].split()
+        if words and words[-1].lower() not in _STREET_SHORT:
+            return start, end - 1  # the full stop of the sentence
+    return span
+
+
 def detect(rules: Sequence[PrivacyRule], text: str) -> list[Hit]:
     """Where the detectors of *rules* match *text*. Flags only; *text* is not changed.
 
@@ -665,7 +692,11 @@ def detect(rules: Sequence[PrivacyRule], text: str) -> list[Hit]:
                 log.warning("privacy detector %r failed: %s", detector, type(exc).__name__)
                 hits.append(Hit(rule.name, detector, None))
                 continue
-            hits.extend(Hit(rule.name, detector, match.span) for match in matches)
+            for match in matches:
+                span = match.span
+                if span is not None and (span := _meant(detector, text, span)) is None:
+                    continue
+                hits.append(Hit(rule.name, detector, span))
     return hits
 
 

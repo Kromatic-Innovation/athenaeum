@@ -529,6 +529,9 @@ _WHERE_TO_READ = (
 _ALLOWLIST = (
     "An entry in wiki/_pii-allowlist.yml counts for later notes only and does not answer this: "
     "answer `not private` as well."
+    "\n`athenaeum decisions list` shows the id of this question. To answer, run "
+    "`athenaeum decisions answer --type question --id <id> --answer '{\"verdict\": \"...\"}' "
+    "--shown-fingerprint current`, with the answer in place of the three dots."
 )
 
 
@@ -969,7 +972,7 @@ def short_names(
 
 def rename_command(uid: str) -> str:
     """How the owner gives the page *uid* another name."""
-    return f'`athenaeum entity rename --uid {uid} --name "..." --apply`'
+    return f'`athenaeum entity rename --uid {uid} --name "..." --reslug --apply`'
 
 
 def _short_name_words(ones: Iterable[_Open], config: dict[str, Any] | None) -> str:
