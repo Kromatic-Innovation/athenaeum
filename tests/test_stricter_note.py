@@ -1964,20 +1964,35 @@ def test_an_answer_about_a_stricter_note_is_never_resubmitted(
         assert "missing" not in written and "restore the source" not in written
 
 
+_STATED = {
+    "block-after-a-blank-line": "\n---\naccess: %s\n---\n\nSomebody wrote in.\n",
+    "record": '{"access": "%s", "text": "Somebody wrote in."}\n',
+}
+
+
+@pytest.mark.parametrize("value", ["open", "internal", "confidential", "personal", "secret"])
+@pytest.mark.parametrize("shape", sorted(_STATED))
+def test_remember_keeps_the_stated_label_with_no_order_configured(shape: str, value: str) -> None:
+    written = _inject_provenance_frontmatter(_STATED[shape] % value, "session:example", None)
+
+    meta, _ = parse_frontmatter(written)
+    assert meta["access"] == value
+
+
 @pytest.mark.parametrize(
-    "content",
+    ("content", "stamped"),
     [
-        "\n---\naccess: confidential\n---\n\nSomebody wrote in.\n",
-        '{"access": "confidential", "text": "Somebody wrote in."}\n',
+        ("\n---\nname: x\n---\n\naccess: the side door.\n", None),
+        ("Somebody wrote in.\n\naccess: the side door.\n", None),
+        ("\n---\naccess: [\n---\n\nSomebody wrote in.\n", "personal"),
     ],
-    ids=["block-after-a-blank-line", "record"],
+    ids=["block-without-the-key", "prose", "unreadable-block"],
 )
-def test_remember_keeps_a_label_with_no_order_configured(content: str) -> None:
+def test_remember_stamps_only_what_a_note_states(content: str, stamped: str | None) -> None:
     written = _inject_provenance_frontmatter(content, "session:example", None)
 
-    rule = parse_labels(CONFIG["privacy"])
-    assert rule is not None
-    assert rule.restricts(rule.read(written))
+    meta, _ = parse_frontmatter(written)
+    assert meta.get("access") == stamped
 
 
 def test_a_record_that_cannot_be_parsed_counts_as_the_strictest() -> None:
@@ -1988,3 +2003,53 @@ def test_a_record_that_cannot_be_parsed_counts_as_the_strictest() -> None:
     assert rule.of('{"access": "confidential",\n') is None
     assert rule.of("[[Thornhollow]] wrote in.\n") == rule.unlabelled
 
+
+@pytest.mark.parametrize(
+    "opening",
+    ["[[Thornhollow]] wrote in.", "{{date}} notes", "[the page](https://example.com) says:"],
+    ids=["link", "template", "markdown-link"],
+)
+def test_prose_with_a_json_line_is_not_a_broken_record(opening: str) -> None:
+    rule = parse_labels(CONFIG["privacy"])
+    assert rule is not None
+
+    assert rule.of(opening + '\n\n```\n{"a": 1}\n```\n') == rule.unlabelled
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        '{"text": "a"}\n{"access": "confidential", "text": \n',
+        '{"access": "confidential",\n',
+        '{"access": "confidential", "text": \n{"text": "a"}\n',
+        '[\n{"text": "a"},\n{"access": "confidential"\n]\n',
+        '[{"access": "confidential", "text": "a"\n',
+        '# exported\n{\n  "access": "confidential",\n  "text": \n}\n',
+    ],
+    ids=["second-line", "one-line", "first-line", "array", "open-array", "pretty"],
+)
+def test_a_broken_record_counts_as_the_strictest(broken: str) -> None:
+    rule = parse_labels(CONFIG["privacy"])
+    assert rule is not None
+
+    assert rule.of(broken) is None
+
+
+@pytest.mark.parametrize("named", ["../outside.md", "/etc/outside.md"])
+def test_a_ledger_row_that_leads_outside_raw_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], named: str
+) -> None:
+    root = _root(tmp_path, [])
+    record_drop(
+        _store(root),
+        raw_ref=named,
+        content="text",
+        stage=DROP_STAGE_OTHER,
+        reason=None,
+        run_id="r",
+    )
+
+    assert _restore(root, named) == 1
+
+    assert "outside raw/" in capsys.readouterr().err
+    assert list((root / "raw").rglob("*.md")) == []

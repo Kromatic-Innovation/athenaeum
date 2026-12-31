@@ -147,7 +147,7 @@ def _records(text: str) -> list[Mapping[str, Any] | None]:
                 values.append(json.loads(record))
             except (ValueError, RecursionError):
                 unread = True
-        if unread and (_RECORDS_OPEN.match(lines[0]) or any(isinstance(v, dict) for v in values)):
+        if unread and _RECORDS_OPEN.match(lines[0]):
             values.append(None)
     else:
         values = [whole]
@@ -311,6 +311,9 @@ def held_back(config: Mapping[str, Any] | None, text: str) -> bool:
     return labels is not None and labels.restricts(labels.read(text))
 
 
+_UNSTATED = "\x00unstated"
+
+
 def unordered_rule(config: Mapping[str, Any] | None) -> Labels:
     """The rule to read a written label by where no order is configured: the levels
     athenaeum itself writes. Only for keeping a label that is already there."""
@@ -323,8 +326,10 @@ def _by_written_key(block: Mapping[str, Any]) -> Labels:
     here also without an order."""
     raw = block.get("labels")
     key = _text(raw.get("key")) if isinstance(raw, Mapping) else None
-    order = ("open", *_OWN_LEVELS)
-    return Labels(key or _KEY, order, order[0], "")
+    # The level under all others stands for "states nothing", so that a stated ``open``
+    # is told apart from no label and is kept too.
+    order = (_UNSTATED, "open", *_OWN_LEVELS)
+    return Labels(key or _KEY, order, _UNSTATED, "")
 
 
 def names_label(text: str, key: str) -> bool:

@@ -415,6 +415,11 @@ def _restorable(store: Any, raw_ref: str) -> tuple[DropRecord, str, str | None]:
     if found is None:
         more = "; the card of another drop cannot be read, so it may be that one" if unread else ""
         raise LookupError(f"{raw_ref!r} has no recorded drop in the store's drop ledger{more}")
+    named = PurePosixPath(found[1])
+    if named.is_absolute() or ".." in named.parts:
+        raise LookupError(
+            f"the ledger row of {raw_ref!r} names a place outside raw/. Nothing was written"
+        )
     return found
 
 

@@ -635,7 +635,9 @@ def _inject_provenance_frontmatter(
     # configured too: a store may set one later.
     rule = labels or unordered_rule(config)
     if labels is not None or (not has_frontmatter and names_label(content, rule.key)):
-        found = rule.read(content)
+        # With no order, a block after blank lines is read for what it states. A
+        # configured rule counts it as unreadable, as every reader of a page does.
+        found = rule.read(content if labels is not None else content.lstrip("\ufeff \t\r\n"))
         if rule.restricts(found):
             meta_top, body_top = parse_frontmatter(rendered)
             meta_top = dict(meta_top)
