@@ -25,6 +25,7 @@ from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
     from athenaeum.pii_attribution import AttributionContext
+    from athenaeum.storage import StorageFacade
 
 
 def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -246,6 +247,17 @@ def _no_such_page() -> int:
     return 1
 
 
+def _may_read(store: StorageFacade) -> bool:
+    """Whether this caller may read what ``settle`` counts by; says so when not. Without it
+    a store with no grant would look like one with nothing to do."""
+    from athenaeum.privacy_settle import refused_to_caller
+
+    why = refused_to_caller(store)
+    if why:
+        print(f"error: {why}. Nothing was looked at.", file=sys.stderr)
+    return not why
+
+
 def _count(args: argparse.Namespace) -> int:
     """``settle --dry-run``. Exit codes: 0 counted; 1 the page named is not there."""
     from athenaeum.privacy_settle import pages_named, pages_to_settle
@@ -253,6 +265,8 @@ def _count(args: argparse.Namespace) -> int:
 
     root = _resolve_knowledge_root(args)
     store = facade_for(root, load_config(root))
+    if not _may_read(store):
+        return 1
     names = list(pages_named(store, args.page))
     if args.page and not names:
         return _no_such_page()
@@ -322,6 +336,8 @@ def _settle(args: argparse.Namespace) -> int:
         )
         return 1
     store = facade_for(root, config)
+    if not _may_read(store):
+        return 1
     lock = _acquire_or_exit(store, args, config)
     if isinstance(lock, int):
         return lock
@@ -342,8 +358,19 @@ def _settle(args: argparse.Namespace) -> int:
     results: dict[str, int] = {privacy_settle.SETTLED: 0, privacy_settle.UNDECIDED: 0}
     try:
         with deciding(client, config, usage, may_ask=may_ask):
-            for page in list(privacy_settle.pages_to_settle(store, names)):
-                outcome = privacy_settle.settle_page(store, page, context())
+            todo = list(privacy_settle.pages_to_settle(store, names))
+            for number, page in enumerate(todo):
+                try:
+                    outcome = privacy_settle.settle_page(store, page, context())
+                except Exception as exc:  # noqa: BLE001 — said, not raised
+                    print(
+                        f"error: stopped at {page.shown} ({type(exc).__name__}). "
+                        f"{results[privacy_settle.SETTLED]} page(s) settled, "
+                        f"{results[privacy_settle.UNDECIDED]} not, "
+                        f"{len(todo) - number} not looked at or not finished.",
+                        file=sys.stderr,
+                    )
+                    return 1
                 results[outcome] += 1
                 if not args.json:
                     print(f"{page.shown}: {outcome}")
@@ -368,8 +395,8 @@ def _settle(args: argparse.Namespace) -> int:
 
 
 def _scrub(args: argparse.Namespace) -> int:
-    """``scrub``. Exit codes: 0 counted, or every page written; 1 no such page, or a page
-    was left as it is."""
+    """``scrub``. Exit codes: 0 counted, or every page that can be written is; 1 no such
+    page, or something failed."""
     from athenaeum import privacy_settle
     from athenaeum.pii_attribution import build_attribution_context
     from athenaeum.storage import ClearsUnreadable, facade_for, load_config
@@ -382,51 +409,97 @@ def _scrub(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
+    written: list[str] = []
+    stopped = ""
+    plans: list[privacy_settle.Scrub] = []
     try:
-        names = [
+        listed = sorted(
             name
-            for name in privacy_settle.pages_named(store, args.page)
+            for name in privacy_settle.pages_named(store, None)
             if not any(part.startswith("_") for part in name.split("/"))
-        ]
-        if args.page and not names:
-            return _no_such_page()
+        )
+        places = {name: number for number, name in enumerate(listed, start=1)}
+        names = listed
+        if args.page:
+            named = set(privacy_settle.pages_named(store, args.page))
+            names = [name for name in listed if name in named]
+            if not names:
+                return _no_such_page()
         try:
             kept = privacy_settle.said_not_private(store, config)
         except ClearsUnreadable as exc:
             print(f"error: {exc}. Nothing was taken off a page.", file=sys.stderr)
             return 1
-        found = (privacy_settle.plan_scrub(store, name, config, kept) for name in names)
-        plans = [plan for plan in found if plan is not None]
-        written: set[str] = set()
-        if args.apply and any(plan.spans for plan in plans):
+        for name in names:
+            plan = privacy_settle.plan_scrub(store, name, config, kept, places[name])
+            if plan is not None:
+                plans.append(plan)
+        ready = [p for p in plans if p.spans and not p.left]
+        if args.apply and ready:
             context = build_attribution_context(store, config)
-            written = {
-                p.name for p in plans if p.spans and privacy_settle.scrub_page(store, p, context)
-            }
+            for plan in ready:
+                try:
+                    if privacy_settle.scrub_page(store, plan, context):
+                        written.append(plan.shown)
+                except Exception as exc:  # noqa: BLE001 — said, not raised
+                    stopped = f"stopped at {plan.shown} ({type(exc).__name__})"
+                    break
+    except Exception as exc:  # noqa: BLE001 — nothing is written while the pages are read
+        print(
+            f"error: stopped while reading the pages ({type(exc).__name__}). "
+            "Nothing was written.",
+            file=sys.stderr,
+        )
+        return 1
     finally:
         if lock is not None and not isinstance(lock, int):
             lock.release()
-    left = [p for p in plans if p.left or (args.apply and p.spans and p.name not in written)]
+    alone = [p for p in plans if p.no_uid]
+    failed = [
+        p
+        for p in plans
+        if not p.no_uid and (p.left or (args.apply and p.spans and p.shown not in written))
+    ]
     values = sum(len(p.spans) for p in plans)
     nowhere = sum(p.nowhere for p in plans)
+    if stopped:
+        done = ", ".join(written) or "none"
+        rest = ", ".join(p.shown for p in failed) or "none"
+        print(f"error: {stopped}. Written: {done}. Not written: {rest}.", file=sys.stderr)
+    code = 1 if args.apply and (failed or stopped) else 0
     if args.json:
         rows = [{"page": p.shown, "values": len(p.spans), "left": p.left} for p in plans]
         report = {"pages": rows, "values": values, "written": len(written), "applied": args.apply}
-        print(json.dumps({**report, "stored_nowhere": nowhere}, indent=2))
-        return 1 if args.apply and left else 0
+        counts = {"left_alone": len(alone), "failed": len(failed) if args.apply else 0}
+        print(json.dumps({**report, **counts, "stored_nowhere": nowhere}, indent=2))
+        return code
     for plan in plans:
         if plan.left:
-            print(f"{plan.shown}: left as it is: {plan.left}")
+            count = f"{len(plan.spans)} value(s), " if plan.spans else ""
+            print(f"{plan.shown}: {count}left as it is: {plan.left}")
         elif plan.spans:
-            state = "" if not args.apply else " taken off" if plan.name in written else " left"
+            state = "" if not args.apply else " taken off" if plan.shown in written else " left"
             print(f"{plan.shown}: {len(plan.spans)} value(s){state}")
     if nowhere:
         print(f"{nowhere} value(s) that a setting stores nowhere were left, so nothing is lost.")
-    if args.apply:
-        print(f"{len(written)} page(s) written, {len(left)} left as they are.")
-        return 1 if left else 0
-    print(f"{values} value(s) on {len(plans)} page(s). Nothing was written; add --apply.")
-    return 0
+    if not args.apply:
+        print(f"{values} value(s) on {len(plans)} page(s). Nothing was written; add --apply.")
+        return code
+    print(
+        f"{len(written)} page(s) written, {len(alone)} left alone for having no uid, "
+        f"{len(failed)} failed."
+    )
+    if written:
+        print(_KEPT_WHERE)
+    return code
+
+
+#: Where ``scrub`` puts what it takes off a page, and how the owner reads it.
+_KEPT_WHERE = (
+    "What was taken off is kept in the private location: on the page's own record, or as a "
+    "file under _attribution/suspects/ there. `athenaeum attribution show <file name without "
+    ".md>` prints such a file's value."
+)
 
 
 #: ``scrub --apply`` writes pages, so it stops where compiling is switched off.

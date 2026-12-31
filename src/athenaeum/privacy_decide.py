@@ -1554,8 +1554,8 @@ def settle_text(
 
     Returns the text with a pointer for each value that is matched or undecided and without
     the values a setting stores nowhere, and the values that may stay. An email address or
-    phone number no rule looks for is left for the scrubber, which the caller runs next with
-    :attr:`Settled.undecided`.
+    phone number no rule looks for stays; ``athenaeum privacy scrub`` can take it off a page
+    later.
 
     *fields* names the places in *text* that are each the whole value of a frontmatter field.
     What a rule flags in one is decided about, and leaves, as a whole.

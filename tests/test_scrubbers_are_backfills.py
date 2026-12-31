@@ -402,7 +402,7 @@ def test_scrub_leaves_a_page_that_changed_since_it_was_read(old: Path) -> None:
     with opened(old) as store:
         config = load_config(old)
         kept = privacy_settle.said_not_private(store, config)
-        plan = privacy_settle.plan_scrub(store, PERSON_PAGE, config, kept)
+        plan = privacy_settle.plan_scrub(store, PERSON_PAGE, config, kept, 1)
         assert plan is not None and plan.spans
         path = old / "wiki" / PERSON_PAGE
         edited = path.read_text(encoding="utf-8").replace("Write to", "Please write to")
@@ -442,6 +442,112 @@ def test_scrub_leaves_a_value_a_setting_stores_nowhere(
     assert _scrub(root, "--apply") == 0
     assert EMAIL in text_of(root, PERSON_PAGE)
     assert "stores nowhere were left" in capsys.readouterr().out
+
+
+def _with_a_nameless_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: Any) -> Path:
+    """A store whose one page has no uid and a number for a file name."""
+    _clean_env(monkeypatch)
+    text = f"---\ntype: person\nname: Plain Page\n---\n\nWrite to {EMAIL} or {OTHER}.\n"
+    return seed(tmp_path / "k", config, pages={"4155550134.md": text})
+
+
+@pytest.mark.parametrize("config", [MAPPED, {**MAPPED, **OFF}], ids=["shipped", "no-detectors"])
+@pytest.mark.parametrize("flags", [(), ("--apply",), ("--json",)], ids=["dry", "apply", "json"])
+def test_scrub_prints_no_value_and_counts_a_page_with_no_uid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config: Any,
+    flags: tuple[str, ...],
+) -> None:
+    root = _with_a_nameless_page(tmp_path, monkeypatch, config)
+
+    assert _scrub(root, *flags) == 0
+
+    said = "".join(capsys.readouterr())
+    assert "4155550134" not in said and EMAIL not in said and OTHER not in said
+    assert "a page without a uid (number 1 of the wiki's pages by file name)" in said
+    assert ('"values": 2' if "--json" in flags else "2 value(s)") in said
+    assert "athenaeum privacy settle" in said
+    assert EMAIL in text_of(root, "4155550134.md")
+
+
+def test_scrub_says_where_what_it_took_off_is_kept(
+    old: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _scrub(old, "--apply") == 0
+
+    assert "athenaeum attribution show" in capsys.readouterr().out
+    kept = [p for p in old.rglob("_attribution/suspects/*.md")]
+    assert kept
+    assert main(["attribution", "show", kept[0].stem, "--path", str(old)]) == 0
+    shown = capsys.readouterr().out
+    assert EMAIL in shown or OTHER in shown or PHONE in shown
+
+
+def test_scrub_stopped_in_the_middle_says_what_is_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _clean_env(monkeypatch)
+    second = page("zz000002", "person", "Bea Stone", f"Write to {OTHER}.")
+    root = seed(tmp_path / "k", MAPPED, pages=_pages(f"Write to {EMAIL}.", **{"zz.md": second}))
+    written: list[str] = []
+    real = privacy_settle.scrub_page
+
+    def once(store: Any, plan: Any, context: Any) -> bool:
+        if written:
+            raise OSError(f"a message that holds {OTHER}")
+        written.append(plan.name)
+        return real(store, plan, context)
+
+    monkeypatch.setattr(privacy_settle, "scrub_page", once)
+
+    assert _scrub(root, "--apply") == 1
+
+    said = "".join(capsys.readouterr())
+    assert "stopped at" in said and "(OSError)" in said
+    assert "Written: " in said and "Not written: " in said
+    assert OTHER not in said and EMAIL not in said
+
+
+@pytest.mark.parametrize("argv", [["scrub"], ["settle", "--dry-run"]], ids=["scrub", "settle"])
+def test_a_caller_with_no_grant_is_told_so(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+) -> None:
+    _clean_env(monkeypatch)
+    config = {**MAPPED, "access": {"version": 2}}
+    root = seed(tmp_path / "k", config, pages=_pages(f"Write to {EMAIL}."))
+
+    assert main(["privacy", *argv, "--all", "--path", str(root)]) == 1
+
+    out = capsys.readouterr()
+    assert "cannot be read: AccessDenied" in out.err and "0 page(s)" not in out.out
+
+
+@TRANSPORTS
+def test_a_merge_discards_an_address_stored_nowhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    config = {**MAPPED, **OFF}
+    routes = [
+        {"page_type": "person", "fields": ["emails"], "to": []},
+        {
+            "page_type": "person",
+            "fields": ["phones", "former_emails", "alt_emails"],
+            "to": ["vault"],
+        },
+    ]
+    config["storage"] = {**MAPPED["storage"], "routes": routes}
+    root = seed(tmp_path / "k", config)
+    two_notes(root)
+
+    compile_store(root, _said(two_page_model()), monkeypatch, batch=batch)
+
+    text = text_of(root, PERSON_PAGE)
+    assert "Write to" in text and EMAIL not in text
 
 
 @pytest.mark.parametrize("argv", [["scrub"], ["scrub", "x", "--all"]], ids=["neither", "both"])

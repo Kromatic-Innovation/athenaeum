@@ -197,7 +197,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum privacy scrub` takes email addresses and phone numbers off pages compiled
   before the check before a write, and keeps each one off the wiki. It asks no model and
   counts only unless `--apply` is given. It leaves what you or the librarian said is not
-  private, and values that a setting stores nowhere (athenaeum#4003).
+  private, and values that a setting stores nowhere (athenaeum#4003). It never prints a
+  value, and says where it keeps what it takes off. A compile no longer takes off an address
+  or number that no rule looks for: such a value stays on the page, and in questions and merge
+  proposals too. With a routed class a value now leaves a pointer and a record where it left a
+  gap.
 - Whole pages can be kept in a private store. A privacy rule with
   `select: {label: ...}` or `select: {page_type: ...}` and `to: {store: ...}` picks pages by
   their label or type; `privacy.labels.key` names the frontmatter key of the label (default

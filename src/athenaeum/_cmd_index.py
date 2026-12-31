@@ -132,7 +132,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Recompile a historical wiki snapshot as-of a past date into a scratch --out dir "
         "(compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this "
         "re-runs the C3 blend so members expired now but valid then are re-included. "
-        "Deterministic (no LLM); never mutates the live wiki or raw tree.",
+        "Deterministic (no LLM); never mutates the live wiki or raw tree. The export "
+        "is not checked for private values: do not share or sync it as it is.",
     )
     compile_parser.add_argument(
         "--path",
@@ -511,6 +512,12 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
         f"{'y' if len(entries) == 1 else 'ies'} as of "
         f"{as_of.isoformat()} into {out_dir} "
         "(compile-as-of; live wiki untouched)"
+    )
+    # athenaeum#4003: the export is not one of the writes that move values off a page.
+    print(
+        f"warning: {out_dir} is not checked for private values; do not share or sync it "
+        "as it is",
+        file=sys.stderr,
     )
     return 0
 

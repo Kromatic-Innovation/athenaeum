@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from athenaeum import contact_patterns, pii
@@ -190,6 +190,18 @@ class Scrub:
     left: str = ""
     #: The version of the page the places were found in.
     version: str = ""
+    #: The page has no uid, so nothing can be recorded for it: left alone, not failed.
+    no_uid: bool = False
+
+
+def refused_to_caller(store: StorageFacade) -> str:
+    """What this caller is refused when it asks for the recorded decisions; ``""`` when it
+    is not refused. A damaged record is not a refusal."""
+    try:
+        read_clears(store)
+    except ClearsUnreadable as exc:
+        return str(exc) if "AccessDenied" in str(exc) else ""
+    return ""
 
 
 def said_not_private(store: StorageFacade, config: dict[str, Any]) -> Callable[[str, str], bool]:
@@ -244,11 +256,13 @@ def plan_scrub(
     name: str,
     config: dict[str, Any],
     kept: Callable[[str, str], bool],
+    place: int,
 ) -> Scrub | None:
     """What the scrubber would take off the page *name*; ``None`` for nothing.
 
     Pointers, the page's own name, and what may stay (*kept*) are not touched. Writes
-    nothing.
+    nothing. A page without a uid goes by *place*, its number in the sorted list of pages:
+    its file name may be a value.
     """
     # The version first: a change in between then makes the write stop.
     at = store.pages.meta(name, location=DEFAULT_ADAPTER_NAME)
@@ -256,7 +270,10 @@ def plan_scrub(
     if at is None or data is None:
         return None
     ref = _page_ref(name, data)
-    shown = store.undecided_values(name, data)[0]
+    if ref.startswith("name:"):
+        shown = f"a page without a uid (number {place} of the wiki's pages by file name)"
+    else:
+        shown = store.undecided_values(name, data)[0]
     try:
         meta, body = parse_frontmatter(data.decode("utf-8"))
     except UnicodeDecodeError:
@@ -278,9 +295,14 @@ def plan_scrub(
         spans.append((span.start, span.end, where))
     if not spans and not nowhere:
         return None
-    if ref.startswith("name:"):
-        return Scrub(name, ref, shown, left="it has no uid, so no record can be its own")
-    return Scrub(name, ref, shown, tuple(sorted(spans)), nowhere, version=str(at.version))
+    found_in = Scrub(name, ref, shown, tuple(sorted(spans)), nowhere, version=str(at.version))
+    if not ref.startswith("name:"):
+        return found_in
+    why = (
+        "it has no uid, so no record can be its own; add a uid to its front matter and run "
+        "this again, or use `athenaeum privacy settle`"
+    )
+    return replace(found_in, left=why, no_uid=True)
 
 
 def scrub_page(store: StorageFacade, plan: Scrub, context: AttributionContext) -> bool:
@@ -291,7 +313,7 @@ def scrub_page(store: StorageFacade, plan: Scrub, context: AttributionContext) -
     """
     found = store.pages.meta(plan.name, location=DEFAULT_ADAPTER_NAME)
     data = _read(store, plan.name)
-    if found is None or data is None or not plan.spans:
+    if found is None or data is None or not plan.spans or plan.left:
         return False
     if str(found.version) != plan.version:
         log.warning("privacy: page %s changed and is left as it is", plan.shown)

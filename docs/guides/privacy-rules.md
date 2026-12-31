@@ -402,13 +402,27 @@ each email address and phone number off a page, also one that no rule looks for,
 with the person or parks it for review, and leaves a plain gap, not a pointer. It does not
 touch a value that you or the librarian said is not private, one that
 `wiki/_pii-allowlist.yml` names, the page's own name, or the frontmatter. A value whose
-field is stored nowhere is left, because removing it would lose it. A page without a `uid` is
-left too, and then `--apply` exits 1. Without `--apply` it
+field is stored nowhere is left, because removing it would lose it. Without `--apply` it
 only counts. When the recorded decisions or an entry of the allowlist
 cannot be read it stops and changes nothing.
 
+What `scrub` takes off is kept in the private location. A value filed with a person is on that
+page's own record. A parked one is a file under `_attribution/suspects/` there, and
+`athenaeum attribution show <file name without .md>` prints its value.
+
+A page without a `uid` in its front matter is left alone, because nothing can be recorded for
+it. `scrub` counts its values and names it by its place among the wiki's pages sorted by file
+name, since a file name can itself be an address or a number. Give the page a `uid` and run
+`scrub` again, or run `athenaeum privacy settle`, which leaves pointers on it for what a rule
+flags. Such a page does not make `--apply` fail: it exits 1 only when something failed.
+
 A compile used to do this to every page it wrote. It no longer does: an
-address or a number that no rule looks for stays on the page.
+address or a number that no rule looks for stays on the page, and it stays in the questions and
+merge proposals that quote such text too. Where a route sends a value's class to the private
+location, a value is replaced by a pointer and recorded, where it used to leave a gap.
+
+`athenaeum compile --as-of` writes a historical copy of the wiki to the folder you name.
+That copy is not checked for private values: do not share it or sync it as it is.
 
 `athenaeum privacy holds` lists the held pages by page, rule and detector. The run summary
 counts them as `privacy-holds`, and `athenaeum doctor` warns about those of the last week.

@@ -40,7 +40,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum calibration summary`](#athenaeum-calibration-summary) (command) — Per-tier calibration counts (sampled / reviewed / overturned). The default_acceptance tier is retired: human answers are no longer sampled, so any default_acceptance rows are historical.
 - [`athenaeum claims`](#athenaeum-claims) (command) — Detect claims restated across distinct wiki entities (read-only). Default --find prints a YAML report.
 - [`athenaeum codex-context`](#athenaeum-codex-context) (command) — Write a periodic Athenaeum knowledge snapshot for OpenAI Codex (Tier-2 static context file)
-- [`athenaeum compile`](#athenaeum-compile) (command) — Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
+- [`athenaeum compile`](#athenaeum-compile) (command) — Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree. The export is not checked for private values: do not share or sync it as it is.
 - [`athenaeum contact-surface-lint`](#athenaeum-contact-surface-lint) (command) — Read-only contact-surface report: page-less records, shared values, and observed-source mismatches. --attribution adds a report-mode attribution backfill; --attribution --escalate adds the shadow escalation sweep. Prints counts and uids only, never a value.
 - [`athenaeum context`](#athenaeum-context) (command) — Build one sidecar context envelope (ranked candidates + rendered text) for a prompt — the agent-neutral core
 - [`athenaeum convergence`](#athenaeum-convergence) (command) — Quarterly self-tuning-loop convergence report: supply (dimension-proposal approvals) vs. demand (unregistered-dimension signal), labelled convergence/abandonment/cyc_failure_mode/insufficient_data.
@@ -566,7 +566,7 @@ Write a periodic Athenaeum knowledge snapshot for OpenAI Codex (Tier-2 static co
 
 ## `athenaeum compile`
 
-Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
+Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree. The export is not checked for private values: do not share or sync it as it is.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
