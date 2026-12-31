@@ -88,6 +88,8 @@ def _tree_digest(root: Path) -> dict[str, str]:
         p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(root.rglob("*"))
         if p.is_file() and ".git" not in p.relative_to(root).parts
+        # written by the first write under any such settings, not by the move (athenaeum#4552)
+        and p.name != "settings-seen"
     }
 
 

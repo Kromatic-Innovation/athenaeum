@@ -168,6 +168,8 @@ def test_a_section_that_is_no_set_of_fields_is_refused(tmp_path: Path, section: 
 def test_an_empty_file_and_a_misspelt_storage_key_are_reported(tmp_path: Path) -> None:
     root = _store(tmp_path, "")
     assert any("is empty" in n for n in storage.settings_notes(root))
+    (root / "athenaeum.yaml").write_text("# as init writes it\n", encoding="utf-8")
+    assert storage.settings_notes(root) == []
     (root / "athenaeum.yaml").write_text("storage:\n  mappign: {}\n", encoding="utf-8")
     assert any("storage.mapping" in n for n in storage.settings_notes(root))
 

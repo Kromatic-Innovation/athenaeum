@@ -113,6 +113,8 @@ def settings_notes(root: Path | str) -> list[str]:
         return []
     path = Path(root) / "athenaeum.yaml"
     if not settings:
+        if text.strip():
+            return []  # all comments, as `init` writes it
         if _lost_settings(root, text) is not None:
             return []  # refused, and reported as that
         return [f"{path} is empty, so the default settings are used"]
