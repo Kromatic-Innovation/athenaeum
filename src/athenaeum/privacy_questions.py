@@ -99,6 +99,7 @@ from athenaeum.storage import (
     OUTCOME_REVOKED,
     READ_ERRORS,
     STATE_MATCHED,
+    STATE_NO_PLACE,
     STATE_OWNER_SAID,
     STATE_SINGLE,
     STATE_UNSURE,
@@ -1327,7 +1328,7 @@ def _private_again(
                 and pointers.stands(card.record_id, row.page)
             )
         for page, status in card.statuses.items():
-            if status == STATE_OWNER_SAID and any(
+            if status in (STATE_OWNER_SAID, STATE_NO_PLACE) and any(
                 row.page == page and row.rule == cards.rule for row in said
             ):
                 value = cards.value_of(card.record_id)
@@ -1659,6 +1660,8 @@ def _owner_let(
     return row is not None and (row.by, row.outcome) == (BY_OPERATOR, OUTCOME_CLEAR)
 
 
+#: What the name of a suspect file has in it.
+SUSPECTS_FOLDER = "/_attribution/suspects/"
 #: The page or the card was changed by another process, and the value is not on the page.
 CHANGED = "changed"
 #: What the owner is told about a value that was to go back.
@@ -1733,6 +1736,15 @@ def _put_card_back(
     key: ValueKey,
 ) -> dict[tuple[str, str], str]:
     """:func:`put_back` for the pages of one *card*."""
+    if only is None:
+        back = {
+            page: STATE_OWNER_SAID
+            for page, status in card.statuses.items()
+            if status == STATE_NO_PLACE and pointers.carriers(card.record_id, [page])
+        }
+        if back:  # somebody took the pointer out, and it is on that page or another one now
+            cards.set_statuses(card.record_id, back)
+            card = card.with_statuses(back)
     wanted = {
         page
         for page, status in card.statuses.items()
@@ -1758,6 +1770,13 @@ def _put_card_back(
         done[card.record_id, ref] = NO_POINTER if page is None else put_value_back(
             store, cards, card.record_id, page=ref, name=page.name, location=page.location
         )
+        if only is None and page is not None and done[card.record_id, ref] == NO_POINTER:
+            cards.set_statuses(card.record_id, {ref: STATE_NO_PLACE})
+            log.warning(
+                "privacy: a value you called not private is not on page %s, nor is its pointer: "
+                "somebody took it out. It stays in its private record, and nothing waits for it",
+                shown_page(ref, [value]),
+            )
     return done
 
 
@@ -1792,12 +1811,29 @@ def _remove_returned(
             return
         pages = _Pointers(store, config)
         for one in needed:
+            keep = False
             for location, namespace, name in found.get(one, ()):
-                if namespace != "pages" or (location, name) not in pages.files:
+                if SUSPECTS_FOLDER in f"/{name}":
+                    keep = True  # until the suspect is placed (athenaeum#4517)
+                read = (
+                    pages._read(location, name)
+                    if namespace == "pages" and (location, name) in pages.files
+                    else None
+                )
+                if read is None:
                     continue
-                read = pages._read(location, name)
-                if read is not None:
+                whole = pointer_pattern().finditer(" ".join(read[1].split()))
+                if any(pointer.group(2) == one[1] for pointer in whole):
                     left[one].advance(one[1], read[0].ref, STATE_UNSURE)
+                    continue
+                keep = True
+                log.warning(
+                    "privacy: page %s has a pointer that was cut short. Its value stays in its "
+                    "private record; put the whole pointer or the value there, or take it out",
+                    shown_page(read[0].ref, [left[one].value_of(one[1]) or ""]),
+                )
+            if keep:
+                left[one].keep(one[1])  # it is not looked for on each run
     except ConfigFileError:
         raise
     except Exception as exc:  # noqa: BLE001 - the values are back; the next run removes them

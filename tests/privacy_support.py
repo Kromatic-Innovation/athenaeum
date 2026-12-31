@@ -246,6 +246,21 @@ def text_of(root: Path, name: str) -> str:
     return (root / "wiki" / name).read_text(encoding="utf-8")
 
 
+def suspect_value(root: Path, suspect: Path) -> str | None:
+    """The value in the private record the parked suspect at *suspect* names, below *root*."""
+    from athenaeum.models import parse_frontmatter
+    from athenaeum.storage.markers import pointers_in
+    from athenaeum.storage.withheld import card_from
+
+    meta, _ = parse_frontmatter(suspect.read_text(encoding="utf-8"))
+    assert "value" not in meta
+    ((rule, record_id),) = pointers_in(meta["record"])
+    (path,) = root.rglob(f"sensitivity/{rule}/{record_id}.md")
+    card = card_from(path.read_text(encoding="utf-8"), rule)
+    assert card is not None
+    return card.value
+
+
 def files_holding(root: Path, value: str) -> set[str]:
     """Every file under *root* that holds *value*, by path."""
     return {

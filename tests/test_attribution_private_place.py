@@ -11,6 +11,7 @@ Synthetic fixtures only: every address uses ``example.org``.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from athenaeum.storage import attribution_files as place_module
 from athenaeum.storage import facade_for, keep_local, load_config, open_history_store
 from athenaeum.storage.attribution_files import ATTRIBUTION_LEDGERS
 from athenaeum.storage.backends import git as git_backend
+from tests.privacy_support import suspect_value
 
 VALUE = "unusual.parked.value@example.org"
 
@@ -81,6 +83,15 @@ def _park(context: pii_attribution.AttributionContext, value: str = VALUE) -> Pa
         source_ref="raw/note.md",
         shadow=True,
     )
+
+
+def _cards(root: Path) -> list[Path]:
+    return [p for p in (root / "excluded" / "sensitivity").rglob("*") if p.is_file()]
+
+
+def _settings_changed(root: Path) -> None:
+    """What a run does before it commits, after the settings chose another place."""
+    storage.move_old_attribution_files(facade_for(root), load_config(root), "pii")
 
 
 def _snapshot(root: Path, label: str = "athenaeum run") -> str | None:
@@ -288,7 +299,9 @@ def test_two_keys_the_private_one_stays_and_the_other_is_kept_and_reported(
     kept = root / "excluded" / "_attribution" / "_key.from-wiki"
     assert kept.read_text().strip() == OLD_KEY
     for stem in (named_with_private.stem, suspect_id):
-        found = pii_attribution.read_suspect(root / "excluded", stem)
+        found = pii_attribution.read_suspect(
+            root / "excluded", stem, read=pii_attribution.suspect_value_reader(context)
+        )
         assert found is not None and found.value == VALUE
     assert len(pii_attribution.iter_parked_suspects(root / "excluded")) == 2
     assert "_key.from-wiki" in caplog.text
@@ -556,7 +569,7 @@ def test_a_restore_keeps_the_files(tmp_path: Path) -> None:
     (root / "wiki" / "uid-new.md").write_text("new\n", encoding="utf-8")
     storage.repository(root).restore(sha)
     assert not (root / "wiki" / "uid-new.md").exists()
-    assert VALUE in parked.read_text()
+    assert suspect_value(root, parked) == VALUE
     assert _key(root / "excluded") == context.value_key_secret.hex()
     assert storage.repository(root).is_clean()
 
@@ -572,7 +585,7 @@ def test_a_restore_keeps_the_files_beside_a_tracked_ignore_file(tmp_path: Path) 
     context = _context(root)
     parked = _park(context)
     storage.repository(root).restore(sha)
-    assert VALUE in parked.read_text()
+    assert suspect_value(root, parked) == VALUE
     assert _key(root / "excluded") == context.value_key_secret.hex()
     _snapshot(root)
     assert not [p for p in _committed_paths(root) if "_attribution" in p]
@@ -596,7 +609,9 @@ def test_a_mapped_store_commits_what_it_did(tmp_path: Path) -> None:
         "excluded/_attribution/_key",
         "excluded/contact-dana.md",
         str(parked.relative_to(root)),
+        *(str(p.relative_to(root)) for p in _cards(root)),
     }
+    assert len(_cards(root)) == 2  # the record of the value, and the index
     assert not (root / "excluded" / ".gitignore").exists()
 
 
@@ -607,6 +622,7 @@ def test_choosing_excluded_later_commits_it_again(tmp_path: Path) -> None:
     assert keep_local.is_marked(root / "excluded")
     (root / "athenaeum.yaml").write_text(MAPPED, encoding="utf-8")
     _context(root)
+    _settings_changed(root)
     assert not ignore.exists()
     _snapshot(root)
     assert "excluded/_attribution/_key" in _committed_paths(root)
@@ -626,7 +642,9 @@ def test_other_files_in_the_excluded_location_are_still_committed(tmp_path: Path
         "excluded/archived.md",
     }
     place_module.unmark(root / "excluded")
-    assert ignore.read_text() == "*.tmp\n"
+    # The lines for the records of values have a block of their own.
+    own, _, block = ignore.read_text().partition("# athenaeum")
+    assert own == "*.tmp\n" and "/sensitivity/" in block and "_attribution" not in block
 
 
 def _granting(rights: list[str]) -> str:
@@ -819,6 +837,7 @@ def test_doctor_says_that_choosing_excluded_commits_the_files(tmp_path: Path) ->
 
     (root / "athenaeum.yaml").write_text(MAPPED, encoding="utf-8")
     _context(root)
+    _settings_changed(root)
     row = doctor.check_attribution_files(load_config(root), facade_for(root))
     assert row.status == "ok"
     assert "inside this repository, so every commit and push includes them" in row.detail
@@ -827,6 +846,9 @@ def test_doctor_says_that_choosing_excluded_commits_the_files(tmp_path: Path) ->
         VAULT.replace("surface_root: vault", f"surface_root: {tmp_path / 'vault'}")
     )
     _context(root)
+    row = doctor.check_attribution_files(load_config(root), facade_for(root))
+    assert "values taken off a page are in" in row.detail  # their records do not move
+    shutil.rmtree(root / "excluded" / "sensitivity")
     row = doctor.check_attribution_files(load_config(root), facade_for(root))
     assert row.status == "ok" and "every commit" not in row.detail
 

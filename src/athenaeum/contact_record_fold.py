@@ -1029,6 +1029,7 @@ def fold_contact_record(
                 target_name=canonical_name if isinstance(canonical_name, str) else None,
                 writer=pii_attribution.WRITER_CONTACT_FOLD,
                 source_ref=str(absorbed_path),
+                leaving=Path(absorbed_path),
                 shadow=not pii_attribution.should_enforce_verdict(verdict, attribution_context),
             )
     pii.retire_contact_record(

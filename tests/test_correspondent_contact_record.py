@@ -55,6 +55,7 @@ from athenaeum.compile_file import process_one
 from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
+from tests.privacy_support import suspect_value
 from tests.store_support import queue_store, wiki_index, wiki_store
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
@@ -440,9 +441,12 @@ class TestAttributionSeamWiring:
 
         suspects = list((contacts / "_attribution" / "suspects").glob("*.md"))
         assert len(suspects) == 1
-        meta, _ = pii.parse_frontmatter(suspects[0].read_text(encoding="utf-8"))
+        text = suspects[0].read_text(encoding="utf-8")
+        meta, _ = pii.parse_frontmatter(text)
         assert meta["shadow"] is False
-        assert meta["value"] == "noreply@example.org"
+        # Only the private record that the suspect names has the address (athenaeum#4517).
+        assert "noreply@example.org" not in text
+        assert suspect_value(knowledge, suspects[0]) == "noreply@example.org"
         assert meta["disposition"] == "non-personal"
 
 

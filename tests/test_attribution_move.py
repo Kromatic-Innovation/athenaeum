@@ -51,7 +51,9 @@ def test_an_ignore_file_that_is_not_utf_8_keeps_its_bytes(tmp_path: Path) -> Non
     _snapshot(root)
     assert not [p for p in _committed_paths(root) if "_attribution" in p]
     place_module.unmark(root / "excluded")
-    assert ignore.read_bytes() == LATIN
+    # The lines for the records of values have a block of their own.
+    own, _, block = ignore.read_bytes().partition(b"# athenaeum")
+    assert own == LATIN and b"/sensitivity/" in block and b"_attribution" not in block
 
 
 def test_an_ignore_file_that_cannot_be_used_stops_nothing(

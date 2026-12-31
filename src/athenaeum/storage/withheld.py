@@ -78,6 +78,9 @@ STATE_BESIDE = "beside"
 #: Only this status puts a value back: a row in the clears ledger is synced and can be copied
 #: to another page.
 STATE_OWNER_SAID = "put-back-said"
+#: The same, but the page is there and has neither the pointer nor the value: somebody took it
+#: out. It waits for nothing. When the pointer is on a page again, it is as before.
+STATE_NO_PLACE = "put-back-no-place"
 #: Of a card without a page: its value is back on the last one. The card goes when nothing has
 #: its pointer any more (athenaeum#4001).
 STATE_RETURNED = "returned"
@@ -150,7 +153,7 @@ class Card:
 
     def private_on(self, page: str) -> bool:
         """Whether the value is to stay off *page*, decided or not."""
-        return self.status(page) not in (None, STATE_BESIDE, STATE_OWNER_SAID)
+        return self.status(page) not in (None, STATE_BESIDE, STATE_OWNER_SAID, STATE_NO_PLACE)
 
     def with_statuses(self, statuses: Mapping[str, str | None]) -> Card:
         """This card with *statuses* for the pages in it; ``None`` takes a page off."""

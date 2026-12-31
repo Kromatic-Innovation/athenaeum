@@ -31,6 +31,7 @@ from athenaeum.storage_migrate import (
     plan_name_email_rename,
     plan_pii_migration,
 )
+from tests.privacy_support import suspect_value
 
 # athenaeum#3170: nothing is private unless declared; these fixtures declare
 # the contact fields the previous release kept off the page.
@@ -577,7 +578,7 @@ class TestAttributionSeamWiring:
         assert len(suspects) == 1
         suspect_meta, _ = parse_frontmatter(suspects[0].read_text(encoding="utf-8"))
         assert suspect_meta["shadow"] is False
-        assert suspect_meta["value"] == "noreply@example.com"
+        assert suspect_value(root, suspects[0]) == "noreply@example.com"
 
     def test_apply_enforce_mode_withholds_a_non_narrow_suspect(
         self, tmp_path: Path
@@ -622,7 +623,7 @@ class TestAttributionSeamWiring:
         suspect_meta, _ = parse_frontmatter(suspects[0].read_text(encoding="utf-8"))
         assert suspect_meta["shadow"] is False
         assert suspect_meta["disposition"] == "suspect"
-        assert suspect_meta["value"] == "info@vendor.example.org"
+        assert suspect_value(root, suspects[0]) == "info@vendor.example.org"
 
     def test_apply_observe_mode_still_files_a_non_narrow_suspect(
         self, tmp_path: Path

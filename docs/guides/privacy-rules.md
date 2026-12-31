@@ -170,9 +170,25 @@ a read that could say whether somebody may be contacted stops with an error unti
 file is repaired.
 
 A **matched** email address or number whose owner is not clear is also set aside as a suspect
-(`athenaeum attribution`), so for now it is stored in two private places. One nobody is sure
-about is not: it has its record, and the question below. Suspects from before stay as they
-are, and the `attribution` commands work on them as before.
+(`athenaeum attribution`). The suspect names the private record and does not hold the value, so
+the value is usually in one private place. It is in a second one while it is parked for somebody
+other than the person whose contact record has it: when you take it off there, the suspect still
+has it. The record stays while a suspect names it, also when you call the value
+not private. `athenaeum attribution place` puts the value on a contact record. When that is the
+one of the person it was parked for, the private record then names it, and when the value is
+taken off there later, the suspect and older pointers do not lead to it any more: `athenaeum
+attribution show` says so, and `place` refuses. When it is the contact record of somebody else,
+the private record keeps the value. For a page that is no person, such as a company, this is
+always the case, so the value then stays in two private places. If the person was merged into
+another one since, `--as own` means the person who stayed, and the private record keeps the value
+there too, because a merge can be undone. If a placement was a mistake, take the value off that contact
+record and run `place` again with the right answer. To erase such a value for good, take it off
+the contact record and also delete the private record whose name is in the `record` line of the
+suspect file; `athenaeum attribution show` prints the path of that file. A contact record that a
+merge or a repair retired is kept beside the others with the ending `.retired`, with what was on
+it; delete that file too when a value has to go. A note in `raw/` may hold the value as well.
+Suspects from before are changed by the next runs, at most 500 in one run.
+`athenaeum doctor` counts the ones that are left in its `attribution_files` row.
 
 Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed hash of the
 value, never the value. It holds for that page only, and it goes along when the page is merged
@@ -379,7 +395,14 @@ In the text of a page nothing but the pointer changes. When the pointer is in th
 the frontmatter is written anew, as when a note is merged into the page: comments go, and a
 value is written the way YAML reads it. An unquoted `0012` becomes `10`, `1_000` becomes `1000`.
 
-When you wrote the value on the page yourself, only the record is removed.
+When you wrote the value on the page yourself, only the record is removed. When you took the
+value and its pointer out, one run says so and then nothing waits for it any more; if the pointer
+is on the page again, as from an undo, the value goes back.
+
+A record is looked for again on every run, which reads all pages once more, while only a merge
+that waits, a page that is private as a whole, or a file of the wiki whose name starts with `_`
+has its pointer. The pages are also read once more on every run after you took a value and its
+pointer out, so that the pointer is found when you put it on another page.
 
 An answer reads every page once, to find other places of the pointer. In a large store, of 30,000
 pages, that takes up to half a minute.

@@ -183,6 +183,14 @@ def _withheld(root: Path) -> None:
     _record(root, text, f"sensitivity/contact-details/{'1' * 32}.md")
 
 
+def _suspect_from_before(root: Path) -> None:
+    _suspect(root)
+    (path,) = (root / "excluded" / "_attribution" / "suspects").glob("*.md")
+    text = path.read_text(encoding="utf-8")
+    before = "---\nvalue: x@example.org\nplaced_on: uid-a\nmerged_into: uid-a\n"
+    path.write_text(text.replace("---\n", before, 1), encoding="utf-8")
+
+
 WRITERS: dict[str, Callable[[Path], None]] = {
     "migration": _migrate,
     "contact": _mint_contact,
@@ -192,6 +200,7 @@ WRITERS: dict[str, Callable[[Path], None]] = {
     "fold": _fold,
     "section": _section,
     "suspect": _suspect,
+    "suspect-from-before": _suspect_from_before,
     "routed-value": _routed_value,
     "withheld-value": _withheld,
 }
@@ -219,6 +228,7 @@ RENDERERS: dict[str, str] = {
 
 #: Functions of the same modules that render a page, or only take entries off a record.
 NOT_A_RECORD_WRITER = {
+    "pii_attribution.settle_suspect",  # a suspect file
     "storage_migrate.plan_name_email_rename",
     "contact_record_repair.apply_contact_record_repair",
     "contact_record_fold.carry_the_rest",  # renders fields as text; the two folds write
@@ -282,7 +292,7 @@ def test_every_writer_is_run_here() -> None:
             if calls & {"render_frontmatter", "write_surface_record"}:
                 found.add(f"{module}.{func.name}")
     assert found == set(RENDERERS) | NOT_A_RECORD_WRITER
-    assert set(RENDERERS.values()) | {"withheld-value"} == set(WRITERS)
+    assert set(RENDERERS.values()) | {"suspect-from-before", "withheld-value"} == set(WRITERS)
 
 
 def test_a_field_counts_only_on_its_own_kind_of_record() -> None:

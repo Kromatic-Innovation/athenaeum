@@ -97,7 +97,7 @@ def many_statuses(go: str, root: str, record_id: str, pages: str) -> None:
 def together(tmp_path: Path, what: Callable[..., None], *args: tuple[str, ...]) -> list[str]:
     """What *what* prints, called in one process for each of *args* at the same time."""
     go = tmp_path / "go"
-    code = f"import sys; from {__name__} import {what.__name__} as f; f(*sys.argv[1:])"
+    code = f"import sys; from {what.__module__} import {what.__name__} as f; f(*sys.argv[1:])"
     running = [
         subprocess.Popen(
             [sys.executable, "-c", code, str(go), *each],
@@ -422,3 +422,115 @@ def test_a_kill_while_records_are_removed_leaves_none_for_good(
     with opened(root) as store:
         assert set(open_counts(store, load_config(root)).values()) == {0}
         assert the_cards(store, root).any()  # the index says that they were there
+
+
+def test_private_after_a_kill_counts_for_the_value_of_the_question(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer `not private` was carried out, and nobody could write that it was. Another
+    value the owner let stay on the page stays."""
+    other = "info@mossreed.example.com"
+    moss(root, f"{EMAIL} or {other}")
+    compile_store(root, Model({}), monkeypatch)
+    first, second = questions(root)
+    assert answer(root, first, "not private").applied
+
+    def killed(self: Cards, record_ids: list[str]) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Cards, "remove", killed)
+        with pytest.raises(_Killed):
+            answer(root, second, "not private")
+    before = text_of(root, PAGE)
+    assert EMAIL in before and other in before
+    (again,) = still_open(root)
+    done = answer(root, again, "private")
+    assert done.applied and "1 value(s)" in done.message and still_open(root) == []
+    now = text_of(root, PAGE)
+    assert (EMAIL in now) + (other in now) == 1 and len(pointed_to(root)) == 1
+
+
+def test_private_after_a_kill_when_the_value_is_not_there_any_more(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+
+    def killed(self: Cards, record_ids: list[str]) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Cards, "remove", killed)
+        with pytest.raises(_Killed):
+            answer(root, asked, "not private")
+    path = root / "wiki" / PAGE
+    path.write_text(text_of(root, PAGE).replace(EMAIL, "gone"), encoding="utf-8")
+    (again,) = still_open(root)
+    done = answer(root, again, "private")
+    assert done.applied and "nothing was taken off" in done.message
+
+
+def test_a_value_taken_out_by_hand_is_told_once_and_goes_back_with_its_pointer(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    before = text_of(root, PAGE)
+    path = root / "wiki" / PAGE
+    path.write_text(page(UID, "company", "Moss", "Nothing here."), encoding="utf-8")
+    assert "pointer is on no page" in answer(root, asked, "not private").message
+    told = []
+    for _ in range(3):
+        caplog.clear()
+        compile_store(root, Model({}), monkeypatch)
+        told.append(caplog.text.count("somebody took it out"))
+    assert told == [1, 0, 0] and EMAIL not in caplog.text and len(cards_of(root)) == 1
+    with opened(root) as store:
+        assert set(open_counts(store, load_config(root)).values()) == {0}
+    path.write_text(before, encoding="utf-8")
+    compile_store(root, Model({}), monkeypatch)
+    assert EMAIL in text_of(root, PAGE) and cards_of(root) == []
+
+
+def test_a_value_cut_out_and_pasted_on_another_page_later_gets_its_question(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    body = text_of(root, PAGE).partition("Write to")[2]
+    path = root / "wiki" / PAGE
+    path.write_text(page(UID, "company", "Moss", "Nothing here."), encoding="utf-8")
+    assert answer(root, asked, "not private").applied
+    compile_store(root, Model({}), monkeypatch)
+    assert still_open(root) == []
+    text = page("bbbb0002", "company", "Fern", f"Write to{body}")
+    (root / "wiki" / FERN).write_text(text, encoding="utf-8")
+    compile_store(root, Model({}), monkeypatch)
+    (fern,) = still_open(root)
+    assert "Fern" in fern.question and answer(root, fern, "not private").applied
+    assert EMAIL in text_of(root, FERN) and cards_of(root) == []
+
+
+def test_a_pointer_that_was_cut_short_is_told_once(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    (pointer,) = [m[0] for m in POINTER.finditer(" ".join(text_of(root, PAGE).split()))]
+    text = page("dddd0001", "company", "Oak", f"Ask {pointer[:75]}")
+    (root / "wiki" / OAK).write_text(text, encoding="utf-8")
+    assert answer(root, asked, "not private").message == WHAT_HAPPENED[BACK]
+    assert caplog.text.count("cut short") == 1 and len(cards_of(root)) == 1
+    caplog.clear()
+    compile_store(root, Model({}), monkeypatch)
+    assert "cut short" not in caplog.text and still_open(root) == []
+    with opened(root) as store:
+        assert set(open_counts(store, load_config(root)).values()) == {0}
+
+
+def test_a_record_damaged_between_reading_and_writing_is_as_one_that_cannot_be_read(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked_about(root, monkeypatch)
+    (card,) = cards_of(root)
+    left = at_the_first_write(monkeypatch, lambda: card.write_bytes(b"---\nrecord_id: \xff\n"))
+    with opened(root) as store:
+        assert the_cards(store, root).advance(card.stem, "bbbb0002", "matched") is False
+    assert left == [] and card.read_bytes() == b"---\nrecord_id: \xff\n"

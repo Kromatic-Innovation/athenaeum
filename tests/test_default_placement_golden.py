@@ -173,6 +173,26 @@ def _undated(text: str) -> str:
     return re.sub(r"(?m)^created: '\d{4}-\d{2}-\d{2}'$", "created: '<today>'", text)
 
 
+#: The private record of a value; its id is drawn when it is made.
+_RECORD = re.compile(r"/sensitivity/contact-details/([0-9a-f]{32})\.md$")
+
+
+def _without_ids(files: dict[str, str]) -> dict[str, str]:
+    """*files* with the private records numbered in the order of their text, and their index
+    without the ids and hashes, so any store matches."""
+    out, records = {}, []
+    for path, text in files.items():
+        if found := _RECORD.search(path):
+            records.append((path[: found.start(1)], text.replace(found[1], "<id>")))
+        elif path.endswith("/sensitivity/contact-details/_index.jsonl"):
+            out[path] = re.sub(r"\b(?:[0-9a-f]{64}|[0-9a-f]{32})\b", "<drawn>", text)
+        else:
+            out[path] = text
+    for number, (folder, text) in enumerate(sorted(records), start=1):
+        out[f"{folder}<record {number}>.md"] = text
+    return out
+
+
 def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     (root / "wiki").mkdir(parents=True)
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
@@ -202,7 +222,7 @@ def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     intake = screen_note_for_intake(PAGES["person"], config=cfg, knowledge_root=root)
     return {
         "placements": _placements(cfg),
-        "files": files,
+        "files": _without_ids(files),
         "attribution_folders": attribution,
         "intake": intake,
         "engine": engine,
@@ -224,3 +244,29 @@ def test_default_store_places_everything_as_before(name: str, tmp_path: Path) ->
         GOLDEN.parent.mkdir(parents=True, exist_ok=True)
         GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     assert snapshot == golden[name]
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_a_parked_value_is_in_one_private_file(name: str, tmp_path: Path) -> None:
+    """The suspect names the private record and has no value itself (athenaeum#4517)."""
+    root = tmp_path / "knowledge"
+    snapshot = _snapshot(name, root)
+    parked = {value for page in snapshot["engine"].values() for value in page["removed"]}
+    assert parked == {
+        "ada@example.com",
+        "style@example.com",
+        "+1 (555) 010-2030",
+        "+1 (555) 010-6070",
+    }
+    private = [p for top in ("vault", "excluded") for p in (root / top).rglob("*") if p.is_file()]
+    suspects = [p for p in private if p.parent.name == "suspects"]
+    assert len(suspects) == 8
+    # What writing the four pages stored is no parked value: the pages themselves, and with
+    # ``protect`` one record for each value taken off a page.
+    pages = {f"{page_type}.md" for page_type in PAGES}
+    parking = [p for p in private if p.name not in pages and p.parent.name != "pii"]
+    assert set(suspects) < set(parking)
+    texts = [p.read_text(encoding="utf-8") for p in parking]
+    assert {value: sum(value in text for text in texts) for value in parked} == dict.fromkeys(
+        parked, 1
+    )

@@ -49,6 +49,7 @@ from athenaeum.contact_record_repair import (
 )
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.models import FOLDED_INTO_FIELD, parse_frontmatter
+from tests.privacy_support import suspect_value
 from tests.store_support import queue_store
 
 
@@ -367,7 +368,7 @@ class TestAttributionSeamWiring:
         assert len(suspects) == 1
         suspect_meta, _ = parse_frontmatter(suspects[0].read_text(encoding="utf-8"))
         assert suspect_meta["shadow"] is False
-        assert suspect_meta["value"] == "noreply@example.org"
+        assert suspect_value(tmp_path, suspects[0]) == "noreply@example.org"
 
     def test_fold_contact_record_observe_mode_is_byte_identical(
         self, tmp_path: Path, open_test_store: Any
@@ -448,7 +449,7 @@ class TestAttributionSeamWiring:
         suspect_meta, _ = parse_frontmatter(suspects[0].read_text(encoding="utf-8"))
         assert suspect_meta["shadow"] is False
         assert suspect_meta["disposition"] == "suspect"
-        assert suspect_meta["value"] == "info@vendor.example.org"
+        assert suspect_value(tmp_path, suspects[0]) == "info@vendor.example.org"
         # Design AC: parked with the absorbed record as its source.
         assert str(absorbed) in str(suspect_meta["source"])
 
@@ -738,7 +739,7 @@ class TestMergePathsCallTheHook:
         assert len(suspects) == 1
         suspect_meta, _ = parse_frontmatter(suspects[0].read_text(encoding="utf-8"))
         assert suspect_meta["shadow"] is False
-        assert suspect_meta["value"] == "noreply@example.org"
+        assert suspect_value(tmp_path, suspects[0]) == "noreply@example.org"
 
     def test_dedupe_persons_attribution_reads_through_the_merge_store(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

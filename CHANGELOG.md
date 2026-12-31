@@ -329,6 +329,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   took off a page while nobody could decide about it. An answer that cannot be carried out at
   once is tried again on every run, and `athenaeum privacy holds` lists it. See
   [Putting a value back](docs/guides/privacy-rules.md#putting-a-value-back) (athenaeum#4001).
+- A contact value whose owner is unclear is stored once: the suspect file names the private record
+  and holds no value. `athenaeum attribution show` and `place` work as before. Each run changes at
+  most 500 suspect files from earlier versions, and `athenaeum doctor` counts the ones that are
+  left. A value placed on the wrong person can be placed again after you take it off that contact
+  record, and `place` says so. After a merge, `place --as own` means the person who stayed. With
+  an `athenaeum.yaml` that lost its settings, both commands give that as the reason instead of "no
+  parked suspect" (athenaeum#4517).
 - Frontmatter fields a note brings along are checked against the privacy rules too, each text
   and number in them on its own. One that is private, or not clear, leaves a pointer, and the
   rest of the field stays. When a setting names a private location for such values, the first
@@ -406,6 +413,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   at the top of a bounce record, private sections, fields of your own and text below the fields are
   carried as well; what has no place goes below the fields, under a heading that says where it is
   from. A merge is refused while a contact record that may be the absorbed person's cannot be read.
+  A caller who may not read the contact records and approves a merge over MCP merges nothing;
+  `athenaeum ingest-answers` on the machine does it later.
   `athenaeum doctor` names the people whose mark an earlier fold lost, in the row
   `do_not_email_marks`: look at them once after the update (athenaeum#4556).
 - A contact record is only ever the one of the person its `uid` names. A new record whose file name
