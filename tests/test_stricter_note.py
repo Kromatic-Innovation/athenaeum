@@ -2054,3 +2054,30 @@ def test_a_ledger_row_that_leads_outside_raw_is_refused(
 
     assert "outside raw/" in capsys.readouterr().err
     assert list((root / "raw").rglob("*.md")) == []
+
+
+@BOTH
+@pytest.mark.parametrize("action", ["delete", "quarantine"])
+@pytest.mark.parametrize("stricter", [True, False], ids=["stricter", "ordinary"])
+def test_a_note_classified_into_nothing_leaves_a_row_and_comes_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, action: str, stricter: bool
+) -> None:
+    head = "---\naccess: confidential\n---\n\n" if stricter else ""
+    note = f"{head}Nothing to keep about {SENTINEL}.\n"
+    root = _root(tmp_path, [note], {**CONFIG, "librarian": {"drop_action": action}})
+    [raw] = sorted((root / "raw").rglob("*.md"))
+    ref = raw.relative_to(root / "raw").as_posix()
+
+    _compile_as(root, monkeypatch, batch, lambda _params: "[]")
+
+    assert not raw.exists()
+    [line] = (root / "wiki" / "_drops.jsonl").read_text().splitlines()
+    row = json.loads(line)
+    assert row["stage"] == "classify"
+    assert row["raw_ref"].startswith(QUESTION_PREFIX) if stricter else row["raw_ref"] == ref
+    assert (SENTINEL in line) is not stricter
+
+    assert _restore(root, ref) == 0
+
+    [dest] = sorted((root / "raw").rglob("*.md"))
+    assert dest.read_text() == note

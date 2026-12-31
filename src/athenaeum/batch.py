@@ -107,7 +107,7 @@ from athenaeum.intake_destination import (
     store_away_for,
     vault_page_exists,
 )
-from athenaeum.intake_settings import resolve_drop_log
+from athenaeum.intake_settings import resolve_drop_action, resolve_drop_log
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
     SURFACE_SAME_PAGE_MULTI_MERGE,
@@ -890,6 +890,10 @@ class _FileState:
     address_escalations: list[EscalationItem] = field(default_factory=list)
     failed: bool = False
     done: bool = False
+    # athenaeum#4542: the synchronous transport's drop bookkeeping. A note Tier 0 handled
+    # without a page change is not a drop; a whole-note row is written only once.
+    handled_no_op: bool = False
+    drop_logged: bool = False
     # Issue athenaeum#2360: pages updated by the tier-0 structured upsert, and
     # whether a refusal means the raw must stay on disk.
     updated_uids: list[str] = field(default_factory=list)
@@ -1675,6 +1679,7 @@ def process_batch_run(
                                 run_id=run_id_var.get(),
                             )
                     if _rp_gate.fully_dropped:
+                        st.drop_logged = True
                         st.skipped.append(_rp_gate.reason)
                         st.done = True
                         continue
@@ -1737,6 +1742,8 @@ def process_batch_run(
                         st.retain_raw = True
                     elif marked.uid:
                         st.updated_uids.append(marked.uid)
+                    else:
+                        st.handled_no_op = True
                     st.done = True
                     continue
 
@@ -2434,6 +2441,7 @@ def process_batch_run(
                 log.warning("  %s; the note stays in raw/", exc)
                 st.failed = True
                 continue
+            st.drop_logged = not st.actions
             for _rel_reason, _rel_text in _rel_rows:
                 drops_mod.record_drop(
                     facade_for(wiki_dir.parent, config),
@@ -2818,6 +2826,56 @@ def process_batch_run(
                     result.escalated - before[2],
                 )
 
+    def _consume(st: _FileState, *, nothing_made: bool) -> bool:
+        """Remove the raw file of a finished note; ``False`` when it has to stay.
+
+        A note nothing was made from is a drop, disposed of as on the synchronous
+        transport (athenaeum#4542): its card when it has a stricter label, a drop-ledger
+        row, and ``librarian.drop_action``. The card and the row come before the file is
+        deleted.
+        """
+        raw = st.raw
+        notes = facade_for(wiki_dir.parent, config)
+        settings = cast("dict[str, Any] | None", config)
+        dropped = nothing_made and not st.handled_no_op
+        log_row = dropped and not st.drop_logged and resolve_drop_log(settings)
+        try:
+            row_text = row_ref = ""
+            if dropped and resolve_drop_log(settings):
+                guard = _guard(raw)
+                row_text = ledger_text(guard, raw.content)
+                row_ref = ledger_ref(guard, raw.ref)
+            if not card_kept(raw, notes, settings, root=wiki_dir.parent):
+                return False
+            moved = dropped and resolve_drop_action(settings) == "quarantine"
+            if moved:  # before the row, so that no row claims a move that failed
+                drops_mod.quarantine_raw_file(notes, raw, cache_dir=effective_cache_dir)
+                log.info("  Quarantined (dropped): %s", raw.path)
+            if log_row:
+                drops_mod.record_drop(
+                    notes,
+                    raw_ref=row_ref,
+                    content=row_text,
+                    stage=(
+                        drops_mod.DROP_STAGE_OTHER
+                        if st.skipped
+                        else drops_mod.DROP_STAGE_CLASSIFY
+                    ),
+                    reason=st.skipped[-1] if st.skipped else None,
+                    run_id=run_id_var.get(),
+                )
+            if not moved:
+                remove_file(raw.path)
+                note_done(raw)
+                log.info("  Deleted: %s", raw.path)
+        except NotPlacedError as exc:
+            log.warning("  %s; the note stays in raw/", exc)
+            return False
+        except Exception:  # noqa: BLE001 -- logged below
+            log_failure(log, raw)
+            return False
+        return True
+
     finalized_any = False
     for st in _in_order():
         if st.failed:
@@ -2897,17 +2955,8 @@ def process_batch_run(
             if st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
                 continue
-            if not card_kept(
-                st.raw,
-                facade_for(wiki_dir.parent, config),
-                config,
-                root=wiki_dir.parent,
-            ):
+            if not _consume(st, nothing_made=not (st.created or st.updated_uids)):
                 result.failed_refs.append(st.raw.ref)
-                continue
-            remove_file(st.raw.path)
-            note_done(st.raw)
-            log.info("  Deleted: %s", st.raw.path)
             continue
         _wrote = False
         try:
@@ -3505,17 +3554,13 @@ def process_batch_run(
                 log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
-            elif not card_kept(
-                st.raw,
-                facade_for(wiki_dir.parent, config),
-                config,
-                root=wiki_dir.parent,
+            elif not _consume(
+                st,
+                nothing_made=not (
+                    written_entities or _applied_updated_uids or st.updated_uids
+                ),
             ):
                 result.failed_refs.append(st.raw.ref)
-            else:
-                remove_file(st.raw.path)
-                note_done(st.raw)
-                log.info("  Deleted: %s", st.raw.path)
         except _BatchItemError as exc:
             log.error(
                 "Batch result failed for %s (request %s) — retried next run",
