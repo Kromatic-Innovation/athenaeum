@@ -932,7 +932,7 @@ def _excluded_suffix_for_hit(
         )
         indexes[surface_class] = index
 
-    records = pii.person_records(index.contacts_root, uid, index=index)
+    records = index.records_of(uid)
     if not records:
         return ""
 

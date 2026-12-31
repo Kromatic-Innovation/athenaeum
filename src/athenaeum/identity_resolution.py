@@ -506,7 +506,7 @@ def _assemble_contact_values(
     else:
         index = pii.ExcludedRecordIndex(surface_root)
     if with_pii:
-        records = pii.person_records(surface_root, uid, index=index)
+        records = index.records_of(uid)
         record_meta = pii.read_person_records(records, name_files=True) if records else None
     else:
         from athenaeum.request_context import internal_listing
@@ -514,7 +514,7 @@ def _assemble_contact_values(
         # athenaeum#3486 disposition: a withheld read still needs the record's field
         # names for its redaction markers; no value leaves (``with_pii`` is False).
         with internal_listing():
-            records = pii.person_records(surface_root, uid, index=index)
+            records = index.records_of(uid)
             record_meta = pii.read_person_records(records) if records else None
 
     fields, redactions, classifications = pii.assemble_excluded_read(

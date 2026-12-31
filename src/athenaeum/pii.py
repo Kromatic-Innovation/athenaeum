@@ -2161,6 +2161,15 @@ class ExcludedRecordIndex:
         self._ensure_loaded()
         return [path for path in self._by_name.get(uid, ()) if _present(path)]
 
+    def records_of(self, uid: str) -> list[Path]:
+        """EVERY record of the person *uid*, in scan order, and those that cannot be read and may
+        be theirs (athenaeum#4550). Not read again: see :func:`read_person_records`."""
+        wanted = _normalize_frontmatter_uid(uid)
+        if not wanted:
+            return []
+        found = self.all_by_uid(wanted)
+        return found + [path for path in self.named_after(wanted) if path not in found]
+
     def _name(self, path: Path, named: str | None) -> None:
         before = self._named.pop(path, None)
         if before is not None:
@@ -4918,21 +4927,32 @@ def person_records(
     One person can have several, and any of them can say that they are not to be mailed. A
     record that cannot be read and may be theirs is among them (:func:`named_for`). *index*:
     one already built over *contacts_root*; else the surface is scanned once.
+
+    Looked up as the owner, and each record is read to compare its uid. A reader that reads
+    under its own right takes :meth:`ExcludedRecordIndex.records_of`.
     """
-    wanted = _normalize_frontmatter_uid(uid)
-    if not wanted:
-        return []
     with internal_listing():
         index = ExcludedRecordIndex(contacts_root) if index is None else index
-        found = [
+        return [
             path
-            for path in index.all_by_uid(wanted)
-            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
+            for path in index.records_of(uid)
+            if _is_about(path, read_bounce_record(path), uid)
         ]
-        return found + [path for path in index.named_after(wanted) if path not in found]
 
 
-def read_person_records(paths: Iterable[Path], *, name_files: bool = False) -> dict[str, Any]:
+def _is_about(path: Path, meta: Mapping[str, Any], uid: str) -> bool:
+    """Whether the record at *path*, with the fields *meta*, is (still) *uid*'s."""
+    said = _normalize_frontmatter_uid(meta.get("uid")) or named_for(path, meta)
+    return said == _normalize_frontmatter_uid(uid)
+
+
+def read_person_records(
+    paths: Iterable[Path],
+    *,
+    uid: str | None = None,
+    known: Mapping[Path, dict[str, Any]] | None = None,
+    name_files: bool = False,
+) -> dict[str, Any]:
     """What the contact records *paths* of one person say, as one record. For reading only.
 
     The first one that says something counts, except that a do-not-email mark on any of them
@@ -4940,10 +4960,15 @@ def read_person_records(paths: Iterable[Path], *, name_files: bool = False) -> d
     knows what it says about mail, so the person is not to be mailed. The reason says which
     file it is only with *name_files*, for a caller who is given the contact details: the name
     of such a file is made from an address. The log names it always.
+
+    With *uid*, a record that is not that person's any more is left out. *known*: records the
+    caller has read already. Each other one is read once, under the caller's right.
     """
     joined: dict[str, Any] = {}
     for path in paths:
-        meta = read_bounce_record(path)
+        meta = known[path] if known and path in known else read_bounce_record(path)
+        if uid is not None and not _is_about(path, meta, uid):
+            continue
         if not meta and _present(path):
             log.warning("contact record %s cannot be read; repair it", path.name)
             which = f" ({path.name})" if name_files else ""
@@ -6783,11 +6808,12 @@ def _facts_for_identifier(
         # is NOT "no marks against them".
         return IdentifierFacts(identifier=identifier, known=False)
     record_path = matches[0]
-    uid = str(read_bounce_record(record_path).get("uid", "")).strip() or None
+    first = read_bounce_record(record_path)
+    uid = str(first.get("uid", "")).strip() or None
     # An address can be on several records, and its person can have others without it.
-    own = person_records(index.contacts_root, uid, index=index) if uid is not None else []
+    own = index.records_of(uid) if uid is not None else []
     every = [*matches, *(path for path in own if path not in matches)]
-    meta = read_person_records(every, name_files=True)
+    meta = read_person_records(every, known={record_path: first}, name_files=True)
     page_frontmatter: dict[str, Any] | None = None
     if uid is not None and locate is not None:
         page_path = locate(uid)
@@ -6872,7 +6898,7 @@ def read_entities(
             _entity_read_from_indexes(
                 uid,
                 entity_index=entity_index,
-                contact_records=person_records(index.contacts_root, uid, index=index),
+                contact_records=index.records_of(uid),
                 include_excluded=include_excluded,
                 wanted_classes=wanted_classes,
                 surface_class=surface_class,

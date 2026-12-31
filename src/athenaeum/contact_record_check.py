@@ -107,7 +107,7 @@ def marks_not_seen_before(store: StorageFacade, config: dict[str, Any] | None) -
     pages = load_entity_index(store, reader=store.content_reader())
     index, found = pii.ExcludedRecordIndex(root), []
     for uid in [*index.uids(), *(uid for uid, _, _ in pages.uid_pages())]:
-        records = pii.person_records(root, uid, index=index)
+        records = index.records_of(uid)
         if uid in found or not records or pages.get_by_uid(uid) is None:
             continue
         first = pii.read_bounce_record(records[0])

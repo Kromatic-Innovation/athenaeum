@@ -73,10 +73,10 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import (
+    ExcludedRecordIndex,
     identifiers_on_record,
     is_bounced_identifier,
     normalize_identifier,
-    person_records,
     read_bounce_record,
     read_person_records,
     resolve_contact_record,
@@ -357,7 +357,7 @@ def deliverability_for_page(
     if uid is None:
         return []
 
-    records = person_records(contacts_root, uid)
+    records = ExcludedRecordIndex(contacts_root).records_of(uid)
     meta = read_person_records(records)  # a mark on any of them counts for the address
     first: dict[str, tuple[str, Path]] = {}
     for record in records:
