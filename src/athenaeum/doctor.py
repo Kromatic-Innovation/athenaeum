@@ -3338,6 +3338,23 @@ def check_deferred_journals(
     )
 
 
+def check_settings_file(config: dict[str, Any]) -> list[CheckResult]:
+    """A failed row when *config* stands in for an ``athenaeum.yaml`` that cannot be used."""
+    from athenaeum.config_core import UnusableConfig
+
+    if not isinstance(config, UnusableConfig):
+        return []
+    return [
+        CheckResult(
+            "settings_file",
+            "fail",
+            f"{config.reason}; the default settings are used, and nothing is compiled, "
+            "written to the store or committed until it is fixed",
+            fix="correct athenaeum.yaml, then run `athenaeum doctor` again",
+        )
+    ]
+
+
 def check_wiki_folder(folder: Path) -> CheckResult:
     """FAIL when the store's ``wiki/`` *folder* is a link (athenaeum#4341).
 
@@ -3857,6 +3874,7 @@ def run_checks(
     plugin = find_plugin_install(resolved_claude_dir, project_dir=project_dir)
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home, plugin=plugin)
     return [
+        *check_settings_file(config),
         check_package_version(fetch=fetch),
         check_interpreter_version(),
         mcp_result,

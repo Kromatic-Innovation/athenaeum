@@ -250,6 +250,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- When `athenaeum.yaml` is there but cannot be used, `athenaeum doctor` now has a
+  failed `settings_file` row and exits with 1, and the Claude Code SessionStart hook
+  `index-check` says so. Before, for a YAML mistake, an unreadable file or a file that is
+  not a list of settings, neither said anything while every compile and save was
+  refused.
 - `athenaeum doctor` now warns, in the `attribution_files` row, when a place your
   settings chose holds attribution files or withheld values that git ignores, so they
   are never committed: an edited `.gitignore` block, or a line of your own. It covers

@@ -16,11 +16,13 @@ owner, needed to read a sensitive vault.
 from __future__ import annotations
 
 import builtins
+import importlib.util
 import io
 import os
 import subprocess
 import sys
 import threading
+import zoneinfo
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -101,12 +103,38 @@ def _is_tracer_frame(filename: str) -> bool:
     return "coverage" in parts and "site-packages" in parts
 
 
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+def _time_zone_roots() -> tuple[str, ...]:
+    """Where the standard library reads time zones from: ``TZPATH`` and ``tzdata``."""
+    spec = importlib.util.find_spec("tzdata")
+    package = list(spec.submodule_search_locations or ()) if spec is not None else []
+    return tuple(os.path.normpath(root) for root in (*zoneinfo.TZPATH, *package))
+
+
+def _is_read(label: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    if label in ("os.stat", "os.lstat", "os.listdir", "os.scandir"):
+        return True
+    if label in ("open", "io.open"):
+        mode = args[1] if len(args) > 1 else kwargs.get("mode", "r")
+        return not set("wax+") & set(mode)
+    if label == "os.open":
+        flags = args[1] if len(args) > 1 else kwargs.get("flags", 0)
+        return not flags & _WRITE_FLAGS
+    return False
+
+
 class Guard:
     """Records file, directory and process calls made by code outside ``athenaeum.storage``.
 
     A call counts only when its nearest ``athenaeum`` frame is outside
     ``src/athenaeum/storage/``, so the storage package and test code are never
     blamed. Import what you need before entering the guard.
+
+    A read of a time zone file is not recorded: ``zoneinfo`` reads one only the first
+    time a process asks for that zone, so a test would pass or fail by its place in the
+    run (athenaeum#4533).
 
     With *lane*, a call is recorded only when the culprit frame's module belongs to
     that lane in ``module_lanes.csv`` (athenaeum#3520): a lane answers for its own
@@ -136,6 +164,16 @@ class Guard:
         self.processes: list[str] = []
         self.git: list[str] = []
         self._tls = threading.local()
+        self._zone_roots = _time_zone_roots()
+
+    def _reads_a_time_zone(
+        self, label: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> bool:
+        path = args[0] if args else kwargs.get("path", kwargs.get("file"))
+        if not isinstance(path, (str, bytes, os.PathLike)) or not _is_read(label, args, kwargs):
+            return False
+        name = os.path.normpath(os.fsdecode(path))
+        return any(name == root or name.startswith(root + os.sep) for root in self._zone_roots)
 
     def _culprit(self) -> str | None:
         """The ``athenaeum`` frame to blame for the call being made, or ``None``.
@@ -174,7 +212,7 @@ class Guard:
                 self._tls.busy = True
                 try:
                     where = self._culprit()
-                    if where is not None:
+                    if where is not None and not self._reads_a_time_zone(label, args, kwargs):
                         shown = args[0] if args else kwargs.get("path", "")
                         sink.append(f"{label}({str(shown)[:80]}) at {where}")
                 finally:
