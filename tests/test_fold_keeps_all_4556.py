@@ -5,7 +5,7 @@ Every person, organisation and address here is invented."""
 
 from __future__ import annotations
 
-import subprocess
+import os
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,9 @@ GENERATED = (
     "Contact record for a value in 'emails', minted by a unclassified write (issue "
     "athenaeum#2212). This record is outside the corpus: not embedded, recalled, or "
     "merge-eligible.\n"
+)
+NO_PERMISSION = pytest.param(
+    "no-permission", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root may read all")
 )
 FOLDS = ["onto-a-record", "onto-a-new-one", "two-of-one-person"]
 
@@ -102,7 +105,8 @@ def test_a_fold_carries_all_a_record_says(root: Path, how: str) -> None:
     assert meta["do_not_email"] == MARK and meta["role"] == "chair"
     assert meta["sections"] == SECTIONS
     assert "By hand." in body and "Contact record for a value" not in body
-    assert "## From the contact record kit.md (Kit Ash, " in body
+    whose = PERSON_UID if how == "two-of-one-person" else OTHER
+    assert f"## From the contact record of {whose}, folded on 20" in body and "kit.md" not in body
     assert "name" not in meta and "valid_until" not in meta
     read = answer(root)
     assert (read.do_not_email.marked, read.do_not_email.reason) == (True, "asked us")
@@ -147,6 +151,47 @@ def test_an_address_that_either_record_ends_is_ended(root: Path) -> None:
     run_fold(root)
     meta, _ = parse_frontmatter(keep.read_text(encoding="utf-8"))
     assert meta["identifier_validity"] == ended
+
+
+@pytest.mark.parametrize("at_top", [True, False])
+@pytest.mark.parametrize(
+    ("mine", "other", "stays"),
+    [
+        ("2020-01-01", "2021-01-01", "2020-01-01"),
+        ("2099-01-01", "2020-01-01", "2020-01-01"),
+        ("2020-01-01", "2099-01-01", "2020-01-01"),
+        (None, "2099-01-01", "2099-01-01"),
+    ],
+    ids=["both-over", "only-the-other-over", "only-mine-over", "to-come"],
+)
+def test_of_two_ends_the_other_one_goes_below_the_fields(
+    root: Path, mine: str | None, other: str, stays: str, at_top: bool
+) -> None:
+    has = {"identifier_validity": [{"identifier": KIT, "valid_until": mine}]} if mine else {}
+    keep = record(root, "ada.md", PERSON_UID, emails=[KIT], **has)
+    end = {"identifier": KIT, "valid_until": other}
+    fields = end if at_top else {"identifier_validity": [end]}
+    record(root, "kit.md", OTHER, emails=[KIT], **fields)
+    run_fold(root)
+    meta, body = parse_frontmatter(keep.read_text(encoding="utf-8"))
+    assert [entry["valid_until"] for entry in meta["identifier_validity"]] == [stays]
+    left = {mine, other} - {stays, None}
+    assert all(date in body for date in left) and ("valid_until" in body) is bool(left)
+
+
+def test_the_reason_of_an_end_stays_with_its_address(root: Path) -> None:
+    """At the top of the record that stays it would read as the reason of that one's end."""
+    top = {"identifier": ADA, "valid_until": "2020-01-01"}
+    keep = record(root, "ada.md", PERSON_UID, emails=[ADA], **top)
+    more = {"identifier": KIT, "valid_until": "2021-01-01", "reason": "left the company"}
+    record(root, "kit.md", OTHER, emails=[KIT], **more)
+    run_fold(root)
+    meta, body = parse_frontmatter(keep.read_text(encoding="utf-8"))
+    assert "reason" not in meta and "left the company" not in body
+    read = answer(root)
+    reasons = dict(zip(read.contact["emails"], read.validity["emails"], strict=True))
+    assert reasons[ADA].closed and reasons[ADA].reason is None
+    assert reasons[KIT].reason == "left the company"
 
 
 def test_the_end_of_an_address_no_record_lists_is_kept_as_text(root: Path) -> None:
@@ -222,16 +267,20 @@ def test_an_empty_duplicate_is_put_away_and_nothing_is_written(root: Path) -> No
 # --- an approved merge, and the run after it ---
 
 
-def approve_merge(root: Path) -> None:
-    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
-        who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
-        subprocess.run(["git", *who, *argv], cwd=root, check=True)
+def propose_merge(root: Path) -> Path:
     argv = ["decisions", "propose-fold", "--into", STAYS, "--source", GONE, "--rationale", "one"]
     assert main([*argv, "--apply", "--path", str(root)]) == 0
-    queue = root / "wiki" / "_pending_merges.md"
+    return root / "wiki" / "_pending_merges.md"
+
+
+def approve(root: Path, queue: Path) -> dict[str, Any]:
     with opened(root) as store:
         (proposal,) = parse_pending_merges(queue)
-        done = resolve_merge(queue, proposal.id, "approve", store=store)
+        return resolve_merge(queue, proposal.id, "approve", store=store)
+
+
+def approve_merge(root: Path) -> None:
+    done = approve(root, propose_merge(root))
     assert done["ok"] is True, done
 
 
@@ -250,6 +299,78 @@ def test_an_approved_merge_keeps_the_mark_and_the_next_run_shows_it(
     assert meta["do_not_email"] is True
     text = (root / "vault" / "ada.md").read_text(encoding="utf-8")
     assert text.count("By hand.") == 1
+
+
+def test_a_record_named_after_the_person_without_a_uid_is_folded_too(root: Path) -> None:
+    keep = record(root, "ada.md", PERSON_UID, emails=[ADA])
+    gone = root / "vault" / f"{OTHER}.md"
+    fields = {"pii": True, "emails": [KIT], "do_not_email": MARK}
+    gone.write_text(render_frontmatter(fields) + "\nBy hand.\n", encoding="utf-8")
+    approve_merge(root)
+    assert answer(root).do_not_email.marked and answer(root).contact == {"emails": [ADA, KIT]}
+    body = keep.read_text(encoding="utf-8")
+    assert f"contact record of {OTHER}, " in body and "By hand." in body and not gone.exists()
+
+
+CANNOT = {
+    "broken": f"---\nuid: {OTHER}\ndo_not_email: true\nname: [Kit\n---\n".encode(),
+    "not-text": f"---\nuid: {OTHER}\n---\n".encode("utf-16"),
+}
+
+
+@pytest.mark.parametrize("what", ["broken", "not-text", NO_PERMISSION])
+def test_an_approval_is_refused_when_a_record_cannot_be_read(
+    root: Path, caplog: pytest.LogCaptureFixture, what: str
+) -> None:
+    record(root, "ada.md", PERSON_UID, emails=[ADA])
+    bad = root / "vault" / "kit-home-example-com.md"
+    bad.write_bytes(CANNOT.get(what, b"x"))
+    if what == "no-permission":
+        bad.chmod(0)
+
+    def tree() -> dict[Path, bytes]:
+        files = [p for p in root.rglob("*") if p.is_file() and ".git" not in p.parts and p != bad]
+        return {p: p.read_bytes() for p in files}
+
+    queue = propose_merge(root)
+    before = tree()
+    done = approve(root, queue)
+    assert done["ok"] is False and done["error_code"] == "contact_record_unreadable"
+    assert "repair them, then approve again" in done["message"]
+    assert "kit-home" not in str(done) and "kit-home-example-com.md" in caplog.text
+    assert tree() == before
+
+
+@pytest.mark.parametrize("what", ["broken", "not-text"])
+def test_a_record_of_somebody_else_that_cannot_be_read_stops_no_merge(
+    root: Path, what: str
+) -> None:
+    record(root, "ada.md", PERSON_UID, emails=[ADA])
+    record(root, "kit.md", OTHER, emails=[KIT], do_not_email=MARK)
+    encoding = "utf-16" if what == "not-text" else "utf-8"
+    (root / "vault" / "bad.md").write_bytes("---\nuid: aaaa0009\nx: [\n---\n".encode(encoding))
+    assert approve(root, propose_merge(root))["ok"] is True
+    text = (root / "vault" / "ada.md").read_text(encoding="utf-8")
+    assert "asked us" in text and not (root / "vault" / "kit.md").exists()
+
+
+def test_two_pages_of_one_person_are_not_joined_when_a_record_cannot_be_read(root: Path) -> None:
+    from athenaeum.dedupe import find_duplicate_persons, merge_duplicate_persons
+
+    for name in (STAYS, GONE):
+        path = root / "wiki" / name
+        link = "type: person\nlinkedin_url: https://www.linkedin.com/in/ada-quill"
+        path.write_text(path.read_text("utf-8").replace("type: person", link), "utf-8")
+    with opened(root) as store:
+        (pair,) = find_duplicate_persons(store)
+        text = f"---\nuid: {pair.absorbed_uid}\nname: [Kit\n---\n"
+        (root / "vault" / "kit.md").write_text(text, encoding="utf-8")
+        before = [(root / "wiki" / name).read_bytes() for name in (STAYS, GONE)]
+        report = merge_duplicate_persons(
+            [pair], apply=True, store=store, contacts_root=root / "vault"
+        )
+    assert "cannot be read" in " ".join(report.errors) and "kit.md" not in str(report.errors)
+    assert [(root / "wiki" / name).read_bytes() for name in (STAYS, GONE)] == before
 
 
 # --- doctor: marks an earlier fold lost ---
@@ -301,3 +422,57 @@ def test_doctor_follows_a_person_who_was_merged_again(root: Path) -> None:
 def test_doctor_is_quiet_after_a_fold_of_this_version(root: Path) -> None:
     fold(root, "onto-a-record", **ALL)
     assert "folded into theirs" not in row(root).detail
+
+
+@pytest.mark.parametrize("marked", ["first", "copy"])
+def test_doctor_follows_past_a_copy_of_the_middle_person(root: Path, marked: str) -> None:
+    """`repair --contact-records` writes a person's own uid into a copy it puts away."""
+    record(root, "ada.md", PERSON_UID, emails=[ADA, KIT])
+    on = {marked: {"do_not_email": MARK}}
+    retired(root, "a.md", "aaaa0007", OTHER, emails=[KIT], **on.get("first", {}))
+    retired(root, "q.md", OTHER, PERSON_UID, emails=[KIT])
+    retired(root, "z-copy.md", OTHER, OTHER, emails=[KIT], **on.get("copy", {}))
+    found = row(root)
+    assert found.status == "warn" and f"theirs: Ada Quill ({PERSON_UID})" in found.detail
+
+
+@pytest.mark.parametrize("what", ["broken", "empty", "not-stamped", NO_PERMISSION])
+def test_doctor_counts_a_retired_record_it_cannot_judge(root: Path, what: str) -> None:
+    record(root, "ada.md", PERSON_UID, emails=[ADA])
+    retired(root, "a.md", "aaaa0007", PERSON_UID, do_not_email=MARK)
+    path = root / "vault" / "kit.md.retired"
+    path.write_text({"broken": "---\nuid: [x\n---\n", "empty": ""}.get(what, "x"), "utf-8")
+    if what == "not-stamped":
+        record(root, "kit.md.retired", OTHER, emails=[KIT], do_not_email=MARK)
+    if what == "no-permission":
+        path.chmod(0)
+    found = row(root)
+    assert found.status == "warn" and f"Ada Quill ({PERSON_UID})" in found.detail
+    assert "1 retired contact record(s) could not be judged" in found.detail
+    (root / "vault" / "a.md.retired").unlink()
+    assert row(root).status == "warn"
+
+
+@pytest.mark.parametrize("where", ["record", "page"])
+def test_doctor_leaves_out_who_the_owner_says_may_be_mailed(root: Path, where: str) -> None:
+    said = {"do_not_email": False} if where == "record" else {}
+    record(root, "ada.md", PERSON_UID, emails=[ADA, KIT], **said)
+    if where == "page":
+        path = root / "wiki" / STAYS
+        text = path.read_text(encoding="utf-8").replace("type:", "do_not_email: false\ntype:")
+        path.write_text(text, encoding="utf-8")
+    retired(root, "kit.md", OTHER, PERSON_UID, emails=[KIT], do_not_email=MARK)
+    assert row(root).status == "ok"
+
+
+@pytest.mark.parametrize("what", ["not-text", NO_PERMISSION])
+def test_one_record_that_cannot_be_read_hides_no_other(root: Path, what: str) -> None:
+    record(root, "ada.md", PERSON_UID, emails=[ADA, KIT])
+    retired(root, "kit.md", OTHER, PERSON_UID, emails=[KIT], do_not_email=MARK)
+    bad = root / "vault" / "a-bad.md"
+    bad.write_bytes(b"\xff\xfe\x00")
+    if what == "no-permission":
+        bad.chmod(0)
+    found = row(root)
+    assert found.status == "warn" and f"Ada Quill ({PERSON_UID})" in found.detail
+    assert "1 contact record(s) cannot be read" in found.detail and "a-bad" not in found.detail

@@ -2687,7 +2687,7 @@ def check_contact_record_owner(config: dict, store: StorageFacade) -> CheckResul
 def check_do_not_email_marks(config: dict, store: StorageFacade) -> CheckResult:
     """WARN when versions up to 0.39.1 did not see a do-not-email mark (athenaeum#4550) or lost
     one when contact records were folded (athenaeum#4556). Read-only."""
-    from athenaeum.contact_record_check import marks_lost_in_a_fold, marks_not_seen_before
+    from athenaeum.contact_record_check import check_marks
     from athenaeum.storage import StorageConfigError
 
     def told(people: list[str]) -> str:
@@ -2696,11 +2696,12 @@ def check_do_not_email_marks(config: dict, store: StorageFacade) -> CheckResult:
 
     name = "do_not_email_marks"
     try:
-        unseen, lost = marks_not_seen_before(store, config), marks_lost_in_a_fold(store, config)
+        found = check_marks(store, config)
     except StorageConfigError as exc:
         return CheckResult(name, "skip", f"storage config invalid: {exc}")
     except (OSError, ValueError) as exc:
         return CheckResult(name, "warn", f"the records could not be read ({type(exc).__name__})")
+    unseen, lost = found.not_seen, found.lost
     said, fixes = [], []
     if unseen:
         said.append(
@@ -2720,6 +2721,18 @@ def check_do_not_email_marks(config: dict, store: StorageFacade) -> CheckResult:
             "if the mark still holds, write `do_not_email: true` on their page; the record that "
             "had it is beside theirs, with `.retired` at the end of its name"
         )
+    if found.unjudged:
+        said.append(
+            f"{found.unjudged} retired contact record(s) could not be judged: they do not say "
+            "whether they were marked, or into whose record they were folded"
+        )
+        fixes.append(
+            "open the files whose names end with `.retired` beside the contact records, and see "
+            "whether one of these has a `do_not_email` mark"
+        )
+    if found.unread:
+        said.append(f"{found.unread} contact record(s) cannot be read, so their marks are unknown")
+        fixes.append("repair the contact records that cannot be opened or are not text")
     if not said:
         return CheckResult(name, "ok", "no do-not-email mark was overlooked or lost in a fold")
     return CheckResult(name, "warn", ". ".join(said), fix=". ".join(fixes))

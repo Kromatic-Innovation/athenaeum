@@ -262,7 +262,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   both addresses and no mark, when only the contact record had it. The end of an address that stands
   at the top of a bounce record, private sections, fields of your own and text below the fields are
   carried as well; what has no place goes below the fields, under a heading that says where it is
-  from. `athenaeum doctor` names the people whose mark an earlier fold lost, in the row
+  from. A merge is refused while a contact record that may be the absorbed person's cannot be read.
+  `athenaeum doctor` names the people whose mark an earlier fold lost, in the row
   `do_not_email_marks`: look at them once after the update (athenaeum#4556).
 - A contact record is only ever the one of the person its `uid` names. A new record whose file name
   is taken by somebody else gets another name, where versions 0.22.43 to 0.39.1 wrote into that

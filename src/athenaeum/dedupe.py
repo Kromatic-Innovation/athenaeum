@@ -1124,7 +1124,7 @@ def _record_opted_out(contact_index: Any, uid: str) -> bool:
     """
     if contact_index is None:
         return False
-    for path in contact_index.all_by_uid(uid):
+    for path in contact_index.records_of(uid):
         if local.probe(path).exists and _opted_out(parse_frontmatter(_read_page(path)[1])[0]):
             return True
     return False
@@ -2390,6 +2390,15 @@ def merge_duplicate_persons(
             if _ro_refusal is not None:
                 report.errors.append(f"{pair.absorbed_uid}: {_ro_refusal}")
                 continue
+            if contact_index is not None:
+                from athenaeum.contact_record_fold import records_no_fold_can_read
+
+                if unread := records_no_fold_can_read(contact_index, [pair.absorbed_uid]):
+                    report.errors.append(
+                        f"{pair.absorbed_uid}: not merged, {len(unread)} contact record(s) that "
+                        "may be theirs cannot be read (the log names them)"
+                    )
+                    continue
             try:
                 for path in (cpath, apath):
                     report.references_rewritten += run.settle(path)
