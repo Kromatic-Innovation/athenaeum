@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.page_recompile import segment_page
@@ -36,13 +37,12 @@ from athenaeum.page_recompile_undo import UNDO_DIRECT, compute_undo, write_undo
 from athenaeum.page_relations import read_relations
 from athenaeum.page_settings import resolve_shared_content_page_type
 from athenaeum.recall_service import _LinkNameIndex, _render_relation_lines
+from athenaeum.storage import facade_for, load_config
 
 
 def _wiki_store(wiki: Path) -> Any:
     """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
     (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
     assert wiki.name == "wiki", wiki
     return facade_for(wiki.parent)
 
@@ -609,3 +609,84 @@ class TestTwoSharedGroupsClaimingTheSameSubject:
             _read_relations(_read_meta(subject_c)).parent.uid
             == _read_relations(_read_meta(subject_d)).parent.uid
         )
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4535: a shared page routed to a private store gets no link, and
+# the apply says so instead of trying and being refused.
+# ---------------------------------------------------------------------------
+
+
+class TestASharedPageInAPrivateStore:
+    def test_no_link_is_written_and_the_outcome_says_so(self, wiki: Path) -> None:
+        source, subject_a, subject_b = _seed(wiki)
+        config = _config(shared_type="concept")
+        config["privacy"] = {
+            "rules": [
+                {
+                    "name": "secrets",
+                    "select": {"page_type": "concept"},
+                    "to": {"store": "private-vault"},
+                }
+            ]
+        }
+        config["storage"] = {
+            "adapters": {
+                "private-vault": {
+                    "backing_store": "markdown",
+                    "surface_root": "private-vault",
+                    "sensitive": True,
+                    "corpus_policy": {
+                        "embedded": False,
+                        "recallable": False,
+                        "merge_eligible": False,
+                    },
+                }
+            }
+        }
+        (wiki.parent / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+        _init_git_repo(wiki.parent)
+        config = load_config(wiki.parent)
+        before = (subject_a.read_bytes(), subject_b.read_bytes())
+        _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
+
+        outcome = write_apply(
+            facade_for(wiki.parent, config),
+            plan_id=plan_id,
+            config=config,
+            verdict=VERDICT_APPROVE,
+        )
+
+        assert outcome.ok, outcome.reason
+        assert [i.code for i in outcome.post_write_issues] == ["shared-page-not-linked"]
+        (shared,) = (wiki.parent / "private-vault").rglob("*.md")
+        assert "Rule A and Rule B" in shared.read_text(encoding="utf-8")
+        assert (subject_a.read_bytes(), subject_b.read_bytes()) == before
+        assert "Relationship" not in source.read_text(encoding="utf-8")
+
+
+def test_a_location_whose_folder_is_not_there_yet_still_gets_the_links(wiki: Path) -> None:
+    source, subject_a, subject_b = _seed(wiki)
+    config = _config(shared_type="concept")
+    config["storage"] = {
+        "routes": [{"page_type": "concept", "to": ["shelf"]}],
+        "adapters": {
+            "shelf": {
+                "backing_store": "markdown",
+                "surface_root": "shelf",
+                "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+            }
+        },
+    }
+    (wiki.parent / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    _init_git_repo(wiki.parent)
+    config = load_config(wiki.parent)
+    store = facade_for(wiki.parent, config)
+    _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
+
+    outcome = write_apply(store, plan_id=plan_id, config=config, verdict=VERDICT_APPROVE)
+
+    assert outcome.ok, (outcome.reason, outcome.issues)
+    assert not outcome.post_write_issues
+    for subject in (subject_a, subject_b):
+        assert "parent:" in subject.read_text(encoding="utf-8")

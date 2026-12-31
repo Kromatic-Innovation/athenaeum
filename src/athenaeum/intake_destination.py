@@ -49,6 +49,8 @@ from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
     available_adapters,
+    local,
+    location_destination,
     name_key,
     page_rule_for,
     page_write_root_for_store,
@@ -252,3 +254,30 @@ def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) ->
             log.info("a page with the name of a new page is in a private store already")
             return True
     return False
+
+
+def in_the_pages_that_are_read(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    folder: Path,
+    *,
+    location: str | None = None,
+) -> bool:
+    """Whether *folder* is in the wiki, or in a searchable location that is not sensitive.
+
+    Decided by the settings, so a location whose folder is not there yet counts too.
+    """
+    home = location_destination(store, config, location=DEFAULT_ADAPTER_NAME).root
+    wiki = home
+    if location not in (None, DEFAULT_ADAPTER_NAME):
+        wiki = location_destination(store, config, location=location).root
+    roots = [wiki] + [
+        adapter.resolve_root(home.parent)
+        for adapter in available_adapters(config).values()
+        if adapter.corpus_policy.embedded and not adapter.sensitive
+    ]
+    resolved = local.probe(folder).resolved
+    return any(
+        root == resolved or root in resolved.parents
+        for root in (local.probe(each).resolved for each in roots)
+    )

@@ -178,7 +178,11 @@ from athenaeum.declared_relationships import (
     declared_relationship,
 )
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE, parse_footnote_definitions
-from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.intake_destination import (
+    destination_for_new_entity,
+    in_the_pages_that_are_read,
+    vault_page_exists,
+)
 from athenaeum.merge_resolution import add_merge_rejected_with_to_frontmatter
 from athenaeum.models import (
     EntityIndex,
@@ -1217,6 +1221,9 @@ class ComputedApply:
     targets: tuple[TargetPageEdit, ...] = ()
     attachments: tuple[Attachment, ...] = ()
     alias_moves: tuple[AliasMove, ...] = ()
+    #: What the plan asks for and this apply will leave out, said before anything is
+    #: written. Unlike :attr:`issues` it refuses nothing.
+    notes: tuple[PlanIssue, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -1287,6 +1294,7 @@ def compute_apply(
     knowledge_root = store.directory("wiki").parent
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     issues: list[PlanIssue] = []
+    notes: list[PlanIssue] = []
 
     def _new_page_root(entity_type: str, entity: WikiEntity) -> Path | None:
         """Surface a new page of *entity_type* is written to (athenaeum#2618);
@@ -1314,6 +1322,10 @@ def compute_apply(
         except ReadOnlySurfaceError as exc:
             issues.append(PlanIssue("read-only-surface", str(exc)))
             return None
+
+    def _holds_relations(root: Path) -> bool:
+        """Whether a page under *root* may be named on a page of the wiki."""
+        return in_the_pages_that_are_read(store, config, root, location=location)
 
     units_by_id = {unit.unit_id: unit for unit in segment.units}
     groups_by_key = {group.key: group for group in plan.groups}
@@ -2002,6 +2014,17 @@ def compute_apply(
                     inserted_texts=built.inserted_texts,
                 )
             )
+            # A relation is read and written in the wiki and on the indexed surfaces
+            # only, so a page routed to a private store gets no link (athenaeum#4535).
+            if not _holds_relations(standalone_root):
+                notes.append(
+                    PlanIssue(
+                        "shared-page-not-linked",
+                        f"{group_key}: the shared page goes to a private store, so no "
+                        "subject page will link to it",
+                    )
+                )
+                continue
             # AC1/AC3: each subject LINKS to the shared page, through the
             # parent/child relation issue athenaeum#2535 shipped --
             # `via="fold"`, one of `page_relations.VALID_VIA`'s four
@@ -2150,6 +2173,7 @@ def compute_apply(
 
     return ComputedApply(
         issues=(),
+        notes=tuple(notes),
         parent_path=page_path,
         # RAW bytes, not `render_frontmatter(page_meta) + "\n" + page_body`
         # (issue athenaeum#2541) -- see ComputedApply.parent_pre_text.
@@ -2886,7 +2910,7 @@ def write_apply(
     # so a defect in the write path itself (encoding, atomic_write_text) is
     # caught rather than assumed away.
     units_by_id_for_postcheck = {unit.unit_id: unit for unit in segment.units}
-    post_issues: list[PlanIssue] = list(attach_issues)
+    post_issues: list[PlanIssue] = [*computed.notes, *attach_issues]
 
     # Issue athenaeum#2550 AC6: the plan just applied is exactly what an
     # open oversize-family notice for this page was asking a human to
