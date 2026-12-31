@@ -88,7 +88,7 @@ from athenaeum.page_text import as_list as _as_list
 from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence
 from athenaeum.page_text import norm_line as _norm_line
 from athenaeum.page_text import split_sections as _split_sections
-from athenaeum.privacy_decide import UndecidedText, settle_parts
+from athenaeum.privacy_decide import UndecidedText, settle_note
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
     ReadOnlySurfaceError,
@@ -653,10 +653,12 @@ def tier0_structured_upsert(
 
     try:
         new_body = merged_body(raw_body)
-        if new_body is not None and not dry_run:
+        if not dry_run:
             # athenaeum#4002: the note's own text is settled, never what the page has.
-            (settled,) = settle_parts(
-                [raw_body],
+            taken = {key: meta[key] for key in (*spec.union_keys, *spec.set_keys) if key in meta}
+            fields, settled = settle_note(
+                taken,
+                raw_body if new_body is not None else "",
                 store=store,
                 page=uid,
                 page_type=etype,
@@ -664,7 +666,8 @@ def tier0_structured_upsert(
                 source_ref=raw.ref,
                 entity_index=index,
             )
-            if settled != raw_body:
+            meta = {**meta, **fields}
+            if new_body is not None and settled != raw_body:
                 new_body = merged_body(settled)
     except UndecidedText as exc:
         return refuse(REASON_HELD, str(exc))

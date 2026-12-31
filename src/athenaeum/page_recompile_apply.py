@@ -189,6 +189,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.page_names import public_name
 from athenaeum.page_recompile import (
     SegmentResult,
     check_conservation,
@@ -246,6 +247,7 @@ from athenaeum.page_settings import (
     resolve_page_size_threshold_chars,
     resolve_shared_content_page_type,
 )
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.screening import more_restrictive
 from athenaeum.storage import (
     AccessDenied,
@@ -254,6 +256,7 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
     carry_clears,
+    carry_put_back,
     clear_page_ref,
     content_reader_for,
     dir_view,
@@ -265,6 +268,7 @@ from athenaeum.storage import (
     refuse_read_only_write,
     remove_file,
     resolve_locator_surfaces,
+    store_config,
     undo_operation,
     vault_for_path,
     write_file,
@@ -1288,6 +1292,22 @@ def compute_apply(
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     issues: list[PlanIssue] = []
 
+    def _public(name: str, uid: str) -> str:
+        """*name* as the new page *uid* may have it (athenaeum#4000); empty when a detector
+        failed, which is then an issue of the plan."""
+        try:
+            return public_name(
+                name,
+                page_id=uid,
+                store=store,
+                config=config if config is not None else store_config(store),
+                page_type=None,
+                location=location,
+            ).name
+        except UndecidedText as exc:
+            issues.append(PlanIssue("name-not-checked", str(exc)))
+            return ""
+
     def _new_page_root(entity_type: str, entity: WikiEntity) -> Path | None:
         """Surface a new page of *entity_type* is written to (athenaeum#2618);
         a non-indexed surface is refused as a plan issue. Also applies the
@@ -1583,7 +1603,9 @@ def compute_apply(
 
         sub_uid = generate_uid()
         sub_name_part = group.name if group is not None else group_key
-        sub_name = f"{parent_name} ({sub_name_part})"
+        sub_name = _public(f"{parent_name} ({sub_name_part})", sub_uid)
+        if not sub_name:
+            continue
         description = group.description if group is not None else ""
         body_with_breadcrumb = apply_breadcrumb(body_with_footnotes, parent_uid, parent_name)
 
@@ -1682,8 +1704,12 @@ def compute_apply(
                 source_uid=parent_uid,
                 plan_id=plan_id,
             )
+            new_uid = generate_uid()
+            name = _public(name, new_uid)
+            if not name:
+                continue
             entity = WikiEntity(
-                uid=generate_uid(),
+                uid=new_uid,
                 type=parent_type,
                 name=name,
                 access=parent_access,
@@ -1959,8 +1985,12 @@ def compute_apply(
                 source_uid=parent_uid,
                 plan_id=plan_id,
             )
+            new_uid = generate_uid()
+            name = _public(name, new_uid)
+            if not name:
+                continue
             entity = WikiEntity(
-                uid=generate_uid(),
+                uid=new_uid,
                 type=shared_content_page_type,
                 name=name,
                 access=parent_access,
@@ -2775,6 +2805,9 @@ def write_apply(
             _remove_journal(store, location=location)
             raise
         break
+
+    for sp in computed.sub_pages:
+        carry_put_back(store, [clear_page_ref(plan.uid)], sp.uid, sp.text)
 
     # athenaeum#3225: a screened write may store a version other than the text given
     # (a private value replaced by a vault pointer). The post-write checks compare the

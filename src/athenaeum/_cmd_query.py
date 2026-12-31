@@ -202,6 +202,13 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "change.",
     )
     rename_parser.add_argument(
+        "--drop-old-name",
+        action="store_true",
+        help="Do not keep the old name as an alias, and put the new one in its place in the "
+        "headings. For a page named after a private address or number; use it with --reslug, "
+        "because the file name has it too.",
+    )
+    rename_parser.add_argument(
         "--apply",
         action="store_true",
         help="Write the rename. Without this flag the command is a dry-run "
@@ -1025,7 +1032,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     """
     import getpass
 
-    from athenaeum.entity_rename import apply_rename, build_rename_preview
+    from athenaeum.entity_rename import apply_rename, build_rename_preview, pages_linking_to
     from athenaeum.storage import load_config
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
@@ -1042,6 +1049,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
         args.name,
         reslug=args.reslug,
         cache_dir=cache_dir,
+        drop_old_name=args.drop_old_name,
     )
     if preview.error is not None:
         print(f"  ERR {preview.error}", file=sys.stderr)
@@ -1055,7 +1063,21 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     print(f"=== entity rename ({mode}) ===")
     print(f"  uid:    {args.uid}")
     print(f"  name:   {preview.old_name!r} -> {preview.new_name!r}")
-    print(f"  alias:  {preview.old_name!r} will be added to aliases: (deduplicated)")
+    if preview._cut:
+        print(
+            f"  note:   {preview._cut} value(s) a privacy rule flags were left out of the name. "
+            "List a public one in wiki/_pii-allowlist.yml first."
+        )
+    if args.drop_old_name:
+        print("  alias:  none; the old name leaves the aliases and the headings")
+    else:
+        print(f"  alias:  {preview.old_name!r} will be added to aliases: (deduplicated)")
+    if preview._old_cut and not (args.drop_old_name and args.reslug):
+        print(
+            f"  note:   the old name has {preview._old_cut} value(s) a privacy rule flags. It "
+            "stays as an alias, in the heading and in the file name. Add --drop-old-name "
+            "--reslug to leave it out of all of them."
+        )
     if preview.reslug and preview.new_slug != preview.old_slug and preview.new_page_path:
         print(
             f"  reslug: {preview.page_path.name} -> {preview.new_page_path.name} "
@@ -1083,12 +1105,18 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
         if result.reslugged:
             print(f"  reslugged to {result.page_path.name}; {result.links_rewritten} "
                   "inbound-wikilink file(s) rewritten")
+        if args.drop_old_name and (linking := pages_linking_to(store, preview)):
+            print(f"  {len(linking)} page(s) still link to it by the old name:")
+            for name in linking:
+                print(f"    {name}")
         if not result.provenance_written:
             print("  WARN provenance record was not written (see debug log)", file=sys.stderr)
         rebuild_recall_index(storage.facade_for(knowledge_root), cfg, args)
         return 0
     except storage.HeldPublicWrite as exc:  # athenaeum#4002: the old page is as it was
         print(f"error: {exc}", file=sys.stderr)
+        if not args.drop_old_name:
+            print("--drop-old-name leaves the old name out of the page", file=sys.stderr)
         return 1
     finally:
         lock.release()
@@ -1149,9 +1177,11 @@ def _read_entity_to_stdout(
         if include_excluded and isinstance(entity_dict.get("body"), str):
             # athenaeum#3163: the same flag resolves routed-value pointers in
             # the page body, as the MCP `read_entity` tool does.
-            entity_dict["body"] = facade_for(knowledge_root, config).vault.read_page(
-                entity_dict["body"], entity_dict.get("frontmatter"), unredacted=True
+            opened = facade_for(knowledge_root, config)
+            entity_dict["body"] = opened.vault.read_page(
+                entity_dict["body"], unredacted=True
             )
+            entity_dict["frontmatter"] = opened.vault.read_fields(entity_dict.get("frontmatter"))
         payload = json.dumps(entity_dict, indent=2, default=json_date_default)
     except Exception as exc:  # noqa: BLE001 — deliberately broad, see docstring above
         print(

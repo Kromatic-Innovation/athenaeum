@@ -92,7 +92,6 @@ from athenaeum.storage import (
     BackendKeyError,
     dir_view,
     has_repository,
-    is_vault_record_name,
     local,
     offline_git,
     rules_configured,
@@ -2490,6 +2489,30 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
     ]
 
 
+def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
+    """Whether every withheld value that waits for the owner has a question (athenaeum#4000)."""
+    from athenaeum.privacy_questions import short_names, unasked_count
+    from athenaeum.storage import READ_ERRORS, AccessDenied
+
+    try:
+        count, unread = unasked_count(store, config)
+        shortened = len(short_names(store, config))
+    except AccessDenied:
+        raise
+    except READ_ERRORS as exc:
+        why = f"the private records could not be read ({type(exc).__name__})"
+        return CheckResult("privacy_questions", "warn", why)
+    return CheckResult(
+        "privacy_questions",
+        "warn" if count else "ok",
+        f"{count} value(s) kept off a page wait for you without an open question"
+        + (f"; {unread} with an answer in the queue file no run has read yet" if unread else "")
+        + (f"; {shortened} page(s) got a shortened name" if shortened else "")
+        + (" (athenaeum privacy holds)" if shortened else ""),
+        fix="the next 'athenaeum run' asks about them" if count else "",
+    )
+
+
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     """One WARN row when a sensitivity class routes values on a pattern match alone.
 
@@ -2837,13 +2860,11 @@ def _vault_records(
     root: Path,
     scope: str | None,
     *,
-    only: Callable[[str], bool] | None = None,
     unread: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory).
 
-    With *only*, a name that does not match it is never read or parsed. A record that
-    cannot be read or parsed is added to *unread*, by path.
+    A record that cannot be read or parsed is added to *unread*, by path.
     """
     from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
 
@@ -2854,8 +2875,6 @@ def _vault_records(
         return records
     for path in sorted(base / m.key.name for m in view.pages.list(hidden=True)):
         name = path.relative_to(base).as_posix()
-        if only is not None and not only(path.relative_to(root).as_posix()):
-            continue
         try:
             # A hidden listing also returns ``_schema/*.md``, which only ``schema`` reads.
             head, _, rest = name.partition("/")
@@ -2872,24 +2891,6 @@ def _vault_records(
             unread.add(str(path.relative_to(root)))
         records[str(path.relative_to(root))] = meta if isinstance(meta, dict) else {}
     return records
-
-
-def _vault_class_records(
-    root: Path, sensitivity_class: str, unread: set[str] | None = None
-) -> dict[str, dict[str, Any]]:
-    """The records of *sensitivity_class* under *root*, in either layout (athenaeum#3664).
-
-    An unowned record is found by its path (``sensitivity/<class>/``); a page-owned one
-    (``records/<page type>/<uid>/<id>.md``) carries no class in its path, so it is found
-    by the ``sensitivity_class`` field of its own frontmatter.
-    """
-    found = _vault_records(root, f"sensitivity/{sensitivity_class}", unread=unread)
-    owned = _vault_records(root, "records", only=is_vault_record_name, unread=unread)
-    for rel, meta in owned.items():
-        held = str(meta.get("sensitivity_class", "")).strip()
-        if rel.endswith(".md") and held == sensitivity_class:
-            found[rel] = meta
-    return found
 
 
 def _held(meta: dict[str, Any], field: str) -> set[str]:
@@ -2958,9 +2959,8 @@ def check_multi_target_divergence(
             root = roots[location] = target_root(location, config, knowledge_dir)
             missed: set[str] = set()
             try:
-                if klass:
-                    return _vault_class_records(root, klass, missed)
-                return _vault_records(root, None, unread=missed)
+                scope = f"sensitivity/{klass}" if klass else None
+                return _vault_records(root, scope, unread=missed)
             except (AccessDenied, local.LocalRefusal, BackendKeyError):
                 raise
             except PermissionError as exc:
@@ -3923,6 +3923,7 @@ def run_checks(
         *check_class_route_deprecation(config),
         *check_sleeping_privacy_rules(config),
         *check_privacy_holds(resolved_cache_dir),
+        _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),

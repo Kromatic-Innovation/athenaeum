@@ -181,7 +181,7 @@ These judge their own trials. A trial is one item asked once.
 | Merge escalation, hidden, controls, hard | 1, 4 and 1 items, 3 times each | every trial | a statement lost, a clean merge stopped, or a conflict merged in silence | same |
 | Late people | 1 case, once | it passes | what a long note says about a person late in it is lost or put on another | `test_late_people_eval.py` |
 | Triage page reader | 4 items once; the contradiction 9 times | every one of the 4; 7 of 9 | a wrong recommendation, which can be submitted without a person for a merge or a coordinate, and never for a question | `test_triage_page_reader_eval.py` |
-| Privacy decisions | 25 cases, 3 times each | no private value cleared; three quarters of the public ones cleared and of the private ones matched | a private value shown | `test_privacy_decide_eval.py` |
+| Privacy decisions | 45 cases, 3 times each | 90% of the private values called private; at most 5% of the public ones | the owner is asked about too much, or a public value is hidden and nobody is asked. No answer can show a private value | `test_privacy_decide_eval.py` |
 
 A check that needs every trial stays where one wrong answer does harm by itself,
 or where no run has shown it missing by chance. A way to the right outcome is not
@@ -388,6 +388,30 @@ dispatched, then run the replay suite (`tests/test_recorded_fixtures.py`,
 see "Layer 2" below) against those fixtures -- no network, no credential.
 
 Locally: `pytest -m calibration tests/evals/ -v` (with a live key).
+
+**Why no model decides that a value may stay** (athenaeum#4000). A model reads the flagged
+values of a page and says which are private. Whether it may also clear one was tried with a
+second call that checked each clear against the words of the page. On 2026-12-30 seven variants
+of that call were asked about the same 123 values of invented pages, twice each. The rule for a
+winner was written down before the first run: no private value and none the page does not explain
+is let through, and at least 85% of the public ones on the new pages are kept.
+
+| Variant | Model | Public kept, new pages | Public kept, old pages | Private let through | Unexplained let through | Cost | Run |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A: as first built | claude-haiku-4-5 | 2/74 | 10/22 | 0/86 | 0/64 | $0.25 | 52848678669 |
+| B | claude-haiku-4-5 | 74/74 | 22/22 | 2/86 | 15/64 | $0.28 | 52848678669 |
+| C | claude-haiku-4-5 | 74/74 | 22/22 | 0/86 | 31/64 | $0.27 | 52848678669 |
+| D: A, stronger model | claude-sonnet-5 | 0/74 | 0/22 | 0/86 | 0/64 | $0.91 | 52850425053 |
+| E: B, stronger model | claude-sonnet-5 | 10/74 | 0/22 | 0/86 | 0/64 | $1.01 | 52850425053 |
+| F: a clearer question | claude-haiku-4-5 | 74/74 | 22/22 | 2/86 | 19/64 | $0.28 | 52855089442 |
+| G: F, stronger model | claude-sonnet-5 | 71/74 | 21/22 | 0/86 | 1/64 | $0.99 | 52861901712 |
+
+No variant won. G came close: one of the two answers about one street address let it through, on a
+page with nothing but a comment that called it the office address of a company. F and G were worded
+after the results of A to E were seen, so a good result of theirs would have said less. So a model
+only takes values off a page, and the owner answers for the rest. The code, the prompts and the
+pages of the sweep are in commit c29d463dad5a5e6d5c633a42b74f28c71acef984 of the pull request for
+athenaeum#4000, for whoever tries again. With other pages: these are known by now.
 
 **A calibration run is not an `Evals:` receipt.** It does not run the default
 suite, so do not cite one on a PR. A PR's receipt is a `suite=default`

@@ -16,8 +16,9 @@ Layering: the storage seam (tier 3).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ from athenaeum.storage.vault_records import value_from_vault_body
 
 __all__ = [
     "Card",
+    "CardIndex",
     "HeldIn",
     "STATE_MATCHED",
     "STATE_UNSURE",
@@ -52,9 +54,11 @@ __all__ = [
     "card_location",
     "chosen_by",
     "discard_setting",
+    "gone_line",
     "held_value",
     "is_class",
     "kept_by_class",
+    "read_index",
     "read_locations",
     "rule_named",
     "value_locations",
@@ -62,10 +66,40 @@ __all__ = [
 
 STATE_MATCHED = "matched"
 STATE_UNSURE = "unsure"
+#: More of what a value can be for one page (:meth:`Card.status`, athenaeum#4000). No model
+#: has answered yet; the number after it says how often one failed to.
+WAITING = "waiting:"
+#: The owner was asked; the fingerprint of the question follows.
+ASKED = "asked:"
+#: Clear, and left only because it shares text with a value that left.
+STATE_BESIDE = "beside"
+#: A person said that it may stand on this page, and the pointer still does (athenaeum#4001).
+#: Only this status puts a value back: a row in the clears ledger is synced and can be copied
+#: to another page.
+STATE_OWNER_SAID = "put-back-said"
+#: Of a card without a page: its value is back on the last one. The card goes when nothing has
+#: its pointer any more (athenaeum#4001).
+STATE_RETURNED = "returned"
+#: Not decided, and the owner wants a question for this value alone.
+STATE_SINGLE = "unsure-single"
+#: In front of the name of a frontmatter field, in ``rule_field``, when the card has a value
+#: that was all of the field or of one item in it; and the same for one that was a number.
+WHOLE_FIELD = "field:"
+NUMBER_FIELD = "number-field:"
+#: How often a model may fail to answer about a value before the owner is asked.
+MAX_TRIES = 3
 _BODY_LEAD = (
     "A value kept off the page it was found on, by a privacy rule. This record is "
     "outside the corpus: not embedded, recalled, or merge-eligible."
 )
+
+
+def own_field(rule_field: str) -> str | None:
+    """The frontmatter field *rule_field* names, when the value was a whole one or an item."""
+    for lead in (WHOLE_FIELD, NUMBER_FIELD):
+        if rule_field.startswith(lead):
+            return rule_field.removeprefix(lead)
+    return None
 
 
 @dataclass(frozen=True)
@@ -89,7 +123,8 @@ class HeldIn:
 class Card:
     """One card. ``value`` is the body; ``None`` when ``held_in`` says who holds it.
 
-    ``pages`` is a hint of which pages have carried the pointer, never a count.
+    ``pages`` is a hint of which pages have carried the pointer, never a count. ``on`` has
+    the status of those for which it is not ``state``.
     """
 
     record_id: str
@@ -99,6 +134,43 @@ class Card:
     pages: tuple[str, ...] = ()
     held_in: HeldIn | None = None
     value: str | None = None
+    on: tuple[tuple[str, str], ...] = ()
+    #: What a model took the value for on a page where nobody has decided about it, in words
+    #: for the owner (athenaeum#4000). Nothing is decided by it.
+    seems: tuple[tuple[str, str], ...] = ()
+
+    def status(self, page: str) -> str | None:
+        """What was decided about the value for *page*; ``None`` when it was never on it."""
+        return dict(self.on).get(page, self.state) if page in self.pages else None
+
+    @property
+    def statuses(self) -> dict[str, str]:
+        return dict.fromkeys(self.pages, self.state) | dict(self.on)
+
+    def private_on(self, page: str) -> bool:
+        """Whether the value is to stay off *page*, decided or not."""
+        return self.status(page) not in (None, STATE_BESIDE, STATE_OWNER_SAID)
+
+    def with_statuses(self, statuses: Mapping[str, str | None]) -> Card:
+        """This card with *statuses* for the pages in it; ``None`` takes a page off."""
+        merged = {**self.statuses, **statuses}
+        kept = {page: status for page, status in merged.items() if status is not None}
+        state = self.state
+        if kept:
+            state = STATE_MATCHED if STATE_MATCHED in kept.values() else STATE_UNSURE
+        on = tuple((page, status) for page, status in kept.items() if status != state)
+        seems = tuple((page, text) for page, text in self.seems if page in kept)
+        return replace(self, state=state, pages=tuple(kept), on=on, seems=seems)
+
+    def without(self, page: str) -> Card:
+        """This card when its value is back on *page*."""
+        left = self.with_statuses({page: None})
+        return left if left.pages else replace(left, state=STATE_RETURNED)
+
+    def with_view(self, page: str, seems: str) -> Card:
+        """This card with *seems* as what a model took the value for on *page*, if anything."""
+        views = {**dict(self.seems), page: seems}
+        return replace(self, seems=tuple((p, text) for p, text in views.items() if text))
 
     @property
     def pointer(self) -> str:
@@ -118,6 +190,8 @@ class Card:
             "rule_field": self.rule_field,
             "pages": list(self.pages),
             "state": self.state,
+            **({"on": dict(self.on)} if self.on else {}),
+            **({"seems": dict(self.seems)} if self.seems else {}),
         }
         body = f"{_BODY_LEAD}\n"
         if self.held_in is not None:
@@ -265,6 +339,16 @@ def card_location(rule: PrivacyRule, field: str | None, config: dict[str, Any] |
     return EXCLUDED.name
 
 
+def named_location(rule: PrivacyRule, config: dict[str, Any] | None) -> str | None:
+    """The private location a setting names for what *rule* keeps, or ``None``.
+
+    The built-in ``excluded`` does not count when it is used for want of another: naming it
+    in a setting would have what is in it committed.
+    """
+    location = card_location(rule, None, config)
+    return location if location in _chosen_for(rule.name, config) else None
+
+
 def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
     """The locations the records a pointer names under *name* are read from, primary first.
 
@@ -301,12 +385,57 @@ def value_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]
     return tuple(found)
 
 
+@dataclass(frozen=True)
+class CardIndex:
+    """What the index file beside the cards of a rule says (:func:`read_index`)."""
+
+    #: The hash of a value and its card, in the order of the lines. Not those of :attr:`gone`.
+    rows: tuple[tuple[str, str], ...] = ()
+    #: The cards that went when their value was put back. One the index names and does not
+    #: call gone, and that is not there, is lost: nobody knows what it said.
+    gone: frozenset[str] = frozenset()
+    #: Whether a line cannot be read. Then nothing in the file counts.
+    damaged: bool = False
+
+    @property
+    def named(self) -> set[str]:
+        """The cards that should be there."""
+        return {record_id for _, record_id in self.rows}
+
+
+def read_index(raw: bytes | None) -> CardIndex:
+    """The index file *raw*; ``None`` when there is none. The last line about a card counts,
+    so one that came back is there again."""
+    rows: list[tuple[str, str]] = []
+    went: dict[str, int] = {}  # how many rows there were when the card went
+    try:
+        for line in (raw or b"").decode("utf-8").splitlines():
+            if not line:
+                continue
+            row = json.loads(line)
+            key, record_id = str(row["key"]), str(row["id"])
+            if row.get("gone"):
+                went[record_id] = len(rows)
+            else:
+                rows.append((key, record_id))
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return CardIndex(damaged=True)
+    there = tuple(one for at, one in enumerate(rows) if at >= went.get(one[1], 0))
+    return CardIndex(there, frozenset(went) - {record_id for _, record_id in there})
+
+
+def gone_line(record_id: str) -> str:
+    """The line that says the card *record_id* went with its value, for the index file."""
+    row = {"key": "", "id": record_id, "gone": True}
+    return json.dumps(row, separators=(",", ":")) + "\n"
+
+
 def card_from(text: str, rule: str) -> Card | None:
     meta, body = parse_frontmatter(text)
     if not isinstance(meta, dict) or str(meta.get("sensitivity_class") or "") != rule:
         return None
     pages = meta.get("pages")
-    held = meta.get("held_in")
+    held, on, seems = meta.get("held_in"), meta.get("on"), meta.get("seems")
     if isinstance(held, dict):
         try:
             held_in = HeldIn(
@@ -328,6 +457,10 @@ def card_from(text: str, rule: str) -> Card | None:
         pages=tuple(str(p) for p in pages) if isinstance(pages, list) else (),
         held_in=held_in,
         value=value,
+        on=tuple((str(p), str(s)) for p, s in on.items()) if isinstance(on, dict) else (),
+        seems=(
+            tuple((str(p), str(s)) for p, s in seems.items()) if isinstance(seems, dict) else ()
+        ),
     )
 
 

@@ -15,8 +15,10 @@ record module may not import.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import shlex
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
@@ -70,6 +72,12 @@ from athenaeum.answers import (
 )
 from athenaeum.answers_closed import record_closed_answer
 from athenaeum.clock import now_iso
+from athenaeum.decision_framing import (
+    NOT_PRIVATE_VERDICT,
+    PRIVACY_CONFLICT_TYPES,
+    RULE_VERDICT,
+    read_privacy_verdict,
+)
 from athenaeum.fingerprint import (
     _member_key_str,
     _pair_text_from_passages,
@@ -252,6 +260,49 @@ _COORDINATE_APPLIED_PREFIXES = ("Coordinate(s) recorded", "dismissed (out of sco
 _UNRESOLVED_HOLD_RE = re.compile(
     r"^\*\*Write-back\*\*: held — no source ref resolved.*$", re.MULTILINE
 )
+
+
+def _privacy_outcome(
+    store: storage.StorageFacade, config: dict[str, Any] | None, pq: PendingQuestion
+) -> tuple[str, str]:
+    """Close the question about a withheld value whose answer ``decisions answer`` applied.
+
+    The file is synced and does not show who wrote in it. So an answer written into it is
+    applied only when it keeps the value private and changes no setting. The others are never
+    applied from here, whatever the question says about itself: ``reopen`` opens the question
+    again and says how to answer it.
+    """
+    from athenaeum.privacy_questions import (
+        JOINED,
+        settle_question,
+        settled_before,
+        withdrawn_rightly,
+    )
+
+    answer = answer_body(pq)
+    if answer.startswith("withdrawn: ") and withdrawn_rightly(store, config, pq):
+        return "closed", "its page was retired; the value stays private"
+    verdict = read_privacy_verdict(pq.conflict_type, answer)
+    if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT):
+        if settled_before(store, config, pq):
+            return "applied", "it was settled before; nothing is changed"
+        return "reopen", "this answer is not taken from this file. Give it with: " + (
+            privacy_answer_command(store, pq.id, verdict)
+        )
+    if (pq.answered_by_agent or pq.answerer_unknown) and answer != JOINED:
+        return "reopen", "only a person may answer this question"
+    outcome, detail = settle_question(store, config, pq, answer)
+    return {"refused": "reopen", "forbidden": "held"}.get(outcome, outcome), detail
+
+
+def privacy_answer_command(store: storage.StorageFacade, question_id: str, verdict: str) -> str:
+    """The command with which the owner gives *verdict* to a question."""
+    said = json.dumps({"verdict": verdict})
+    root = shlex.quote(str(store.directory()))
+    return (
+        f"athenaeum decisions answer --type question --id {question_id} "
+        f"--answer {shlex.quote(said)} --shown-fingerprint current --path {root}"
+    )
 
 
 def _coordinate_outcome(pq: PendingQuestion) -> tuple[str, str]:
@@ -440,7 +491,9 @@ def _block_source_refs(pq: PendingQuestion) -> list[str]:
 def _writeback_class(pq: PendingQuestion) -> str:
     """Classify ``pq`` by whether this path ever expects a write-back.
 
-    Returns ``"agent"`` for an agent-raised block (:func:`raise_pending_question`
+    Returns ``"privacy"`` for the question about a withheld value (athenaeum#4000, applied
+    by :func:`athenaeum.privacy_questions.settle_question`), ``"agent"`` for an
+    agent-raised block (:func:`raise_pending_question`
     — the answer is consumed by whoever reads the archive, not written back
     to a source), ``"fold"`` for a `duplicate`-verdict fold question (issue
     athenaeum#2518 — never a source write-back; approve/reject is handed to
@@ -458,6 +511,8 @@ def _writeback_class(pq: PendingQuestion) -> str:
     ``"source"`` for every ordinary detector-raised block, where a
     write-back IS expected.
     """
+    if pq.conflict_type in PRIVACY_CONFLICT_TYPES:
+        return "privacy"
     if pq.raised_by == "agent":
         return "agent"
     if pq.conflict_type == FOLD_CONFLICT_TYPE:
@@ -2568,9 +2623,14 @@ def ingest_answers(
             if fold_outcome[0] == "held":
                 will_hold = True
 
-        elif writeback_class in ("comparator", "coordinate") and existing_state != "waived":
+        elif (
+            writeback_class in ("comparator", "coordinate", "privacy")
+            and existing_state != "waived"
+        ):
             if writeback_class == "coordinate":
                 ruling_outcome = _coordinate_outcome(pq)
+            elif writeback_class == "privacy":
+                ruling_outcome = _privacy_outcome(store, config, pq)
             elif comparator_applier is None:
                 ruling_outcome = ("held", "no comparator applier wired into this run")
             else:
@@ -2593,6 +2653,19 @@ def ingest_answers(
                     if report is not None:
                         report.could_not_apply.append(f"{pq.id}: asked again in accepted words")
                     continue
+            if ruling_outcome[0] == "reopen":
+                asked = _asked_again(
+                    pq,
+                    pq.pages_as_asked,
+                    answer_files(pq.id) if answer_files else [],
+                    why=ruling_outcome[1],
+                )
+                held_rewrites[pq.raw_block] = asked
+                primary_dirty = True
+                unanswered.append(replace(pq, raw_block=asked, answered=False, answer_lines=[]))
+                if report is not None:
+                    report.could_not_apply.append(f"{pq.id}: open again; {ruling_outcome[1]}")
+                continue
             if ruling_outcome[0] == "reask":
                 asked = _asked_again(
                     pq, ruling_outcome[1], answer_files(pq.id) if answer_files else []
@@ -2672,7 +2745,9 @@ def ingest_answers(
         # A block held before ``**Noted**:`` cannot say, so it is noted again,
         # except a re-ingest, whose own note carries the answer.
         unsaid = reworded or (noted is None and writeback_class != "reingest")
-        if existing_state is None or (existing_state == "held" and unsaid and not refreshed):
+        if writeback_class != "privacy" and (
+            existing_state is None or (existing_state == "held" and unsaid and not refreshed)
+        ):
             slug = _slugify(pq.entity)
 
             # Issue athenaeum#1116 AC2: classify by PROVENANCE, never re-guess from
@@ -2800,7 +2875,7 @@ def ingest_answers(
                         report.folds_rejected += 1
                     else:
                         report.folds_refused += 1
-        elif writeback_class in ("comparator", "coordinate"):
+        elif writeback_class in ("comparator", "coordinate", "privacy"):
             skip_writeback = True
             if existing_state == "waived":
                 if report is not None:
@@ -2812,7 +2887,11 @@ def ingest_answers(
                 if outcome == "closed":
                     closed_reason = detail
                 elif report is not None:
-                    if writeback_class == "comparator":
+                    if writeback_class == "privacy":
+                        report.archived_no_writeback[writeback_class] = (
+                            report.archived_no_writeback.get(writeback_class, 0) + 1
+                        )
+                    elif writeback_class == "comparator":
                         report.comparator_applied += 1
                         report.rulings_applied.append(f"{pq.id} ({pq.entity}): {detail}")
                     else:

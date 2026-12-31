@@ -55,6 +55,7 @@ from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
+from athenaeum.storage.backend import ANY
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.local import cache_root, probe
@@ -697,9 +698,15 @@ def remove_record_entry(
     return changed
 
 
-def put_record(dest: Destination, name: str, text: str) -> None:
-    """Write the page *name* in *dest* (replacing it atomically; the directory is created)."""
-    dir_view(_root(dest)).pages.put(name, text.encode("utf-8"))
+def put_record(
+    dest: Destination, name: str, text: str, *, expect: str | None | object = ANY
+) -> None:
+    """Write the page *name* in *dest* (replacing it atomically; the directory is created).
+
+    *expect* is the version it has to have still, ``None`` when there may be none; else
+    :class:`~athenaeum.storage.backend.ConflictError`.
+    """
+    dir_view(_root(dest)).pages.put(name, text.encode("utf-8"), expect=expect)
 
 
 def move_record(dest: Destination, src: str, dst: str) -> None:

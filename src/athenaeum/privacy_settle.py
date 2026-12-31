@@ -20,7 +20,6 @@ from typing import Any
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.pii_attribution import AttributionContext
 from athenaeum.privacy_decide import UndecidedText, settle_text
-from athenaeum.privacy_rules import UNSURE
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     ConflictError,
@@ -110,9 +109,9 @@ def pages_to_settle(store: StorageFacade, names: Iterable[str]) -> Iterator[Page
 def settle_page(store: StorageFacade, page: PageValues, context: AttributionContext) -> str:
     """Have the librarian decide about *page*'s values; :data:`SETTLED` or :data:`UNDECIDED`.
 
-    Call it inside :func:`~athenaeum.privacy_decide.deciding`. A matched value is replaced
-    by a pointer. When not one value could be decided, as when the model does not answer,
-    the page is left as it is.
+    Call it inside :func:`~athenaeum.privacy_decide.deciding`. A pointer replaces a value
+    that is matched, and one the model is not sure about. When it does not answer, the page
+    is left as it is.
     """
     found = store.pages.meta(page.name, location=DEFAULT_ADAPTER_NAME)
     data = _read(store, page.name)
@@ -128,9 +127,9 @@ def settle_page(store: StorageFacade, page: PageValues, context: AttributionCont
             page_name=str(meta.get("name") or "") or None,
             source_ref=f"wiki/{page.name}",
             context=context,
+            need_answer=True,
         )
-        decided = not settled.outcomes or any(o.decision != UNSURE for o in settled.outcomes)
-        if decided and settled.text != body:
+        if settled.text != body:
             new = text[: len(text) - len(body)] + settled.text
             store.pages.put(
                 page.name,

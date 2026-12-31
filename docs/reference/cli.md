@@ -116,7 +116,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum owner set`](#athenaeum-owner-set) (command) — Create the owner's person page and record owner.uid and aliases in athenaeum.yaml. Idempotent; never asks for or writes an email or phone.
 - [`athenaeum pii-restore`](#athenaeum-pii-restore) (command) — Anchored PII-restore: recover non-PII tokens a [contact redacted -> excluded surface] marker replaced, via rename-following and retro-filename history lookup. Default is dry-run; pass --apply to write fixes.
 - [`athenaeum privacy`](#athenaeum-privacy) (group) — Values the privacy rules flag: decide about those pages already have, and see which page writes were held. No value is ever printed.
-- [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first.
+- [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - [`athenaeum privacy settle`](#athenaeum-privacy-settle) (command) — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 - [`athenaeum provenance`](#athenaeum-provenance) (group) — Read-only provenance-ledger lookups. `adapter --uid <uid>` prints which adapter/source produced a compiled page, from the adapter-provenance ledger.
 - [`athenaeum provenance adapter`](#athenaeum-provenance-adapter) (command) — Print the adapter-provenance ledger row(s) recorded for one compiled page uid -- source, source_object_id, raw_ref, and the captured adapter fields -- or say none were recorded.
@@ -693,10 +693,11 @@ Answer one queue item with a JSON object, validated against that item's publishe
 | `--evidence-ref` | — | — | A reference for the evidence (needs --evidence-strength). |
 | `--evidence-strength` | — | unverified, asserted, verified | How well the answer is evidenced. Above unverified needs --shown-fingerprint. |
 | `--id` | — | — | The decision id being answered. |
+| `--include-sensitive` | off (flag absent) | — | With --shown-fingerprint current, also print the withheld values. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--refuse-on-pending-conflict` | off (flag absent) | — | By default, an unapplied answer file already on disk for this id (or, for a merge, for another proposal whose sources overlap) is reported as a warning and the new answer is still written. Pass this to refuse instead — nothing is written. |
-| `--shown-fingerprint` | `` | — | The item's `fingerprint` as `athenaeum decisions list --json` showed it. Makes the record answer_version 2. An answer naming a fingerprint the item no longer has is refused as `stale`. Without it the answer applies as unverified on a competence-routed item and is held for re-confirmation on an authority-routed one. |
+| `--shown-fingerprint` | `` | — | The item's `fingerprint` as `athenaeum decisions list --json` showed it. Makes the record answer_version 2. An answer naming a fingerprint the item no longer has is refused as `stale`. Without it the answer applies as unverified on a competence-routed item and is held for re-confirmation on an authority-routed one. For a question about a withheld value, `current` stands for the question as it is now, and prints it. |
 | `--type` | — | — | The item's decision type, as reported by `athenaeum decisions list` — it selects the response schema the answer is checked against. |
 | `--wait` | — | — | For an immediate answer that needs the run lock (coordinate): block up to SECONDS for it, like `ingest-answers --wait`. If the lock is still held the answer falls back to deferred and says so. Default: ATHENAEUM_LOCK_TIMEOUT env, then librarian.lock_timeout, then 0 (fail fast). |
 
@@ -748,7 +749,7 @@ List pending decisions, oldest first; held ones last.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker). |
+| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker), and the values a privacy question is about (default: left out). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--limit` | `0` | — | Truncate to first N (default: 0 = unlimited). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
@@ -769,7 +770,7 @@ Show the oldest pending decision (single block).
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker). |
+| `--include-sensitive` | off (flag absent) | — | Show the proposed value of a field-correction question whose field is kept in a vault (default: a redaction marker), and the values a privacy question is about (default: left out). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--with-proposal` | off (flag absent) | — | Include the (optional) `**Proposed resolution**` block on question items. |
@@ -1149,6 +1150,7 @@ Rename a wiki page by uid: sets name:, records the previous name in aliases: (de
 | `--backend` | — | fts5, vector | Override the recall index backend for the post-apply rebuild (default: read from athenaeum.yaml). --apply only. |
 | `--by` | — | — | Who is authorizing the rename, recorded in the provenance record. Default: the OS user running this command (getpass.getuser). |
 | `--cache-dir` | — | — | Cache directory, used both for the single-uid resolution fast path and the recall-index rebuild after --apply (default: ~/.cache/athenaeum). |
+| `--drop-old-name` | off (flag absent) | — | Do not keep the old name as an alias, and put the new one in its place in the headings. For a page named after a private address or number; use it with --reslug, because the file name has it too. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--name` | — | — | The new name: value. Equal to the page's CURRENT name is a no-op (idempotent rename). |
 | `--path` | — | — | Knowledge directory (default: ~/knowledge) |
@@ -1529,12 +1531,12 @@ Values the privacy rules flag: decide about those pages already have, and see wh
 
 Subcommands:
 
-- `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first.
+- `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - `athenaeum privacy settle` — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 
 ## `athenaeum privacy holds`
 
-The page writes held on this machine because a value was not decided, by page and rule, newest first.
+The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

@@ -47,8 +47,10 @@ from tests.privacy_support import (
     PRIVATE_EMAIL,
     UNMAPPED,
     Model,
+    allow,
     compile_store,
     files_holding,
+    leave_undecided_in_the_text,
     ledger_rows,
     note,
     opened,
@@ -76,7 +78,7 @@ def clear(store: Any, uid: str, value: str = EMAIL, config: Any = None) -> None:
     context = build_attribution_context(store, config)
     rule = next(r for r in active_rules(config) if r.name == "contact-details")
     key = value_key_for(context, value)
-    append_clears(store, [Clear(uid, rule.name, rule_revision(rule), key)])
+    append_clears(store, [Clear(uid, rule.name, rule_revision(rule), key, "operator")])
 
 
 @pytest.fixture
@@ -94,6 +96,7 @@ def test_a_compile_that_skips_the_decision_cannot_publish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
+    allow(root, GENERAL_EMAIL)
     two_notes(root)
     before = text_of(root, PERSON_PAGE)
     real = tiers._scrub_prose_compile_body
@@ -127,7 +130,8 @@ def test_a_cleared_page_is_published_as_the_librarian_wrote_it(
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
     note(root, 1, "Larkspur Press published its address and number.\n")
-    model = two_page_model(**{"+1 415 555 0134": "clear"})
+    allow(root, GENERAL_EMAIL, PHONE)
+    model = two_page_model()
     line = f"Write to {GENERAL_EMAIL} or call +1 415 555 0134 on weekdays."
     model.merge["# Larkspur Press"] = line
     compile_store(root, model, monkeypatch, batch=batch)
@@ -140,26 +144,24 @@ def structured(uid: str, name: str, body: str, page_type: str = "company") -> st
 
 
 @TRANSPORTS
-@pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_a_structured_note_is_settled_or_held(
+@pytest.mark.parametrize("verdict", ["match", "clear", "unsure", "allowed"])
+def test_a_structured_note_is_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, verdict: str
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
     note(root, 0, structured("bbbb0001", "Moss and Reed", LINE))
     note(root, 1, structured("bbbb0002", "Fern Works", "They print by hand."))
     model = Model({EMAIL: verdict})
+    if verdict == "allowed":
+        allow(root, EMAIL)
     compile_store(root, model, monkeypatch, batch=batch)
 
     assert "by hand" in text_of(root, "bbbb0002-fern-works.md")
     path = root / "wiki" / "bbbb0001-moss-and-reed.md"
-    assert [[i["value"] for i in asked] for asked in model.asked] == [[EMAIL]]
-    if verdict == "unsure":
-        assert not path.exists()
-        assert len(raw_notes(root)) == 1 and hold_rows()
-        assert {f.split("/")[0] for f in files_holding(root, EMAIL)} == {"raw"}
-        return
+    asked = [[i["value"] for i in asked] for asked in model.asked]
+    assert asked == ([] if verdict == "allowed" else [[EMAIL]])
     assert raw_notes(root) == [] and hold_rows() == []
-    if verdict == "clear":
+    if verdict == "allowed":
         assert LINE in path.read_text(encoding="utf-8")
     else:
         assert EMAIL not in path.read_text(encoding="utf-8")
@@ -180,8 +182,8 @@ def test_a_note_cannot_get_a_clear_for_every_page(
 
 
 @TRANSPORTS
-@pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_a_structured_update_is_settled_or_held(
+@pytest.mark.parametrize("verdict", ["match", "clear", "unsure", "allowed"])
+def test_a_structured_update_is_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, verdict: str
 ) -> None:
     upsert = {"company": {"sections": ["Notes"], "append_sections": ["Notes"]}}
@@ -189,16 +191,14 @@ def test_a_structured_update_is_settled_or_held(
     body = "Original body line.\n\n## Notes\n\n- Old line."
     pages = {COMPANY_PAGE: page(COMPANY_UID, "company", "Larkspur Press", body)}
     root = seed(tmp_path / "k", config, pages=pages)
-    before = text_of(root, COMPANY_PAGE)
     note(root, 0, structured(COMPANY_UID, "Larkspur Press", f"## Notes\n\n- {LINE}"))
+    if verdict == "allowed":
+        allow(root, EMAIL)
     compile_store(root, Model({EMAIL: verdict}), monkeypatch, batch=batch)
     after = text_of(root, COMPANY_PAGE)
-    if verdict == "unsure":
-        assert after == before and len(raw_notes(root)) == 1 and hold_rows()
-        return
     assert "- Old line." in after and raw_notes(root) == []
-    assert (LINE in after) == (verdict == "clear")
-    assert bool(POINTER_RE.search(after)) == (verdict == "match")
+    assert (LINE in after) == (verdict == "allowed")
+    assert bool(POINTER_RE.search(after)) == (verdict != "allowed")
 
 
 # -- auto-memory pages ---------------------------------------------------------------
@@ -229,8 +229,8 @@ def _auto_pages(root: Path) -> dict[str, str]:
     return {p.name: p.read_text(encoding="utf-8") for p in (root / "wiki").glob("auto-*.md")}
 
 
-@pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_an_auto_memory_page_is_settled_or_held(tmp_path: Path, verdict: str) -> None:
+@pytest.mark.parametrize("verdict", ["match", "clear", "unsure", "allowed"])
+def test_an_auto_memory_page_is_settled(tmp_path: Path, verdict: str) -> None:
     root = seed(
         tmp_path / "k", {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}, pages={}
     )
@@ -238,23 +238,23 @@ def test_an_auto_memory_page_is_settled_or_held(tmp_path: Path, verdict: str) ->
     config = load_config(root)
     stats: dict[str, Any] = {}
     client = Client(decisions({EMAIL: verdict}))
+    if verdict == "allowed":
+        allow(root, EMAIL)
+    calls = int(verdict != "allowed")
     with opened(root) as store:
         with deciding(client, config, None):
             written = merge_clusters_to_wiki(store, config=config, out_stats=stats)
         pages = _auto_pages(root)
-        assert len(client.requests) == 1
+        assert len(client.requests) == calls
         assert any("by hand" in text for text in pages.values())
-        if verdict == "unsure":
-            assert len(written) == len(pages) == 1 and stats["held_for_privacy"] == 1
-            return
         assert len(written) == len(pages) == 2 and stats["held_for_privacy"] == 0
-        assert any(EMAIL in text for text in pages.values()) == (verdict == "clear")
-        if verdict == "match":
+        assert any(EMAIL in text for text in pages.values()) == (verdict == "allowed")
+        if verdict != "allowed":
             assert [f.split("/")[0] for f in files_holding(root / "wiki", EMAIL)] == []
         # The next pass gives the same pages and asks nothing.
         with deciding(client, config, None):
             merge_clusters_to_wiki(store, config=config)
-        assert len(client.requests) == 1 and _auto_pages(root) == pages
+        assert len(client.requests) == calls and _auto_pages(root) == pages
 
 
 def test_an_auto_memory_page_is_held_when_nobody_can_be_asked(tmp_path: Path) -> None:
@@ -271,6 +271,7 @@ def test_a_held_memory_is_tried_again_though_its_file_did_not_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A later run looks at changed files only, so a held one may not count as compiled."""
+    leave_undecided_in_the_text(monkeypatch)
     from tests.test_librarian_auto_memory import _write_am
 
     config = {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
@@ -299,6 +300,7 @@ def test_an_undecided_memory_does_not_start_one_ingest_after_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``ingest`` runs on every tick. Neither it nor the nightly run asks again."""
+    leave_undecided_in_the_text(monkeypatch)
     from athenaeum import librarian
     from tests.test_librarian_auto_memory import _write_am
 
@@ -373,6 +375,7 @@ def test_a_commit_has_the_value_of_a_held_page_only_in_its_source_note(
 ) -> None:
     """A real run on a store without settings, with git history. The value is in no commit
     but as the source note, and nothing says there that a page was held."""
+    leave_undecided_in_the_text(monkeypatch)
     from tests.test_librarian_auto_memory import _write_am
 
     root = seed(tmp_path / "k", {"recall": {"extra_intake_roots": ["raw/auto-memory"]}})
@@ -409,8 +412,8 @@ def test_a_commit_has_the_value_of_a_held_page_only_in_its_source_note(
 
 
 
-@pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
-def test_retiring_raw_files_adds_no_undecided_claim_and_loses_no_raw(
+@pytest.mark.parametrize("verdict", ["match", "clear", "unsure", "allowed"])
+def test_retiring_raw_files_publishes_no_undecided_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
     from athenaeum import retire
@@ -429,14 +432,15 @@ def test_retiring_raw_files_adds_no_undecided_claim_and_loses_no_raw(
             source["claim"] = f"The number is {PHONE}."
 
     monkeypatch.setattr(retire, "_enrich_entry", enrich)
-    client = Client(decisions({EMAIL: "clear", PHONE: verdict}))
+    allow(root, EMAIL, *([PHONE] if verdict == "allowed" else []))
+    client = Client(decisions({PHONE: verdict}))
     with opened(root) as store, deciding(client, config, None):
         entries = merge_clusters_to_wiki(store, config=config)
         retire.run_retire_pass(entries, store, config=config, live_session_guard=False)
     left = sorted(p.name for p in (root / "raw" / "auto-memory").rglob("*.md"))
     text = "\n".join(_auto_pages(root).values())
-    assert (PHONE in text) == (verdict == "clear")
-    assert left == (["desk_address.md", "print_method.md"] if verdict == "unsure" else [])
+    assert (PHONE in text) == (verdict == "allowed")
+    assert left == []
 
 
 PHONE = "+1 415 555 0134"
@@ -675,21 +679,16 @@ def test_a_bullet_attached_to_the_page_it_is_about(root: Path, cleared: bool) ->
 
 
 @DECIDED
-def test_reslug_with_undecided_value_leaves_the_old_page(root: Path, cleared: bool) -> None:
+def test_a_page_under_another_file_name_shows_nothing_new(root: Path, cleared: bool) -> None:
     old = root / "wiki" / "aaaa0001-old-name.md"
     old.write_text(page("aaaa0001", "company", "Old Name", LINE), encoding="utf-8")
     store = facade_for(root)
     if cleared:
         clear(store, "aaaa0001")
     preview = build_rename_preview(store, "aaaa0001", "New Name", reslug=True)
-    if cleared:
-        apply_rename(store, preview, by="test")
-        (new,) = (root / "wiki").glob("*new-name.md")
-        assert LINE in new.read_text("utf-8") and not old.exists()
-        return
-    with pytest.raises(HeldPublicWrite, match="athenaeum privacy settle aaaa0001"):
-        apply_rename(store, preview, by="test")
-    assert LINE in old.read_text("utf-8") and not list((root / "wiki").glob("*new-name.md"))
+    apply_rename(store, preview, by="test")
+    (new,) = (root / "wiki").glob("*new-name.md")
+    assert LINE in new.read_text("utf-8") and not old.exists()
 
 
 def _describe(root: Path, path: Path) -> None:
@@ -728,6 +727,7 @@ def test_upkeep_of_an_old_page_goes_on(
 
 
 def test_no_row_of_a_run_has_a_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    leave_undecided_in_the_text(monkeypatch)
     root = seed(tmp_path / "k", MAPPED)
     two_notes(root)
     note(root, 2, structured("bbbb0001", "Moss and Reed", LINE))
@@ -816,7 +816,8 @@ def test_the_check_changes_no_byte_of_a_cleared_compile(
         root = seed(tmp_path / name, MAPPED)
         note(root, 1, "Larkspur Press published its address and number.\n")
         note(root, 2, structured("bbbb0001", "Moss and Reed", LINE))
-        model = two_page_model(**{PHONE: "clear", EMAIL: "clear"})
+        allow(root, GENERAL_EMAIL, PHONE, EMAIL)
+        model = two_page_model()
         model.merge["# Larkspur Press"] = f"Write to {GENERAL_EMAIL} or call {PHONE}."
         with monkeypatch.context() as patch:
             if name == "without":
@@ -842,11 +843,11 @@ def test_a_contact_record_can_be_made_where_no_private_place_is_set(
     assert not any(f.startswith("wiki/") for f in files_holding(root, EMAIL))
 
 
-@pytest.mark.parametrize("verdict", ["match", "clear", "unsure"])
+@pytest.mark.parametrize("verdict", ["match", "clear", "unsure", "allowed"])
 @pytest.mark.parametrize(
     "text",
     [
-        "Write to 5550100177@example.com.",  # the number is a part of the address
+        "Write to 5550100177@example.com about it.",  # the number is a part of the address
         f"Ask joann@example.com, ann@example.com or {EMAIL}, or call {PHONE}.",
         f"{PHONE} is the desk at 123 Maple Street, Springfield, IL 62704, not {EMAIL}.",
         f"_{EMAIL}_ and Desk@MossReed.example.com are one.",
@@ -862,6 +863,11 @@ def test_what_the_librarian_settled_is_never_held(
             return verdict
 
     root = seed(tmp_path / "k", MAPPED, pages={})
+    if verdict == "allowed":
+        street = "123 Maple Street, Springfield, IL 62704"
+        others = ("5550100177@example.com", "joann@example.com", "ann@example.com")
+        # The "_" in front is taken for a part of the address.
+        allow(root, EMAIL, f"_{EMAIL}", PHONE, street, *others)
     config = load_config(root)
     model = Model(_All())
     with opened(root) as store, deciding(model.client, config, None):  # type: ignore[arg-type]
@@ -873,6 +879,76 @@ def test_what_the_librarian_settled_is_never_held(
             source_ref="test",
             attribution_context=build_attribution_context(store, config),
         )
-        assert (body == text) == (verdict == "clear")
+        assert (body == text) == (verdict == "allowed")
         store.pages.put("bbbb0001-moss.md", structured("bbbb0001", "Moss", body or "").encode())
     assert hold_rows() == []
+
+
+@pytest.mark.parametrize("field", ["name", "aliases", "preferred_name", "description"])
+def test_a_correction_brings_no_value_into_a_name(root: Path, field: str) -> None:
+    from athenaeum.corrections import process_correction_record
+    from tests.store_support import wiki_index
+    from tests.test_corrections import _envelope
+
+    handle = "linkedin:ann" if field == "name" else "Ann Reed"
+    path = root / "wiki" / "cccc0001-ann.md"
+    path.write_text(page("cccc0001", "person", handle, "Plain."), encoding="utf-8")
+    shape = "list" if field == "aliases" else "scalar"
+    allowed = {field: {"shape": shape, "writers": ["enrichment-service"]}}
+    record = {
+        "record": "correction",
+        "target": {"uid": "cccc0001"},
+        "op": "add" if shape == "list" else "set",
+        "field": field,
+        "value": f"Ann {EMAIL}",
+        "source": "api:enrichment-vendor",
+        "observed_at": "2027-08-06T05:58:40Z",
+    }
+    done = process_correction_record(
+        record,
+        _envelope(submitter="enrichment-service"),
+        index=wiki_index(root / "wiki", reader=facade_for(root).content_reader()),
+        store=facade_for(root),
+        registry_entities={},
+        config={"librarian": {"corrections": {"fields": allowed}}},
+    )
+    assert done.disposition == "held-for-privacy" and EMAIL not in done.reason
+    assert EMAIL not in path.read_text(encoding="utf-8")
+
+
+def test_a_held_correction_does_not_stop_the_others(root: Path) -> None:
+    from athenaeum.corrections import process_batch_file
+    from tests.store_support import wiki_index
+    from tests.test_corrections import _envelope
+
+    path = root / "wiki" / "cccc0001-ann.md"
+    path.write_text(page("cccc0001", "person", "Ann Reed", "Plain."), encoding="utf-8")
+    writer = "enrichment-service"
+    given = {"description": f"Call {EMAIL}", "status": "active", "current_title": "Printer"}
+    records = [
+        {
+            "record": "correction",
+            "target": {"uid": "cccc0001"},
+            "op": "set",
+            "field": field,
+            "value": value,
+            "source": "api:enrichment-vendor",
+            "observed_at": "2027-08-06T05:58:40Z",
+        }
+        for field, value in given.items()
+    ]
+    batch = root / "raw" / writer / "b.jsonl"
+    batch.parent.mkdir(parents=True)
+    envelope = _envelope(submitter=writer)
+    batch.write_text("\n".join(map(json.dumps, [envelope, *records])) + "\n", encoding="utf-8")
+    fields = {f: {"shape": "scalar", "writers": [writer]} for f in given}
+    process_batch_file(
+        batch,
+        envelope,
+        writer,
+        index=wiki_index(root / "wiki", reader=facade_for(root).content_reader()),
+        store=facade_for(root),
+        config={"librarian": {"corrections": {"fields": fields}}},
+    )
+    text = path.read_text(encoding="utf-8")
+    assert "status: active" in text and "current_title: Printer" in text and EMAIL not in text

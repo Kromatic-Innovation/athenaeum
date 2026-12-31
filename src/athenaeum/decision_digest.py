@@ -68,13 +68,14 @@ from athenaeum.decision_framing import (
     STATE_PENDING,
     answerable_as,
     counted,
+    framing_type,
     priority_for,
     reversibility_for,
     routing_for,
     split_answerable,
     state_digest_for,
 )
-from athenaeum.decision_presentations import load_presentations, stored_presentation
+from athenaeum.decision_presentations import load_presentations
 from athenaeum.decision_settings import (
     resolve_decisions_digest_batch_size,
     resolve_decisions_max_sources_per_merge,
@@ -85,6 +86,7 @@ from athenaeum.decisions import (
     age_days,
     collect_unframed_decisions,
     presentations_shown,
+    stored_framing,
 )
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
 
@@ -171,6 +173,7 @@ def queue_digest(
     location: str | None = None,
     view: QueueView | None = None,
     shown_as: Callable[[Any], Any] | None = None,
+    shows_rule: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """The decision-queue digest.
 
@@ -178,7 +181,8 @@ def queue_digest(
     (:func:`athenaeum.decisions.collect_unframed_decisions`). One who may not read every
     page is told of the items they are shown and nothing else: no answer counts and no
     page backlog, which are about all pages. *shown_as* is for a remote
-    caller, applied before a text is cut or counted.
+    caller, applied before a text is cut or counted, and *shows_rule* says which questions
+    about withheld values that one is told of.
 
     ``config`` is the loaded ``athenaeum.yaml`` mapping (caps, batch size,
     recompile thresholds); ``None`` uses the built-in defaults. ``now`` is
@@ -201,6 +205,7 @@ def queue_digest(
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
         view=view,
         shown_as=shown_as,
+        shows_rule=shows_rule,
     )
     narrowed = view is not None and not view.reads_everything
     stored = {} if narrowed else load_presentations(store, location=location)
@@ -219,7 +224,7 @@ def queue_digest(
     def framing_of(item: dict[str, Any]) -> dict[str, Any] | None:
         if shown_as is not None:
             return known_as_shown.get(str(item.get("id")))
-        return stored_presentation(stored, item.get("id"), state_digest_for(item))
+        return stored_framing(stored, item)
 
     pending: list[dict[str, Any]] = []
     held_total = 0
@@ -233,7 +238,7 @@ def queue_digest(
     by_type: Counter[str] = Counter(str(i.get("type") or "") for i in pending)
     by_routing: dict[str, int] = {r: 0 for r in ROUTING_CLASSES}
     for item in pending:
-        route = routing_for(str(item.get("type") or ""))
+        route = routing_for(framing_type(item))
         by_routing[route] = by_routing.get(route, 0) + 1
     answerable, unanswerable = split_answerable(pending)
     unanswerable_total = len(unanswerable)
@@ -262,7 +267,7 @@ def queue_digest(
         # athenaeum#4239: listed, but never one of the few offered.
         if answerable_as(dtype) is None or item.get("not_offered"):
             continue
-        prio = priority_for(item, routing=routing_for(dtype), today=today)
+        prio = priority_for(item, routing=routing_for(framing_type(item)), today=today)
         created = str(item.get("created_at") or "")
         presentation = framing_of(item)
         recommendation = (presentation or {}).get("recommendation")
@@ -292,7 +297,7 @@ def queue_digest(
                 "type": dtype,
                 "summary": item.get("summary"),
                 "age_days": age_days(str(item.get("created_at") or ""), today=today),
-                "reversibility": reversibility_for(dtype),
+                "reversibility": reversibility_for(framing_type(item)),
                 "priority": prio,
                 "framed": framing_of(item) is not None,
             }

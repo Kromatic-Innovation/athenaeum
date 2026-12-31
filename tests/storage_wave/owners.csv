@@ -698,6 +698,7 @@ wl1-wl3-librarian,tests/test_page_rules.py
 wb10-merge-dedupe,tests/test_page_rules_memory.py
 wb04-pending-merges,tests/test_page_rules_notes.py
 wb02-pii,tests/test_page_rules_served.py
+wx-shared,tests/test_page_rules_values.py
 wb06-answers,tests/test_page_size_gate.py
 wa2-models,tests/test_parse_response_routing.py
 wb04-pending-merges,tests/test_pending_merges_audit_on_touch.py
@@ -728,7 +729,7 @@ wb07-decisions-verdicts,tests/test_precedence.py
 wb07-decisions-verdicts,tests/test_preload_4410.py
 wl1-wl3-librarian,tests/test_pricing_config.py
 wb29-uncovered-modules,tests/test_prior_rulings_2077.py
-wb03-pii-attribution,tests/test_privacy_attribution_outcome.py
+wx-shared,tests/test_privacy_attribution_outcome.py
 wb04-pending-merges,tests/test_privacy_clears_carry.py
 wb03-pii-attribution,tests/test_privacy_decide.py
 wb03-pii-attribution,tests/test_privacy_guarantee.py
@@ -737,9 +738,14 @@ wb03-pii-attribution,tests/test_privacy_hold.py
 wb03-pii-attribution,tests/test_privacy_hold_net.py
 wb08-corrections,tests/test_privacy_hold_paths.py
 wa2-models,tests/test_privacy_match_or_clear.py
+wb04-pending-merges,tests/test_privacy_names.py
+wa2-models,tests/test_privacy_put_back.py
+wx-shared,tests/test_privacy_put_back_races.py
+wb06-answers,tests/test_privacy_questions.py
+wb19-sync-federation,tests/test_privacy_questions_remote.py
 wa1-config,tests/test_privacy_rules.py
 wx-shared,tests/test_privacy_seam_inventory.py
-wb25-ops-host,tests/test_privacy_settle.py
+wb06-answers,tests/test_privacy_settle.py
 wa1-config,tests/test_process_cache_dir.py
 wa1-config,tests/test_progress.py
 wb01-tiers,tests/test_prompt_fragments.py

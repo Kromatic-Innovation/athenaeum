@@ -104,6 +104,7 @@ from athenaeum import (
     pii,
     pii_attribution,
     privacy_decide,
+    privacy_questions,
     push_state,
     raw_screening,
     run_overrides,
@@ -248,6 +249,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
+from athenaeum.page_names import reset_shortened_names, shortened_names
 from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import (
@@ -3160,6 +3162,14 @@ class RunContext:
                 self.run_profile.append(("discard", 0.0, {"reason": "completed", **_discards}))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: discard counters skipped: %s", exc)
+        # athenaeum#4000: pages that got a shortened name.
+        try:
+            if _shortened := shortened_names():
+                self.run_profile.append(
+                    ("shortened-names", 0.0, {"reason": "completed", "names": _shortened})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: shortened names skipped: %s", exc)
         # athenaeum#4002: page writes held because of a value nobody cleared.
         try:
             _held_pages = hold_counts()
@@ -7531,6 +7541,18 @@ def _deciding_privacy(ctx: RunContext) -> contextlib.AbstractContextManager[None
     )
 
 
+def _run_privacy_review_phase(ctx: RunContext) -> None:
+    """Ask about the withheld values nobody has decided about (athenaeum#4000).
+
+    After every phase that takes a value off a page. Past the run's limits no model is asked,
+    but a question that is due for the owner is still raised.
+    """
+    if ctx.dry_run or ctx.machine_stop is not None:
+        return
+    with _deciding_privacy(ctx):
+        privacy_questions.review(run_knowledge_store(ctx), ctx.config)
+
+
 def _run_entity_tier_phase(ctx: RunContext) -> None:
     """The ENTITY phase (C1 raw discovery, tier1-4 routing, INCLUDING the
     Batch API fan-out branch) — issue athenaeum#461/#337/#396/#378/#236 seam.
@@ -11736,6 +11758,7 @@ def _run_pipeline(
     reset_t1_census()
     # athenaeum#3168: the per-rule discard counters are run-scoped, same reasoning.
     reset_discard_counts()
+    reset_shortened_names()
     hold_counts(reset=True)
     reset_blank_identity_pages()
     reset_vault_page_counts()
@@ -11967,7 +11990,9 @@ def _run_pipeline(
     if merge_only:
         # merge_only short-circuits the rest of the pipeline entirely.
         with _deciding_privacy(ctx):  # it writes the auto-memory pages (athenaeum#4002)
-            return _timed_phase(ctx, "merge_only", _run_merge_only_phase)
+            _rc = _timed_phase(ctx, "merge_only", _run_merge_only_phase)
+        _timed_phase(ctx, "privacy_review", _run_privacy_review_phase)
+        return _rc
 
     # Issue athenaeum#461: shared state hoisted above BOTH the entity phase and the
     # auto-memory block. Safe defaults so the finalize return-code logic
@@ -12007,6 +12032,8 @@ def _run_pipeline(
             _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
             return _rc
+
+    _timed_phase(ctx, "privacy_review", _run_privacy_review_phase)
 
     if narrow:
         # Issue athenaeum#3223: nothing after the entity loop touches files the

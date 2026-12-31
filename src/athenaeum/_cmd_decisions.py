@@ -42,7 +42,7 @@ import json
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from athenaeum._cli_shared import (
     _acquire_or_exit,
@@ -66,17 +66,52 @@ from athenaeum._cmd_merges import (
     _cmd_scrub_pii,
     _cmd_unfold,
 )
-from athenaeum.answers import raise_pending_question
+from athenaeum.answers import parse_pending_questions_text, raise_pending_question
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.decision_digest import held_notice
-from athenaeum.decision_framing import STATE_HELD, counted, split_answerable
+from athenaeum.decision_framing import (
+    NOT_PRIVATE_VERDICT,
+    PRIVACY_CONFLICT_TYPES,
+    PRIVACY_VALUE_CONFLICT_TYPE,
+    STATE_HELD,
+    counted,
+    read_privacy_verdict,
+    split_answerable,
+)
 from athenaeum.decision_settings import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import age_days, list_pending_decisions
-from athenaeum.storage import facade_for, load_config, records_root_for_read
+from athenaeum.storage import StorageFacade, facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
+
+#: ``--shown-fingerprint`` for the item as it is now.
+_AS_IT_IS_NOW = "current"
+
+
+def _show_what_is_answered(
+    store: StorageFacade, config: dict, item: dict, out: TextIO
+) -> None:
+    """Print the question an answer to ``current`` is about, with its values now."""
+    from athenaeum.privacy_questions import asked_count
+
+    queue = store.queue.read("_pending_questions.md").decode("utf-8")
+    question = next(q for q in parse_pending_questions_text(queue) if q.id == item["id"])
+    print(f"question: {item['summary']}", file=out)
+    print(f"values now: {asked_count(store, config, question)}", file=out)
+    print("".join(f"{line}\n" for line in _value_lines(item)), end="", file=out)
+
+
+def _value_lines(item: dict) -> list[str]:
+    """The withheld values of a question, each with a model's view of it."""
+    views = item.get("model_views", {})
+    lines = []
+    for value in item.get("withheld_values", ()):
+        lines.append(f"  value: {' '.join(value.split())}")
+        if value in views:
+            lines.append(f"    {views[value]}")
+    return lines
 
 
 def _format_block(decision: dict) -> str:
@@ -88,6 +123,7 @@ def _format_block(decision: dict) -> str:
         f"  id: {decision['id']}",
         f"  question: {decision['summary']}",
     ]
+    lines += _value_lines(decision)
     if decision.get("hold_reason"):
         lines.append(f"  held: {decision.get('hold_reason') or ''}")
     if decision.get("not_offered"):
@@ -1099,8 +1135,31 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             headline="has answer-record fields that do not fit",
             errors=["--evidence-ref needs --evidence-strength"],
         )
+    shown_fingerprint = getattr(args, "shown_fingerprint", "") or ""
+    if shown_fingerprint == _AS_IT_IS_NOW:
+        now = facade_for(_resolve_knowledge_root(args))
+        with_values = bool(getattr(args, "include_sensitive", False))
+        listed = list_pending_decisions(now, include_sensitive=with_values)
+        item = next((d for d in listed if d["id"] == args.id), None)
+        payload = {} if item is None else item.get("payload") or {}
+        if item is not None and payload.get("conflict_type") not in PRIVACY_CONFLICT_TYPES:
+            return _answer_refusal(
+                as_json=as_json,
+                decision_id=args.id,
+                decision_type=decision_type,
+                error_code="invalid_answer_record",
+                headline="has answer-record fields that do not fit",
+                errors=[
+                    "--shown-fingerprint current is only for a question about a withheld "
+                    "value; give the fingerprint that `decisions list --json` shows"
+                ],
+            )
+        shown_fingerprint = "" if item is None else str(item.get("fingerprint") or "")
+        if item is not None:
+            settings = load_config(_resolve_knowledge_root(args))
+            _show_what_is_answered(now, settings, item, sys.stderr if as_json else sys.stdout)
     record_kwargs: dict[str, Any] = {
-        "shown_fingerprint": getattr(args, "shown_fingerprint", "") or "",
+        "shown_fingerprint": shown_fingerprint,
         "answerer": (
             {"id": answerer_id, "kind": answerer_kind or "unknown"} if answerer_id else None
         ),
@@ -1201,6 +1260,14 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
+    said = read_privacy_verdict(PRIVACY_VALUE_CONFLICT_TYPE, str(parsed["verdict"]))
+    if said == NOT_PRIVATE_VERDICT:
+        print(
+            "Reading every page before the value goes back. In a large store this takes up to "
+            "half a minute.",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         result = write_and_apply_decision_answer(
             store,
@@ -1224,6 +1291,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             # "unattributed" placeholder when none is named), the channel,
             # the shown fingerprint and the evidence -- built above.
             **record_kwargs,
+            owner_said=True,  # this command is the owner's, on this machine
             config=config,
         )
     except CoordinateAnswerRefused as exc:
@@ -1446,7 +1514,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
                 action="store_true",
                 help=(
                     "Show the proposed value of a field-correction question whose "
-                    "field is kept in a vault (default: a redaction marker)."
+                    "field is kept in a vault (default: a redaction marker), and the values "
+                    "a privacy question is about (default: left out)."
                 ),
             )
 
@@ -1565,8 +1634,14 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
             "a fingerprint the item no longer has is refused as `stale`. "
             "Without it the answer applies as unverified on a "
             "competence-routed item and is held for re-confirmation on an "
-            "authority-routed one."
+            "authority-routed one. For a question about a withheld value, `current` "
+            "stands for the question as it is now, and prints it."
         ),
+    )
+    answer_p.add_argument(
+        "--include-sensitive",
+        action="store_true",
+        help="With --shown-fingerprint current, also print the withheld values.",
     )
     answer_p.add_argument(
         "--answerer-id",

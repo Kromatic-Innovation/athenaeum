@@ -345,6 +345,10 @@ def answer_predates_reopening(pq: "PendingQuestion", name: str, resolved_at: str
     """Whether an answer file was given to *pq* before it was put again."""
     if not pq.reopened_at:
         return False
+    if pq.conflict_type.startswith("privacy-"):
+        # The time is in the synced file, and one in the future would block every answer. An
+        # answer to these is checked against the words of the question instead (athenaeum#4000).
+        return name in pq.refused_answers
     if name in pq.refused_answers:
         return True
     try:
@@ -1596,7 +1600,13 @@ def list_unanswered(
             # ``raise_decision``. Additive field — existing callers that
             # don't look at it are unaffected.
             "raised_by": pq.raised_by,
-            **({"previous_answer": pq.previous_answer} if pq.previous_answer else {}),
+            # Not of a question about a withheld value: anyone who can write the synced file
+            # could add one, and its words are not checked (athenaeum#4000).
+            **(
+                {"previous_answer": pq.previous_answer}
+                if pq.previous_answer and not pq.conflict_type.startswith("privacy-")
+                else {}
+            ),
         }
         for pq in parse_pending_questions(pending_path)
         if not pq.answered and (shows is None or shows(pq))
@@ -1692,6 +1702,13 @@ def default_confirmation_context(
     )
 
 
+def _entity_words(entity: str) -> str:
+    """*entity* for a block's header. The same escaping tier4_escalate applies to one, so an
+    entity containing a literal `"` or `\\` round-trips through the header grammar
+    (:data:`_HEADER_RE`) instead of corrupting it."""
+    return one_line(entity).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def raise_pending_question(
     pending_path: Path,
     question: str,
@@ -1708,6 +1725,7 @@ def raise_pending_question(
     narrowed_scope: str = "",
     implemented_behavior: str = "",
     alternative: str = "",
+    conflict_type: str = "",
 ) -> dict:
     """Append a NEW agent-raised block to ``_pending_questions.md`` (athenaeum#912).
 
@@ -1769,6 +1787,9 @@ def raise_pending_question(
             Confirmation-only.
         alternative: The road not taken — what a human might have wanted
             instead. Confirmation-only.
+        conflict_type: What kind of question it is, for one whose answer athenaeum itself
+            applies (athenaeum#4000). Never taken from a client: ``raise_decision`` does
+            not offer it.
 
     Returns:
         A dict with ``ok`` (bool), ``error_code`` (``"invalid_question"`` |
@@ -1877,11 +1898,7 @@ def raise_pending_question(
         default_entity = "(agent-raised decision)"
     ent = entity.strip() or default_entity
     ref = source.strip() or "agent-raised"
-    # Same escaping tier4_escalate applies to a header entity name, so an
-    # entity containing a literal `"` or `\` round-trips through the header
-    # grammar (`_HEADER_RE`) instead of corrupting it.
-    escaped_entity = one_line(ent).replace("\\", "\\\\").replace('"', '\\"')
-    header = f'## [{created_at}] Entity: "{escaped_entity}" (from {one_line(ref)})'
+    header = f'## [{created_at}] Entity: "{_entity_words(ent)}" (from {one_line(ref)})'
 
     for _attempt in range(RMW_ATTEMPTS):
         existing_text_raw, existing_version = read_versioned(pending_path)
@@ -1904,6 +1921,7 @@ def raise_pending_question(
             header,
             f"- [ ] {one_line(q)}",
             "",
+            *([f"**Conflict type**: {one_line(conflict_type)}"] if conflict_type else []),
             f"**Description**: {escape_block_text(ctx)}",
         ]
         if kind == "confirmation":
@@ -1948,6 +1966,74 @@ def raise_pending_question(
         "decision_id": decision_id,
         "raw_block": block,
     }
+
+
+#: In the text of a question that got another id when it was reworded: the one it had.
+FORMER_ID_RE = re.compile(r"\(its id was ([0-9a-f]+) before\)")
+
+
+def id_not_found(question_id: str, questions: Iterable[PendingQuestion]) -> str:
+    """The message for *question_id*, with the id it has now when it got another one."""
+    now = next(
+        (q.id for q in questions if question_id in FORMER_ID_RE.findall(q.description)), None
+    )
+    moved = f"; it is {now} now, because its page changed. Read it again" if now else ""
+    return f"question id not found: {question_id}{moved}"
+
+
+def question_as_read(question: str, context: str, entity: str) -> tuple[str, str, str]:
+    """*question*, *context* and *entity* as :func:`parse_block` gives them for a block that
+    was written with them, to compare one with what this machine would write (athenaeum#4000)."""
+    block = (
+        f'## [2000-01-01] Entity: "{_entity_words(entity)}" (from x)\n'
+        f"- [ ] {one_line(question)}\n\n"
+        f"**Description**: {escape_block_text(context)}\n\n**Fingerprint**: x\n"
+    )
+    read = _parse_block_text(block, quiet=True)
+    assert read is not None
+    return read.question, read.description, read.entity
+
+
+def reword_open_question(
+    pending_path: Path, question_id: str, *, question: str, context: str, entity: str
+) -> bool:
+    """Give the open question *question_id* another text, and its heading another *entity*;
+    ``False`` when it is not open.
+
+    For a question whose subject grew or moved (athenaeum#4000). An answer to the old text is
+    ``stale`` then, because the fingerprint of an item covers its text. A new *question* also
+    gives a new id.
+    """
+    for _attempt in range(RMW_ATTEMPTS):
+        text, version = read_versioned(pending_path)
+        if text is None:
+            return False
+        parts: list[str] = []
+        found = False
+        for block in split_question_blocks(text):
+            pq = parse_block(block, quiet=True)
+            if pq is None or pq.id != question_id:
+                parts.append(block if pq is None else pq.raw_block)
+                continue
+            head, mark, rest = pq.raw_block.partition("**Description**: ")
+            _, end, tail = rest.partition("\n\n**Fingerprint**:")
+            box = f"- [ ] {pq.question}"
+            if pq.answered or not mark or not end or box not in head:
+                return False
+            head = head.replace(box, f"- [ ] {one_line(question)}", 1)
+            named = f'Entity: "{_entity_words(pq.entity)}"'
+            head = head.replace(named, f'Entity: "{_entity_words(entity)}"', 1)
+            parts.append(f"{head}{mark}{escape_block_text(context)}{end}{tail}")
+            found = True
+        if not found:
+            return False
+        try:
+            body = join_question_blocks(["# Pending Questions", *parts])
+            write_text(pending_path, body, expect=version)
+            return True
+        except storage.ConflictError:
+            continue
+    return False
 
 
 def resolve_by_id(
@@ -2041,7 +2127,7 @@ def resolve_by_id(
             rewritten_blocks.append(updated)
 
         if new_block_text is None:
-            msg = f"question id not found: {question_id}"
+            msg = id_not_found(question_id, parse_pending_questions_text(text))
             return {
                 "ok": False,
                 "error_code": "id_not_found",

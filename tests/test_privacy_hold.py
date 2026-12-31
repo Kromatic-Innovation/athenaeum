@@ -26,6 +26,7 @@ from tests.privacy_support import (
     PERSON_PAGE,
     PERSON_UID,
     PRIVATE_EMAIL,
+    allow,
     compile_store,
     files_holding,
     ledger_rows,
@@ -96,7 +97,7 @@ def test_a_run_on_a_default_store_commits_no_withheld_value(
     (held,) = files_holding(root, PRIVATE_EMAIL)
     assert held.startswith(f"{CARDS}/")
     committed = _committed(root)
-    assert f"wiki/{PERSON_PAGE}" in committed and "wiki/_privacy_clears.jsonl" in committed
+    assert f"wiki/{PERSON_PAGE}" in committed
     assert not {p for p in committed if p.startswith("excluded/")}
     assert PRIVATE_EMAIL not in _git(root, "log", "--all", "-p")
     with opened(root) as store:
@@ -407,6 +408,7 @@ def test_clears_hold_when_the_key_has_moved(
 ) -> None:
     """The ledger was written with the key in ``wiki/``, where an earlier version kept it."""
     root = seed(tmp_path / "k", {})
+    allow(root, GENERAL_EMAIL)
     two_notes(root)
     compile_store(root, two_page_model(), monkeypatch)
     before = ledger_rows(root)

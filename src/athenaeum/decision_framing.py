@@ -93,6 +93,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -296,6 +297,58 @@ SHORT_NAME_ESCALATED_CONFLICT_TYPE = "short_name_escalated"
 #: observation without attaching it to any page). One constant so every
 #: decision type that grows a dismissal reads the same token.
 DISMISS_VERDICT = "dismiss"
+
+#: ``conflict_type`` of the question about a withheld value (athenaeum#4000).
+PRIVACY_VALUE_CONFLICT_TYPE = "privacy-value"
+#: The same for a whole frontmatter field, with the offer of a rule for the field.
+PRIVACY_RULE_CONFLICT_TYPE = "privacy-rule"
+#: The same for several values of one page at once.
+PRIVACY_GROUP_CONFLICT_TYPE = "privacy-values"
+#: The answers to them. ``approve`` and ``reject`` are about the rule; both keep the value
+#: private.
+PRIVATE_VERDICT, NOT_PRIVATE_VERDICT = "private", "not private"
+RULE_VERDICT, NO_RULE_VERDICT = "approve", "reject"
+ONE_BY_ONE_VERDICT = "one by one"
+_PRIVACY_VERDICTS: dict[str, tuple[str, ...]] = {
+    PRIVACY_GROUP_CONFLICT_TYPE: (PRIVATE_VERDICT, NOT_PRIVATE_VERDICT, ONE_BY_ONE_VERDICT),
+    PRIVACY_VALUE_CONFLICT_TYPE: (PRIVATE_VERDICT, NOT_PRIVATE_VERDICT),
+    PRIVACY_RULE_CONFLICT_TYPE: (RULE_VERDICT, NO_RULE_VERDICT, NOT_PRIVATE_VERDICT),
+}
+#: Both kinds of question about a withheld value.
+PRIVACY_CONFLICT_TYPES = frozenset(_PRIVACY_VERDICTS)
+
+
+def privacy_verdicts(conflict_type: str) -> tuple[str, ...]:
+    """The answers to a question of *conflict_type*."""
+    return _PRIVACY_VERDICTS.get(conflict_type, ())
+
+
+def privacy_rule_of(source: str) -> str:
+    """The rule a question about a withheld value names in its *source*; ``""`` for none."""
+    return (source.split(":") + [""])[1]
+
+
+def asks_about_values_of(text: str, uid: str) -> bool:
+    """Whether *text*, of a question or a queue, has a question about withheld values that
+    names the page *uid*, in its heading or in what it says: the page the values were on, or
+    one they are on by now (:mod:`athenaeum.privacy_questions`)."""
+    page = re.compile(rf"(?<![\w-]){re.escape(uid)}(?![\w-])")
+    return bool(uid) and any(
+        page.search(one) is not None
+        for one in re.split(r"(?m)^(?=## )", text)
+        if re.match(r'## [^\n]*Entity: "withheld [a-z]+, ', one)
+    )
+
+
+def read_privacy_verdict(conflict_type: str, answer: str) -> str | None:
+    """Which of the answers to a question of *conflict_type* the text *answer* is, if any.
+
+    The first line has to be the answer and nothing else: "not private, I think" is not one.
+    """
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    word = re.sub(r"[\s_-]+", " ", lines[0]).strip(" .!`").casefold() if lines else ""
+    return word if word in _PRIVACY_VERDICTS.get(conflict_type, ()) else None
+
 
 
 #: The merge applier's own verdict vocabulary.
@@ -1068,6 +1121,39 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
                 ),
             }
             return schema
+        if conflict_type == PRIVACY_VALUE_CONFLICT_TYPE:
+            schema["properties"]["verdict"] = {
+                "type": "string",
+                "enum": [PRIVATE_VERDICT, NOT_PRIVATE_VERDICT],
+                "description": (
+                    f"{PRIVATE_VERDICT!r} = the value stays off this page and is not asked "
+                    f"about again; {NOT_PRIVATE_VERDICT!r} = the value may stand on this page."
+                ),
+            }
+            return schema
+        if conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
+            schema["properties"]["verdict"] = {
+                "type": "string",
+                "enum": list(_PRIVACY_VERDICTS[conflict_type]),
+                "description": (
+                    f"{PRIVATE_VERDICT!r} = all of these values stay off this page; "
+                    f"{NOT_PRIVATE_VERDICT!r} = all of them may stand on it; "
+                    f"{ONE_BY_ONE_VERDICT!r} = a question for each value."
+                ),
+            }
+            return schema
+        if conflict_type == PRIVACY_RULE_CONFLICT_TYPE:
+            schema["properties"]["verdict"] = {
+                "type": "string",
+                "enum": list(_PRIVACY_VERDICTS[conflict_type]),
+                "description": (
+                    f"{RULE_VERDICT!r} = keep this field private on every page, by a new "
+                    f"privacy rule; {NO_RULE_VERDICT!r} = no rule, and this value stays "
+                    f"private; {NOT_PRIVATE_VERDICT!r} = no rule, and the value may stand on "
+                    "this page."
+                ),
+            }
+            return schema
         candidates = widen_candidates(str(payload.get("description") or ""))
         if candidates:
             schema["properties"]["verdict"] = {
@@ -1082,6 +1168,71 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
     return schema
 
 
+#: The framing of a question whose ``conflict_type`` says that athenaeum itself applies the
+#: answer (athenaeum#4000). It is a ``question`` to the queue and to the answer path.
+_QUESTION_FRAMING: dict[str, dict[str, Any]] = {
+    PRIVACY_VALUE_CONFLICT_TYPE: {
+        # "not private" lets a value be published, which cannot be taken back.
+        "reversibility": REVERSIBILITY_IRREVERSIBLE,
+        "routing": ROUTING_AUTHORITY,
+        "schema": _question_schema(),
+        "default_action": "leave the value private",
+        "default_consequences": (
+            "The value stays off the page, in its private place, and a pointer stands where "
+            "it was."
+        ),
+        "rationale": (
+            "A privacy rule flagged the value, and no model may decide that it can stay on the "
+            "page. Only a person may say that it can be public."
+        ),
+        "job": "Decide whether a value the librarian took off a page is private.",
+    },
+    PRIVACY_GROUP_CONFLICT_TYPE: {
+        "reversibility": REVERSIBILITY_IRREVERSIBLE,
+        "routing": ROUTING_AUTHORITY,
+        "schema": _question_schema(),
+        "default_action": "leave the values private",
+        "default_consequences": (
+            "The values stay off the page, in their private place, and pointers stand where "
+            "they were."
+        ),
+        "rationale": (
+            "A privacy rule flagged the values, and no model may decide that they can stay on "
+            "the page. Only a person may say that they can be public."
+        ),
+        "job": "Decide whether values the librarian took off a page are private.",
+    },
+    PRIVACY_RULE_CONFLICT_TYPE: {
+        "reversibility": REVERSIBILITY_IRREVERSIBLE,
+        "routing": ROUTING_AUTHORITY,
+        "schema": _question_schema(),
+        "default_action": "add no rule and leave the value private",
+        "default_consequences": (
+            "The value stays off the page, in its private place. The same field of another "
+            "note is decided about on its own."
+        ),
+        "rationale": (
+            "A frontmatter field holds something a privacy rule may describe. Which fields "
+            "are private in this store is its owner's to say."
+        ),
+        "job": "Decide whether a frontmatter field is private on every page.",
+    },
+}
+
+
+def framing_type(item: dict[str, Any]) -> str:
+    """What the framing of *item* goes by: its type, or its kind of question if that has a
+    framing of its own."""
+    payload = item.get("payload")
+    kind = payload.get("conflict_type") if isinstance(payload, dict) else None
+    own = item.get("type") == "question" and kind in _QUESTION_FRAMING
+    return str(kind if own else item.get("type") or "")
+
+
+def _framing_of(name: str) -> dict[str, Any]:
+    return _QUESTION_FRAMING.get(name) or _TYPE_FRAMING.get(name, _UNKNOWN_FRAMING)
+
+
 def response_schema_for(decision_type: str) -> dict[str, Any]:
     """JSON Schema a valid answer to a ``decision_type`` item must satisfy.
 
@@ -1091,19 +1242,19 @@ def response_schema_for(decision_type: str) -> dict[str, Any]:
     future triage agent) are free to serialize and edit — a shallow copy
     would let one of them reach ``properties`` and poison every later item.
     """
-    schema = _TYPE_FRAMING.get(decision_type, _UNKNOWN_FRAMING)["schema"]
+    schema = _framing_of(decision_type)["schema"]
     return copy.deepcopy(schema)
 
 
 def reversibility_for(decision_type: str) -> str:
     """Reversibility class of a ``decision_type`` item."""
-    framing = _TYPE_FRAMING.get(decision_type, _UNKNOWN_FRAMING)
+    framing = _framing_of(decision_type)
     return str(framing["reversibility"])
 
 
 def routing_for(decision_type: str) -> str:
     """Whether a ``decision_type`` item reaches a human for authority or competence."""
-    framing = _TYPE_FRAMING.get(decision_type, _UNKNOWN_FRAMING)
+    framing = _framing_of(decision_type)
     return str(framing["routing"])
 
 
@@ -1113,7 +1264,7 @@ def proposed_default_for(decision_type: str) -> dict[str, str]:
     Every default in :data:`_TYPE_FRAMING` leaves the corpus as it is, so an
     unanswered item can never enact a change by timing out.
     """
-    framing = _TYPE_FRAMING.get(decision_type, _UNKNOWN_FRAMING)
+    framing = _framing_of(decision_type)
     return {
         "action": str(framing["default_action"]),
         "consequences": str(framing["default_consequences"]),
@@ -1188,8 +1339,7 @@ def escalation_rationale_for(item: dict[str, Any]) -> str:
     is what stops the rationale from being a constant string that satisfies
     the field without informing anyone.
     """
-    decision_type = str(item.get("type") or "")
-    framing = _TYPE_FRAMING.get(decision_type, _UNKNOWN_FRAMING)
+    framing = _framing_of(framing_type(item))
     rationale = str(framing["rationale"])
     payload = item.get("payload")
     payload = payload if isinstance(payload, dict) else {}
@@ -1377,6 +1527,46 @@ _GENERIC_OPTION: dict[str, _Opt] = {
 #: Per-``(type, verdict)`` option copy. Keys are the exact verdict tokens the
 #: type's response schema accepts.
 _OPTION_COPY: dict[tuple[str, str], _Opt] = {
+    (PRIVACY_GROUP_CONFLICT_TYPE, PRIVATE_VERDICT): (
+        "All private",
+        ["None of these values comes back on this page, and nobody is asked again."],
+        ["Nobody who reads the page sees them."],
+    ),
+    (PRIVACY_GROUP_CONFLICT_TYPE, NOT_PRIVATE_VERDICT): (
+        "None private",
+        ["All of these values may stand on this page."],
+        ["Whoever can read the page can read them; that cannot be taken back."],
+    ),
+    (PRIVACY_GROUP_CONFLICT_TYPE, ONE_BY_ONE_VERDICT): (
+        "One by one",
+        ["You decide about each value. All stay private until you do."],
+        ["One question for each value."],
+    ),
+    (PRIVACY_RULE_CONFLICT_TYPE, RULE_VERDICT): (
+        "Private on every page",
+        ["New notes with this field are taken in with it kept private."],
+        ["Adds a rule file to privacy-rules/. Pages that are there keep their field."],
+    ),
+    (PRIVACY_RULE_CONFLICT_TYPE, NO_RULE_VERDICT): (
+        "No rule",
+        ["No setting changes. This value stays private."],
+        ["The field is asked about again when another note brings it."],
+    ),
+    (PRIVACY_RULE_CONFLICT_TYPE, NOT_PRIVATE_VERDICT): (
+        "Not private",
+        ["The value may stand on this page. No setting changes."],
+        ["Whoever can read the page can read it; that cannot be taken back."],
+    ),
+    (PRIVACY_VALUE_CONFLICT_TYPE, PRIVATE_VERDICT): (
+        "Private",
+        ["The value stays off this page, and nobody asks again."],
+        ["The page keeps a pointer in its place."],
+    ),
+    (PRIVACY_VALUE_CONFLICT_TYPE, NOT_PRIVATE_VERDICT): (
+        "Not private",
+        ["The value may stand on this page."],
+        ["Whoever can read the page can read it; that cannot be taken back."],
+    ),
     ("audit", "confirm"): (
         "Confirm",
         ["Counts the sampled answer as right."],
@@ -1615,7 +1805,7 @@ def template_presentation(
     """
     from datetime import datetime, timezone
 
-    decision_type = str(item.get("type") or "")
+    decision_type = framing_type(item)
     values = _option_values(response_schema_for_item(item))
     dropped = _dropped_fields_of(item) if decision_type == "merge" else []
     options = []
@@ -1647,7 +1837,7 @@ def template_presentation(
         context = f"{note} {context}"
     return {
         "context": context,
-        "job": _JOB.get(decision_type, _JOB_UNKNOWN),
+        "job": _framing_of(decision_type).get("job") or _JOB.get(decision_type, _JOB_UNKNOWN),
         "options": options,
         "recommendation": recommendation,
         "framed_by": {
@@ -1746,7 +1936,7 @@ def priority_for(item: dict[str, Any], *, routing: str, today: Any = None) -> di
         reasons.append("the system could not resolve this itself")
     else:
         reasons.append("too large for one sitting; scheduled review")
-    reversibility = reversibility_for(decision_type)
+    reversibility = reversibility_for(framing_type(item))
     if reversibility == REVERSIBILITY_IRREVERSIBLE:
         score += 0.3
         reasons.append("cannot be undone once applied")
@@ -1799,7 +1989,8 @@ def frame_decision(
     tokens = bundle_tokens(bundle)
     dropped: list[str] = []
     overflow: dict[str, int] | None = None
-    routing = routing_for(decision_type)
+    framed_as = framing_type(item)
+    routing = routing_for(framed_as)
 
     if cap > 0 and tokens > cap:
         bundle, dropped = _shrink(bundle, cap=cap)
@@ -1820,9 +2011,9 @@ def frame_decision(
         framed["context_dropped"] = dropped
     if overflow is not None:
         framed["context_overflow"] = overflow
-    framed["reversibility"] = reversibility_for(decision_type)
+    framed["reversibility"] = reversibility_for(framed_as)
     framed["routing"] = routing
-    framed["proposed_default"] = proposed_default_for(decision_type)
+    framed["proposed_default"] = proposed_default_for(framed_as)
     framed["response_schema"] = response_schema_for_item(item)
     framed["escalation_rationale"] = escalation_rationale_for(item)
     subjects = subjects_for(item)

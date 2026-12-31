@@ -10,6 +10,10 @@ A row stops counting when the rule's description or detectors change, except one
 operator wrote. A ledger that cannot be read in full gives no clears at all: a damaged
 line may be the one that took a clear back.
 
+Only a person clears a value, by an answer or an allowlist entry. A page's own name is no
+answer and holds for that page only. No model can write a row (athenaeum#4000), and one a
+model wrote, before that or with another program, is passed over.
+
 Layering: the storage seam (tier 3).
 """
 
@@ -31,8 +35,6 @@ StorageFacade = Any
 __all__ = [
     "ANY_PAGE",
     "BY_ALLOWLIST",
-    "BY_LIBRARIAN",
-    "BY_NAME_FIELD",
     "BY_OPERATOR",
     "CLEARS_FILENAME",
     "Clear",
@@ -58,11 +60,12 @@ ANY_PAGE = "*"
 OUTCOME_CLEAR = "clear"
 OUTCOME_REVOKED = "revoked"
 
-BY_LIBRARIAN = "librarian"
 BY_OPERATOR = "operator"
 BY_ALLOWLIST = "allowlist"
-BY_NAME_FIELD = "name-field"
-_WRITERS = frozenset({BY_LIBRARIAN, BY_OPERATOR, BY_ALLOWLIST, BY_NAME_FIELD})
+_WRITERS = frozenset({BY_OPERATOR, BY_ALLOWLIST})
+#: Who wrote the rows of a model, and those for a value in a page's own name, in versions that
+#: were never released. They are read as rows and count for nothing.
+_COUNT_FOR_NOTHING = frozenset({"librarian", "name-field"})
 #: What a person said: an answer, an allowlist entry or a "not PII" verdict.
 _BY_A_PERSON = frozenset({BY_OPERATOR, BY_ALLOWLIST})
 
@@ -81,10 +84,8 @@ class Clear:
     rule: str
     rev: str
     key: str
+    by: str
     outcome: str = OUTCOME_CLEAR
-    by: str = BY_LIBRARIAN
-    model: str | None = None
-    prompt: str | None = None
     origin: str | None = None
 
     @property
@@ -100,8 +101,6 @@ class Clear:
             "key": self.key,
             "outcome": self.outcome,
             "by": self.by,
-            "model": self.model,
-            "prompt": self.prompt,
             "at": now_iso(),
             "from": self.origin,
         }
@@ -111,9 +110,12 @@ def _from_row(row: Any) -> Clear:
     texts = {name: row[name] for name in ("page", "rule", "rev", "key", "outcome", "by")}
     if row["v"] != _VERSION or not all(isinstance(t, str) and t for t in texts.values()):
         raise ValueError
-    if texts["outcome"] not in (OUTCOME_CLEAR, OUTCOME_REVOKED) or texts["by"] not in _WRITERS:
+    if texts["outcome"] not in (OUTCOME_CLEAR, OUTCOME_REVOKED) or texts["by"] not in (
+        *_WRITERS,
+        *_COUNT_FOR_NOTHING,
+    ):
         raise ValueError
-    return Clear(**texts, model=row.get("model"), prompt=row.get("prompt"), origin=row.get("from"))
+    return Clear(**texts, origin=row.get("from"))
 
 
 def rule_revision(rule: PrivacyRule) -> str:
@@ -135,13 +137,17 @@ class Clears:
         self._last: dict[_Slot, Clear] = {}
         for row in rows:
             there = self._last.get(row.slot)
-            # The operator may answer while a model is being asked. Its row then comes after
-            # the operator's, and does not count.
+            # What the operator said stands, whatever an allowlist or a name says later.
             if there is None or there.by != BY_OPERATOR or row.by == BY_OPERATOR:
                 self._last[row.slot] = row
 
     def last(self, page: str, rule: str, key: str) -> Clear | None:
         return self._last.get((page, rule, key))
+
+    def kept_private(self, page: str, rule: str, key: str) -> bool:
+        """Whether a person said that the value is private on *page* (athenaeum#4000)."""
+        own = self.last(page, rule, key)
+        return own is not None and (own.outcome, own.by) == (OUTCOME_REVOKED, BY_OPERATOR)
 
     def __iter__(self) -> Any:
         return iter(self._last.values())
@@ -149,28 +155,25 @@ class Clears:
     def standing(self, page: str, rule: str, key: str, rev: str) -> Clear | None:
         """The clear that lets the value stay on *page*, or ``None``.
 
-        What a person said comes before what the librarian decided, and then a row for
-        *page* before one for every page. A clear the operator took back for *page* is not
-        given back by a row for every page. A name-field row is never an answer: it holds
-        only while the page has that name.
+        A row for *page* comes before one for every page. A clear the operator took back for
+        *page* is not given back by a row for every page. A name-field row is never an answer:
+        it holds only while the page has that name.
         """
         if not page:
             return None
-        own = self.last(page, rule, key)
-        if own is not None and own.outcome == OUTCOME_REVOKED and own.by == BY_OPERATOR:
+        if self.kept_private(page, rule, key):
             return None
+        own = self.last(page, rule, key)
         rows = [
             row
             for row in (own, self.last(ANY_PAGE, rule, key))
             if row is not None
-            # Only a person decides for every page, whatever uid a note gives its page.
-            and (row.page != ANY_PAGE or row.by in _BY_A_PERSON)
+            # So never a name, whatever uid a note gives its page.
+            and row.by in _BY_A_PERSON
             and row.outcome == OUTCOME_CLEAR
-            and row.by != BY_NAME_FIELD
             and (row.by == BY_OPERATOR or row.rev == rev)
         ]
-        said = [row for row in rows if row.by in _BY_A_PERSON]
-        return next(iter([*said, *rows]), None)
+        return next(iter(rows), None)
 
 
 def read_clears(store: StorageFacade, *, location: str | None = None) -> Clears:
@@ -190,9 +193,11 @@ def read_clears(store: StorageFacade, *, location: str | None = None) -> Clears:
         if not line.strip():
             continue
         try:
-            rows.append(_from_row(json.loads(line)))
+            row = _from_row(json.loads(line))
         except (ValueError, KeyError, TypeError, RecursionError):
             raise ClearsUnreadable(f"line {number} of {CLEARS_FILENAME} is damaged") from None
+        if row.by not in _COUNT_FOR_NOTHING:
+            rows.append(row)
     return Clears(rows)
 
 
@@ -210,10 +215,11 @@ def append_clears(
 def _replaces(copy: Clear, there: Clear) -> bool:
     """Whether the carried clear *copy* takes the place of the row *there* on the target.
 
-    Only what a person said does. Of two rows of the librarian it is not known here which
-    has the rule's own revision, and a value left out is only asked about again.
+    What the operator said does, and an allowlist entry that takes the place of a name.
     """
-    if copy.by not in _BY_A_PERSON or there.by == BY_OPERATOR:
+    if (copy.outcome, copy.by) == (OUTCOME_REVOKED, BY_OPERATOR):
+        return (there.outcome, there.by) != (OUTCOME_REVOKED, BY_OPERATOR)
+    if there.by == BY_OPERATOR:
         return False
     if there.by == BY_ALLOWLIST:
         return copy.by == BY_OPERATOR and there.outcome == OUTCOME_CLEAR
@@ -225,14 +231,15 @@ def carry_clears(
 ) -> int:
     """Copy the standing clears of the pages *sources* to *target*; how many were copied.
 
+    What a person said is private goes along too, and counts for more than any clear.
+
     For text that moves to a page about the **same subject**: a merge, a fold, a sub-page
     of one parent. Call it before the page is written. Text that moves to another
     subject's page is a new question, so nothing is carried there.
 
     Repeating a call adds nothing, and a clear taken back on *target* stays taken back. A
     ledger that cannot be read or written carries nothing and stops no merge: the value is
-    then asked about again. A clear given because the page has the value as its name does
-    not describe another page, so it is not carried.
+    then asked about again.
     """
     pages = {s for s in sources if s and s not in (target, ANY_PAGE)}
     if not pages or not target:
@@ -241,7 +248,9 @@ def carry_clears(
         clears = read_clears(store, location=location)
         copies: dict[_Slot, Clear] = {}
         for row in clears:
-            if row.page not in pages or row.outcome != OUTCOME_CLEAR or row.by == BY_NAME_FIELD:
+            if row.page not in pages:
+                continue
+            if row.outcome != OUTCOME_CLEAR and row.by != BY_OPERATOR:
                 continue
             copy = replace(row, page=target, origin=row.page)
             there = copies.get(copy.slot) or clears.last(*copy.slot)

@@ -97,9 +97,13 @@ from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
     MERGE_VERDICTS,
+    NOT_PRIVATE_VERDICT,
+    PRIVACY_CONFLICT_TYPES,
+    RULE_VERDICT,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     is_coordinate_dismissal,
     read_merge_verdict,
+    read_privacy_verdict,
     shape_errors_only,
     validate_answer,
 )
@@ -258,6 +262,9 @@ ERROR_STALE = "stale"
 ERROR_HELD_UNCONFIRMED = "held_unconfirmed"
 #: ``agent_on_authority``: an agent answered an item only the owner may decide.
 ERROR_AGENT_ON_AUTHORITY = "agent_on_authority"
+#: ``not_a_person``: the question about a withheld value was answered by an agent, or by a
+#: tool that does not say who answered (athenaeum#4000).
+ERROR_NOT_A_PERSON = "not_a_person"
 
 _FINGERPRINT_PREFIX = "sha256:"
 
@@ -618,6 +625,36 @@ def _through_a_tool(answer: DecisionAnswer) -> bool:
 def _known_person(answer: DecisionAnswer) -> bool:
     """Whether a person gave *answer*, as far as its record can show (athenaeum#4361)."""
     return _from_a_person(answer) and not _through_a_tool(answer)
+
+
+#: The verdict can make something public, and the owner's own word for it was not there. Final:
+#: the file is not tried again.
+ERROR_OWNER_ONLY = "owner_only"
+#: In the frontmatter of an answer file that was refused for good, and why.
+_REFUSED_KEY = "refused"
+
+
+def proven_person(acted_by: Mapping[str, Any] | None) -> bool:
+    """Whether *acted_by*, as this process just made it from the caller's identity, is a person
+    with a proof. Never to be asked about one that was read from a file."""
+    from athenaeum.access.vocab import IdentityProof
+
+    try:
+        proof = IdentityProof((acted_by or {}).get("proof"))
+    except ValueError:
+        return False
+    strong = proof.rank() >= IdentityProof.LOCAL_ACCOUNT.rank()
+    return strong and (acted_by or {}).get("kind") == "person"
+
+
+def _refuse_for_good(path: Path, why: str) -> None:
+    """Mark the answer file *path* so that no later pass, which has other rights, applies it."""
+    try:
+        text, version = _read_versioned(path)
+        meta, body = parse_frontmatter(text)
+        _write_text(path, render_frontmatter({**meta, _REFUSED_KEY: why}) + body, expect=version)
+    except (OSError, storage.AccessDenied, storage.ConflictError) as exc:
+        log.warning("decision_answers: %s not marked (%s)", path.name, type(exc).__name__)
 
 
 def is_settled_answer(answer: DecisionAnswer) -> bool:
@@ -1136,17 +1173,15 @@ def preflight_question(pending_path: Path, decision_id: str) -> tuple[bool, str 
 
     Returns ``(ok, error_code, message)``. Never mutates.
     """
-    from athenaeum.answers import parse_pending_questions
+    from athenaeum.answers import id_not_found, parse_pending_questions
 
     if not _file_present(pending_path):
         msg = f"pending questions file not found: {pending_path}"
         return False, "file_missing", msg
-    target = next(
-        (pq for pq in parse_pending_questions(pending_path) if pq.id == decision_id),
-        None,
-    )
+    questions = parse_pending_questions(pending_path)
+    target = next((pq for pq in questions if pq.id == decision_id), None)
     if target is None:
-        return False, "id_not_found", f"question id not found: {decision_id}"
+        return False, "id_not_found", id_not_found(decision_id, questions)
     if target.answered:
         return (
             False,
@@ -1323,7 +1358,8 @@ class LiveQueue:
             state_digest_for,
             template_presentation,
         )
-        from athenaeum.decision_presentations import load_presentations, stored_presentation
+        from athenaeum.decision_presentations import load_presentations
+        from athenaeum.decisions import stored_framing
 
         if self._stale:
             self._views.clear()
@@ -1335,7 +1371,7 @@ class LiveQueue:
             item = self._view(with_proposal).get((decision_type, decision_id))
             if item is None:
                 continue
-            presentation = stored_presentation(stored, decision_id, state_digest_for(item))
+            presentation = stored_framing(stored, item)
             if remote:
                 item = self._view(with_proposal, remote).get((decision_type, decision_id))
                 if item is None:
@@ -1394,12 +1430,12 @@ def preflight_answer_record(
     ``confirmation`` (authority) answered through the ``question`` applier is
     still treated as authority.
     """
-    from athenaeum.decision_framing import ROUTING_AUTHORITY, routing_for
+    from athenaeum.decision_framing import ROUTING_AUTHORITY, framing_type, routing_for
 
     item = live.item(answer.decision_type, answer.decision_id)
     if item is None:
         return None
-    routing = routing_for(str(item.get("type") or ""))
+    routing = routing_for(framing_type(item))
 
     def refused(error_code: str, message: str) -> DecisionAnswerOutcome:
         return DecisionAnswerOutcome(
@@ -1798,7 +1834,7 @@ def _read_decision_answer(path: Path) -> DecisionAnswer | None:
     """Parse one ``raw/answers/*.md`` file as a decision-answer record.
 
     Returns ``None`` for a file with no ``decision_id`` key — a legacy
-    ``pending_question_answer`` provenance record, or any other file that
+    ``pending_question_answer`` provenance record, one refused for good, or any other file that
     happens to live in this directory. These are left exactly as they parse
     today (athenaeum#908 back-compat requirement); this function is not their
     consumer.
@@ -1816,7 +1852,7 @@ def _read_decision_answer(path: Path) -> DecisionAnswer | None:
         raise MalformedDecisionAnswer(f"{path}: unreadable ({exc})") from exc
 
     meta, _body = parse_frontmatter(text)
-    if not isinstance(meta, dict) or "decision_id" not in meta:
+    if not isinstance(meta, dict) or "decision_id" not in meta or meta.get(_REFUSED_KEY):
         return None
 
     decision_id = meta.get("decision_id")
@@ -1958,7 +1994,11 @@ def _held_question(store: StorageFacade, pq: "PendingQuestion", answer: Decision
 
 
 def _apply_question_answer(
-    pending_path: Path, answer: DecisionAnswer, *, store: StorageFacade
+    pending_path: Path,
+    answer: DecisionAnswer,
+    *,
+    store: StorageFacade,
+    owner_said: bool = False,
 ) -> DecisionAnswerOutcome:
     """Apply a ``question`` answer to the block in *pending_path*.
 
@@ -2019,6 +2059,10 @@ def _apply_question_answer(
     # open rather than half-resolved.
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
+    if matched_pq is not None and matched_pq.conflict_type in PRIVACY_CONFLICT_TYPES:
+        return _apply_privacy_answer(
+            pending_path, matched_pq, answer, store=store, owner_said=owner_said
+        )
 
     if matched_pq is not None and (held := _held_question(store, matched_pq, answer)):
         from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE
@@ -2060,6 +2104,79 @@ def _apply_question_answer(
         error_code=result.get("error_code"),
         message=result.get("message", ""),
     )
+
+
+def _apply_privacy_answer(
+    pending_path: Path,
+    pq: "PendingQuestion",
+    answer: DecisionAnswer,
+    *,
+    store: StorageFacade,
+    owner_said: bool,
+) -> DecisionAnswerOutcome:
+    """Apply the owner's answer about a withheld value (athenaeum#4000).
+
+    Only a person's: no model, tool or rule may say that a value can be public, or that it
+    need not be asked about. Refused, or not possible now, the question stays open and the
+    value private.
+
+    ``approve`` and ``not private`` also need *owner_said*: this process was called by the
+    owner's command, or by a person it has a proof of. What an answer file says about who
+    wrote it is a claim, so these two are never applied from a file that was found, and a
+    refusal of one of them is final. The others publish nothing: an answer the caller had no
+    right to apply waits for the next run.
+    """
+    from athenaeum.answer_ingest import privacy_answer_command
+    from athenaeum.answers import resolve_by_id
+    from athenaeum.privacy_questions import settle_question
+
+    def outcome(applied: bool, message: str, error_code: str | None = None) -> Any:
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=applied,
+            error_code=error_code,
+            message=message,
+        )
+
+    verdict = read_privacy_verdict(pq.conflict_type, answer.verdict)
+    command = privacy_answer_command(store, pq.id, verdict or answer.verdict)
+    final = verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT)
+
+    def refused(why: str, error_code: str) -> Any:
+        if final:
+            _refuse_for_good(answer.path, why)
+        return outcome(False, why, error_code)
+
+    if not _known_person(answer) or is_settled_answer(answer):
+        return refused("only a person may answer this question", ERROR_NOT_A_PERSON)
+    if final and not owner_said:
+        return refused(
+            f"{verdict!r} is only taken from the owner's own command on this machine. "
+            f"This answer is not kept for later. Give it with: {command}",
+            ERROR_OWNER_ONLY,
+        )
+    config = storage.load_config(store.directory())
+    state, detail = settle_question(
+        store, config, pq, answer.verdict, actor=answer.acted_by or None, ask_now=True
+    )
+    if state == "forbidden" and not final:
+        return outcome(
+            False, f"{detail}; the next `athenaeum ingest-answers` run applies this answer", "held"
+        )
+    if state == "forbidden":
+        return refused(
+            f"{detail}. This answer is not kept for later. The owner can give it with: {command}",
+            "act_not_permitted",
+        )
+    if state != "applied":
+        code = {"refused": "invalid_decision", "stale": ERROR_STALE}.get(state, "held")
+        return outcome(False, detail, code)
+    result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
+    if not result["ok"]:
+        return outcome(False, result.get("message", ""), result.get("error_code"))
+    return outcome(True, detail)
 
 
 def _attach_short_name_observation(
@@ -4548,6 +4665,7 @@ def _apply_loaded_answer(
     usage: "TokenUsage | None",
     live: LiveQueue | None = None,
     persons: list[DecisionAnswer] | None = None,
+    owner_said: bool = False,
 ) -> DecisionAnswerOutcome:
     """Schema-check, dispatch and post-apply side channels for ONE parsed
     answer (extracted verbatim from :func:`apply_decision_answers`'s loop
@@ -4665,7 +4783,9 @@ def _apply_loaded_answer(
     )
 
     if answer.decision_type == "question":
-        outcome = _apply_question_answer(pending_questions_path, answer, store=store)
+        outcome = _apply_question_answer(
+            pending_questions_path, answer, store=store, owner_said=owner_said
+        )
     elif answer.decision_type == "merge":
         outcome = _apply_merge_answer(
             pending_merges_path, store, answer, config=config, lock=lock, location=location
@@ -4835,8 +4955,12 @@ def apply_decision_answer_file(
     lock: "RunLock | None" = None,
     client: "LLMBackend | None" = None,
     usage: "TokenUsage | None" = None,
+    owner_said: bool = False,
 ) -> DecisionAnswerOutcome:
     """Apply exactly ONE decision-answer file (issue athenaeum#2531).
+
+    *owner_said* (athenaeum#4000): the caller knows, from its own process and not from the
+    file, that the owner gave this answer just now.
 
     The per-file twin of :func:`apply_decision_answers`: same schema check,
     same per-type dispatch, same post-apply side channels (one shared
@@ -4887,6 +5011,7 @@ def apply_decision_answer_file(
         client=client,
         usage=usage,
         persons=_persons_answers(others, answer.decision_id),
+        owner_said=owner_said,
     )
     log.info(
         "decision_answers: decision_id=%s type=%s applied=%s error_code=%s: %s",
@@ -4992,6 +5117,25 @@ def _acquire_answer_run_lock(
     return lock
 
 
+def _only_now(
+    store: StorageFacade, location: str | None, given: Mapping[str, Any]
+) -> bool:
+    """Whether the answer *given* has to be judged at once (athenaeum#4000): a later pass
+    could not tell whether the owner gave it."""
+    from athenaeum.answers import parse_pending_questions_text
+
+    if given.get("decision_type") != "question":
+        return False
+    try:
+        queue = store.queue.read("_pending_questions.md", location=location).decode("utf-8")
+    except storage.NotFoundError:
+        return False
+    questions = parse_pending_questions_text(queue)
+    kind = next((q.conflict_type for q in questions if q.id == given["decision_id"]), "")
+    verdict = read_privacy_verdict(kind, str(given.get("verdict") or ""))
+    return verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT)
+
+
 def write_and_apply_decision_answer(
     store: StorageFacade,
     *,
@@ -5000,6 +5144,7 @@ def write_and_apply_decision_answer(
     wait: float | None = None,
     client_factory: "Callable[[], LLMBackend | None] | None" = None,
     config: dict | None = None,
+    owner_said: bool = False,
     **write_kwargs: Any,
 ) -> AnswerWriteResult:
     """Write one answer record, then (by default) apply ONLY that file.
@@ -5017,7 +5162,8 @@ def write_and_apply_decision_answer(
     place for the next tick (status ``error``). *client_factory* builds the
     optional LLM client lazily, only for an answer that needs the lock (the
     coordinate scope-sameness judge). Remaining keyword arguments go to
-    :func:`write_decision_answer`.
+    :func:`write_decision_answer`. *owner_said* goes to :func:`apply_decision_answer_file`: it
+    counts for this call only, so an answer that needs it is not applied later.
 
     The record goes under *store*'s ``raw/answers/``; the wiki it is checked and applied
     against is *store*'s wiki at *location*.
@@ -5026,7 +5172,7 @@ def write_and_apply_decision_answer(
         raise ValueError(f"apply must be one of {VALID_APPLY_MODES}, got {apply!r}")
 
     path = write_decision_answer(store, config=config, location=location, **write_kwargs)
-    if apply == APPLY_DEFERRED:
+    if apply == APPLY_DEFERRED and not _only_now(store, location, write_kwargs):
         return AnswerWriteResult(
             path=path,
             status="deferred",
@@ -5053,7 +5199,13 @@ def write_and_apply_decision_answer(
                 )
         client = client_factory() if (client_factory and lock is not None) else None
         outcome = apply_decision_answer_file(
-            store, path, location=location, config=config, lock=lock, client=client
+            store,
+            path,
+            location=location,
+            config=config,
+            lock=lock,
+            client=client,
+            owner_said=owner_said,
         )
     except Exception as exc:  # noqa: BLE001 - the record is durable; the tick retries
         log.warning(
@@ -5069,7 +5221,12 @@ def write_and_apply_decision_answer(
             error_code="applier_error",
             message=(
                 f"answer recorded but the applier raised {type(exc).__name__}: "
-                f"{exc}; the next `athenaeum ingest-answers` tick retries it"
+                f"{exc}; "
+                + (
+                    "give it again"
+                    if _only_now(store, location, write_kwargs)
+                    else "the next `athenaeum ingest-answers` tick retries it"
+                )
             ),
         )
     finally:
@@ -5518,6 +5675,7 @@ __all__ = [
     "ERROR_HELD_UNCONFIRMED",
     "ERROR_PERSON_ANSWER_WAITING",
     "ERROR_AGENT_ON_AUTHORITY",
+    "ERROR_NOT_A_PERSON",
     "AnswerRecordInvalid",
     "LiveQueue",
     "normalize_answer_record_fields",
