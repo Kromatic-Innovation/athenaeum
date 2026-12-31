@@ -84,6 +84,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import contact_patterns, pii, pii_attribution, storage
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.request_context import REMOTE_CALL
 from athenaeum.storage import (
     AccessDenied,
     ConflictError,
@@ -482,6 +483,21 @@ def holds_nothing_more(copy: Mapping[str, Any], keep: Mapping[str, Any]) -> bool
     return True
 
 
+def _own_end_as_entry(
+    canonical: Mapping[str, Any], absorbed: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """*canonical* with the end at its top as an entry of its address (athenaeum#4556).
+
+    A reader takes an entry before the top, so an open entry of *absorbed* for the same
+    address would open it. Left at the top when neither record lists the address: an entry
+    for such an address is an orphan and is pruned.
+    """
+    own = contact_patterns.normalize_identifier(str(canonical.get("identifier") or ""))
+    if own not in _identifier_keys(canonical, absorbed):
+        return canonical
+    return pii.close_as_entry(dict(canonical))
+
+
 def merge_contact_values(
     canonical: Mapping[str, Any],
     absorbed: Mapping[str, Any],
@@ -535,6 +551,7 @@ def merge_contact_values(
     *attribution_context* (the default) skips the seam and returns an empty
     verdicts tuple, so every existing caller is byte-identical.
     """
+    canonical = _own_end_as_entry(canonical, absorbed)
     merged = dict(canonical)
     added: dict[str, int] = {}
     missing = missing_values(absorbed, canonical)
@@ -1088,7 +1105,7 @@ def records_no_fold_can_read(index: pii.ExcludedRecordIndex, uids: Iterable[str]
     """The records that are or may be of one of *uids* and cannot be read: a do-not-email mark
     in one would be lost with the fold. One that cannot be opened may be anybody's. The log
     names them."""
-    found = index.unopened() if isinstance(index, pii.TolerantRecordIndex) else []
+    found = list(index.unopened()) if isinstance(index, pii.TolerantRecordIndex) else []
     for uid in uids:
         for path in index.records_of(uid):
             try:
@@ -1122,16 +1139,28 @@ def refuse_unreadable_contacts(
     dest = resolve_contacts_destination(store, config) if any(uids) else None
     if dest is None or not local.probe(dest.root).is_dir:
         return None
-    unreadable = records_no_fold_can_read(
-        pii.TolerantRecordIndex(dest.root), [uid for uid in uids if uid]
-    )
+    index = pii.TolerantRecordIndex(dest.root)
+    unreadable = records_no_fold_can_read(index, [uid for uid in uids if uid])
     if not unreadable:
         return None
+    unopened = {path: why for path, why in index.unopened().items() if path in unreadable}
+    said = []
+    if closed := len(unopened):
+        # Over HTTP no folder of the server is named.
+        where = "the private location" if REMOTE_CALL.get() else str(dest.root)
+        reasons = ", ".join(sorted(set(unopened.values())))
+        said.append(
+            f"{closed} file(s) in {where} cannot be opened ({reasons}), so nobody knows whose "
+            "contact records they are"
+        )
+    if broken := len(unreadable) - closed:
+        said.append(
+            f"{broken} contact record(s) that are or may be of the person who would be merged "
+            "away cannot be read"
+        )
     return (
-        f"{len(unreadable)} contact record(s) in the private location for contact details, which "
-        "are or may be of the person who would be merged away, cannot be read. A do-not-email "
-        "mark in one would be lost. The log names the files: repair them, then approve again. "
-        "Nothing was merged"
+        f"{'; '.join(said)}. A do-not-email mark in one would be lost. Repair them (the log "
+        "names the files), then approve again. Nothing was merged"
     )
 
 

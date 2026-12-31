@@ -2251,9 +2251,9 @@ def merge_duplicate_persons(
     report = MergeReport(dry_run=not apply)
     contact_index = None
     if contacts_root is not None and local.probe(Path(contacts_root)).is_dir:
-        from athenaeum.pii import ExcludedRecordIndex
+        from athenaeum.pii import TolerantRecordIndex
 
-        contact_index = ExcludedRecordIndex(Path(contacts_root))
+        contact_index = TolerantRecordIndex(Path(contacts_root))
 
     # Issue athenaeum#2210 (Seer PR review): this is the real entry point
     # `dedupe persons --apply` uses to fold contact records, and it was

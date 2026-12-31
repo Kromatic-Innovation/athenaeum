@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 __all__ = [
+    "REMOTE_CALL",
     "AccessDenied",
     "Caller",
     "RequestContext",
@@ -111,6 +112,11 @@ class RequestContext:
 
 #: There is no second caller type.
 Caller = RequestContext
+
+#: Whether the tool call in progress came over HTTP.
+REMOTE_CALL: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "athenaeum_remote_call", default=False
+)
 
 _CALLER: contextvars.ContextVar[RequestContext | None] = contextvars.ContextVar(
     "athenaeum_caller", default=None

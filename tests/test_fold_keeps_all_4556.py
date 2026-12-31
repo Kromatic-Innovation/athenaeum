@@ -18,6 +18,7 @@ from athenaeum.merge_resolution import resolve_merge
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.pii_attribution import build_attribution_context
+from athenaeum.request_context import REMOTE_CALL
 from athenaeum.storage import load_config
 from tests.privacy_support import MAPPED, PERSON_UID, Model, compile_store, opened, page, seed
 
@@ -179,6 +180,41 @@ def test_of_two_ends_the_other_one_goes_below_the_fields(
     assert all(date in body for date in left) and ("valid_until" in body) is bool(left)
 
 
+ENDS: dict[str, dict[str, Any]] = {
+    f"{date or 'null'}-{'top' if at_top else 'entry'}": (
+        {"identifier": KIT, "valid_until": date}
+        if at_top
+        else {"identifier_validity": [{"identifier": KIT, "valid_until": date}]}
+    )
+    for date in ("2020-01-01", "2099-01-01", None)
+    for at_top in (True, False)
+} | {"none": {}}
+
+
+@pytest.mark.parametrize("how", ["merge", "repair"])
+@pytest.mark.parametrize("mine", ENDS.values(), ids=ENDS)
+def test_an_address_closed_on_either_side_is_closed_after(
+    root: Path, mine: dict[str, Any], how: str
+) -> None:
+    """Every pair of ends. `repair` leaves some to the owner; the reader reads both then."""
+    keep, whose = f"{PERSON_UID}-ada.md", PERSON_UID if how == "repair" else OTHER
+    wrong = []
+    for name, other in ENDS.items():
+        for path in (root / "vault").glob("*.md*"):
+            path.unlink()
+        record(root, keep, PERSON_UID, emails=[KIT], **mine)
+        record(root, "kit.md", whose, emails=[KIT], **other)
+        if how == "repair":
+            argv = ["repair", "--contact-records", "--apply", "--knowledge-root", str(root)]
+            assert main(argv) == 0
+        else:
+            run_fold(root)
+        (validity,) = answer(root).validity["emails"]
+        if validity.closed != ("2020-01-01" in f"{mine}{other}"):
+            wrong.append(name)
+    assert wrong == []
+
+
 def test_the_reason_of_an_end_stays_with_its_address(root: Path) -> None:
     """At the top of the record that stays it would read as the reason of that one's end."""
     top = {"identifier": ADA, "valid_until": "2020-01-01"}
@@ -336,8 +372,15 @@ def test_an_approval_is_refused_when_a_record_cannot_be_read(
     before = tree()
     done = approve(root, queue)
     assert done["ok"] is False and done["error_code"] == "contact_record_unreadable"
-    assert "repair them, then approve again" in done["message"]
+    assert "then approve again" in done["message"]
     assert "kit-home" not in str(done) and "kit-home-example-com.md" in caplog.text
+    folder = f"1 file(s) in {(root / 'vault').resolve()} cannot be opened (Permission denied)"
+    assert (folder in done["message"]) is (what == "no-permission")
+    token = REMOTE_CALL.set(True)
+    try:
+        assert str(root) not in approve(root, queue)["message"]
+    finally:
+        REMOTE_CALL.reset(token)
     assert tree() == before
 
 
@@ -354,7 +397,8 @@ def test_a_record_of_somebody_else_that_cannot_be_read_stops_no_merge(
     assert "asked us" in text and not (root / "vault" / "kit.md").exists()
 
 
-def test_two_pages_of_one_person_are_not_joined_when_a_record_cannot_be_read(root: Path) -> None:
+@pytest.mark.parametrize("what", ["hers", "somebody-elses", "not-text", NO_PERMISSION])
+def test_two_pages_of_one_person_and_a_record_that_cannot_be_read(root: Path, what: str) -> None:
     from athenaeum.dedupe import find_duplicate_persons, merge_duplicate_persons
 
     for name in (STAYS, GONE):
@@ -363,14 +407,21 @@ def test_two_pages_of_one_person_are_not_joined_when_a_record_cannot_be_read(roo
         path.write_text(path.read_text("utf-8").replace("type: person", link), "utf-8")
     with opened(root) as store:
         (pair,) = find_duplicate_persons(store)
-        text = f"---\nuid: {pair.absorbed_uid}\nname: [Kit\n---\n"
-        (root / "vault" / "kit.md").write_text(text, encoding="utf-8")
+        uid = pair.absorbed_uid if what == "hers" else "aaaa0009"
+        encoding = "utf-16" if what == "not-text" else "utf-8"
+        bad = root / "vault" / "kit.md"
+        bad.write_text(f"---\nuid: {uid}\nname: [Kit\n---\n", encoding=encoding)
+        if what == "no-permission":
+            bad.chmod(0)
         before = [(root / "wiki" / name).read_bytes() for name in (STAYS, GONE)]
         report = merge_duplicate_persons(
             [pair], apply=True, store=store, contacts_root=root / "vault"
         )
-    assert "cannot be read" in " ".join(report.errors) and "kit.md" not in str(report.errors)
-    assert [(root / "wiki" / name).read_bytes() for name in (STAYS, GONE)] == before
+    merged = what in ("somebody-elses", "not-text")
+    assert ("cannot be read" in " ".join(report.errors)) is not merged
+    assert "kit.md" not in str(report.errors)
+    pages = [root / "wiki" / name for name in (STAYS, GONE)]
+    assert ([p.read_bytes() if p.exists() else b"" for p in pages] == before) is not merged
 
 
 # --- doctor: marks an earlier fold lost ---

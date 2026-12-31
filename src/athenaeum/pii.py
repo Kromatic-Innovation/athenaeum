@@ -5126,21 +5126,21 @@ class TolerantRecordIndex(ExcludedRecordIndex):
 
     def __init__(self, contacts_root: Path) -> None:
         super().__init__(contacts_root, filing=True)
-        self._unopened: list[Path] = []
+        self._unopened: dict[Path, str] = {}
 
-    def unopened(self) -> list[Path]:
-        """Those that cannot be opened: nobody knows whose they are."""
+    def unopened(self) -> dict[Path, str]:
+        """Those that cannot be opened, and why: nobody knows whose they are."""
         self._ensure_loaded()
-        return list(self._unopened)
+        return dict(self._unopened)
 
     def _index_record(self, path: Path) -> None:
         try:
             super()._index_record(path)
         except AccessDenied:
             raise
-        except OSError:
+        except OSError as exc:
             self._unreadable.append(path)
-            self._unopened.append(path)
+            self._unopened[path] = exc.strerror or type(exc).__name__
             self._broken_text[path] = "", set()
 
 
