@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -40,6 +41,10 @@ __all__ = [
     "QUESTION_PREFIX",
     "POINTER_REFUSED",
     "PAGE_NOT_WRITTEN",
+    "WITHHELD",
+    "QUESTIONS_HEADING",
+    "NOTE_FILE_HEADING",
+    "split_note_card",
     "labels_of",
     "may_join",
     "parse_labels",
@@ -53,6 +58,23 @@ QUESTION_PREFIX = f"{STRICTER_NOTE}-question:"
 POINTER_REFUSED = "PointerRefused"
 #: The stuck-ledger reason for a note whose page could not be written.
 PAGE_NOT_WRITTEN = "PageNotWritten"
+#: What a ledger or a log says in place of a name that only a stricter note gave.
+WITHHELD = "(withheld)"
+#: The headings a note's card adds after the note's text.
+QUESTIONS_HEADING = "Questions about this note"
+NOTE_FILE_HEADING = "Note file"
+
+
+def split_note_card(value: str) -> tuple[str, str]:
+    """``(the note's ref, its text)`` for the card text *value*. The ref is ``""`` when the
+    card does not name its note."""
+    text, found, name = value.rpartition(f"\n## {NOTE_FILE_HEADING}\n\n")
+    if not found:
+        return "", value
+    head, found, asked = text.rstrip().rpartition(f"\n## {QUESTIONS_HEADING}\n\n")
+    if found and all(line.startswith("- page: ") for line in asked.splitlines()):
+        text = head
+    return name.strip(), text.rstrip() + "\n"
 
 log = logging.getLogger(__name__)
 
@@ -99,9 +121,14 @@ def _visible(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
-def _records(text: str) -> list[Mapping[str, Any]]:
+#: How a note of JSON records opens. Prose that opens with a bracket or a brace does not.
+_RECORDS_OPEN = re.compile(r'\s*(?:\{\s*(?:"|$)|\[\s*(?:\{|$))')
+
+
+def _records(text: str) -> list[Mapping[str, Any] | None]:
     """The records of a structured note: an array, one object, or an object to a line.
-    Comment lines before them are passed over. Empty when *text* is none of these."""
+    Comment lines before them are passed over. ``None`` stands for a record that cannot
+    be parsed. Empty when *text* is not a note of records."""
     lines = text.splitlines()
     while lines and (not lines[0].strip() or lines[0].lstrip().startswith(("#", "//"))):
         del lines[0]
@@ -111,17 +138,23 @@ def _records(text: str) -> list[Mapping[str, Any]]:
         whole = json.loads("\n".join(lines))
     except (ValueError, RecursionError):
         values: list[Any] = []
+        unread = False
         for line in lines:
-            try:
-                values.append(json.loads(line.strip().rstrip(",")))
-            except (ValueError, RecursionError):
+            record = line.strip().rstrip(",")
+            if record in ("", "[", "]") or record.startswith(("#", "//")):
                 continue
+            try:
+                values.append(json.loads(record))
+            except (ValueError, RecursionError):
+                unread = True
+        if unread and (_RECORDS_OPEN.match(lines[0]) or any(isinstance(v, dict) for v in values)):
+            values.append(None)
     else:
         values = [whole]
-    found: list[Mapping[str, Any]] = []
+    found: list[Mapping[str, Any] | None] = []
     for value in values:
         found.extend(v for v in (value if isinstance(value, list) else [value])
-                     if isinstance(v, Mapping))
+                     if v is None or isinstance(v, Mapping))
     return found
 
 
@@ -159,7 +192,10 @@ class Labels:
         shown = _visible(text)
         body = shown.lstrip(" \t\r\n")
         if not body.startswith("---"):
-            found = [self._of_value(r, list(r)) for r in _records(body)]
+            found = [
+                LabelRead(None) if r is None else self._of_value(r, list(r))
+                for r in _records(body)
+            ]
             return self._strictest(found or [LabelRead(self.unlabelled)])
         block = frontmatter_block(body)
         # The readers take a block only at the very start: one that follows blank lines
@@ -273,6 +309,29 @@ def held_back(config: Mapping[str, Any] | None, text: str) -> bool:
     except StorageConfigError:
         return True
     return labels is not None and labels.restricts(labels.read(text))
+
+
+def unordered_rule(config: Mapping[str, Any] | None) -> Labels:
+    """The rule to read a written label by where no order is configured: the levels
+    athenaeum itself writes. Only for keeping a label that is already there."""
+    block = (config or {}).get("privacy")
+    return _by_written_key(block if isinstance(block, Mapping) else {})
+
+
+def _by_written_key(block: Mapping[str, Any]) -> Labels:
+    """:func:`unordered_rule` for the ``privacy`` *block*, whose ``labels.key`` counts
+    here also without an order."""
+    raw = block.get("labels")
+    key = _text(raw.get("key")) if isinstance(raw, Mapping) else None
+    order = ("open", *_OWN_LEVELS)
+    return Labels(key or _KEY, order, order[0], "")
+
+
+def names_label(text: str, key: str) -> bool:
+    """Whether *text* writes *key* as a frontmatter line or a record's field."""
+    name = re.escape(key)
+    written = rf"""(?mi)^\s*["']?{name}["']?\s*:|[{{,]\s*"{name}"\s*:"""
+    return re.search(written, _visible(text)) is not None
 
 
 def labelled(config: Mapping[str, Any] | None) -> bool:

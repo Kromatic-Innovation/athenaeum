@@ -1730,7 +1730,8 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"that points to them ({set_aside} set aside after too many tries)"
         )
         fixes.append(
-            "make the page named in the log accept the line, or remove the name from the note"
+            "make the page named in the log accept the line, or remove the name from the note; "
+            "a note set aside is tried again only once it is edited"
         )
     if not_written:  # athenaeum#4490
         set_aside = sum(ref in stuck for ref in not_written)
@@ -1738,7 +1739,10 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"{len(not_written)} note(s) stay in raw/ because a page could not be written "
             f"({set_aside} set aside after too many tries)"
         )
-        fixes.append("make the page named in the log writable, or free space on its disk")
+        fixes.append(
+            "make the page named in the log writable, or free space on its disk; a note "
+            "set aside is tried again only once it is edited"
+        )
     if waiting:  # athenaeum#4490: never held, so said here or nowhere.
         parts.append(
             f"{len(waiting)} note(s) stay in raw/ because the private location did not take "

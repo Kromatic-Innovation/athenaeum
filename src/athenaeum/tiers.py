@@ -173,6 +173,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
@@ -10419,6 +10420,8 @@ def close_moot_notices(pending_path: Path) -> int:
         if pq.recovered_observation:
             continue
         ref = pq.source.strip()
+        if ref.startswith(QUESTION_PREFIX):  # athenaeum#4490: names a card, not a file
+            continue
         if ref and local.probe(raw_root / ref).exists:
             continue
         moot.add(pq.raw_block)

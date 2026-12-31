@@ -77,6 +77,7 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
+from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.sidecar_blocks import (
     one_line,
     outside_fences,
@@ -2442,6 +2443,9 @@ def ingest_answers(
             if deleted_before and existing_state == "held":
                 deleted_before, unsure = False, "the file this answer deletes is missing"
         acts_on_files = writeback_class in ("source", "reingest")
+        # athenaeum#4490: a question about a stricter note names the note's card, not a
+        # file. Its note is never "gone", and its answer goes nowhere without the label.
+        kept_off = acts_on_files and pq.source.startswith(QUESTION_PREFIX)
         if acts_on_files and existing_state != "waived" and answer_body(pq):
             refs = _block_source_refs(pq)
             if writeback_class == "reingest":
@@ -2459,6 +2463,7 @@ def ingest_answers(
             and existing_state != "waived"
             and not foreign
             and not stranded
+            and not kept_off
         ):
             reingest_outcome = _apply_reingest_answer(
                 pq,
@@ -2484,6 +2489,14 @@ def ingest_answers(
             will_hold, dead_hold = True, unsure
         elif foreign is not None:
             will_hold, dead_hold = True, foreign
+        elif kept_off and existing_state != "waived" and answer_body(pq):
+            if _is_dismissal(answer_body(pq)):
+                lost_outcome = "closed", "the answer asks for no change"
+            else:
+                will_hold, dead_hold = True, (
+                    "the note has a stricter label, so this answer is not written or "
+                    "re-submitted without it; put what it says on the note's page by hand"
+                )
         elif writeback_class == "source" and existing_state != "waived":
             hold_body = answer_body(pq)
             hold_refs = _block_source_refs(pq)

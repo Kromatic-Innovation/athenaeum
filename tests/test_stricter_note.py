@@ -9,6 +9,7 @@ import json
 import logging
 import subprocess
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,8 +19,8 @@ import anthropic as anthropic_mod
 import pytest
 import yaml
 
-from athenaeum import batch as batch_module
 from athenaeum import (
+    answer_ingest,
     batch_state,
     compile_file,
     doctor,
@@ -29,9 +30,11 @@ from athenaeum import (
     storage,
     stricter_note,
 )
-from athenaeum.answer_ingest import _writeback_source
+from athenaeum import batch as batch_module
+from athenaeum.answer_ingest import _writeback_source, ingest_answers
 from athenaeum.answers import PendingQuestion, parse_pending_questions
 from athenaeum.batch import collect_pending_batches, process_batch_run
+from athenaeum.cli import main
 from athenaeum.clusters import Cluster, resolve_cluster_output_path
 from athenaeum.comparator import CompareOutcome
 from athenaeum.config_core import StorageConfigError
@@ -45,6 +48,7 @@ from athenaeum.decisions import (
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.delta import _relpath_for
 from athenaeum.doctor import check_unreadable_labels
+from athenaeum.drops import DROP_STAGE_OTHER, record_drop
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
 from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki, read_cluster_rows
@@ -59,7 +63,13 @@ from athenaeum.models import (
     render_frontmatter,
     stamp_tombstone,
 )
-from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED, QUESTION_PREFIX, may_join
+from athenaeum.page_labels import (
+    PAGE_NOT_WRITTEN,
+    POINTER_REFUSED,
+    QUESTION_PREFIX,
+    may_join,
+    parse_labels,
+)
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
 from athenaeum.quarantine import quarantine_file, release_quarantine
@@ -1819,3 +1829,162 @@ def test_a_page_that_cannot_be_written_has_its_own_reason(
     result = doctor.check_held_notes(_store(root), load_config(root), root / "wiki")
     assert "could not be written" in result.detail
     assert "private store" not in result.detail
+
+
+def _dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, action: str
+) -> tuple[Path, str, str]:
+    """A stricter note the compile drops: the root, the note's ref and the ledger's ref."""
+    note = f"---\naccess: confidential\ntags: [gossip]\n---\n\nNothing to keep about {SENTINEL}.\n"
+    root = _root(tmp_path, [note], {**CONFIG, "librarian": {"drop_action": action}})
+    # A "never" rule drops the note on both ways of running.
+    schema = root / "wiki" / "_schema"
+    schema.mkdir(exist_ok=True)
+    (schema / "tags.md").write_text("| Tag | D |\n|---|---|\n| gossip | x |\n")
+    (schema / "relevance-policy.md").write_text(
+        "# Relevance policy\n\n| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
+        "| never | | gossip | |\n"
+    )
+    [raw] = sorted((root / "raw").rglob("*.md"))
+    ref = raw.relative_to(root / "raw").as_posix()
+    _compile_as(root, monkeypatch, batch, lambda _params: "[]")
+    assert not raw.exists()
+    # Read as a file: a store this test holds open would stand in for the command's own.
+    [line] = (root / "wiki" / "_drops.jsonl").read_text().splitlines()
+    listed = json.loads(line)["raw_ref"]
+    assert listed.startswith(QUESTION_PREFIX)
+    return root, ref, listed
+
+
+def _restore(root: Path, ref: str) -> int:
+    """``athenaeum drops restore`` as typed, with the store a new process would open."""
+    with pytest.MonkeyPatch.context() as patch, storage.acting_as(RequestContext.system("cli")):
+        opened = storage.open_facade(load_config(root), root)
+        patch.setattr(storage, "facade_for", lambda *_args, **_kwargs: opened)
+        return main(["drops", "restore", ref, "--path", str(root)])
+
+
+@BOTH
+@pytest.mark.parametrize("action", ["delete", "quarantine"])
+@pytest.mark.parametrize("by", ["ledger-ref", "note-name"])
+def test_a_dropped_stricter_note_is_restored_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, action: str, by: str
+) -> None:
+    root, ref, listed = _dropped(tmp_path, monkeypatch, batch, action)
+
+    assert _restore(root, listed if by == "ledger-ref" else ref) == 0
+
+    [dest] = sorted((root / "raw").rglob("*.md"))
+    assert dest.parent == root / "raw" / ref.split("/")[0]
+    text = dest.read_text()
+    assert f"Nothing to keep about {SENTINEL}." in text and "access: confidential" in text
+    assert "[sensitive:" not in text and screen.REVEALED_MARK not in text
+
+
+def test_a_drop_is_restored_from_the_card_when_no_other_copy_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, ref, listed = _dropped(tmp_path, monkeypatch, False, "delete")
+    monkeypatch.setattr(storage, "find_undo_for_path", lambda *_a, **_k: [])
+
+    assert _restore(root, listed) == 0
+    [dest] = sorted((root / "raw").rglob("*.md"))
+    text = dest.read_text()
+
+    assert f"Nothing to keep about {SENTINEL}." in text and "access: confidential" in text
+    assert "## Note file" not in text and ref not in text
+
+
+@pytest.mark.parametrize("by", ["ledger-ref", "note-name"])
+def test_a_drop_whose_card_cannot_be_read_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], by: str
+) -> None:
+    root, ref, listed = _dropped(tmp_path, monkeypatch, False, "quarantine")
+    monkeypatch.setattr(VaultSpace, "may_read", lambda *_a, **_k: False)
+
+    assert _restore(root, listed if by == "ledger-ref" else ref) == 1
+
+    said = capsys.readouterr().err
+    assert "card" in said and SENTINEL not in said
+    assert list((root / "raw").rglob("*.md")) == []
+
+
+def test_a_drop_of_a_stricter_memory_says_where_the_file_is(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _root(tmp_path, [])
+    record_drop(
+        _store(root),
+        raw_ref="auto-memory/scope/(withheld)",
+        content="(withheld)",
+        stage=DROP_STAGE_OTHER,
+        reason=None,
+        run_id="r",
+    )
+
+    assert _restore(root, "auto-memory/scope/(withheld)") == 1
+    assert "memory folder" in capsys.readouterr().err
+
+    assert list((root / "raw").rglob("*.md")) == []
+
+
+def _later(days: int) -> type[datetime]:
+    """A ``datetime`` whose now is *days* ahead."""
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "Later":
+            return super().now(tz) + timedelta(days=days)
+
+    return Later
+
+
+@BOTH
+@pytest.mark.parametrize("answer", ["Her number is 555 0100.", "dismiss"])
+def test_an_answer_about_a_stricter_note_is_never_resubmitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, answer: str
+) -> None:
+    root = _root(tmp_path, ["---\naccess: confidential\n---\n\nSomebody wrote in.\n"])
+    _compile_as(root, monkeypatch, batch, _classifying(f"{SENTINEL.lower()}@example.com"))
+    queue = root / "wiki" / "_pending_questions.md"
+    queue.write_text(queue.read_text().replace("- [ ]", "- [x]", 1) + f"\n{answer}\n")
+
+    # Twice, a day apart: a note that is not found is given up on the second time.
+    for days in (0, 3):
+        monkeypatch.setattr(answer_ingest, "datetime", _later(days))
+        with storage.acting_as(RequestContext.system("cli")):
+            ingest_answers(queue, _store(root))
+
+    assert not list((root / "raw").glob("question-answers/*.md"))
+    written = queue.read_text() if queue.exists() else ""
+    if answer == "dismiss":
+        assert "- [x]" not in written
+    else:
+        assert "Write-back**: held" in written and "stricter label" in written
+        assert "missing" not in written and "restore the source" not in written
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "\n---\naccess: confidential\n---\n\nSomebody wrote in.\n",
+        '{"access": "confidential", "text": "Somebody wrote in."}\n',
+    ],
+    ids=["block-after-a-blank-line", "record"],
+)
+def test_remember_keeps_a_label_with_no_order_configured(content: str) -> None:
+    written = _inject_provenance_frontmatter(content, "session:example", None)
+
+    rule = parse_labels(CONFIG["privacy"])
+    assert rule is not None
+    assert rule.restricts(rule.read(written))
+
+
+def test_a_record_that_cannot_be_parsed_counts_as_the_strictest() -> None:
+    rule = parse_labels(CONFIG["privacy"])
+    assert rule is not None
+
+    assert rule.of('{"text": "a"}\n{"access": "confidential", "text": \n') is None
+    assert rule.of('{"access": "confidential",\n') is None
+    assert rule.of("[[Thornhollow]] wrote in.\n") == rule.unlabelled
+

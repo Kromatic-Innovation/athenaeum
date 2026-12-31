@@ -39,12 +39,16 @@ from athenaeum.models import (
     render_frontmatter,
 )
 from athenaeum.page_labels import (
+    NOTE_FILE_HEADING,
     QUESTION_PREFIX,
+    QUESTIONS_HEADING,
     STRICTER_NOTE,
+    WITHHELD,
     LabelRead,
     Labels,
     labels_of,
     may_join,
+    split_note_card,
 )
 from athenaeum.privacy_rules import active_rules, default_rule, detect
 from athenaeum.relevance_policy import gate_raw_content
@@ -97,10 +101,6 @@ log = logging.getLogger(__name__)
 _ID_TRIES = 64
 #: A disk that is full or read-only says nothing about a page: the note waits it out.
 _FULL_DISK = (errno.ENOSPC, errno.EDQUOT, errno.EROFS)
-#: The heading of the card under which the note's own name stands.
-_NOTE_FILE = "Note file"
-#: What a log line says in place of a name that only a stricter note gave.
-WITHHELD = "(withheld)"
 
 
 class LabelRefusedError(RuntimeError):
@@ -318,9 +318,9 @@ class NoteGuard:
         text = self._text
         if self._questions:
             listed = "\n".join(self._questions)
-            text = f"{text.rstrip()}\n\n## Questions about this note\n\n{listed}\n"
+            text = f"{text.rstrip()}\n\n## {QUESTIONS_HEADING}\n\n{listed}\n"
         if self._questions or self._named:
-            text = f"{text.rstrip()}\n\n## {_NOTE_FILE}\n\n{self.ref}\n"
+            text = f"{text.rstrip()}\n\n## {NOTE_FILE_HEADING}\n\n{self.ref}\n"
         return text
 
     def public_name(self) -> str:
@@ -779,9 +779,8 @@ def note_names(source: str, store: StorageFacade, config: dict[str, Any] | None)
         return {}
     pointer = note_pointer(source.removeprefix(QUESTION_PREFIX))
     value = store.vault.note_cards([pointer], labels.store).get(pointer, "")
-    _before, found, after = value.rpartition(f"\n## {_NOTE_FILE}\n\n")
-    name = after.strip()
-    return {source: name} if found and name else {}
+    name = split_note_card(value)[0]
+    return {source: name} if name else {}
 
 
 def label_as(rendered: str, source: Path, labels: Labels | None) -> str:

@@ -258,7 +258,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   only for that caller, and the queue file calls the note by its card. `metadata.access`
   counts as a label. A page that will not take the pointer gets the note tried a few times
   and then set aside, as for a page that cannot be written; a full or read-only disk is
-  waited out. The drop ledger calls the note by its card too. Off unless `order`, `unlabelled` and
+  waited out. The drop ledger calls the note by its card too, and `drops restore` takes that name or the note's own. An answer about such a note is held and never re-submitted as an unlabelled note. A record of a structured note that cannot be parsed counts as the strictest label, and `remember` keeps a written label with no `privacy.labels.order` too. Off unless `order`, `unlabelled` and
   `private_part` are set; before this, `privacy.labels` was refused. See
   [privacy rules](docs/guides/privacy-rules.md) (athenaeum#4490).
 - Eval harness: a layer for privacy decisions that reports how often a private value is

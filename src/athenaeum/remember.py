@@ -25,7 +25,7 @@ from athenaeum.models import (
     render_frontmatter,
     validity_bound_str,
 )
-from athenaeum.page_labels import Labels, may_join
+from athenaeum.page_labels import Labels, may_join, names_label, unordered_rule
 from athenaeum.provenance import resolve_remember_extras, resolve_remember_sources
 from athenaeum.recall_service import failure_detail, required_store
 from athenaeum.storage import local, write_raw_intake
@@ -487,6 +487,7 @@ def remember_write(
         extras,
         screened_access=screened_access,
         labels=label_rule(config, store_root),
+        config=config,
     )
     override_error = _audit_relevance_override(
         store, final_content, audit_transport, as_operator=as_operator, location=wiki_location
@@ -574,6 +575,7 @@ def _inject_provenance_frontmatter(
     extras: dict | None = None,
     screened_access: str | None = None,
     labels: Labels | None = None,
+    config: dict[str, Any] | None = None,
 ) -> str:
     """Stamp ``source`` / ``field_sources`` / channel-split extras into frontmatter.
 
@@ -628,13 +630,19 @@ def _inject_provenance_frontmatter(
     else:
         # No prior frontmatter — prepend a fresh block, a blank line before the body.
         rendered = render_frontmatter(meta) + "\n" + content
-    if labels is not None:
-        # athenaeum#4490: a label the block on top would hide, or that was never clean,
-        # is taken into that block, so that the note is no looser than it was.
-        found = labels.read(content)
-        if labels.restricts(found):
+    # athenaeum#4490: a label the block on top would hide, or that was never clean, is
+    # taken into that block, so that the note is no looser than it was. With no order
+    # configured too: a store may set one later.
+    rule = labels or unordered_rule(config)
+    if labels is not None or (not has_frontmatter and names_label(content, rule.key)):
+        found = rule.read(content)
+        if rule.restricts(found):
             meta_top, body_top = parse_frontmatter(rendered)
             meta_top = dict(meta_top)
-            meta_top[labels.key] = found.written or found.label or labels.order[-1]
-            rendered = render_frontmatter(meta_top) + "\n" + body_top.lstrip("\n")
+            top = meta_top.get(rule.key)
+            # The screener's stamp stays when it is the stricter of the two.
+            stamped = rule.read(render_frontmatter(meta_top)).label if top else None
+            if stamped is None or not may_join(found.label, stamped, rule.order):
+                meta_top[rule.key] = found.written or found.label or rule.order[-1]
+                rendered = render_frontmatter(meta_top) + "\n" + body_top.lstrip("\n")
     return rendered
