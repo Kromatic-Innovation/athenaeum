@@ -454,7 +454,7 @@ versions find more ways to write a phone number. Nothing on the page has changed
 `athenaeum privacy scrub` is the other way to clean such pages, without a model. It takes
 each email address and phone number off a page, also one that no rule looks for, files it
 with the person or parks it for review, and leaves a plain gap, not a pointer. It does not
-touch a value that you or the librarian said is not private, one that
+touch a value that you said is not private, one that
 `wiki/_pii-allowlist.yml` names, the page's own name, or the frontmatter. A value whose
 field is stored nowhere is left, because removing it would lose it. Without `--apply` it
 only counts. When the recorded decisions or an entry of the allowlist

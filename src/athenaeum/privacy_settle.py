@@ -3,7 +3,7 @@
 
 :func:`scrub_page` is the backfill of the compile scrubber (athenaeum#4003): it takes email
 addresses and phone numbers off pages compiled before the check before a write, asks no
-model, and leaves what a person or the librarian said is not private.
+model, and leaves what a person said is not private.
 
 ``athenaeum privacy settle`` and ``athenaeum privacy holds`` are built on this module. A
 page written before the privacy rules keeps its values, and the check before a write lets
@@ -267,8 +267,7 @@ def refused_to_caller(store: StorageFacade) -> str:
 def said_not_private(store: StorageFacade, config: dict[str, Any]) -> Callable[[str, str], bool]:
     """Whether a value may stay on a page: ``(page ref, value) -> bool``.
 
-    What a person said (an answer, the allowlist, a "not PII" verdict) and what the
-    librarian cleared. Reads only.
+    What a person said: an answer, the allowlist, a "not PII" verdict. Reads only.
 
     Raises:
         ClearsUnreadable: the recorded decisions, the key they are recorded under, or an

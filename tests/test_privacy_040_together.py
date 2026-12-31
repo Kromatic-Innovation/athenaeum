@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.name_mentions import PersonNames
 from athenaeum.storage import cards as storage_cards
 from athenaeum.storage.withheld import card_from
@@ -20,10 +21,12 @@ from tests.test_stricter_note import (
     _cards,
     _compile,
     _drop,
+    _dropped,
     _env,  # noqa: F401  (autouse)
     _note,
     _outside,
     _page,
+    _restore,
     _root,
     _store,
 )
@@ -47,6 +50,22 @@ def test_a_stricter_note_with_a_held_value_leaves_only_the_pointer(
     assert EMAIL in card.value and SENTINEL in card.value
     assert card.record_id in _page(root, "zq000001")
     assert EMAIL not in _outside(root)
+
+
+@pytest.mark.parametrize("copy", ["kept-aside", "card-only"])
+def test_a_dropped_stricter_note_with_a_held_value_is_restored_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    root, ref, listed = _dropped(
+        tmp_path, monkeypatch, False, "delete", f"Write to {EMAIL}.\n"
+    )
+    if copy == "card-only":
+        monkeypatch.setattr(storage, "find_undo_for_path", lambda *_a, **_k: [])
+
+    assert _restore(root, listed) == 0
+
+    (restored,) = (root / "raw").rglob("*.md")
+    assert EMAIL in restored.read_text()
 
 
 def test_a_card_gains_a_page_over_the_version_that_was_read(

@@ -1832,10 +1832,11 @@ def test_a_page_that_cannot_be_written_has_its_own_reason(
 
 
 def _dropped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, action: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, action: str, extra: str = ""
 ) -> tuple[Path, str, str]:
     """A stricter note the compile drops: the root, the note's ref and the ledger's ref."""
-    note = f"---\naccess: confidential\ntags: [gossip]\n---\n\nNothing to keep about {SENTINEL}.\n"
+    head = "---\naccess: confidential\ntags: [gossip]\n---\n\n"
+    note = f"{head}Nothing to keep about {SENTINEL}.\n{extra}"
     root = _root(tmp_path, [note], {**CONFIG, "librarian": {"drop_action": action}})
     # A "never" rule drops the note on both ways of running.
     schema = root / "wiki" / "_schema"

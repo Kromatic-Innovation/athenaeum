@@ -204,7 +204,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - `athenaeum privacy scrub` takes email addresses and phone numbers off pages compiled
   before the check before a write, and keeps each one off the wiki. It asks no model and
-  counts only unless `--apply` is given. It leaves what you or the librarian said is not
+  counts only unless `--apply` is given. It leaves what you said is not
   private, and values that a setting stores nowhere (athenaeum#4003). It never prints a
   value, and says where it keeps what it takes off. A compile no longer takes off an address
   or number that no rule looks for: such a value stays on the page, and in questions and merge
