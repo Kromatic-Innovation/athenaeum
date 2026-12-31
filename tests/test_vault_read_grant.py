@@ -302,13 +302,13 @@ class TestCheckPrecedesTheVaultFile:
         self, served: _Served, knowledge: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         events: list[tuple[str, str]] = []
-        real = pii.ExcludedRecordIndex.by_uid
+        real = pii.ExcludedRecordIndex.records_of
 
-        def _by_uid(self: Any, uid: str) -> Any:
+        def _records_of(self: Any, uid: str) -> Any:
             events.append(("open", Path(self.contacts_root).name))
             return real(self, uid)
 
-        monkeypatch.setattr(pii.ExcludedRecordIndex, "by_uid", _by_uid)
+        monkeypatch.setattr(pii.ExcludedRecordIndex, "records_of", _records_of)
         real_read = pii.read_bounce_record
         monkeypatch.setattr(
             pii,
@@ -323,13 +323,13 @@ class TestCheckPrecedesTheVaultFile:
         self, served: _Served, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen: list[int] = []
-        real = pii.ExcludedRecordIndex.by_uid
+        real = pii.ExcludedRecordIndex.records_of
 
-        def _by_uid(self: Any, uid: str) -> Any:
+        def _records_of(self: Any, uid: str) -> Any:
             seen.append(len(served.records()))
             return real(self, uid)
 
-        monkeypatch.setattr(pii.ExcludedRecordIndex, "by_uid", _by_uid)
+        monkeypatch.setattr(pii.ExcludedRecordIndex, "records_of", _records_of)
         _recall(served, ALICE)
         assert seen and all(n >= 1 for n in seen)
 
