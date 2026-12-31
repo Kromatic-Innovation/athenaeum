@@ -82,9 +82,9 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -113,6 +113,7 @@ from athenaeum.merge_settings import (
 )
 from athenaeum.metrics import local_day
 from athenaeum.models import (
+    BUCKET_DURABILITY,
     DEFAULT_SOURCE_TYPE,
     AutoMemoryFile,
     ContentReader,
@@ -125,6 +126,7 @@ from athenaeum.models import (
     parse_refines,
     parse_superseded_by,
     parse_supersedes,
+    parse_valid_from,
     parse_valid_until,
     render_frontmatter,
     safe_source_ref,
@@ -226,6 +228,15 @@ _SLUG_BORING_TOKENS: frozenset[str] = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class ExpiryNote:
+    """One member's say in when its page ends."""
+
+    key: str  # of the file name and the text: a touched or copied file keeps it
+    header: str  # the line that introduces the member on the page
+    until: str  # the date it declares or is stamped with, or "" for an undated one
+
+
 @dataclass
 class MergedWikiEntry:
     """In-memory shape of one consolidated wiki entry.
@@ -292,11 +303,19 @@ class MergedWikiEntry:
     # two different members. Rendered next to ``bucket`` by
     # :func:`render_merged_entry`, omitted entirely at the default.
     valid_until: str = ""
-    # athenaeum#4538: set when ``valid_until`` was derived here. A page that already
-    # has a bound keeps it unless the floor is later, and then takes ``moved``
-    # (:func:`_expiry_bounds`).
-    valid_until_floor: str = ""
-    valid_until_moved: str = ""
+    # athenaeum#4538, athenaeum#4541: what ``valid_until`` was derived from, so the
+    # page on disk can be taken into account (:func:`_settle_expiry`). One
+    # :class:`ExpiryNote` for each member that has a say; none for a page that no
+    # bucket puts an end to.
+    expiry_notes: list[ExpiryNote] = field(default_factory=list)
+    expiry_horizon: int = 0
+    # A member with no bucket and no expiry of its own: the page has no end.
+    expiry_open: bool = False
+    # Page frontmatter: when each member was first compiled here, and the
+    # ``valid_until`` this pass wrote (a different one on the page is the owner's).
+    # ``None`` on a page no bucket puts an end to: nothing is recorded then.
+    note_first_compiled: dict[str, str] | None = None
+    valid_until_derived: str = ""
     # Resolved :class:`AutoMemoryFile` records backing this cluster. Populated
     # by :func:`merge_cluster_row` so the outer orchestrator does not need to
     # re-resolve filesystem paths to run the C4 contradiction detector.
@@ -751,26 +770,10 @@ def _collect_am_by_path(
 # Issue athenaeum#1840: bucket -> page-level ``valid_until``
 # ---------------------------------------------------------------------------
 
-#: Durability ORDER over :data:`athenaeum.models.MEMORY_BUCKETS`, least to
-#: most durable. Used ONLY to fold a cluster's members down to one page-level
-#: bucket (:func:`_fold_bucket`); it is not a validity concept and nothing
-#: outside this module reads it.
-#:
-#: ``daily`` < ``weekly`` < ``durable`` is the ordering the bucket names
-#: already imply, and most-durable-wins is the only safe direction: the fold
-#: decides how long the COMPILED page lives, so a single transient member
-#: must not be able to put an expiry on a cluster that also holds a durable
-#: claim (the pre-athenaeum#1840 first-non-empty-member-wins fold could, purely
-#: as an artifact of cluster-row member order). The converse direction is
-#: harmless — an over-long horizon only means the sweep looks at the page
-#: later, whereas an over-short one deletes a durable fact.
-_BUCKET_DURABILITY: dict[str, int] = {"daily": 1, "weekly": 2, "durable": 3}
-
-
 def _fold_bucket(members: list[tuple[str, AutoMemoryFile]]) -> AutoMemoryFile | None:
     """Return the member whose ``bucket`` wins the cluster fold, or ``None``.
 
-    Most-durable-wins over :data:`_BUCKET_DURABILITY` (issue athenaeum#1840),
+    Most-durable-wins over :data:`BUCKET_DURABILITY` (issue athenaeum#1840),
     replacing the first-non-empty-member-wins rule athenaeum#904 shipped.
     Ties are broken by member order — the STRICT ``>`` below keeps the first
     member at the winning durability level, so a cluster whose members all
@@ -788,7 +791,7 @@ def _fold_bucket(members: list[tuple[str, AutoMemoryFile]]) -> AutoMemoryFile | 
     for _mp, am in members:
         if not am.bucket:
             continue
-        if winner is None or _BUCKET_DURABILITY.get(am.bucket, 0) > _BUCKET_DURABILITY.get(
+        if winner is None or BUCKET_DURABILITY.get(am.bucket, 0) > BUCKET_DURABILITY.get(
             winner.bucket, 0
         ):
             winner = am
@@ -826,24 +829,6 @@ def _declared_start(am: AutoMemoryFile) -> date | None:
         return None
 
 
-def _is_undated(am: AutoMemoryFile) -> bool:
-    """Whether neither a declaration nor the file name says when *am* was written."""
-    return (
-        not am.valid_until
-        and _declared_start(am) is None
-        and _raw_filename_anchor_date(am.path) is None
-    )
-
-
-def _written_day(am: AutoMemoryFile) -> date | None:
-    """The local day *am* was written: declared, stamped, or the file's own time."""
-    day = _declared_start(am) or _raw_filename_anchor_date(am.path)
-    mtime = local.probe(am.path).mtime
-    if day is not None or mtime is None:
-        return day
-    return local_day(datetime.fromtimestamp(mtime, timezone.utc).isoformat())
-
-
 def _decay_anchor_date(am: AutoMemoryFile, *, today: date | None = None) -> date:
     """The date a member's decay horizon is measured FROM (issue athenaeum#1840).
 
@@ -853,7 +838,7 @@ def _decay_anchor_date(am: AutoMemoryFile, *, today: date | None = None) -> date
     point: a ``daily`` memory written on 2026-05-10 expired on 2026-05-11, and
     a compile run in September must derive exactly that. A member with neither
     is dated from *today* when its page is first written, and the page keeps
-    that bound on later runs (:func:`_keep_page_bound`).
+    that bound on later runs (:func:`_settle_expiry`).
     """
     day = _declared_start(am) or _raw_filename_anchor_date(am.path)
     if day is not None:
@@ -861,57 +846,113 @@ def _decay_anchor_date(am: AutoMemoryFile, *, today: date | None = None) -> date
     return today if today is not None else date.today()
 
 
-def _expiry_bounds(
-    am: AutoMemoryFile | None,
-    peers: Sequence[AutoMemoryFile],
-    derived: str,
-    *,
-    config: dict[str, Any] | None = None,
-) -> tuple[str, str]:
-    """When a page that already has a bound may move it, and where to.
+def _expiry_note(
+    am: AutoMemoryFile, body: str, *, config: dict[str, Any] | None = None
+) -> ExpiryNote:
+    """*am*'s say: its declared expiry, one derived from its start date, or undated."""
+    until = am.valid_until
+    if not until and (_declared_start(am) or _raw_filename_anchor_date(am.path)):
+        until = _derive_page_valid_until(am, config=config)
+    text = f"{am.path.name}\n{body.strip()}".encode("utf-8", errors="replace")
+    return ExpiryNote(
+        key=hashlib.sha256(text).hexdigest()[:16],
+        header=f"## From `{am.origin_scope}/{am.path.name}`",
+        until=until,
+    )
 
-    Returns ``(floor, moved)``: the page keeps its bound unless *floor* is later,
-    and then gets *moved*. Both ``""`` when *derived* was not derived here (none,
-    or declared by the member). *peers* are the members of the winning bucket.
 
-    A member dated only by its file moves the bound when one of *peers* was
-    written late enough, never because a later run dated it from its own day
-    (athenaeum#4538). A stamped file name is compared by the earlier of its local
-    and written (UTC) days, so a page dated by the written day keeps its date.
+def _latest_until(
+    notes: Iterable[ExpiryNote], first: Mapping[str, str], horizon: int, today: date
+) -> str:
+    """The latest date any of *notes* lasts to; an undated one counts from *first*."""
+    ends = []
+    for note in notes:
+        until = note.until
+        if not until:
+            start = parse_valid_from({"valid_from": first.get(note.key)}) or today
+            until = (start + timedelta(days=horizon)).isoformat()
+        ends.append(until)
+    return max(ends, default="")
+
+
+def _settle_expiry(entry: MergedWikiEntry, view: Any) -> None:
+    """Set ``valid_until`` of *entry* with the page it replaces taken into account.
+
+    - An undated note counts from the compile that first put it on the page, which the
+      page records, never from a file time (athenaeum#4538).
+    - A date on the page that this pass did not write is the owner's. It stays, and only
+      a note that is new to the page can move it later.
+    - A page with a member that has no end loses a date this pass wrote.
     """
-    if am is None or am.valid_until or not derived or _declared_start(am) is not None:
-        # A declared date never crept, and the owner may correct it either way.
-        return "", ""
-    horizon = timedelta(days=resolve_decay_horizon_days(am.bucket, config))
-    if _is_undated(am):
-        days = [day for peer in peers if (day := _written_day(peer)) is not None]
-        if not days:
-            return date.min.isoformat(), derived  # nothing newer is known: keep
-        later = (max(days) + horizon).isoformat()
-        return later, later
-    floor = date.fromisoformat(derived)
-    stamped = _raw_filename_anchor_date(am.path)
-    written = local_day(_raw_filename_stamp(am.path)[:10])
-    if stamped is not None and written is not None:
-        floor -= max(timedelta(0), stamped - written)
-    return floor.isoformat(), derived
-
-
-def _keep_page_bound(entry: MergedWikiEntry, view: Any) -> None:
-    """Give *entry* the ``valid_until`` its page already has, unless it moves later."""
-    if not entry.valid_until_floor:
+    if not entry.expiry_horizon:
         return
+    today = date.today()
+    horizon = entry.expiry_horizon
     raw = view.pages.read(entry.filename)
-    if raw is None:
-        return
-    meta, _body = parse_frontmatter(raw.decode("utf-8", errors="replace"))
+    meta, body = parse_frontmatter((raw or b"").decode("utf-8", errors="replace"))
+    record = meta.get("note_first_compiled")
+    record = record if isinstance(record, dict) else {}
+    written = str(meta.get("valid_until_derived") or "")
     kept = parse_valid_until(meta)
-    if kept is None:
-        return
-    if date.fromisoformat(entry.valid_until_floor) <= kept:
-        entry.valid_until = kept.isoformat()
+    # A page from before the record was kept.
+    unrecorded = raw is not None and not (
+        {"note_first_compiled", "valid_until_derived"} & meta.keys()
+    )
+
+    first: dict[str, str] = {}
+    new: list[ExpiryNote] = []
+    for note in entry.expiry_notes:
+        seen = record.get(note.key)
+        if seen is None and unrecorded and note.header in body:
+            # On the page already: dated so that it accounts for the date kept there.
+            seen = (kept - timedelta(days=horizon) if kept else today).isoformat()
+        elif seen is None:
+            new.append(note)
+            seen = today.isoformat()
+        first[note.key] = str(seen)
+    entry.note_first_compiled = first
+
+    latest = _latest_until(entry.expiry_notes, first, horizon, today)
+    fresh = _latest_until(new, first, horizon, today)
+    dated = all(note.until for note in entry.expiry_notes)
+    if raw is None:
+        owned = False
+        until = latest
+    elif unrecorded:
+        # Nothing says who wrote the date: one past what a compile today could give
+        # was not derived.
+        owned = kept is not None and kept > today + timedelta(days=horizon)
+        if kept is None:
+            until = latest
+        elif not dated:
+            until = max(kept.isoformat(), fresh)
+        else:
+            # Kept when a day apart: a stamped name used to give the written day.
+            moved = latest > (kept + timedelta(days=1)).isoformat()
+            until = latest if moved else kept.isoformat()
+    elif kept is None:
+        owned = False
+        # One written here and gone was removed by the owner: only a new note sets
+        # another. With none ever written, the members say.
+        until = fresh if written else latest
     else:
-        entry.valid_until = entry.valid_until_moved
+        owned = kept.isoformat() != written
+        if owned:
+            until = max(kept.isoformat(), fresh)
+        elif dated:
+            until = latest  # corrected where the member declares it
+        else:
+            until = max(kept.isoformat(), latest)  # a longer-lived bucket counts
+    if entry.expiry_open:
+        until = kept.isoformat() if owned and kept else ""
+
+    entry.valid_until = until
+    if unrecorded and dated and not entry.expiry_open:
+        entry.valid_until_derived = latest
+    elif (owned and kept and until == kept.isoformat()) or (kept is None and not until):
+        entry.valid_until_derived = written  # still not ours, or still removed
+    else:
+        entry.valid_until_derived = until
 
 
 def _derive_page_valid_until(
@@ -1169,12 +1210,11 @@ def merge_cluster_row(
     # SAME winning member so bucket and horizon can never disagree.
     bucket_member = _fold_bucket(members)
     bucket = bucket_member.bucket if bucket_member is not None else ""
-    valid_until = _derive_page_valid_until(bucket_member, config=config, today=as_of)
-    valid_until_floor, valid_until_moved = _expiry_bounds(
-        bucket_member,
-        [am for _mp, am in members if bucket_member and am.bucket == bucket_member.bucket],
-        valid_until,
-        config=config,
+    horizon = resolve_decay_horizon_days(bucket, config) if bucket else 0
+    # athenaeum#4541: a member with no bucket and no expiry has no end, so neither
+    # has the page.
+    expiry_open = bool(horizon) and any(
+        not am.bucket and not am.valid_until for _mp, am in members
     )
 
     # Sources: parse each member's sources[] from frontmatter (source of
@@ -1240,6 +1280,7 @@ def merge_cluster_row(
     # with that member's own footnote markers.
     member_bodies: list[tuple[str, str, str]] = []
     body_labels: list[list[str]] = []
+    expiry_notes: list[ExpiryNote] = []
     for index, (_mp, am) in enumerate(members):
         try:
             text = _read_member_text(am.path)
@@ -1250,8 +1291,15 @@ def merge_cluster_row(
         _, body = parse_frontmatter(text)
         member_bodies.append((am.origin_scope, am.path.name, body))
         body_labels.append(member_labels[index])
+        # The members of the winning bucket, and any other that declares its end.
+        if horizon and (am.bucket == bucket or (not am.bucket and am.valid_until)):
+            expiry_notes.append(_expiry_note(am, body, config=config))
 
     body = synthesize_body(member_bodies, body_labels)
+    valid_until = ""
+    if not expiry_open:
+        today = as_of if as_of is not None else date.today()
+        valid_until = _latest_until(expiry_notes, {}, horizon, today)
 
     return MergedWikiEntry(
         topic_slug=topic_slug,
@@ -1268,8 +1316,9 @@ def merge_cluster_row(
         resolved_members=[am for _mp, am in members],
         bucket=bucket,
         valid_until=valid_until,
-        valid_until_floor=valid_until_floor,
-        valid_until_moved=valid_until_moved,
+        expiry_notes=expiry_notes,
+        expiry_horizon=horizon,
+        expiry_open=expiry_open,
     )
 
 
@@ -1418,6 +1467,10 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
     # (always, for a ``durable`` or unbucketed page).
     if entry.valid_until:
         meta["valid_until"] = entry.valid_until
+    if entry.valid_until_derived:
+        meta["valid_until_derived"] = entry.valid_until_derived
+    if entry.note_first_compiled is not None:
+        meta["note_first_compiled"] = entry.note_first_compiled
     # Issue athenaeum#260: append origin-traced source footnotes to the BODY (sources
     # already render to frontmatter above; the footnotes give the human-
     # readable, ultimate-source citation the worked example used).
@@ -1781,7 +1834,7 @@ def merge_clusters_to_wiki(
     if as_of is None:  # a rewound compile derives its own dates
         existing_pages = dir_view(wiki_root)
         for entry in entries:
-            _keep_page_bound(entry, existing_pages)
+            _settle_expiry(entry, existing_pages)
 
     # Issue athenaeum#462 / athenaeum#1256: write the deterministic C3 merge
     # output to disk. This used to be the FIRST of two writes -- the page was

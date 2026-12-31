@@ -105,6 +105,8 @@ PROVENANCE_KEYS = frozenset(
 #: value, or a relation that could point the merged page at itself. A differing
 #: value IS reported as lost.
 NEVER_ADOPTED_KEYS = frozenset({"status", "parent", "refines"})
+#: What a compile records to date a page (athenaeum#4538). The fold sets these itself.
+EXPIRY_RECORD_KEYS = frozenset({"note_first_compiled", "valid_until_derived"})
 #: Keys the merged page always takes from the canonical page, and that are never
 #: reported as lost: identity, per-page provenance, bookkeeping and lifecycle.
 CANONICAL_ONLY_KEYS = (
@@ -112,6 +114,7 @@ CANONICAL_ONLY_KEYS = (
     | LIFECYCLE_KEYS
     | PROVENANCE_KEYS
     | PAGE_TIMESTAMP_KEYS
+    | EXPIRY_RECORD_KEYS
     | {"uid", "name", "type", "source", "field_sources"}
 )
 #: Keys that decide who may see a page. Never merged; a page whose values here

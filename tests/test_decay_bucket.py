@@ -1080,10 +1080,10 @@ class TestMostDurableWinsFold:
             tmp_path, ["daily", "daily"], "c-1840-r", content_reader=content_reader
         )
         assert bucket == "daily"
-        # Ties keep the FIRST member at the winning level (2026-05-10).
-        assert valid_until == "2026-05-11"
+        # athenaeum#4541: the latest date among the members of the winning bucket.
+        assert valid_until == "2026-05-12"
 
-    def test_unbucketed_members_are_skipped_not_treated_as_durable(
+    def test_a_member_with_no_bucket_and_no_expiry_leaves_the_page_without_one(
         self, tmp_path: Path, content_reader
     ) -> None:
         m1 = _write_member(tmp_path, "project_no_bucket.md")
@@ -1093,7 +1093,7 @@ class TestMostDurableWinsFold:
         )
         assert entry is not None
         assert entry.bucket == "daily"
-        assert entry.valid_until == "2026-05-11"
+        assert entry.valid_until == ""  # athenaeum#4541
 
 
 class TestDownstreamSwitchOn:
