@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from athenaeum import storage
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
+from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _refuse_unusable_config
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
@@ -941,6 +941,9 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     verbose = getattr(args, "verbose", False)  # issue athenaeum#2076
 
     cfg = load_config(target)
+    unusable = _refuse_unusable_config(cfg)
+    if unusable is not None:
+        return unusable
 
     # athenaeum#3305: a removed access setting still set refuses the command.
     from athenaeum.config_core import (
@@ -1150,6 +1153,9 @@ def cmd_ingest_merges(args: argparse.Namespace) -> int:
     from athenaeum.storage import facade_for, load_config
 
     merges_config = load_config(target)
+    unusable = _refuse_unusable_config(merges_config)
+    if unusable is not None:
+        return unusable
     # athenaeum#3855: the archive rewrites run under the store of the knowledge root.
     store = facade_for(target, merges_config)
     lock = _acquire_or_exit(store, args, merges_config)  # issue athenaeum#309
@@ -1197,6 +1203,9 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
 
     pending_path = target / "wiki" / "_pending_questions.md"
     cfg = load_config(target)
+    unusable = _refuse_unusable_config(cfg)
+    if unusable is not None:
+        return unusable
     store = facade_for(target, cfg)  # athenaeum#3855: the question rewrites run under the store
 
     # Issue athenaeum#1997: resolve + preflight the Jev decision-provider knob

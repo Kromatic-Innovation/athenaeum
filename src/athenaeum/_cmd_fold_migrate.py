@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root
+from athenaeum._cli_shared import _acquire_or_exit, _refuse_unusable_config, _resolve_wiki_root
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.fold_migrate import (
     MigrationRefused,
@@ -45,6 +45,10 @@ def cmd_fold_migrate(args: argparse.Namespace) -> int:
         else:
             print(text, file=sys.stderr if code else sys.stdout)
         return code
+
+    unusable = _refuse_unusable_config(load_config(wiki_root.parent), as_json=args.json)
+    if unusable is not None:
+        return unusable
 
     if args.restore or args.apply:
         # Both modes rewrite pages and the archive: hold the run lock so a nightly run
