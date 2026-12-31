@@ -16,7 +16,11 @@ FIRST = "feedback_kettle_shed_blue"
 FLAGGED = (f"{FIRST}_4155550134.md", f"{FIRST}_4155550187.md")
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+@pytest.mark.parametrize(
+    "steps",
+    [[{}], [{"batch": True}], [{"cluster_only": True}, {"merge_only": True}]],
+    ids=["live", "batch", "merge-only"],
+)
 @pytest.mark.parametrize("edit", [False, True], ids=["joins", "edited"])
 @pytest.mark.parametrize(
     ("before", "joins"),
@@ -33,7 +37,7 @@ def test_an_undated_memory_counts_from_the_day_it_joins_or_changes(
     before: tuple[str, ...],
     joins: str,
     edit: bool,
-    batch: bool,
+    steps: list[dict[str, bool]],
 ) -> None:
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     config = {
@@ -52,7 +56,8 @@ def test_an_undated_memory_counts_from_the_day_it_joins_or_changes(
 
     def until() -> str:
         for _ in range(2):
-            assert compile_store(root, Model({}), monkeypatch, retire=False, batch=batch) == 0
+            for step in steps:
+                assert compile_store(root, Model({}), monkeypatch, retire=False, **step) == 0
         (page,) = (root / "wiki").glob("auto-*.md")
         found = re.search(r"^valid_until: '?([\d-]+)", page.read_text(encoding="utf-8"), re.M)
         assert found is not None
