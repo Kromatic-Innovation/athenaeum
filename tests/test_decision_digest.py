@@ -7,7 +7,7 @@ import io
 import json
 import time
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +74,7 @@ def test_shape_core(wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch) -> 
     assert d["by_type"] == {"audit": 1, "merge": 1}
     assert set(d["by_routing"]) == {"authority", "competence", "scheduled-review"}
     assert set(d["budget"]) == {"per_type_daily", "answered_today"}
-    assert d["oldest_age_days"] == 8
+    assert d["oldest_age_days"] == (NOW.astimezone().date() - date(2026, 11, 10)).days
     assert {"id", "type", "summary", "age_days", "reversibility", "priority"} <= set(
         d["actionable_now"][0]
     )

@@ -401,6 +401,7 @@ wb08-corrections,tests/test_corrections_withheld_value.py
 wl1-wl3-librarian,tests/test_correspondent_contact_record.py
 wl1-wl3-librarian,tests/test_create_name_gate_1173.py
 wb23-spend-batch,tests/test_create_name_variant_gate_1657.py
+wb07-decisions-verdicts,tests/test_days_across_time_zones.py
 wb09-retire-erasure,tests/test_decay_bucket.py
 wb09-retire-erasure,tests/test_decay_bucket_classify.py
 wb09-retire-erasure,tests/test_decay_sweep.py

@@ -73,7 +73,7 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.metrics import percentile
+from athenaeum.metrics import parse_utc_timestamp, percentile
 
 log = logging.getLogger(__name__)
 
@@ -209,6 +209,11 @@ def _parse_day(value: str) -> date | None:
         return None
 
 
+def _local_today(now: datetime | None) -> date:
+    """The local day of *now*, for the day-by-day queue depth."""
+    return (now or datetime.now(timezone.utc)).astimezone().date()
+
+
 def items_per_day(
     events: list[dict[str, Any]],
     *,
@@ -288,19 +293,20 @@ def context_size_distribution(pending_items: list[dict[str, Any]]) -> dict[str, 
 
 
 def item_age_p95_days(
-    pending_items: list[dict[str, Any]], *, today: date | None = None
+    pending_items: list[dict[str, Any]], *, now: datetime | None = None
 ) -> float | None:
-    """p95 item age (days) over the LIVE queue's currently-pending items.
+    """p95 item age over the LIVE queue's currently-pending items, in whole 24 hours.
 
-    Uses :func:`athenaeum.decisions.age_days` on each item's ``created_at``.
-    An item whose age cannot be determined is excluded.
+    Elapsed time, not calendar days: this figure can put the budget in breach,
+    which withholds auto-apply, so the owner's time zone must not move it. A
+    bare date counts from 00:00 UTC. An item whose age cannot be determined is
+    excluded.
     """
-    from athenaeum.metrics import days_since
-
+    ref = now or datetime.now(timezone.utc)
     values = [
-        float(age)
+        float(max(0, (ref - raised) // timedelta(days=1)))
         for item in pending_items
-        if (age := days_since(str(item.get("created_at") or ""), today=today)) is not None
+        if (raised := parse_utc_timestamp(str(item.get("created_at") or ""))) is not None
     ]
     if not values:
         return None
@@ -326,21 +332,24 @@ def queue_depth_trend(
     started recording is UNDERCOUNTED — it only ever sees items still open
     today plus items this module itself watched get answered.
     """
+    from athenaeum.metrics import local_day
+
     if window_days <= 0:
         return []
-    ref = (now or datetime.now(timezone.utc)).date()
+    ref = _local_today(now)
     days = [ref - timedelta(days=offset) for offset in range(window_days - 1, -1, -1)]
 
     # (raised_day, answered_day_or_None) pairs — live-pending items are
     # "answered_day=None" (still open today); ledger events carry both ends.
     pairs: list[tuple[date, date | None]] = []
     for item in pending_items:
-        raised_day = _parse_day(str(item.get("created_at") or ""))
+        raised_day = local_day(str(item.get("created_at") or ""))
         if raised_day is not None:
+            raised_day = min(raised_day, ref)  # written further east: open today
             pairs.append((raised_day, None))
     for event in events:
-        raised_day = _parse_day(str(event.get("raised_at") or ""))
-        answered_day = _parse_day(str(event.get("answered_at") or ""))
+        raised_day = local_day(str(event.get("raised_at") or ""))
+        answered_day = local_day(str(event.get("answered_at") or ""))
         if raised_day is not None and answered_day is not None:
             pairs.append((raised_day, answered_day))
 
@@ -444,7 +453,7 @@ def budget_report(
     items_day = items_per_day(events, window_days=window_days, now=now)
     decision_time = decision_time_percentiles(events)
     context_dist = context_size_distribution(pending_items)
-    age_p95 = item_age_p95_days(pending_items, today=(now or datetime.now(timezone.utc)).date())
+    age_p95 = item_age_p95_days(pending_items, now=now)
     depth_trend = queue_depth_trend(pending_items, events, window_days=window_days, now=now)
 
     breach_dims: list[str] = []
