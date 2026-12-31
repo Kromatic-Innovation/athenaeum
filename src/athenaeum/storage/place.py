@@ -60,7 +60,7 @@ from athenaeum.storage.backend import ANY
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
-from athenaeum.storage.paths import PathRefused, names_within
+from athenaeum.storage.paths import PathRefused, is_within_path, names_within
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
     WHOLE_PAGES_DIR,
@@ -503,16 +503,20 @@ def stored_key_of(store: StorageFacade, config: dict[str, Any] | None) -> bytes 
 
 def key_store_is_away(store: StorageFacade, config: dict[str, Any] | None) -> bool:
     """Whether the folder chosen for the key is in a private store that is away, or is gone
-    while one is: then no key found, or another one, says nothing about the pages there."""
+    while one is: then no key found, or another one, says nothing about the pages there.
+    Also when it cannot be told whether it is in one, as for a folder that cannot be opened."""
     home = _knowledge_path(store)
     place = chosen_private_root(config, home)
     if place is None or not (away := _away(store, config)):
         return False
     adapters = available_adapters(config)
-    # The folder may be there again, made empty by this run.
-    return not probe(place).is_dir or any(
-        place.is_relative_to(adapters[location].resolve_root(home)) for location in away
-    )
+    try:
+        # The folder may be there again, made empty by this run.
+        return not probe(place).is_dir or any(
+            is_within_path(place, adapters[location].resolve_root(home)) for location in away
+        )
+    except (OSError, PathRefused):
+        return True
 
 
 def private_page_with(

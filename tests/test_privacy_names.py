@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from athenaeum.page_names import name_mark, public_name, was_shortened, with_cut
 from athenaeum.privacy_decide import UndecidedText
 from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import load_config
+from athenaeum.storage import place as storage_place
 from tests.privacy_support import (
     MAPPED,
     UNMAPPED,
@@ -1182,6 +1184,36 @@ def test_with_the_key_in_the_private_store_and_that_store_away_the_note_waits(
 
     assert pages(root) == []
     assert [p for p in (root / "raw").rglob("*.md") if "zzlater" in p.read_text("utf-8")]
+
+
+@pytest.mark.parametrize(
+    "case", ["inside", "through-a-link", "cannot-be-opened", "link-loop", "outside"]
+)
+def test_whether_the_key_is_in_an_away_store_is_told_by_the_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    vault = tmp_path / "vault"
+    (vault / "keys").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "link").symlink_to(vault)
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    place = {"through-a-link": tmp_path / "link" / "keys", "outside": tmp_path / "elsewhere"}
+    root = tmp_path / "loop" if case == "link-loop" else vault
+    adapter = SimpleNamespace(resolve_root=lambda home: root)
+    monkeypatch.setattr(storage_place, "_knowledge_path", lambda store: tmp_path)
+    monkeypatch.setattr(
+        storage_place,
+        "chosen_private_root",
+        lambda config, home: place.get(case, vault / "keys"),
+    )
+    monkeypatch.setattr(storage_place, "_away", lambda store, config: {"vault": {}})
+    monkeypatch.setattr(storage_place, "available_adapters", lambda config: {"vault": adapter})
+    if case == "cannot-be-opened":
+        vault.chmod(0)
+    try:
+        assert storage_place.key_store_is_away(None, {}) is (case != "outside")  # type: ignore[arg-type]
+    finally:
+        vault.chmod(0o755)
 
 
 @TRANSPORTS
