@@ -19,7 +19,7 @@ import pytest
 
 import athenaeum.librarian as librarian
 import athenaeum.merge as merge_mod
-from athenaeum import audit, storage
+from athenaeum import audit, clusters, storage
 from athenaeum._cmd_run import add_run_subparser, cmd_run
 from athenaeum.comparator import widen_dimension
 from athenaeum.dimensions import build_registry
@@ -27,6 +27,7 @@ from athenaeum.init import init_knowledge_dir
 from athenaeum.intake import discover_auto_memory_files
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.request_context import RequestContext
+from athenaeum.storage.markers import pointer_text
 from tests.conftest import init_git_repo
 from tests.test_audit import _wiki_store
 from tests.test_merge_drop_guard_4152 import _approve, _proposal
@@ -246,11 +247,15 @@ def test_ten_compiles_of_unchanged_notes_move_nothing(tmp_path: Path) -> None:
         ), day
 
 
+def _pointer(n: int) -> str:
+    return pointer_text("pii", f"{n:032x}")
+
+
 @pytest.mark.parametrize(
     "old, new, edited",
     [
-        ("Ring 555-010-0177 now.", "Ring [sensitive:pii:ab12 - withheld] now.", False),
-        ("Ring [sensitive:pii:ab12 - withheld] now.", "Ring 555-010-0177 now.", False),
+        ("Ring 555-010-0177 now.", "Ring " + _pointer(12) + " now.", False),
+        ("Ring " + _pointer(12) + " now.", "Ring 555-010-0177 now.", False),
         ("Ship it.[^src-1]", "Ship it.[^src-2]\n\n[^src-2]: a note", False),
         ("Ship it.\n\n<!-- checked -->", "## Plan\n\nShip   it.", False),
         ("See [[old-page]].", "See [[new-page]].", False),  # repointed by a fold
@@ -292,10 +297,6 @@ def test_a_run_counts_an_edit_and_nothing_else(
         assert cmd_run(parser.parse_args(args)) == 0
         meta, _ = parse_frontmatter(_page(root).read_text(encoding="utf-8"))
         assert str(meta["valid_until"]) == until, day
-
-
-def _pointer(n: int) -> str:
-    return f"[sensitive:pii:{n:032x} - value withheld]"
 
 
 @pytest.mark.parametrize(
@@ -520,10 +521,21 @@ def test_a_page_dated_by_the_written_day_keeps_its_date(
         assert _compile(tmp_path, [name], date(2026, 6, day)) == on_page
 
 
+def _one_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full run clusters the notes itself: give every note one vector, so that it makes
+    the same cluster whatever embedder is installed."""
+    monkeypatch.setattr(
+        clusters,
+        "_resolve_embeddings",
+        lambda files, **_k: ({str(am.path): [1.0, 0.0] for am in files}, {}),
+    )
+
+
 @pytest.mark.parametrize("mode", [["--merge-only"], [], ["--batch-mode"]])
 def test_three_runs_over_ten_days_keep_the_date(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: list[str]
 ) -> None:
+    _one_cluster(monkeypatch)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "invalid")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
     # The weekly whole-corpus compile is due on every run here.
@@ -583,6 +595,7 @@ def _cluster(root: Path, names: list[str]) -> None:
 def test_a_run_gives_a_memory_with_no_end_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: list[str]
 ) -> None:
+    _one_cluster(monkeypatch)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "invalid")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(librarian, "_full_compile_is_due", lambda *_a, **_k: True)

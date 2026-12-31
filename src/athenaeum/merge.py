@@ -148,6 +148,7 @@ from athenaeum.storage import (
     dir_view,
     load_config,
     local,
+    placeholder_spans,
     read_file,
     require_writable_paths,
 )
@@ -857,8 +858,6 @@ def _latest_until(notes: Iterable[ExpiryNote], horizon: int, today: date) -> str
 
 
 _SECTION_START = "## From `"
-# What stands where a privacy rule took a value out.
-_STAND_IN_RE = re.compile(r"\[sensitive:[^\[\]]*\]")
 _VALUE_HINT_RE = re.compile(r"[\d@]")  # a number, a street, an address
 _VALUE_MAX = 80
 _SENTENCE_END_RE = re.compile(r"[.!?]\s+[A-Z]")  # no value goes on past one
@@ -878,6 +877,15 @@ def _page_sections(body: str) -> dict[str, list[str]]:
         paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", text))
         sections[header.rstrip()] = [p for p in paragraphs if p]
     return sections
+
+
+def _split_at_stand_ins(text: str) -> list[str]:
+    """*text* cut where a privacy rule took a value out: at its pointers and markers."""
+    pieces, end = [], 0
+    for start, stop, _name in placeholder_spans(text):
+        pieces.append(text[end:start])
+        end = stop
+    return [*pieces, text[end:]]
 
 
 def _is_filled(pieces: list[str], plain: str) -> bool:
@@ -911,8 +919,9 @@ def _same(one: str, other: str) -> bool:
     if one == other:
         return True
     for marked, plain in ((one, other), (other, one)):
-        if _STAND_IN_RE.search(marked) and not _STAND_IN_RE.search(plain):
-            return _is_filled(_STAND_IN_RE.split(marked), plain)
+        pieces = _split_at_stand_ins(marked)
+        if len(pieces) > 1 and len(_split_at_stand_ins(plain)) == 1:
+            return _is_filled(pieces, plain)
     return False
 
 
