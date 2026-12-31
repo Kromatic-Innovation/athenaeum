@@ -1010,10 +1010,8 @@ class TestTier3Create:
         )
         assert "dana.quill@example.org" not in entity.body
         assert "Alice Zhang" in entity.body
-        # Nothing is lost (design §10.2): the removed token is parked, not
-        # dropped, on the excluded surface.
-        suspects_dir = context.contacts_root / pii_attribution.ATTRIBUTION_SUSPECTS_DIRNAME
-        assert list(suspects_dir.glob("*.md"))
+        # Nothing is lost: a pointer stands where the address was (athenaeum#4003).
+        assert "[sensitive:" in entity.body
 
     def test_entity_from_response_scrubs_address_on_the_batch_result_path(
         self, tmp_path: Path,
@@ -3918,26 +3916,14 @@ class TestTier3MergePatchOps:
         """
         context = _attribution_context(tmp_path, open_test_store)
         action = self._action()
-        body, esc, needs_fallback = parse_merge_ops_response(
-            json.dumps(
-                {
-                    "ops": [
-                        {
-                            "op": "append_section",
-                            "text": "Reach Dana at dana.quill@example.org.[^2]",
-                        }
-                    ]
-                }
-            ),
-            action,
-            "ref",
-            "# Acme\n\nOld.",
-            attribution_context=context,
+        # The check lists are the backfill's now (athenaeum#4003), not the compile's.
+        body, _removed = pii_attribution.scrub_compiled_contact_tokens(
+            "# Acme\n\nOld.\n\nReach Dana at dana.quill@example.org.",
+            subject_uid=action.existing_uid or "",
+            source_ref="ref",
+            context=context,
             target_type="person",
         )
-        assert needs_fallback is False
-        assert esc is None
-        assert body is not None
         assert "dana.quill@example.org" not in body
 
         checks = self._suspect_checks(
@@ -3959,25 +3945,14 @@ class TestTier3MergePatchOps:
         """
         context = _attribution_context(tmp_path, open_test_store)
         action = self._action()
-        body, esc, needs_fallback = parse_merge_ops_response(
-            json.dumps(
-                {
-                    "ops": [
-                        {
-                            "op": "append_section",
-                            "text": "Reach Pat at pat.cruz@example.org.[^2]",
-                        }
-                    ]
-                }
-            ),
-            action,
-            "ref2",
-            "# Acme\n\nOld.",
-            attribution_context=context,
+        # The check lists are the backfill's now (athenaeum#4003), not the compile's.
+        body, _removed = pii_attribution.scrub_compiled_contact_tokens(
+            "# Acme\n\nOld.\n\nReach Pat at pat.cruz@example.org.",
+            subject_uid=action.existing_uid or "",
+            source_ref="ref2",
+            context=context,
             target_type="",
         )
-        assert needs_fallback is False
-        assert body is not None
         assert "pat.cruz@example.org" not in body
 
         checks = self._suspect_checks(
@@ -3999,25 +3974,14 @@ class TestTier3MergePatchOps:
         """
         context = _attribution_context(tmp_path, open_test_store)
         action = self._action()
-        body, esc, needs_fallback = parse_merge_ops_response(
-            json.dumps(
-                {
-                    "ops": [
-                        {
-                            "op": "append_section",
-                            "text": "General inbox: info@thirdparty.example.com.[^2]",
-                        }
-                    ]
-                }
-            ),
-            action,
-            "ref3",
-            "# Acme\n\nOld.",
-            attribution_context=context,
+        # The check lists are the backfill's now (athenaeum#4003), not the compile's.
+        body, _removed = pii_attribution.scrub_compiled_contact_tokens(
+            "# Acme\n\nOld.\n\nGeneral inbox: info@thirdparty.example.com.",
+            subject_uid=action.existing_uid or "",
+            source_ref="ref3",
+            context=context,
             target_type="person",
         )
-        assert needs_fallback is False
-        assert body is not None
         assert "info@thirdparty.example.com" not in body
 
         checks = self._suspect_checks(

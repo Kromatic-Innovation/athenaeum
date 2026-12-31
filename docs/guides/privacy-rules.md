@@ -402,10 +402,12 @@ each email address and phone number off a page, also one that no rule looks for,
 with the person or parks it for review, and leaves a plain gap, not a pointer. It does not
 touch a value that you or the librarian said is not private, one that
 `wiki/_pii-allowlist.yml` names, the page's own name, or the frontmatter. A value whose
-field is stored nowhere is left, because removing it would lose it. Without `--apply` it
-only counts. When the recorded decisions cannot be read it stops and changes nothing.
+field is stored nowhere is left, because removing it would lose it. A page without a `uid` is
+left too, and then `--apply` exits 1. Without `--apply` it
+only counts. When the recorded decisions or an entry of the allowlist
+cannot be read it stops and changes nothing.
 
-A compile used to do this to every page it wrote. It no longer does (athenaeum#4003): an
+A compile used to do this to every page it wrote. It no longer does: an
 address or a number that no rule looks for stays on the page.
 
 `athenaeum privacy holds` lists the held pages by page, rule and detector. The run summary
@@ -661,7 +663,7 @@ athenaeum ships one rule, `contact-details`, whose detectors are `email`, `phone
 and `street-address`. It changes nothing about where contact details are placed
 today: that is still `storage.mapping.pii`, `access.contact_details` and your
 `storage.routes`. While a sensitivity class routes values by pattern (for example
-`access.contact_details: protect`), the rule does not act on what that class finds;
+`access.contact_details: {protect: <surface>}` with `access.version: 2`), the rule does not act on what that class finds;
 `athenaeum doctor` says so.
 
 `access.contact_details: readable` does not turn this rule off. It only stops
@@ -676,6 +678,9 @@ privacy:
       detectors: []
       to: {field: contact_details}
 ```
+
+A compile then leaves email addresses and phone numbers on the page, and
+`athenaeum doctor` warns. `athenaeum privacy scrub` still takes them off when you run it.
 
 ## Routing by sensitivity class is deprecated
 

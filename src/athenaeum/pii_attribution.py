@@ -1537,16 +1537,12 @@ def scrub_compiled_contact_tokens(
     has looked at the text already (athenaeum#3999): exactly those places are cut, and any
     other token is one that a recorded decision lets stay. ``None`` looks for them here.
 
-    Child G of epic athenaeum#2192. The tier-3 create and merge prompts can
-    write an address or phone number mentioned in a note into the body of
-    whichever page they compile — this is the one place that is undone
-    before the body reaches disk, on EVERY caller that converges on
-    :func:`athenaeum.tiers.tier3_entity_from_response`,
-    :func:`athenaeum.tiers.parse_merge_ops_response` or
-    :func:`athenaeum.tiers.tier3_merge_full` (both the synchronous and the
-    batch transport). Returns ``(scrubbed_body, removed_tokens)``; a body
-    with no email/phone-shaped token comes back byte-identical (same
-    string), and ``removed_tokens`` is empty.
+    Child G of epic athenaeum#2192. A compile can write an address or phone number from a
+    note into a page body. The compile used to take each out with this function; it now
+    decides about flagged values instead (athenaeum#4003), and only
+    ``athenaeum privacy scrub`` calls this, on pages that are already there. Returns
+    ``(scrubbed_body, removed_tokens)``; a body with no email/phone-shaped token comes back
+    byte-identical (same string), and ``removed_tokens`` is empty.
 
     Finds tokens with the existing detectors
     (:func:`athenaeum.contact_patterns.find_inline_emails` /

@@ -188,6 +188,8 @@ class Scrub:
     nowhere: int = 0
     #: Why the page is left as it is, in place of anything above.
     left: str = ""
+    #: The version of the page the places were found in.
+    version: str = ""
 
 
 def said_not_private(store: StorageFacade, config: dict[str, Any]) -> Callable[[str, str], bool]:
@@ -197,11 +199,13 @@ def said_not_private(store: StorageFacade, config: dict[str, Any]) -> Callable[[
     librarian cleared. Reads only.
 
     Raises:
-        ClearsUnreadable: the recorded decisions, or the key they are recorded under,
-            cannot be read. Nothing may be taken off a page then.
+        ClearsUnreadable: the recorded decisions, the key they are recorded under, or an
+            entry of the allowlist cannot be read. Nothing may be taken off a page then.
     """
     clears = read_clears(store)
     allowed = allowed_values(store)
+    if allowed.unusable:
+        raise ClearsUnreadable(f"{allowed.unusable} entry(ies) of the allowlist cannot be used")
     rows = list(clears)
     key = recorded_value_key(store, config) if rows else None
     if rows and key is None:
@@ -210,19 +214,20 @@ def said_not_private(store: StorageFacade, config: dict[str, Any]) -> Callable[[
     pairs = {(page, norm(value)) for page, value in allowed.pairs}
     revs = {rule.name: rule_revision(rule) for rule in active_rules(config)}
 
+    names = set(revs) | {row.rule for row in rows}
+
     def kept(page: str, value: str) -> bool:
+        hashed = key.of(value) if key is not None else None
+        # A person who took a clear back for this page outranks the allowlist.
+        if hashed is not None and any(clears.kept_private(page, n, hashed) for n in names):
+            return False
         if pii.allowlist_matches(value, list(allowed.patterns)):
             return True
         if (ANY_PAGE, norm(value)) in pairs or (page, norm(value)) in pairs:
             return True
-        if key is None:
-            return False
-        hashed = key.of(value)
         for row in rows:
             # A row of the allowlist counts only while its entry does, which is seen above.
             if row.key != hashed or row.page not in (page, ANY_PAGE) or row.by == BY_ALLOWLIST:
-                continue
-            if clears.kept_private(page, row.rule, hashed):
                 continue
             # A person's clear holds whatever became of the rule it was given under.
             if row.by == BY_OPERATOR and row.outcome == OUTCOME_CLEAR:
@@ -245,8 +250,10 @@ def plan_scrub(
     Pointers, the page's own name, and what may stay (*kept*) are not touched. Writes
     nothing.
     """
+    # The version first: a change in between then makes the write stop.
+    at = store.pages.meta(name, location=DEFAULT_ADAPTER_NAME)
     data = _read(store, name)
-    if data is None:
+    if at is None or data is None:
         return None
     ref = _page_ref(name, data)
     shown = store.undecided_values(name, data)[0]
@@ -273,7 +280,7 @@ def plan_scrub(
         return None
     if ref.startswith("name:"):
         return Scrub(name, ref, shown, left="it has no uid, so no record can be its own")
-    return Scrub(name, ref, shown, tuple(sorted(spans)), nowhere)
+    return Scrub(name, ref, shown, tuple(sorted(spans)), nowhere, version=str(at.version))
 
 
 def scrub_page(store: StorageFacade, plan: Scrub, context: AttributionContext) -> bool:
@@ -285,6 +292,9 @@ def scrub_page(store: StorageFacade, plan: Scrub, context: AttributionContext) -
     found = store.pages.meta(plan.name, location=DEFAULT_ADAPTER_NAME)
     data = _read(store, plan.name)
     if found is None or data is None or not plan.spans:
+        return False
+    if str(found.version) != plan.version:
+        log.warning("privacy: page %s changed and is left as it is", plan.shown)
         return False
     try:
         text = data.decode("utf-8")

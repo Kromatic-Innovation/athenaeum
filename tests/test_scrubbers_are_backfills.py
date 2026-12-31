@@ -15,13 +15,27 @@ from typing import Any
 import pytest
 
 import athenaeum
-from athenaeum import _cmd_merges, _cmd_storage, pending_merges_pii, pii_attribution, tiers
+from athenaeum import (
+    _cmd_merges,
+    _cmd_storage,
+    pending_merges_pii,
+    pii_attribution,
+    privacy_settle,
+    tiers,
+)
 from athenaeum.cli import main
 from athenaeum.doctor import check_unlooked_contact_values
 from athenaeum.pii_attribution import build_attribution_context, recorded_value_key
 from athenaeum.privacy_decide import UndecidedText
 from athenaeum.privacy_rules import active_rules, available_recognizers
-from athenaeum.storage.clears import BY_OPERATOR, Clear, append_clears, rule_revision
+from athenaeum.storage.clears import (
+    BY_OPERATOR,
+    OUTCOME_CLEAR,
+    OUTCOME_REVOKED,
+    Clear,
+    append_clears,
+    rule_revision,
+)
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE
 from tests.privacy_support import (
@@ -39,6 +53,8 @@ from tests.privacy_support import (
     two_page_model,
 )
 from tests.test_batch_mode import _clean_env
+from tests.test_privacy_hold_paths import EMAIL as LINE_VALUE
+from tests.test_privacy_hold_paths import _auto_pages, auto_memory
 
 EMAIL = "desk@mossreed.example.com"
 OTHER = "press@mossreed.example.com"
@@ -46,6 +62,7 @@ PHONE = "+1 415 555 0134"
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
 NO_RULE = {"name": "contact-details", "description": "Not private here.", "detectors": []}
 OFF = {"privacy": {"rules": [{**NO_RULE, "to": {"field": "contact_details"}}]}}
+PROTECT = {"access": {"version": 2, "contact_details": {"protect": "vault"}}}
 SOURCE = Path(athenaeum.__file__).parent
 
 #: The four that only a command calls. The fifth is the compile's own helper, which keeps
@@ -101,9 +118,16 @@ def test_a_run_calls_no_backfill_and_publishes_nothing_uncleared(
 def test_a_merge_only_run_calls_no_backfill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = seed(tmp_path / "k", MAPPED)
+    config = {**MAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    root = seed(tmp_path / "k", config, pages={})
+    auto_memory(root)
     _no_scrubbers(monkeypatch)
-    assert compile_store(root, two_page_model(), monkeypatch, merge_only=True) == 0
+    model = two_page_model()
+    model.verdicts = {}
+    assert compile_store(root, model, monkeypatch, merge_only=True) == 0
+    pages = _auto_pages(root).values()
+    assert len(pages) == 2 and any(POINTER_RE.search(text) for text in pages)
+    assert not any(LINE_VALUE in text for text in pages)
 
 
 # -- every compile has a decider --------------------------------------------------------
@@ -192,8 +216,9 @@ def test_without_a_store_a_flagged_value_stops_the_write(tmp_path: Path) -> None
     assert _helper(root, "Nothing to see.", store=None) == "Nothing to see."
 
 
+@pytest.mark.parametrize("changes", [{}, {"store": None}], ids=["store", "no-store"])
 def test_without_a_decider_a_failed_detector_stops_the_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
 
@@ -202,7 +227,7 @@ def test_without_a_decider_a_failed_detector_stops_the_write(
 
     monkeypatch.setattr(available_recognizers(None)["email"], "detect", broken)
     with pytest.raises(UndecidedText):
-        _helper(root, f"Write to {EMAIL} first.")
+        _helper(root, f"Write to {EMAIL} first.", **changes)
 
 
 # -- what no rule looks for -------------------------------------------------------------
@@ -237,7 +262,7 @@ def test_a_value_a_setting_stores_nowhere_still_leaves(tmp_path: Path) -> None:
 def test_a_value_a_class_routes_is_still_taken_off_at_the_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
-    config = {**MAPPED, "access": {"contact_details": "protect"}}
+    config = {**MAPPED, **OFF, **PROTECT}
     root = seed(tmp_path / "k", config)
     two_notes(root)
     compile_store(root, _said(two_page_model()), monkeypatch, batch=batch)
@@ -246,7 +271,7 @@ def test_a_value_a_class_routes_is_still_taken_off_at_the_write(
 
 @pytest.mark.parametrize(
     ("config", "warned"),
-    [(OFF, True), (MAPPED, False), ({**OFF, "access": {"contact_details": "protect"}}, False)],
+    [(OFF, True), (MAPPED, False), ({**OFF, **PROTECT}, False)],
     ids=["off", "shipped", "class-routed"],
 )
 def test_doctor_says_when_nothing_looks_for_a_contact_value(
@@ -270,15 +295,22 @@ def _tree(root: Path) -> dict[str, str]:
     }
 
 
-def _answered(root: Path, value: str) -> None:
-    """The owner says *value* is not private on the page."""
+def _answered(root: Path, value: str, outcome: str = OUTCOME_CLEAR) -> None:
+    """The owner says *value* is not private on the page, or takes that back."""
     with opened(root) as store:
         config = load_config(root)
         build_attribution_context(store, config)
         rule = next(r for r in active_rules(config) if r.name == "contact-details")
         key = recorded_value_key(store, config)
         assert key is not None
-        row = Clear(PERSON_UID, rule.name, rule_revision(rule), key.of(value), by=BY_OPERATOR)
+        row = Clear(
+            PERSON_UID,
+            rule.name,
+            rule_revision(rule),
+            key.of(value),
+            outcome=outcome,
+            by=BY_OPERATOR,
+        )
         append_clears(store, [row])
 
 
@@ -343,6 +375,43 @@ def test_scrub_leaves_what_the_allowlist_names(old: Path) -> None:
     assert OTHER in text and EMAIL not in text
 
 
+@pytest.mark.parametrize("listed", [True, False], ids=["allowlisted", "cleared-before"])
+def test_scrub_takes_off_what_the_owner_took_back(old: Path, listed: bool) -> None:
+    if listed:
+        (old / "wiki" / "_pii-allowlist.yml").write_text(
+            f"- value: {EMAIL}\n  reason: public desk\n", encoding="utf-8"
+        )
+    else:
+        _answered(old, EMAIL)
+    _answered(old, EMAIL, OUTCOME_REVOKED)
+    assert _scrub(old, "--apply") == 0
+    assert EMAIL not in text_of(old, PERSON_PAGE)
+
+
+def test_scrub_stops_when_the_allowlist_cannot_be_used(
+    old: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (old / "wiki" / "_pii-allowlist.yml").write_text("{not yaml\n", encoding="utf-8")
+    before = text_of(old, PERSON_PAGE)
+    assert _scrub(old, "--apply") == 1
+    assert text_of(old, PERSON_PAGE) == before
+    assert "Nothing was taken off a page" in capsys.readouterr().err
+
+
+def test_scrub_leaves_a_page_that_changed_since_it_was_read(old: Path) -> None:
+    with opened(old) as store:
+        config = load_config(old)
+        kept = privacy_settle.said_not_private(store, config)
+        plan = privacy_settle.plan_scrub(store, PERSON_PAGE, config, kept)
+        assert plan is not None and plan.spans
+        path = old / "wiki" / PERSON_PAGE
+        edited = path.read_text(encoding="utf-8").replace("Write to", "Please write to")
+        path.write_text(edited, encoding="utf-8")
+        context = build_attribution_context(store, config)
+        assert not privacy_settle.scrub_page(store, plan, context)
+    assert text_of(old, PERSON_PAGE) == edited
+
+
 def test_scrub_stops_when_the_decisions_cannot_be_read(
     old: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -361,6 +430,18 @@ def test_scrub_leaves_the_page_its_own_name(
     root = seed(tmp_path / "k", MAPPED, pages={PERSON_PAGE: text})
     assert _scrub(root, "--apply") == 0
     assert EMAIL in text_of(root, PERSON_PAGE) and OTHER not in text_of(root, PERSON_PAGE)
+
+
+def test_scrub_leaves_a_value_a_setting_stores_nowhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _clean_env(monkeypatch)
+    routes = [{"page_type": "person", "fields": ["emails"], "to": []}]
+    config = {**MAPPED, "storage": {**MAPPED["storage"], "routes": routes}}
+    root = seed(tmp_path / "k", config, pages=_pages(f"Write to {EMAIL}."))
+    assert _scrub(root, "--apply") == 0
+    assert EMAIL in text_of(root, PERSON_PAGE)
+    assert "stores nowhere were left" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("argv", [["scrub"], ["scrub", "x", "--all"]], ids=["neither", "both"])
