@@ -285,8 +285,12 @@ your answer is refused as `stale`, nothing is written down, and the question is 
 again. The values and the words of the page beside a question come from the private records, not
 from that file.
 
+A `wiki/_pii-allowlist.yml` that may be there and cannot be read counts for nothing: what a rule
+flags is withheld, and nothing that was cleared is taken back. `athenaeum doctor` says so.
+
 Without an answer the value stays private, for good. No model is asked about it any more.
-Only a person can answer: an agent, triage and a client over HTTP cannot.
+Only a person can answer `not private` or `approve`: an agent, triage and a client over HTTP
+cannot. `private` needs no terminal. It makes nothing public, but it closes the question.
 
 An answer that makes something public or adds a rule (`not private`, `approve`) is only taken
 from `athenaeum decisions answer` or `athenaeum decisions review` in a terminal on this machine.
@@ -398,7 +402,8 @@ was only in the name is put at the end of the text for that. File names in links
 the same way, unless they are those of a page that `wiki/_index.md` names, which a page with a
 stricter label is not. A merge leaves a `[[link]]` or a markdown link to such a page as it is. A `uid` of digits alone is an identifier and stays; one
 that a rule flags as an address, or as a phone number written with `+`, spaces, brackets, dots or
-hyphens, is replaced by a made one, because it starts the file name.
+hyphens, is replaced by a made one, because it starts the file name. A later note that says the
+old `uid` finds the page again. A link that uses the old `uid` does not.
 
 A shortened name never leads to another page: two notes that name different people "Ann Reed" and
 a number get two pages, and so do two notes about the same one. No later note joins such a page by

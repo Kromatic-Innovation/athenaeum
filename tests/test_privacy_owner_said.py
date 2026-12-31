@@ -113,6 +113,18 @@ def test_private_takes_off_what_a_stopped_answer_let_back(
     assert not any(value in text_of(root, PAGE) for value in values) and still_open(root) == []
 
 
+def test_private_says_that_a_value_still_behind_its_pointer_was_not_on_the_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start(root, monkeypatch, EMAIL)
+    killed_after(monkeypatch, "put_back", "not private", root)
+    (asked,) = still_open(root)
+    done = answer(root, asked, "private")
+    assert done.applied and "was not on the page: its pointer" in done.message
+    assert "look at the page" not in done.message
+    assert EMAIL not in text_of(root, PAGE)
+
+
 def test_private_leaves_the_other_values_of_the_page_alone(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

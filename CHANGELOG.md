@@ -209,6 +209,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   number is replaced by a made one; digits alone stay. A frontmatter block that is a sentence, a
   list or a number carries no label unless a line in it begins with the label's key. A rename rebuilds `wiki/_index.md` and names markdown links as well as wikilinks.
   The hold message and the questions give the commands to run.
+  A later note that says a replaced uid finds its page. A link with the old uid does not. A
+  `wiki/_pii-allowlist.yml` that cannot be read counts for nothing and stops no command or run.
 - **A drop's excerpt follows the privacy rules like a page does (athenaeum#4490).** A marker
   stands for each flagged value that the allowlist does not name, in the excerpt and the reason
   of a row in `wiki/_drops.jsonl`.
