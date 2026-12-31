@@ -578,10 +578,11 @@ def widen_dimension(dimension: Dimension, meta_a: dict[str, Any], meta_b: dict[s
     if dimension.kind == DimensionKind.INTERVAL:
         a = parsed_coordinate(dimension, meta_a)
         b = parsed_coordinate(dimension, meta_b)
-        if a is None:
-            return b
-        if b is None:
-            return a
+        if a is None or b is None:
+            # A side with no dates has no end (athenaeum#4541), so neither has the
+            # cover. The other side's start is kept.
+            known = a or b
+            return None if known is None else (known[0], None)
         a_from, a_until = a
         b_from, b_until = b
         # An open (None) bound on EITHER side already covers everything on
