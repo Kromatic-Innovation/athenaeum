@@ -2857,6 +2857,31 @@ def check_contact_record_owner(config: dict, store: StorageFacade) -> CheckResul
     )
 
 
+def check_do_not_email_marks(config: dict, store: StorageFacade) -> CheckResult:
+    """WARN when a do-not-email mark was not seen before athenaeum#4550. Read-only."""
+    from athenaeum.contact_record_check import marks_not_seen_before
+    from athenaeum.storage import StorageConfigError
+
+    name = "do_not_email_marks"
+    try:
+        people = marks_not_seen_before(store, config)
+    except StorageConfigError as exc:
+        return CheckResult(name, "skip", f"storage config invalid: {exc}")
+    except (OSError, ValueError) as exc:
+        return CheckResult(name, "warn", f"the records could not be read ({type(exc).__name__})")
+    if not people:
+        return CheckResult(name, "ok", "every do-not-email mark was seen by earlier versions too")
+    more = f"; and {len(people) - 20} more" if len(people) > 20 else ""
+    return CheckResult(
+        name,
+        "warn",
+        f"{len(people)} person(s) are not to be mailed, by a contact record versions up to 0.39.1 "
+        f"did not look at, or one that cannot be read: {'; '.join(people[:20])}{more}",
+        fix="check whether they were mailed; the next `athenaeum run` puts a mark on the page, "
+        "and a record that cannot be read has to be repaired",
+    )
+
+
 #: advice the rows that read history share: a branch can be there with no commit
 _UNBORN_ADVICE = (
     "; where the current branch has no commit but others do, restore it or commit on it"
@@ -4122,6 +4147,7 @@ def run_checks(
         _refusable(
             "contact_record_owner", lambda: check_contact_record_owner(config, store)
         ),
+        _refusable("do_not_email_marks", lambda: check_do_not_email_marks(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),
         _refusable("intake_roots", lambda: check_intake_roots(config, store, resolved_cache_dir)),
         _refusable("multi_target_divergence", lambda: check_multi_target_divergence(config, store)),

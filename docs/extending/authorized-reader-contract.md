@@ -80,6 +80,17 @@ logs that it was.
 a page only. When a page holds only that bare mark, a caller who may read the
 record gets the record's reason, date and source.
 
+A person can have several contact records. `read_entity`, `read_entities` and
+`read_identifier_facts` read all of them: a mark on any record counts, with its reason, date and
+source, and so does a closed address. For an address several people have, `read_identifier_facts`
+counts a mark on any record or page of any of them. When a record that may be the person's cannot
+be read, the answer is `do_not_email.marked` with a `reason` that says so, because nobody knows
+what is in it. A broken record may be theirs when their `uid`, as a word, or one of their addresses
+is anywhere in it. The log names the file, once. `read_entity` with the contact details names it in
+the reason too; nobody else gets the name, since it is made from an address. The nightly run does not copy that to the page. Versions up to 0.39.1 read the first record
+only; `athenaeum doctor` names the people that made a difference for, in the row
+`do_not_email_marks`.
+
 ## 1. The authorized-reader model
 
 `pii: excluded` in `athenaeum.yaml`'s `storage.mapping` keeps a class of data

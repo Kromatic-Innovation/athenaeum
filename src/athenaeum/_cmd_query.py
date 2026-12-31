@@ -939,14 +939,14 @@ def _excluded_suffix_for_hit(
         )
         indexes[surface_class] = index
 
-    record_path = index.by_uid(uid)
-    if record_path is None:
+    records = index.records_of(uid)
+    if not records:
         return ""
 
     fields, redactions, _ = pii.assemble_excluded_read(
         page_path,
         fm,
-        pii.read_bounce_record(record_path),
+        pii.read_person_records(records),
         surface_class=surface_class,
         config=config,
         include_excluded=True,
