@@ -289,6 +289,10 @@ class _Pointers:
                 return read[0]
         return None
 
+    def stands(self, record_id: str, ref: str) -> bool:
+        """Whether the pointer to the card *record_id* is on the page *ref*."""
+        return ref in self._every_page[0].get(record_id, {})
+
     def page(self, ref: str) -> _Page | None:
         """The page *ref*, with the pointer or not."""
         found = self.named(ref)
@@ -531,8 +535,8 @@ def _field_to_offer(one: _Open, offered: set[str], config: dict[str, Any] | None
 
 #: Where the value of a question is shown.
 _WHERE_TO_READ = (
-    "The list of open decisions with include_sensitive=true shows the value, and what a model "
-    "took it for if it said so."
+    "`athenaeum decisions list --include-sensitive` shows the value, and what a model took it "
+    "for if it said so."
 )
 #: The allowlist is synced, so it lets nothing back on a page.
 _ALLOWLIST = (
@@ -712,8 +716,8 @@ def _group_words(
         f"{len(ones)} values. The librarian took them off the page {page} because they may be "
         f"private (rule {rule}). Only you can say that they are not. A pointer stands in the "
         "place of each. When more values of this rule leave the page, this question is about "
-        "them too, and their number here changes. The list of open decisions with "
-        "include_sensitive=true shows the values, and what a model took each for if it said "
+        "them too, and their number here changes. `athenaeum decisions list "
+        "--include-sensitive` shows the values, and what a model took each for if it said "
         f"so.{named}{short}\n"
         "Answer `private`: all of them stay off this page, and nobody asks again.\n"
         f"Answer `not private`: these {len(ones)} go back where their pointers stand on "
@@ -1240,6 +1244,11 @@ def _settled_already(
     if taken.count or taken.stuck:
         return "applied", taken.said()
     if any(row.outcome == OUTCOME_CLEAR for row in said):
+        if taken.not_there:
+            return "applied", (
+                "written down for later notes. The value was not on the page: its pointer "
+                "stands there, so there was nothing to take off"
+            )
         return "applied", (
             "written down for later notes. The privacy rules do not find the value on the page "
             "now, so nothing was taken off it: look at the page yourself"
@@ -1267,6 +1276,8 @@ class _Taken:
     count: int = 0
     left: int = 0
     stuck: int = 0
+    #: The pointer of every value taken back still stands on its page.
+    not_there: bool = False
 
     def said(self) -> str:
         if self.left:
@@ -1305,7 +1316,17 @@ def _private_again(
         if row.outcome == OUTCOME_CLEAR
     ]
     append_clears(store, revoked, key=key)
+    pointed: set[tuple[str, str, str]] = set()
     for cards, card in _with_open_ones(every_cards(store, config, key)):
+        value = cards.value_of(card.record_id)
+        if value is not None:
+            pointed.update(
+                (row.page, row.rule, row.key)
+                for row in said
+                if row.rule == cards.rule
+                and row.key == key.of(value)
+                and pointers.stands(card.record_id, row.page)
+            )
         for page, status in card.statuses.items():
             if status in (STATE_OWNER_SAID, STATE_NO_PLACE) and any(
                 row.page == page and row.rule == cards.rule for row in said
@@ -1314,7 +1335,8 @@ def _private_again(
                 keys = {row.key for row in said if row.page == page and row.rule == cards.rule}
                 if value is not None and key.of(value) in keys:
                     cards.set_statuses(card.record_id, {page: STATE_MATCHED})
-    taken = _Taken()
+    cleared = [row for row in said if row.outcome == OUTCOME_CLEAR]
+    taken = _Taken(not_there=all((r.page, r.rule, r.key) in pointed for r in cleared))
     for ref in sorted({row.page for row in said}):
         page = pointers.page(ref)
         keys = {row.key for row in said if row.page == ref}

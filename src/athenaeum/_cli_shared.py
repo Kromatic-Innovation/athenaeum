@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import json
 import sys
 from collections.abc import Callable, Iterator
 from datetime import date
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT, UnusableConfig, resolve_cache_dir
 from athenaeum.layout_migrate import link_target, linked_wiki_message
 from athenaeum.storage import local, page_changes
 
@@ -61,6 +62,21 @@ def _no_history_declared(store: storage.StorageFacade, command: str) -> bool:
         return False
     print(f"no history: storage.history is none, so `{command}` has no snapshot to restore.")
     return True
+
+
+def _refuse_unusable_config(config: dict[str, Any], *, as_json: bool = False) -> int | None:
+    """The exit code for a command that would do nothing, or act on the defaults, because
+    ``athenaeum.yaml`` cannot be used; ``None`` when the settings are good.
+
+    One line on stderr; with *as_json*, stdout gets one JSON object too.
+    """
+    if not isinstance(config, UnusableConfig):
+        return None
+    message = f"{config.reason}; nothing was done."
+    if as_json:
+        print(json.dumps({"ok": False, "error": message}))
+    print(f"error: {message}", file=sys.stderr)
+    return 1
 
 
 def _resolve_knowledge_root(args: argparse.Namespace, attr: str = "path") -> Path:

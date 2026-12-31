@@ -47,6 +47,7 @@ from athenaeum.models import (
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
+from athenaeum.page_names import page_uid
 from athenaeum.person_hints import build_hint_action, build_person_hints, cap_hint_claims
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import ExcludedRecordIndex
@@ -1064,6 +1065,13 @@ def process_one(
     uid_bind_value = str(raw_meta.get("uid", "") or "").strip()
     uid_bound_action: EntityAction | None = None
     if uid_bind_value:
+        uid_bind_value = page_uid(
+            uid_bind_value,
+            lambda wanted: index.get_by_uid(wanted) is not None,
+            store=store,
+            config=config,
+            location=wiki_location,
+        )
         bound_path = index.get_by_uid(uid_bind_value)
         if bound_path is not None and path_exists(bound_path):
             bound_meta, _ = parse_frontmatter(read_text(bound_path))

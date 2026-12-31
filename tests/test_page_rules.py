@@ -21,7 +21,7 @@ from athenaeum.intake_destination import destination_for_new_entity, vault_page_
 from athenaeum.librarian import reindex
 from athenaeum.models import WikiEntity
 from athenaeum.recall_service import entity_read
-from athenaeum.search import query_fts5_index
+from athenaeum.search import FTS5Backend, query_fts5_index
 from athenaeum.storage import UndoError, content_reader_for
 from athenaeum.storage.loading import load_config
 from athenaeum.storage_move import move_ruled_pages, plan_ruled_pages
@@ -991,3 +991,50 @@ def test_a_copy_in_another_private_store_is_named_in_the_report(
     assert cli.main(["storage", "move-private", "--path", str(root), "--apply"]) == 0
     assert "a page with its uid is in 'hr' too; it stays there" in capsys.readouterr().out
     assert copy.is_file() and (root / MOVED / PERSON_PAGE).is_file()
+
+
+def test_the_record_of_the_settings_is_no_page_of_the_rules(root: Path, cache: Path) -> None:
+    """``wiki/_store/settings-seen`` (athenaeum#4552) stays where it is."""
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config(TYPE_RULE, LABEL_RULE)), "utf-8")
+    record = root / "wiki" / "_store" / "settings-seen"
+    with opened(root) as store:
+        store.pages.put("aaaa0008-reed.md", b"---\nuid: aaaa0008\nname: Reed\n---\n\nMats.\n")
+    said = record.read_bytes()
+    with opened(root) as store:
+        plan = plan_ruled_pages(load_config(root), store)
+    assert "settings-seen" not in str(plan)
+    assert move(root).moved
+    assert record.read_bytes() == said
+    assert not [p for p in (root / "vault").rglob("*") if "settings-seen" in p.name]
+    assert move(root).moved == []
+    with opened(root) as store:
+        FTS5Backend().build_index(store, cache, config=load_config(root))
+    assert not [n for n in FTS5Backend().list_surface(cache, "wiki") if "settings-seen" in n]
+
+
+def test_a_new_rule_makes_one_index_build_read_every_page(root: Path, cache: Path) -> None:
+    """A page a rule selects leaves the index at the next build, and the builds after that are
+    as short as before (athenaeum#4552)."""
+    from athenaeum import search
+
+    (root / "wiki" / "plans.md").write_text(
+        "---\nuid: aaaa0007\nname: Plans\ntype: staff-file\n---\n\nPlans.\n", "utf-8"
+    )
+
+    def build() -> tuple[bool, set[str]]:
+        """Whether this build had to read every page, and what is in the index after it."""
+        settings = load_config(root)
+        before = search._load_manifest(cache / search._FTS5_MANIFEST)
+        full = search._exclusions_changed(before, settings)
+        with opened(root) as store:
+            FTS5Backend().build_index(store, cache, config=settings)
+        return full, set(FTS5Backend().list_surface(cache, "wiki"))
+
+    assert "plans.md" in build()[1]
+    assert build()[0] is False
+
+    rules = config(LABEL_RULE, TYPE_RULE)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(rules), "utf-8")
+    full, pages = build()
+    assert full and "plans.md" not in pages
+    assert build() == (False, pages) and build() == (False, pages)

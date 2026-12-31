@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import access, doctor, storage
+from athenaeum import access, cli, doctor, storage
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding, settle_text
 from athenaeum.storage import filestore, keep_local, load_config
@@ -27,12 +27,14 @@ from tests.privacy_support import (
     PERSON_PAGE,
     PERSON_UID,
     PRIVATE_EMAIL,
+    Model,
     allow,
     compile_store,
     files_holding,
     ledger_rows,
     note,
     opened,
+    page,
     seed,
     text_of,
     two_notes,
@@ -556,3 +558,108 @@ def test_a_hold_says_how_to_rename_a_page() -> None:
     held = [Held("contact-details", "phone", 1)]
     assert "entity rename --uid abc123 " in describe("abc123", held)
     assert "entity rename" not in describe("name:Pine", held)
+
+
+@TRANSPORTS
+def test_a_run_that_cannot_read_the_allowlist_withholds_and_revokes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    listed, other = "desk@moss.example.com", "hello@moss.example.com"
+    # git cannot commit a file it cannot read, whatever the file is
+    root = seed(tmp_path / "k", {"storage": {"history": "none"}})
+    allowlist = root / "wiki" / "_pii-allowlist.yml"
+    allowlist.write_text(f"- value: {listed}\n  reason: the desk\n", encoding="utf-8")
+    note(root, 0, page("bbbb0001", "company", "Moss", f"Write {listed}."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    ledger = root / "wiki" / "_privacy_clears.jsonl"
+    before = ledger.read_bytes()
+    allowlist.chmod(0)
+    try:
+        note(root, 1, page("cccc0001", "company", "Reed", f"Write {listed} or {other}."))
+        assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+    finally:
+        allowlist.chmod(0o644)
+
+    (made,) = (root / "wiki").glob("cccc0001*.md")
+    text = made.read_text(encoding="utf-8")
+    assert listed not in text and other not in text
+    assert b"revoked" not in ledger.read_bytes()[len(before) :]
+
+
+@TRANSPORTS
+@pytest.mark.parametrize(
+    "field",
+    ["description: Reach {value}", "links_to: ['Reach {value}']"],
+    ids=["text", "list"],
+)
+@pytest.mark.parametrize("entry", ["value", "pattern"])
+def test_a_listed_value_stays_in_a_field_with_other_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, entry: str, batch: bool
+) -> None:
+    listed = "desk@moss.example.com"
+    root = seed(tmp_path / "k", {})
+    written = listed if entry == "value" else r"'desk@moss\.example\.com'"
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- {entry}: {written}\n  reason: the desk\n", encoding="utf-8"
+    )
+    line = field.format(value=listed)
+    note(
+        root,
+        0,
+        f"---\nuid: cccc0077\ntype: company\nname: Fern Co\n{line}\n---\n\n"
+        f"# Fern Co\n\nReach {listed}\n",
+    )
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    (made,) = (root / "wiki").glob("cccc0077*.md")
+    assert made.read_text(encoding="utf-8").count(listed) == 2
+    assert "[sensitive:" not in made.read_text(encoding="utf-8")
+
+
+@TRANSPORTS
+def test_a_field_with_a_value_that_is_not_listed_leaves_as_a_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    listed, other = "desk@moss.example.com", "other@moss.example.com"
+    root = seed(tmp_path / "k", {})
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- value: {listed}\n  reason: the desk\n", encoding="utf-8"
+    )
+    note(
+        root,
+        0,
+        f"---\nuid: cccc0077\ntype: company\nname: Fern Co\n"
+        f"description: Reach {listed} or {other}\n---\n\n# Fern Co\n\nReach {listed}\n",
+    )
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    (made,) = (root / "wiki").glob("cccc0077*.md")
+    head, body = made.read_text(encoding="utf-8").split("# Fern Co")
+    assert listed not in head and other not in head and "[sensitive:" in head
+    assert f"Reach {listed}" in body
+
+
+@pytest.mark.parametrize("how", ["folder", "broken link"])
+def test_no_file_in_place_of_the_allowlist_is_said(tmp_path: Path, how: str) -> None:
+    root = seed(tmp_path / "k", {})
+    at = root / "wiki" / "_pii-allowlist.yml"
+    at.mkdir() if how == "folder" else at.symlink_to(root / "nowhere")
+    with opened(root) as store:
+        checked = doctor.check_allowlist(store)
+    assert checked.status == "warn"
+
+
+@pytest.mark.parametrize("mode", [0, 0o400], ids=["000", "400"])
+def test_a_run_over_a_wiki_it_cannot_read_says_so_in_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: int
+) -> None:
+    root = seed(tmp_path / "k", {})
+    (root / "wiki").chmod(mode)
+    try:
+        assert cli.main(["run", "--path", str(root)]) == 1
+    finally:
+        (root / "wiki").chmod(0o755)
+    said = capsys.readouterr().err
+    assert "a file or folder athenaeum needs cannot be read" in said and "Traceback" not in said

@@ -424,7 +424,7 @@ def _serve(args: argparse.Namespace) -> int:
         fetch_discovery_document,
         resolve_audit_log_file,
     )
-    from athenaeum.config_core import UnusableConfig, resolve_cache_dir
+    from athenaeum.config_core import HARMLESS_SETTING, UnusableConfig, resolve_cache_dir
     from athenaeum.mcp_server import create_server
     from athenaeum.recall_settings import resolve_search_backend
     from athenaeum.remote_policy import RemotePolicyError, build_remote_policy
@@ -479,7 +479,12 @@ def _serve(args: argparse.Namespace) -> int:
     transport = resolve_serve_transport(cfg, getattr(args, "transport", None))
     if transport == "http" and isinstance(cfg, UnusableConfig):
         # Who may connect and what they may read is in that file.
-        print(f"error: {cfg.reason}. The server was not started.", file=sys.stderr)
+        note = (
+            " With that key the server starts with no `access:` block."
+            if HARMLESS_SETTING in cfg.reason
+            else ""
+        )
+        print(f"error: {cfg.reason}. The server was not started.{note}", file=sys.stderr)
         return 1
     serve_host = resolve_serve_host(cfg, getattr(args, "host", None))
     serve_port = resolve_serve_port(cfg, getattr(args, "port", None))

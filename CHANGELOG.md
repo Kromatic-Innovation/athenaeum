@@ -90,6 +90,29 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The server does not start without its settings. In a store that had settings, an empty
+  or missing `athenaeum.yaml` stops every write, `run`, `reindex` and `serve --transport
+  http`; the message says how to restore it, or which key to write to go on with the
+  defaults. A `storage:`, `privacy:` or `access:` that had content and is now empty stops them
+  too; delete its line if you emptied it on purpose. A store that never had settings goes on as
+  before. If you deleted the file on
+  purpose and committed that, this stops you at the first run: write `auto_recall: true`
+  into a new `athenaeum.yaml` to go on (athenaeum#4552).
+- A section such as `storage: 7` that is not a set of fields is refused like broken YAML.
+  `athenaeum doctor` and the session start warn about an empty file and a misspelt
+  `storage:` key (athenaeum#4552).
+- `athenaeum reindex` and every other index build stop when the settings cannot be used;
+  the old index stays in use (athenaeum#4552).
+- `ingest-merges`, `ingest-answers`, `reresolve-questions`, `access migrate`,
+  `dedupe persons --apply` and `decay-sweep --apply` exit 1 and say on stderr that
+  `athenaeum.yaml` cannot be used, where they did nothing and exited 0
+  (athenaeum#4531).
+- So do `privacy settle`, `privacy scrub` and `privacy holds`: the rules they go by are in
+  that file (athenaeum#4552).
+- So do `repair`, `storage move-private`, `pii-restore`, `fold-migrate`, `dedupe
+  wiki-pages`, `access log archive`, `calibration review` and `close-not-applicable`, and
+  `decisions scan-retractions`, `revalidate`, `recompare` and `scrub-pii`. Some of them
+  reported that there was nothing to do (athenaeum#4531).
 - **A page with an email address, phone number or street address that nobody decided about
   is no longer written.** Just before any page others may read is written, its text is
   checked against the privacy rules. A flagged value that neither the librarian, you nor
@@ -205,8 +228,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - **How the privacy rules read text (athenaeum#4490).** `git@host:path` and `ssh name@host` are
   commands, not email addresses. A street at the end of a sentence is flagged without the full
   stop. A link to a page that `wiki/_index.md` names is left as it
-  is. A flagged `uid` in a note is replaced by a made one. A rename rebuilds `wiki/_index.md` and names markdown links as well as wikilinks.
+  is. A `uid` flagged as an address or a written phone
+  number is replaced by a made one; digits alone stay. A frontmatter block that is a sentence, a
+  list or a number carries no label unless a line in it begins with the label's key. A rename rebuilds `wiki/_index.md` and names markdown links as well as wikilinks.
   The hold message and the questions give the commands to run.
+  A later note that says a replaced uid finds its page. A link with the old uid does not. A
+  `wiki/_pii-allowlist.yml` that cannot be read counts for nothing, and `status` and `doctor` say
+  so. With git history on, a run still stops at its first commit, before it writes, as for any
+  file it cannot read.
 - **A drop's excerpt follows the privacy rules like a page does (athenaeum#4490).** A marker
   stands for each flagged value that the allowlist does not name, in the excerpt and the reason
   of a row in `wiki/_drops.jsonl`.
@@ -357,14 +386,34 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `athenaeum run` that has no right to a file or folder it needs ends with one
+  line and exit 1, not a traceback. `doctor` warns when something that is no file stands in
+  place of `wiki/_pii-allowlist.yml`. A later note finds the page made for a flagged `uid` also
+  after that address was put on the allowlist or its rule was changed, and that page counts also
+  when it has left the wiki for a private store, so no public page is started. Where there is a
+  place for private pages and the store's key cannot be read, a note with a `uid` of another
+  system waits. A list of private places that cannot
+  be read, or is no regular file, is taken as damaged: the notes that may need it wait, and the
+  run does not stop (athenaeum#4490).
+
 - **A note nothing is made from leaves a trace in batch mode too** (athenaeum#4542). In `--batch-mode` a note the classifier assigned to nothing was deleted without a row in the drop ledger, so `athenaeum drops restore` could not find it, a note with a stricter label also got no card, and `librarian.drop_action: quarantine` was not applied. Both ways of running now write the same row and card. Also, the synchronous run checks whether a label changed before it checks a page for held values, as batch does, so a page that is not written records no hold.
 - A do-not-email mark counts on whichever contact record of a person it is. Versions up to 0.39.1
   read the first of several records only, so a mark on another one was not seen until a nightly run
-  had copied it to the page. `read_entity`, recall and `athenaeum query` with private fields, and
+  had copied it to the page. `read_entity`, `athenaeum recall --include-sensitive` and
   the calls adapters use now read all records of the person, with their addresses, numbers and
   bounce marks. When one of them cannot be read, the answer is that the person is not to be mailed,
   and why. `athenaeum doctor` names whose mark was not seen, in the row `do_not_email_marks`
   (athenaeum#4550).
+- A do-not-email mark stays when a contact record is folded into another one. Versions up to 0.39.1
+  carried over its addresses only, so after an approved merge of two people the one who stayed had
+  both addresses and no mark, when only the contact record had it. The end of an address that stands
+  at the top of a bounce record, private sections, fields of your own and text below the fields are
+  carried as well; what has no place goes below the fields, under a heading that says where it is
+  from. A merge is refused while a contact record that may be the absorbed person's cannot be read.
+  A caller who may not read the contact records and approves a merge over MCP merges nothing;
+  `athenaeum ingest-answers` on the machine does it later.
+  `athenaeum doctor` names the people whose mark an earlier fold lost, in the row
+  `do_not_email_marks`: look at them once after the update (athenaeum#4556).
 - A contact record is only ever the one of the person its `uid` names. A new record whose file name
   is taken by somebody else gets another name, where versions 0.22.43 to 0.39.1 wrote into that
   file and changed its `uid`. This holds for every command that makes a contact record. Two runs

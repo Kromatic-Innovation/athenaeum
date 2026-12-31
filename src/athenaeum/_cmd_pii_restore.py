@@ -41,6 +41,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _no_history_declared,
     _refuse_external_wiki_root,
+    _refuse_unusable_config,
     _resolve_knowledge_root,
     wiki_root_location,
 )
@@ -115,6 +116,9 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     refused_wiki = _refuse_external_wiki_root("pii-restore", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
         return refused_wiki
+    unusable = _refuse_unusable_config(load_config(knowledge_root))
+    if unusable is not None:
+        return unusable
     store = storage.facade_for(knowledge_root)
     if args.wiki_root is not None and (
         wiki_root_location("pii-restore", store, args.wiki_root) is None

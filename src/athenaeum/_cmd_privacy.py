@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
+    _refuse_unusable_config,
     _resolve_knowledge_root,
     exit_when_compile_disabled,
 )
@@ -101,8 +102,19 @@ def cmd_privacy(args: argparse.Namespace) -> int:
         return _dispatch(args)
 
 
+def _unusable(args: argparse.Namespace) -> int | None:
+    """The exit code when ``athenaeum.yaml`` cannot be used: the rules to decide, report and
+    move by are in it, and the defaults have none of them (athenaeum#4552)."""
+    from athenaeum.storage import load_config
+
+    config = load_config(_resolve_knowledge_root(args))
+    return _refuse_unusable_config(config, as_json=args.json)
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     target = getattr(args, "privacy_target", None)
+    if target in ("holds", "settle", "scrub") and (refused := _unusable(args)) is not None:
+        return refused
     if target == "holds":
         return _cmd_holds(args)
     if target == "settle":
@@ -287,7 +299,7 @@ def _count(args: argparse.Namespace) -> int:
     elif found:
         print(
             "These pages stay as they are and can be edited. One is held only when its text "
-            "would go to a new page, as in a rename, a split or a merge. Without --dry-run "
+            "would go to a new page, as in a split or a merge. Without --dry-run "
             f"the model is asked about each page, at least {len(found)} question(s) to it, and "
             f"these {sum(by_rule.values())} value(s) leave their pages. You are asked about "
             "each that the model does not call private; more than three of one rule on a page "

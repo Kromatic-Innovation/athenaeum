@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -50,6 +51,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.page_names import page_uid
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry
 from athenaeum.pii import (
     OBSERVED_CONTACT_OTHER_ENTITY,
@@ -77,6 +79,26 @@ from athenaeum.storage import (
 from athenaeum.stricter_note import guard_for
 
 log = logging.getLogger(__name__)
+
+
+def _pinned(
+    meta: dict[str, Any],
+    has_page: Callable[[str], bool],
+    store: _storage.StorageFacade | None,
+    config: dict[str, object] | None,
+    location: str | None,
+) -> str:
+    """The uid of the page the note with *meta* names, ``""`` when it names none."""
+    uid = str(meta.get("uid", "") or "").strip()
+    if store is None or store is MISSING:
+        return uid
+    return page_uid(
+        uid,
+        has_page,
+        store=store,
+        config=config,
+        location=location,
+    )
 
 
 def tier0_handle_upsert(
@@ -151,7 +173,6 @@ def tier0_handle_upsert(
     meta, _ = parse_frontmatter(raw.content)
     if not meta:
         return None
-    uid = str(meta.get("uid", "") or "").strip()
     etype = str(meta.get("type", "") or "").strip()
     name = str(meta.get("name", "") or "").strip()
     # type + name are always required; uid is resolved by name below when the
@@ -167,6 +188,17 @@ def tier0_handle_upsert(
         return None
 
     target_registry = person_registry if etype == PERSON_TYPE else None
+    uid = _pinned(
+        meta,
+        lambda wanted: (
+            target_registry.get_by_uid(wanted) is not None
+            if target_registry is not None
+            else index.get_by_uid(wanted) is not None
+        ),
+        store,
+        config,
+        location,
+    )
 
     guard = None
     if store is not MISSING:
@@ -513,7 +545,9 @@ def tier0_bounce_verdict_mark(
     )
 
     meta, _ = parse_frontmatter(raw.content)
-    pinned_uid = str(meta.get("uid", "") or "").strip()
+    pinned_uid = _pinned(
+        meta, lambda wanted: index.get_by_uid(wanted) is not None, store, config, location
+    )
     if pinned_uid:
         existing_path = index.get_by_uid(pinned_uid)
         if existing_path is None or not path_exists(existing_path):
@@ -702,7 +736,9 @@ def tier0_do_not_email_mark(
     if fact is None:
         return None
 
-    pinned_uid = str(meta.get("uid", "") or "").strip()
+    pinned_uid = _pinned(
+        meta, lambda wanted: index.get_by_uid(wanted) is not None, store, config, location
+    )
     if pinned_uid:
         existing_path = index.get_by_uid(pinned_uid)
         if existing_path is None or not path_exists(existing_path):

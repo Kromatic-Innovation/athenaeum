@@ -11,6 +11,20 @@ pages](#keep-whole-pages-in-a-private-store).
 
 ## Write a rule
 
+The rules live in your settings, so a store that had settings does not go on without them:
+an empty or missing `athenaeum.yaml` stops every write, and so does a `storage:`, `privacy:`
+or `access:` that is there and empty if that section held something before. If you emptied it
+on purpose, delete its line. A file cut short in the middle of a section cannot be told from
+a complete one. A store had settings when one of those three sections held
+something you set. It is known from the committed
+versions of the file and from the record `wiki/_store/settings-seen`, which holds the names
+of those sections and nothing else. It is written with the first page written
+after you upgraded and committed with that page. Limit: a store that has only taken
+`remember` notes since then has no record; what you committed still counts. A store with neither,
+such as one that never committed the file and has not written a page since you upgraded, gets the
+defaults; `athenaeum doctor` warns about an empty file there. A page that a new rule makes
+private leaves the search index at the next ordinary `athenaeum reindex`.
+
 Put rules in `athenaeum.yaml`:
 
 ```yaml
@@ -291,8 +305,14 @@ your answer is refused as `stale`, nothing is written down, and the question is 
 again. The values and the words of the page beside a question come from the private records, not
 from that file.
 
+A `wiki/_pii-allowlist.yml` that may be there and cannot be read counts for nothing: what a rule
+flags is withheld, and nothing that was cleared is taken back. A value it allowed can leave a
+page that is merged into meanwhile. Answer its question to put it back. `athenaeum doctor` says
+so.
+
 Without an answer the value stays private, for good. No model is asked about it any more.
-Only a person can answer: an agent, triage and a client over HTTP cannot.
+Only a person can answer `not private` or `approve`: an agent, triage and a client over HTTP
+cannot. `private` needs no terminal. It makes nothing public, but it closes the question.
 
 An answer that makes something public or adds a rule (`not private`, `approve`) is only taken
 from `athenaeum decisions answer` or `athenaeum decisions review` in a terminal on this machine.
@@ -409,8 +429,13 @@ made with your store's key, and the names of the note files leave the headings o
 the text and the heading the value leaves a pointer, and you get the usual question. A value that
 was only in the name is put at the end of the text for that. File names in links are cleaned in
 the same way, unless they are those of a page that `wiki/_index.md` names, which a page with a
-stricter label is not. A merge leaves a `[[link]]` or a markdown link to such a page as it is. A `uid` in a note that a rule flags is replaced by a
-made one, because it starts the file name.
+stricter label is not. A merge leaves a `[[link]]` or a markdown link to such a page as it is. A `uid` of digits alone is an identifier and stays; one
+that a rule flags as an address, or as a phone number written with `+`, spaces, brackets, dots or
+hyphens, is replaced by a made one, because it starts the file name. A later note that says the
+old `uid` finds the page again, also after its rule was changed or the address was listed. A link
+that uses the old `uid` does not. The made `uid` follows from the old one and the store's key, so
+keep that key file, `_attribution/_key` in your private location, in your backup: without it,
+notes with an address as `uid` can start a new page.
 
 A shortened name never leads to another page: two notes that name different people "Ann Reed" and
 a number get two pages, and so do two notes about the same one. No later note joins such a page by
@@ -812,7 +837,8 @@ The list is made at the end of each run and holds no names, only hashes. It is i
 cache directory, in `storage_moves/`. **If you clear the cache while the location is away, this
 machine no longer knows which pages are there, and a note can start a public page for one of
 them.** The next run with the location connected makes the list again. When the list is damaged,
-notes wait until every location your rules name is there. When you have deleted the folder
+cannot be read, or something that is no regular file stands in its place, notes wait until every
+location your rules name is there. When you have deleted the folder
 `whole-pages/` for good, make an empty one, or those notes wait for ever. Another machine that
 never had the location has no such list.
 
@@ -857,6 +883,10 @@ reading. The same key under `metadata:` counts as a label too, as `metadata.type
 counts as a type; with both, the stricter one. A label cannot be told when it is not in `order`, or when the opening
 frontmatter block cannot be read, has the key twice, follows blank lines, is
 followed directly by a second block, or writes the key in another case.
+
+A block that is a sentence, a list or a number is the note's own text and carries
+no label. It cannot be told when a line in it begins with the key, also indented,
+quoted or in a list.
 
 Everything else is text, however much it looks like a label: a line in the body,
 a key nested under any other key than `metadata`, a block in a code fence, TOML frontmatter, and

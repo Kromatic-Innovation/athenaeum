@@ -652,15 +652,24 @@ def _view_write(
                 mark_raw = (inner, access.location, b"")  # an append here creates the item
             elif not access.facade._raw_unadopted(inner, access.location, existing):
                 mark_raw = (inner, access.location, existing)
+    def note() -> None:
+        # athenaeum#4552: a page was written, so the record of the settings goes with it
+        if access.facade is not None and access.rel is not None:
+            access.facade._note_page_write(
+                *_privacy_object(access.rel, access.layout, _intake_of(access))
+            )
+
     if op == "put":
         if not erasure:
             _view_undo(view, access, name, replaced=True)
         version = engine.put(name, stored, expect, mode, modified)
+        note()
         if mark_raw is not None:
             access.facade._mark_view_raw(mark_raw[0], mark_raw[1], stored)
         return version
     if op == "append":
         engine.append(name, stored, 0o644 if mode is None else mode, whole_lines)
+        note()
         if mark_raw is not None:
             if whole_lines:
                 stored = _backend.line_break(mark_raw[2][-1:], stored) + stored
@@ -676,6 +685,7 @@ def _view_write(
     else:  # the step changed the bytes: the destination gets them, the source goes
         engine.put(name, stored, ANY if overwrite else None, None, None)
         engine.delete(src, ANY)
+    note()
     return None
 
 

@@ -764,14 +764,31 @@ def _everywhere(text: str, part: str) -> Iterator[tuple[int, int]]:
 
 
 def _whole_fields(
-    found: Iterable[Span], fields: Mapping[tuple[int, int], str]
+    text: str,
+    found: Iterable[Span],
+    fields: Mapping[tuple[int, int], str],
+    may_stay: Callable[[str, str], bool],
 ) -> list[Span]:
-    """*found*, where what a rule flags inside one of *fields* flags the whole field."""
+    """*found*, where what a rule flags inside one of *fields* flags the whole field.
+
+    A field in which *may_stay* ``(rule, value)`` holds for everything a rule flags keeps its
+    values as they were found: no entry names the words around them.
+    """
+    listed = list(found)
     out: dict[Span, None] = {}
-    for span in found:
+    leaving: dict[tuple[int, int], bool] = {}
+    for span in listed:
         for (start, end), name in fields.items():
             if start <= span.start and span.end <= end and span.dropped is None:
-                if span.rule is not None:
+                if (start, end) not in leaving:
+                    leaving[start, end] = any(
+                        one.rule is not None and not may_stay(one.rule, text[one.start : one.end])
+                        for one in listed
+                        if start <= one.start and one.end <= end and one.dropped is None
+                    )
+                if not leaving[start, end]:
+                    out[span] = None
+                elif span.rule is not None:
                     out[Span(start, end, span.rule, name)] = None
                 break
         else:
@@ -796,13 +813,14 @@ class _Reading:
         config: dict[str, Any] | None,
         fields: Mapping[tuple[int, int], str] | None = None,
         linked: Sequence[tuple[int, int]] = (),
+        may_stay: Callable[[str, str], bool] = lambda _rule, _value: False,
     ) -> None:
         flags = flagged_spans(rules, text, page_type, config)
         found, self.failed, self._kept = flags.spans, flags.failed, flags.pointers
         # A link to a page that is there is left as it is: its name is public already.
         found = [s for s in found if not any(a <= s.start and s.end <= b for a, b in linked)]
         if fields:
-            found = _whole_fields(found, fields)
+            found = _whole_fields(text, found, fields, may_stay)
         places = self._all_places(text, found, linked)
 
         gone = [False] * len(text)
@@ -1136,6 +1154,23 @@ def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
     return out
 
 
+def _listed(page: _Page, value: str, patterns: list[Any]) -> bool:
+    """Whether an entry of the allowlist that names no one value clears *value*. One that
+    names it is a row of the ledger (:func:`_open_page`)."""
+    return pii.allowlist_matches(value, patterns)
+
+
+def _may_stay(page: _Page, rule: str, value: str, patterns: list[Any]) -> bool:
+    """Whether :func:`_decide` clears *value* of *rule* without asking anybody."""
+    if page.clears is None or rule not in page.rules:
+        return False
+    slot = (page.uid, rule, page.key.of(value))
+    if page.clears.kept_private(*slot):
+        return False
+    standing = page.clears.standing(*slot, rule_revision(page.rules[rule]))
+    return standing is not None or _listed(page, value, patterns)
+
+
 def _decide(
     page: _Page,
     items: Sequence[Flagged],
@@ -1157,7 +1192,7 @@ def _decide(
         slot = (page.uid, item.rule, page.key.of(item.value))
         if decided.get(item.id) == CLEAR or page.clears.kept_private(*slot):
             continue
-        if pii.allowlist_matches(item.value, patterns):
+        if _listed(page, item.value, patterns):
             decided[item.id] = CLEAR  # a pattern has no one value a row could name
     # What one rule matched is off the page, whatever another rule would say of it.
     matched = {i.norm for i in items if decided.get(i.id) == MATCH}
@@ -1444,7 +1479,24 @@ def settle_text(
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
     linked = page_links(context.store, context.config, text, location=context.location)
-    reading = _Reading(rules, text, page_type, context.config, fields, linked)
+    opened: list[tuple[_Page, list[Any]]] = []
+
+    def this_page() -> tuple[_Page, list[Any]]:
+        if not opened:
+            opened.append(
+                _open_page(
+                    context, uid=page, page_type=page_type, name=page_name, source_ref=source_ref
+                )
+            )
+        return opened[0]
+
+    def may_stay(rule: str, value: str) -> bool:
+        if decider is None:
+            return False
+        state, patterns = this_page()
+        return _may_stay(state, rule, value, patterns)
+
+    reading = _Reading(rules, text, page_type, context.config, fields, linked, may_stay)
     items = reading.items
     if reading.failed:
         if decider is None:
@@ -1463,9 +1515,7 @@ def settle_text(
     asked: frozenset[str] = frozenset()
     stand_ins: dict[tuple[int, int], str] = {}
     if items:
-        state, patterns = _open_page(
-            context, uid=page, page_type=page_type, name=page_name, source_ref=source_ref
-        )
+        state, patterns = this_page()
         decided, seems, asked = _decide(
             state,
             [i for i in items if i.whole],

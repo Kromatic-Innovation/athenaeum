@@ -1825,6 +1825,23 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     )
 
 
+def retired_contact_records(contacts_root: Path) -> Iterator[dict[str, Any]]:
+    """The fields of each record :func:`retire_contact_record` has put away, ``{}`` for one that
+    cannot be read. Read-only."""
+    files = dir_view(Path(contacts_root)).files
+    for listed in files.list():
+        name = listed.key.name
+        if not name.endswith(RETIRED_RECORD_SUFFIX) or _in_whole_pages(name):
+            continue
+        try:
+            meta, _ = parse_frontmatter((files.read(name) or b"").decode("utf-8"))
+        except AccessDenied:
+            raise
+        except (OSError, ValueError):
+            meta = {}
+        yield meta if isinstance(meta, dict) else {}
+
+
 def _in_whole_pages(name: str) -> bool:
     """Whether *name*, below a private location, is a page a privacy rule sent there whole
     (athenaeum#4486). It has the uid of its person and is no contact record."""
@@ -1949,7 +1966,8 @@ class ExcludedRecordIndex:
         # athenaeum#4550: :func:`named_for` of each record without a uid it can answer with.
         self._named: dict[Path, str] = {}
         self._by_name: dict[str, list[Path]] = {}
-        self._broken_text: dict[Path, str] = {}
+        #: The text of each broken record, and the addresses and numbers in it.
+        self._broken_text: dict[Path, tuple[str, set[str]]] = {}
         self._unreadable: list[Path] = []
         self._loaded = False
 
@@ -2131,9 +2149,14 @@ class ExcludedRecordIndex:
             return []
         found = self.all_by_uid(wanted)
         found += [path for path in self.named_after(wanted) if path not in found]
-        if not self.named_after("") and not self._unreadable:
+        if not self._by_name.get("") and not self._unreadable:
             return found
-        listed = [v for path in found for v in identifiers_on_record(read_bounce_record(path))]
+        listed: list[str] = []
+        for path in found:
+            if path in self._keys_of:  # read by this index
+                listed += [key for by_uid, key in self._keys_of[path] if not by_uid]
+            else:
+                listed += identifiers_on_record(read_bounce_record(path))
         return found + [path for path in self.broken_about(wanted, listed) if path not in found]
 
     def broken_about(self, uid: str, identifiers: Iterable[str] = ()) -> list[Path]:
@@ -2143,15 +2166,17 @@ class ExcludedRecordIndex:
         wanted = {normalize_identifier(value) for value in identifiers} - {""}
         word = re.compile(rf"(?<![\w-]){re.escape(uid)}(?![\w-])") if uid else None
         found = []
-        for path in [*self.named_after(""), *self._unreadable]:
-            text = self._broken_text.get(path)
-            if text is None:
-                data = dir_view(path.parent).pages.read(path.name) or b""
+        for path in [*self._by_name.get("", ()), *self._unreadable]:
+            if path not in self._broken_text:
+                # Away for a moment, as in a sync: it is looked for again the next time.
+                data = dir_view(path.parent).pages.read(path.name) if _present(path) else None
+                if data is None:
+                    continue
                 text = data.decode("utf-8", "replace").replace("\0", "")
-                self._broken_text[path] = text
-            if (word is not None and (word.search(text) or path.stem == uid)) or (
-                wanted and wanted & _values_in(text)
-            ):
+                self._broken_text[path] = text, _values_in(text)
+            text, values = self._broken_text[path]
+            named = word is not None and (word.search(text) or path.stem == uid)
+            if (named or wanted & values) and _present(path):
                 found.append(path)
         return found
 
@@ -2383,6 +2408,12 @@ def _unreadable_records(
         return index.unreadable()
     records = iter_contact_records(contacts_root)
     return [path for path in records if _scanned_record(path, filing=True) is None]
+
+
+def read_record(record_path: Path) -> tuple[dict[str, Any], str]:
+    """``(fields, text below them)`` of an existing contact record."""
+    meta, body = parse_frontmatter(_read_page_text(record_path))
+    return (meta if isinstance(meta, dict) else {}), body
 
 
 def read_bounce_record(record_path: Path) -> dict[str, Any]:
@@ -4902,10 +4933,10 @@ def named_for(path: Path, meta: Mapping[str, Any]) -> str | None:
     fields cannot be read, so that nobody knows (:meth:`ExcludedRecordIndex.broken_about`)."""
     if _normalize_frontmatter_uid(meta.get("uid")):
         return None
-    return "" if _is_broken(path, meta) else path.stem
+    return "" if is_broken_record(path, meta) else path.stem
 
 
-def _is_broken(path: Path, meta: Mapping[str, Any]) -> bool:
+def is_broken_record(path: Path, meta: Mapping[str, Any]) -> bool:
     """Whether there is text at *path* and no field could be read from it."""
     return not meta and _present(path) and bool(_read_page_text(path).strip())
 
@@ -4968,7 +4999,7 @@ def read_person_records(
         meta = known[path] if known and path in known else read_bounce_record(path)
         if uid is not None and not _is_about(path, meta, uid):
             continue
-        if _is_broken(path, meta):
+        if is_broken_record(path, meta):
             if path not in _BROKEN_TOLD:
                 _BROKEN_TOLD.add(path)
                 log.warning("contact record %s cannot be read; repair it", path.name)
@@ -4995,7 +5026,7 @@ _ENTRIES_PER_ADDRESS = (
 
 def _with_record(joined: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
     """*joined* with what *meta*, another record of the same person, says."""
-    joined, meta = _close_as_entry(joined), _close_as_entry(meta)
+    joined, meta = close_as_entry(joined), close_as_entry(meta)
     out = dict(joined)
     for name, value in meta.items():
         there = out.get(name)
@@ -5019,7 +5050,7 @@ def _with_record(joined: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]
     return out
 
 
-def _close_as_entry(meta: dict[str, Any]) -> dict[str, Any]:
+def close_as_entry(meta: dict[str, Any]) -> dict[str, Any]:
     """*meta* with the end at its top, which is about its own ``identifier`` only, as an entry
     for that address: beside another record it would be about the wrong one."""
     identifier = str(meta.get("identifier") or "").strip()
@@ -5055,6 +5086,30 @@ def _reads_first(name: str, entry: Any) -> int:
     if name == CONTACT_CLASSIFICATION_FIELD:
         return _classification_rank(str(entry.get("usage_class", "") or ""))
     return 0
+
+
+class TolerantRecordIndex(ExcludedRecordIndex):
+    """An index that lists the records it cannot read and goes on, so that one hides no other
+    (athenaeum#4556). For a caller that says so, or refuses, when there is one."""
+
+    def __init__(self, contacts_root: Path) -> None:
+        super().__init__(contacts_root, filing=True)
+        self._unopened: dict[Path, str] = {}
+
+    def unopened(self) -> dict[Path, str]:
+        """Those that cannot be opened, and why: nobody knows whose they are."""
+        self._ensure_loaded()
+        return dict(self._unopened)
+
+    def _index_record(self, path: Path) -> None:
+        try:
+            super()._index_record(path)
+        except AccessDenied:
+            raise
+        except OSError as exc:
+            self._unreadable.append(path)
+            self._unopened[path] = exc.strerror or type(exc).__name__
+            self._broken_text[path] = "", set()
 
 
 def build_contact_record_uid_index(contacts_root: Path) -> dict[str, Path]:

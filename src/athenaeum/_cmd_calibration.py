@@ -38,7 +38,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from athenaeum import storage
-from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
+from athenaeum._cli_shared import _refuse_unusable_config, _resolve_wiki_root, add_path_json_args
 from athenaeum.audit_settings import (
     resolve_reasoning_tier_any_screen_enabled,
     resolve_reasoning_tier_auditing_enabled,
@@ -303,6 +303,12 @@ def cmd_calibration(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if sub != "summary":  # the two that write
+        unusable = _refuse_unusable_config(
+            load_config(_resolve_wiki_root(args).parent), as_json=args.json
+        )
+        if unusable is not None:
+            return unusable
     if sub == "close-not-applicable":
         # Ledger hygiene, not a tier surface: deliberately NOT behind the
         # reasoning-tier opt-in gate below.

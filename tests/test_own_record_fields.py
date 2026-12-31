@@ -231,6 +231,7 @@ NOT_A_RECORD_WRITER = {
     "pii_attribution.settle_suspect",  # a suspect file
     "storage_migrate.plan_name_email_rename",
     "contact_record_repair.apply_contact_record_repair",
+    "contact_record_fold.carry_the_rest",  # renders fields as text; the two folds write
 }
 
 

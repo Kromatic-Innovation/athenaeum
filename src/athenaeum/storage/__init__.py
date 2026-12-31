@@ -256,7 +256,9 @@ __all__ = [
     "private_names_away",
     "remember_private_pages",
     "private_page_matches",
+    "key_store_is_away",
     "private_page_with",
+    "stored_key_of",
     "whole_page_stores",
     "store_cache_dir",
     "store_config",
@@ -468,6 +470,9 @@ __all__ = [
     "own_config",
     "read_attribution_key",
     "require_usable_config_file",
+    "no_settings_record",
+    "settings_record_set_aside",
+    "settings_notes",
 ]
 
 
@@ -749,6 +754,9 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "AttributionKeyError": ("athenaeum.storage.attribution_key", ""),
     "read_attribution_key": ("athenaeum.storage.attribution_key", ""),
     "require_usable_config_file": ("athenaeum.storage.config_file", ""),
+    "settings_notes": ("athenaeum.storage.config_file", ""),
+    "no_settings_record": ("athenaeum.storage.config_file", ""),
+    "settings_record_set_aside": ("athenaeum.storage.config_file", ""),
     # athenaeum#3526: the generic placement entry points and the places they issue.
     **dict.fromkeys(
         (
@@ -775,7 +783,9 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "private_names_away",
             "remember_private_pages",
             "private_page_matches",
+            "key_store_is_away",
             "private_page_with",
+            "stored_key_of",
             "whole_page_stores",
             "store_cache_dir",
             "store_config",

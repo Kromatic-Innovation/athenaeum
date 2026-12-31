@@ -78,6 +78,7 @@ from athenaeum.merge_settings import (
     resolve_structured_upsert,
 )
 from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
+from athenaeum.page_names import page_uid
 from athenaeum.page_settings import (
     _field_group_identities,
     _warn_field_group,
@@ -486,9 +487,21 @@ def kept_for_private_store(
         return None
     meta, _body = parse_frontmatter(raw.content)
     uid = str(meta.get("uid") or "").strip() if meta else ""
-    if not uid or index.get_by_uid(uid) is not None:
-        return None
+    # Both lookups read the list of pages in private stores, which may not be readable.
     try:
+        if meta:
+            uid = page_uid(
+                uid,
+                lambda wanted: index.get_by_uid(wanted) is not None,
+                store=store,
+                config=config,
+                location=location,
+                private_too=True,
+            )
+            if uid:
+                meta["uid"] = uid
+        if not uid or index.get_by_uid(uid) is not None:
+            return None
         storage.place_of_new_page(store, config or storage.store_config(store), meta)
     except ReadOnlySurfaceError as exc:
         if check_tier0_bounce_conformance(raw.content).conforms:
@@ -540,7 +553,15 @@ def tier0_structured_upsert(
     if spec is None:
         return None
 
-    uid = str(meta.get("uid", "") or "").strip()
+    uid = page_uid(
+        str(meta.get("uid", "") or "").strip(),
+        lambda wanted: index.get_by_uid(wanted) is not None,
+        store=store,
+        config=config,
+        location=location,
+    )
+    if uid:
+        meta["uid"] = uid  # the page's own: a flagged one the note says is not written
     name = str(meta.get("name", "") or "").strip()
 
     def refuse(

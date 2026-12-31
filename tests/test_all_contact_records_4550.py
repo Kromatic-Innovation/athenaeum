@@ -6,8 +6,10 @@ Every person, organisation and address here is invented."""
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -342,6 +344,49 @@ def test_many_reads_scan_the_folder_once(root: Path, monkeypatch: pytest.MonkeyP
             pii.read_entities(store, load_config(root), uids, reader=reader, surface_class="pii")
         )
     assert len(found) == 50 and len(scans) == 1
+
+
+def test_a_broken_record_is_searched_once(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    three(root, "none")
+    (root / "vault" / "b-more.md").write_text(BROKEN, encoding="utf-8")
+    searched: list[str] = []
+    real = pii._values_in
+    monkeypatch.setattr(pii, "_values_in", lambda text: searched.append(text) or real(text))
+    index = pii.ExcludedRecordIndex(root / "vault")
+    assert [len(index.records_of(PERSON_UID)) for _ in range(50)] == [4] * 50
+    assert index.broken_about("", ADDRESSES) == []
+    assert len(searched) == 1
+
+
+@pytest.mark.parametrize("how", ["away", "gone-while-read", "read-fails"])
+def test_a_broken_record_that_was_away_for_a_moment_counts_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A sync or an editor can remove a file and write it again while an index lives."""
+    three(root, "none")
+    broken = root / "vault" / "b-more.md"
+    text = BROKEN.replace("name:", "do_not_email: true\nname:")
+    broken.write_text(text, encoding="utf-8")
+    index = pii.ExcludedRecordIndex(root / "vault")
+    index.uids()
+
+    class Pages:
+        def read(self, name: str) -> bytes | None:
+            if how == "read-fails":
+                raise OSError("away")
+            return None
+
+    with monkeypatch.context() as patch:
+        if how == "away":
+            broken.unlink()
+        else:
+            patch.setattr(pii, "dir_view", lambda folder: SimpleNamespace(pages=Pages()))
+        with contextlib.suppress(OSError):
+            index.broken_about(PERSON_UID)
+    broken.write_text(text, encoding="utf-8")
+    records = index.records_of(PERSON_UID)
+    assert broken in records
+    assert pii.do_not_email_state(pii.read_person_records(records)).marked
 
 
 def test_a_run_puts_a_mark_of_any_record_on_the_page(

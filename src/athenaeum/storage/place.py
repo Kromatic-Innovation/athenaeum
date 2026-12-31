@@ -55,17 +55,19 @@ from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
+from athenaeum.storage.attribution_key import stored_attribution_key
 from athenaeum.storage.backend import ANY
 from athenaeum.storage.facade import StorageFacade, as_store
+from athenaeum.storage.local import LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
-from athenaeum.storage.local import cache_root, probe
-from athenaeum.storage.paths import PathRefused, names_within
+from athenaeum.storage.paths import PathRefused, is_within_path, names_within
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
     WHOLE_PAGES_DIR,
     PrivateStoreAway,
     ReadOnlySurfaceError,
     available_adapters,
+    chosen_private_root,
     page_rule_for,
     placement_for,
     resolve_adapter_for_class,
@@ -370,16 +372,31 @@ def _memory(store: StorageFacade) -> dict[str, Any]:
     ``damaged`` when the list is there and cannot be used: see :func:`_away`."""
     area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
     name = f"places-{store_key(store)}.json"
-    if not area.present(name):
-        return {"places": {}, "moved": {}}
     try:
+        if not area.present(name):
+            listed = area.locate(name)
+            folder, there = probe(listed.parent), probe(listed)
+            # Missing only when nothing is there: a list in a shape that cannot be read,
+            # such as a folder or a link to nothing, is damaged.
+            if not (there.exists or there.is_symlink):
+                if folder.is_dir or not (folder.exists or folder.is_symlink):
+                    return {"places": {}, "moved": {}}
+            raise ValueError("no regular file")
         found = json.loads(area.read(name))
         places = {
             str(location): {"uids": list(kept["uids"]), "names": list(kept["names"])}
             for location, kept in found["places"].items()
         }
         return {"places": places, "moved": dict(found["moved"])}
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,  # also one without read permission
+        RecursionError,  # nested without end
+        LocalRefusal,
+    ):
         log.warning(
             "the list of pages in private stores is damaged. It is made again at the end of a "
             "run in which every such store is there; until then notes that may be about their "
@@ -450,7 +467,7 @@ def remember_private_pages(
         return
     memory = _memory(store)
     before = json.dumps(memory, sort_keys=True)
-    memory.pop("damaged", None)
+    damaged = memory.pop("damaged", False)
     for location, folder in whole_page_folders(config, _knowledge_path(store)):
         if probe(folder).is_dir:
             kept = _kept_in(store, folder).values()
@@ -462,12 +479,44 @@ def remember_private_pages(
     after = json.dumps(memory, sort_keys=True)
     if after != before:
         area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
-        area.put(f"places-{store_key(store)}.json", after.encode("utf-8"))
+        try:
+            area.put(f"places-{store_key(store)}.json", after.encode("utf-8"))
+        except (OSError, LocalRefusal):
+            if not damaged:  # what just left the wiki would be noted nowhere
+                raise
+            log.warning(
+                "the list of pages in private stores cannot be written. Notes that may be about "
+                "their pages wait while a private store is not there"
+            )
 
 
 def private_names_away(store: StorageFacade, config: dict[str, Any] | None) -> frozenset[str]:
     """The :func:`name_key` of each page name in a private store that is not there now."""
     return frozenset(key for kept in _away(store, config).values() for key in kept["names"])
+
+
+def stored_key_of(store: StorageFacade, config: dict[str, Any] | None) -> bytes | None:
+    """:func:`~athenaeum.storage.attribution_key.stored_attribution_key` for *store*: its
+    key, ``None`` when none is found. Makes and writes nothing."""
+    return stored_attribution_key(_knowledge_path(store), config)
+
+
+def key_store_is_away(store: StorageFacade, config: dict[str, Any] | None) -> bool:
+    """Whether the folder chosen for the key is in a private store that is away, or is gone
+    while one is: then no key found, or another one, says nothing about the pages there.
+    Also when it cannot be told whether it is in one, as for a folder that cannot be opened."""
+    home = _knowledge_path(store)
+    place = chosen_private_root(config, home)
+    if place is None or not (away := _away(store, config)):
+        return False
+    adapters = available_adapters(config)
+    try:
+        # The folder may be there again, made empty by this run.
+        return not probe(place).is_dir or any(
+            is_within_path(place, adapters[location].resolve_root(home)) for location in away
+        )
+    except (OSError, PathRefused):
+        return True
 
 
 def private_page_with(

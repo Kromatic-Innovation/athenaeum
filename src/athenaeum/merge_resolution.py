@@ -1080,6 +1080,30 @@ def _carry_to_merged_page(
     return refs, target
 
 
+def _unreadable_contacts_refusal(
+    store: storage.StorageFacade, sources: list[str], target: Path
+) -> dict | None:
+    """The refusal of a fold of a page whose contact record cannot be read (athenaeum#4556)."""
+    from athenaeum.contact_record_fold import refuse_unreadable_contacts
+
+    pages = []
+    for source in sources:
+        if not same_file(Path(source), target):
+            try:
+                pages.append(parse_frontmatter(read_file_text(Path(source)))[0] or {})
+            except READ_ERRORS:
+                continue  # the fold says what is wrong with it
+    why = refuse_unreadable_contacts(store, pages)
+    if why is None:
+        return None
+    return {
+        "ok": False,
+        "error_code": "contact_record_unreadable",
+        "message": why,
+        "resolved_block": None,
+    }
+
+
 def _private_page_refusal(
     store: storage.StorageFacade, pm: PendingMerge, location: str | None
 ) -> dict | None:
@@ -2764,6 +2788,8 @@ def resolve_merge(
                 target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
             ):
                 return refusal
+            if refusal := _unreadable_contacts_refusal(store, _fold_sources, resolved_target):
+                return refusal
             # Issue athenaeum#947 once refused this fold with ``no_git_repo`` on a store
             # with no git history. athenaeum#3790 replaced that gate: every page the
             # fold replaces (the canonical page, each tombstoned source, each
@@ -3031,6 +3057,8 @@ def resolve_merge(
             )
             if contact_fold.records_folded:
                 extra_response["contact_records_folded"] = contact_fold.records_folded
+            if contact_fold.errors:
+                extra_response["contact_records_not_folded"] = contact_fold.errors
     elif decision == "attach-as-subpage":
         # Issue athenaeum#2539: attach the proposal's other source page as a
         # sub-page of its target, instead of merging or rejecting. Folds

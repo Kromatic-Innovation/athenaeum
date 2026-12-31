@@ -2094,3 +2094,33 @@ def test_only_a_link_to_a_page_the_index_names_is_left_alone(tmp_path: Path) -> 
     found = page_links(_store(root), load_config(root), text)
 
     assert [text[a:b] for a, b in found] == ["aaaa0004-call-2"]
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["Somebody wrote in.", "- one\n- two", "42"],
+    ids=["sentence", "list", "number"],
+)
+def test_text_between_two_dashed_lines_carries_no_label(block: str) -> None:
+    labels = label_rule({"privacy": {"labels": LABELS}})
+    assert labels is not None
+    assert labels.of(f"---\n{block}\n---\n\nMore.\n") == labels.unlabelled
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "- access: personal",
+        "Somebody wrote in,\naccess: personal",
+        "- one\n-   access: personal",
+        '"Somebody wrote.\n    access: personal"',
+        '- one\n- "access": personal',
+        "Somebody wrote in,\n> access: personal",
+        "Somebody wrote in,\nAccess: personal",
+        "unclosed: [one",
+    ],
+)
+def test_a_text_block_with_a_line_of_the_label_key_is_unknown(block: str) -> None:
+    labels = label_rule({"privacy": {"labels": LABELS}})
+    assert labels is not None
+    assert labels.of(f"---\n{block}\n---\n\nMore.\n") is None

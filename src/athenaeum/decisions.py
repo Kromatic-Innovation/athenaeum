@@ -2621,7 +2621,12 @@ def migrate_legacy_queues(
     persisted = persist
     try:
         if persist:
-            storage.dir_view(wiki_root).files.put(MIGRATED_QUEUE_FILENAME, text.encode("utf-8"))
+            # a read's own copy: it is no sign that the owner's settings are in use
+            with storage.no_settings_record():
+                view = storage.dir_view(wiki_root)
+                view.files.put(MIGRATED_QUEUE_FILENAME, text.encode("utf-8"))
+    except storage.StorageConfigError:
+        persisted = False  # settings that cannot be used stop writes, not this read
     except OSError as exc:
         persisted = False
         if not isinstance(exc, storage.AccessDenied):

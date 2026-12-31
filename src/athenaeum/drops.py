@@ -250,7 +250,11 @@ def _without_flagged(store: Any, text: str) -> str:
         return storage.withheld_marker("privacy")
     if not found.spans:
         return text
-    entries = storage.stored_allowlist(store)[0]
+    try:
+        entries = storage.stored_allowlist(store)[0]
+    except storage.ClearsUnreadable as exc:
+        log.warning("privacy: %s", exc)
+        entries = []  # nothing counts as allowed, so more is withheld
     held: list[tuple[int, int, str]] = []
     for span in sorted(found.spans, key=lambda s: (s.start, -s.end)):
         value = text[span.start : span.end]
