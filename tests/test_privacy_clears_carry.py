@@ -47,6 +47,12 @@ def _clear(ref: str, **kwargs: Any) -> Clear:
     return Clear(**{"page": ref, "rule": RULE, "rev": REV, "key": KEY, "by": BY_OPERATOR, **kwargs})
 
 
+@pytest.fixture(autouse=True)
+def _a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stores here have none, and a row is only written with one."""
+    monkeypatch.setattr(clears_mod, "stored_key", lambda *_: ValueKey(b"k" * 32))
+
+
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
     path = tmp_path / "knowledge"

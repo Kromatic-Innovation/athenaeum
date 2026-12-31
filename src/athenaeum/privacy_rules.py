@@ -25,6 +25,8 @@ from typing import Any
 import yaml
 
 from athenaeum.config_core import StorageConfigError
+from athenaeum.contact_patterns import is_service_address
+from athenaeum.page_labels import STRICTER_NOTE, parse_labels
 from athenaeum.schemas import WikiBase
 from athenaeum.sensitivity import (
     SensitivityConfigError,
@@ -163,7 +165,7 @@ _ADAPTER_IDS = frozenset(
 )
 #: Digits only, or one word with a letter in it: 415-555-0134 is neither.
 _ID_RE = re.compile(r"[0-9]+|(?=.*[^\W\d_])[^\s@+()\[\]{}<>]+")
-_RESERVED_NAMES = frozenset({"stricter-note"})
+_RESERVED_NAMES = frozenset({STRICTER_NOTE})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
 _DESTINATION_KEYS = ("field", "page_type", "store")
@@ -363,12 +365,15 @@ def _label_key_of(block: dict[str, Any]) -> str:
         return DEFAULT_LABEL_KEY
     if not isinstance(labels, dict):
         raise PrivacyRuleError(f"privacy.labels must be a mapping, got {type(labels).__name__}.")
-    unknown = sorted(str(k) for k in labels if k != "key")
+    ordering = {"order", "unlabelled", "private_part"}  # athenaeum#4490
+    unknown = sorted(str(k) for k in labels if k != "key" and k not in ordering)
     if unknown:
         raise PrivacyRuleError(
-            f"privacy.labels has {unknown}. It takes 'key' only: this version does not support "
-            "an order of labels yet. Remove the rest; nothing was moved."
+            f"privacy.labels has {unknown}. It takes key, order, unlabelled and private_part. "
+            "Remove the rest; nothing was moved."
         )
+    if "key" not in labels and ordering & set(labels):
+        return DEFAULT_LABEL_KEY
     key = _text(labels.get("key"))
     if key is None:
         raise PrivacyRuleError(
@@ -557,6 +562,7 @@ def page_rules(config: dict[str, Any] | None) -> PageRules:
 
 def _parse_all(block: dict[str, Any]) -> tuple[PrivacyRule | PageRule, ...]:
     _label_key_of(block)
+    parse_labels(block)  # athenaeum#4490: a bad label rule is refused by both readers
     raw = block.get("rules")
     if raw is None:
         return ()
@@ -644,6 +650,31 @@ def awake_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
     return tuple(rule for rule in rules if rule.detectors)
 
 
+#: What stands after a name of this account is a place on a host: ``git@host:team/code``.
+_HOST_PATH = re.compile(r":[\w.~/-]")
+_SSH = re.compile(r"(?:^|[^\w-])ssh[ \t]+\Z")
+#: A street can end in one of these with its full stop.
+_STREET_SHORT = frozenset(
+    "apt av ave blvd cir ct dr e hwy ln n ne nw pkwy pl rd s se sq st sw ter w".split()
+)
+
+
+def _meant(detector: str, text: str, span: tuple[int, int]) -> tuple[int, int] | None:
+    """The span of a match as it is meant; ``None`` when it is no value at all."""
+    start, end = span
+    if detector == "email":
+        value = text[start:end]
+        if is_service_address(value) or _SSH.search(text, max(0, start - 8), start):
+            return None
+        if value.startswith("git@") and _HOST_PATH.match(text, end):
+            return None
+    elif detector == "street-address" and text[start:end].endswith("."):
+        words = text[start : end - 1].split()
+        if words and words[-1].lower() not in _STREET_SHORT:
+            return start, end - 1  # the full stop of the sentence
+    return span
+
+
 def detect(rules: Sequence[PrivacyRule], text: str) -> list[Hit]:
     """Where the detectors of *rules* match *text*. Flags only; *text* is not changed.
 
@@ -660,7 +691,11 @@ def detect(rules: Sequence[PrivacyRule], text: str) -> list[Hit]:
                 log.warning("privacy detector %r failed: %s", detector, type(exc).__name__)
                 hits.append(Hit(rule.name, detector, None))
                 continue
-            hits.extend(Hit(rule.name, detector, match.span) for match in matches)
+            for match in matches:
+                span = match.span
+                if span is not None and (span := _meant(detector, text, span)) is None:
+                    continue
+                hits.append(Hit(rule.name, detector, span))
     return hits
 
 

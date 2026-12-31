@@ -40,7 +40,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum calibration summary`](#athenaeum-calibration-summary) (command) — Per-tier calibration counts (sampled / reviewed / overturned). The default_acceptance tier is retired: human answers are no longer sampled, so any default_acceptance rows are historical.
 - [`athenaeum claims`](#athenaeum-claims) (command) — Detect claims restated across distinct wiki entities (read-only). Default --find prints a YAML report.
 - [`athenaeum codex-context`](#athenaeum-codex-context) (command) — Write a periodic Athenaeum knowledge snapshot for OpenAI Codex (Tier-2 static context file)
-- [`athenaeum compile`](#athenaeum-compile) (command) — Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
+- [`athenaeum compile`](#athenaeum-compile) (command) — Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree. The export is not checked for private values: do not share or sync it as it is.
 - [`athenaeum contact-surface-lint`](#athenaeum-contact-surface-lint) (command) — Read-only contact-surface report: page-less records, shared values, and observed-source mismatches. --attribution adds a report-mode attribution backfill; --attribution --escalate adds the shadow escalation sweep. Prints counts and uids only, never a value.
 - [`athenaeum context`](#athenaeum-context) (command) — Build one sidecar context envelope (ranked candidates + rendered text) for a prompt — the agent-neutral core
 - [`athenaeum convergence`](#athenaeum-convergence) (command) — Quarterly self-tuning-loop convergence report: supply (dimension-proposal approvals) vs. demand (unregistered-dimension signal), labelled convergence/abandonment/cyc_failure_mode/insufficient_data.
@@ -117,6 +117,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum pii-restore`](#athenaeum-pii-restore) (command) — Anchored PII-restore: recover non-PII tokens a [contact redacted -> excluded surface] marker replaced, via rename-following and retro-filename history lookup. Default is dry-run; pass --apply to write fixes.
 - [`athenaeum privacy`](#athenaeum-privacy) (group) — Values the privacy rules flag: decide about those pages already have, and see which page writes were held. No value is ever printed.
 - [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
+- [`athenaeum privacy scrub`](#athenaeum-privacy-scrub) (command) — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you said is not private. Counts only, unless --apply is given.
 - [`athenaeum privacy settle`](#athenaeum-privacy-settle) (command) — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 - [`athenaeum provenance`](#athenaeum-provenance) (group) — Read-only provenance-ledger lookups. `adapter --uid <uid>` prints which adapter/source produced a compiled page, from the adapter-provenance ledger.
 - [`athenaeum provenance adapter`](#athenaeum-provenance-adapter) (command) — Print the adapter-provenance ledger row(s) recorded for one compiled page uid -- source, source_object_id, raw_ref, and the captured adapter fields -- or say none were recorded.
@@ -564,7 +565,7 @@ Write a periodic Athenaeum knowledge snapshot for OpenAI Codex (Tier-2 static co
 
 ## `athenaeum compile`
 
-Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
+Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree. The export is not checked for private values: do not share or sync it as it is.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -689,7 +690,8 @@ Answer one queue item with a JSON object, validated against that item's publishe
 | `--answerer-kind` | — | human, agent, unknown | Whether the answerer is a human or an agent (default: unknown). Needs --answerer-id. An agent answer on an authority-routed item is refused. |
 | `--apply` | `immediate` | immediate, deferred | immediate (default): after writing the answer record, apply ONLY that one answer file now and report the outcome (applied / refused with an error code / held). deferred: only write the record; the next `athenaeum ingest-answers` tick applies it. |
 | `--channel-host` | `` | — | Where the answer was given (default: cli). |
-| `--channel-surface` | `` | — | The surface on that host (default: tty). |
+| `--channel-surface` | `` | — | The surface on that host. Default: `tty` in a terminal, else `no-terminal`, or `confirmed-by-owner` with that flag. `tty` counts only when there is a terminal. |
+| `--confirmed-by-owner` | off (flag absent) | — | For a script or an agent that runs without a terminal: the owner of the store has seen this question about a withheld value and has given this answer. Without a terminal, `not private` and `approve` to such a question are refused unless this is passed. Never pass it without asking the owner. |
 | `--evidence-ref` | — | — | A reference for the evidence (needs --evidence-strength). |
 | `--evidence-strength` | — | unverified, asserted, verified | How well the answer is evidenced. Above unverified needs --shown-fingerprint. |
 | `--id` | — | — | The decision id being answered. |
@@ -1532,6 +1534,7 @@ Values the privacy rules flag: decide about those pages already have, and see wh
 Subcommands:
 
 - `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
+- `athenaeum privacy scrub` — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you said is not private. Counts only, unless --apply is given.
 - `athenaeum privacy settle` — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
 
 ## `athenaeum privacy holds`
@@ -1543,6 +1546,24 @@ The page writes held on this machine because a value was not decided, by page an
 | `--cache-dir` | — | — | Cache directory the record is kept in (default: ~/.cache/athenaeum). |
 | `--json` | off (flag absent) | — | Emit JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum privacy scrub`
+
+For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you said is not private. Counts only, unless --apply is given.
+
+**Positional arguments:**
+
+- `page` — The uid or file name of one page.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--all` | off (flag absent) | — | Every page of the wiki. |
+| `--apply` | off (flag absent) | — | Write the pages. |
+| `--dry-run` | off (flag absent) | — | Count only (the default). |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--json` | off (flag absent) | — | Emit JSON instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum privacy settle`
 

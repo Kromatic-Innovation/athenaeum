@@ -156,6 +156,12 @@ _UNRESOLVED = (
 
 #: ``(path under src/athenaeum, function, dotted key)`` -> why the read stands.
 ALLOWED: dict[tuple[str, str, str], str] = {
+    ("page_labels.py", "unordered_rule", "privacy"): (
+        "as labels_of: privacy.labels.key is documented by resolve_privacy"
+    ),
+    ("page_labels.py", "labels_of", "privacy"): (
+        "privacy.labels is documented by resolve_privacy in storage_settings.py"
+    ),
     ("access/deployment.py", "_policy", "access"): _SECTION,
     ("access/directories/__init__.py", "_directory_block", "access.directory"): _OWN_BLOCK,
     ("access/policy.py", "load_policy", "access"): _SECTION,

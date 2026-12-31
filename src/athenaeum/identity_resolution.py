@@ -91,6 +91,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.name_mentions import PersonNames
 
 if TYPE_CHECKING:
     # Annotation-only, mirroring the lazy-import convention every module in
@@ -1411,6 +1412,7 @@ def match_person_mentions(
     content_lower = raw.content.lower()
     seen_uids: set[str] = set()
     hits: list[PersonRegistryEntry] = []
+    person_names: PersonNames | None = None
     for name_key, entry in registry.items():
         if len(name_key) < 3 or entry.uid in seen_uids:
             continue
@@ -1419,6 +1421,23 @@ def match_person_mentions(
         pattern = re.compile(r"\b" + re.escape(name_key) + r"\b", re.IGNORECASE)
         if not pattern.search(raw.content):
             continue
+        # athenaeum#4511: the same rule tier 1 applies to a one-word name.
+        if len(name_key.split()) == 1:
+            if person_names is None:
+                person_names = PersonNames((k, e.uid) for k, e in registry.items())
+            total, counted, reasons = person_names.standalone(
+                raw.content, name_key, entry.uid
+            )
+            if not counted:
+                log.info(
+                    "person hint skipped (issue athenaeum#4511): key=%r file=%s "
+                    "mentions=%d counted=0 reason=%s",
+                    name_key,
+                    raw.ref,
+                    total,
+                    "; ".join(reasons),
+                )
+                continue
         resolved = resolve_person_mention(
             name_key,
             store=store,

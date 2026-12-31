@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -13,7 +14,7 @@ import pytest
 from athenaeum.drops import iter_drops
 from athenaeum.relevance_policy import POLICY_FILENAME, RelevancePolicyError, gate_raw_content
 from athenaeum.relevance_policy_file import filter_relevance_never, load_relevance_policy
-from athenaeum.storage import facade_for
+from athenaeum.storage import facade_for, load_config
 from tests.reader_support import reader_over
 from tests.store_support import run_roots
 from tests.test_batch_mode import (
@@ -410,3 +411,66 @@ def test_a_route_row_after_a_never_row_does_not_let_the_note_through(
     rows = iter_drops(facade_for(root))
     assert len(rows) == 1
     assert rows[0].reason.startswith("relevance-policy: never tag=personal")
+
+
+def _drop_after_a_long_batch(root: Path, monkeypatch, *, batch: bool, slow: str) -> None:
+    """One run whose only model call, for the note that has *slow* in it, takes over 2 s."""
+    import anthropic as anthropic_mod
+
+    from tests.test_batch_mode import _FakeClient
+
+    def respond(params: dict) -> str:
+        if slow in params["messages"][0]["content"]:
+            time.sleep(2.5)
+        return "[]"
+
+    client = _FakeClient(respond)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache(root)))
+    from athenaeum import storage
+    from athenaeum.librarian import run
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(load_config(root), root, create=True)
+        try:
+            assert run(store, max_api_calls=100, batch_mode=batch) == 0
+        finally:
+            storage.close_facade(store)
+
+
+@pytest.mark.parametrize("action", ["delete", "quarantine"])
+def test_a_note_dropped_early_in_a_batch_is_restored_whole(tmp_path, monkeypatch, action):
+    """The row is written when the file goes, so restore still finds the copy of the file."""
+    from athenaeum.drops import restore_drop
+
+    root = _seed(tmp_path)
+    (root / "athenaeum.yaml").write_text(
+        f"storage: {{history: none}}\nlibrarian: {{drop_action: {action}}}\n"
+    )
+    sess = root / "raw" / "sessions"
+    long = PERSONAL + "Writes to ada@home.example.com. " + "Likes oat milk. " * 60 + "\n"
+    (sess / "20260101T120000Z-aaaaaaa1.md").write_text(long)
+    (sess / "20260101T120000Z-aaaaaaa2.md").write_text("Something about the weather.\n")
+
+    _drop_after_a_long_batch(root, monkeypatch, batch=True, slow="weather")
+    by_ref = {r.raw_ref: r for r in iter_drops(facade_for(root))}
+    dest = restore_drop(
+        facade_for(root), "sessions/20260101T120000Z-aaaaaaa1.md", cache_dir=_cache(root)
+    )
+
+    assert by_ref["sessions/20260101T120000Z-aaaaaaa1.md"].reason.startswith("relevance-policy")
+    assert dest.read_text() == long
+
+
+def test_a_mixed_note_that_comes_to_nothing_has_one_row_on_both(tmp_path, monkeypatch):
+    rows = []
+    for batch in (False, True):
+        root = _seed(tmp_path / ("b" if batch else "s"))
+        raw = root / "raw" / "sessions" / "20260101T120000Z-aaaaaaa1.md"
+        raw.write_text(PERSONAL + "---\ntags: [active]\n---\nSomething about the weather.\n")
+        _drop_after_a_long_batch(root, monkeypatch, batch=batch, slow="never-slow")
+        assert not raw.exists()
+        rows.append([(r.stage, r.reason, r.excerpt) for r in iter_drops(facade_for(root))])
+    assert rows[0] == rows[1] and len(rows[0]) == 1

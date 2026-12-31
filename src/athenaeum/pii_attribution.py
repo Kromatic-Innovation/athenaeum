@@ -634,6 +634,29 @@ def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
     return kept
 
 
+def recorded_value_key(
+    store: storage.StorageFacade, config: dict[str, Any] | None
+) -> storage.ValueKey | None:
+    """The store's key for the decisions already recorded; ``None`` when there is none that
+    can be used. Unlike :func:`build_attribution_context` it mints none (athenaeum#4003).
+    """
+
+    def load() -> bytes:
+        destination = storage.record_destination(
+            store, config, page_type=pii.PII_ENTITY_CLASS
+        )
+        place = storage.attribution_place(
+            store, config, surface_class=pii.PII_ENTITY_CLASS, given=destination
+        )
+        root = place.root if isinstance(place, storage.Destination) else place
+        present = storage.read_attribution_key(root)
+        if present is None:
+            raise ValueError("no key has been made")
+        return present
+
+    return storage.open_value_key(load)
+
+
 def require_usable_key(store: storage.StorageFacade, config: dict[str, Any] | None) -> None:
     """Raise :class:`~athenaeum.storage.AttributionKeyError` when *store* has a key that
     *this* caller cannot use. Makes none. For a run, which would otherwise fail one note
@@ -1520,16 +1543,12 @@ def scrub_compiled_contact_tokens(
     has looked at the text already (athenaeum#3999): exactly those places are cut, and any
     other token is one that a recorded decision lets stay. ``None`` looks for them here.
 
-    Child G of epic athenaeum#2192. The tier-3 create and merge prompts can
-    write an address or phone number mentioned in a note into the body of
-    whichever page they compile — this is the one place that is undone
-    before the body reaches disk, on EVERY caller that converges on
-    :func:`athenaeum.tiers.tier3_entity_from_response`,
-    :func:`athenaeum.tiers.parse_merge_ops_response` or
-    :func:`athenaeum.tiers.tier3_merge_full` (both the synchronous and the
-    batch transport). Returns ``(scrubbed_body, removed_tokens)``; a body
-    with no email/phone-shaped token comes back byte-identical (same
-    string), and ``removed_tokens`` is empty.
+    Child G of epic athenaeum#2192. A compile can write an address or phone number from a
+    note into a page body. The compile used to take each out with this function; it now
+    decides about flagged values instead (athenaeum#4003), and only
+    ``athenaeum privacy scrub`` calls this, on pages that are already there. Returns
+    ``(scrubbed_body, removed_tokens)``; a body with no email/phone-shaped token comes back
+    byte-identical (same string), and ``removed_tokens`` is empty.
 
     Finds tokens with the existing detectors
     (:func:`athenaeum.contact_patterns.find_inline_emails` /

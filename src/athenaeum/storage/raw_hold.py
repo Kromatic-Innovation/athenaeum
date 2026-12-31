@@ -18,12 +18,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config_core import resolve_cache_dir
+from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.intake_settings import resolve_non_intake_sources
+from athenaeum.page_labels import held_back
 from athenaeum.storage import local
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.git import RawHold
 from athenaeum.storage.wiki_dir import DirView
+from athenaeum.storage_settings import resolve_hold_unscreened_raw
 
 __all__ = [
     "ANSWERS_SOURCE",
@@ -142,6 +144,14 @@ def in_scope(rel: str, excluded: frozenset[str], prefixes: list[str]) -> bool:
     return False
 
 
+def _switch_on(config: dict[str, Any] | None) -> bool:
+    """``librarian.hold_unscreened_raw``; an unreadable value reads as on."""
+    try:
+        return resolve_hold_unscreened_raw(config)
+    except StorageConfigError:
+        return True
+
+
 def make_raw_hold(
     root_view: Callable[[], DirView],
     config: dict[str, Any] | None,
@@ -157,6 +167,9 @@ def make_raw_hold(
     and outlives every store of that root, so it holds none (athenaeum#3919).
     """
     excluded = out_of_scope_sources(config)
+    # athenaeum#4490: a stricter note is held whatever librarian.hold_unscreened_raw says;
+    # with that switch off, nothing else is.
+    switch = _switch_on(config)
 
     def hold(repo: Path, rel_paths: list[str]) -> list[str]:
         # *repo* is the place this hold is registered for (the git backend looks a hold
@@ -179,6 +192,11 @@ def make_raw_hold(
                 digest = sha(data)
             except STORAGE_ERRORS:
                 held.append(rel)  # cannot prove it screened
+                continue
+            if held_back(config, data.decode("utf-8", "replace")):
+                held.append(rel)
+                continue
+            if not switch:
                 continue
             entry = ledger.get(rel)
             if entry is None or entry.get("sha") != digest or entry.get("state") == STATE_HELD:

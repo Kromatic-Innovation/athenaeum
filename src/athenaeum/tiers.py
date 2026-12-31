@@ -169,11 +169,19 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.name_embeddings import NameVectorCache
+from athenaeum.name_mentions import (
+    ANY_NAME,
+    Namesakes,
+    PersonNames,
+    own_mentions,
+    quoted,
+)
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_names import (
     name_mark,
     public_line,
@@ -184,8 +192,9 @@ from athenaeum.page_names import (
 )
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
-from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
-from athenaeum.privacy_decide import settle_text
+from athenaeum.pii_attribution import AttributionContext
+from athenaeum.privacy_decide import UndecidedText, deciding_or_withholding, settle_text
+from athenaeum.privacy_rules import awake_rules
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
     UNTRUSTED_DATA_CLAUSE,
@@ -222,7 +231,15 @@ from athenaeum.schema_text import (  # noqa: F401
 from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
 from athenaeum.spend_settings import get_classify_model as _get_classify_model
 from athenaeum.spend_settings import resolve_model
-from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local, note_discard
+from athenaeum.storage import (
+    ANY,
+    BackendKeyError,
+    ConflictError,
+    dir_view,
+    flagged_spans,
+    local,
+    note_discard,
+)
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
     TYPE_GUIDANCE_PROMPT,
@@ -743,6 +760,8 @@ def tier1_programmatic_match(
         excluded_keys if excluded_keys is not None else resolve_type_gate_excluded_keys(config)
     )
 
+    person_names: PersonNames | None = None
+
     for name_key, entry in index.items():
         # Only match names that are at least 3 chars to avoid false positives
         if len(name_key) < 3:
@@ -795,6 +814,36 @@ def tier1_programmatic_match(
                     effective_excluded_keys is not None and name_key in effective_excluded_keys,
                 )
                 continue
+            # athenaeum#4511: a person page titled with one word takes only the
+            # mentions of it that are not part of a longer personal name.
+            if entry_type == "person" and len(name_key.split()) == 1:
+                if person_names is None:
+                    person_names = PersonNames(
+                        (key, other[1])
+                        for key, other in index.items()
+                        if getattr(other, "type", None) == "person"
+                    )
+                total, occurrences, reasons = person_names.standalone(
+                    raw.content, name_key, fpath
+                )
+                if occurrences < total:
+                    log.info(
+                        "T1 mention(s) of a person's one-word name not counted "
+                        "(issue athenaeum#4511): key=%r file=%s mentions=%d "
+                        "counted=%d reason=%s",
+                        name_key,
+                        raw.ref,
+                        total,
+                        occurrences,
+                        "; ".join(reasons),
+                    )
+                if not occurrences:
+                    # The classifier cannot name what it does not read. A rough
+                    # signal: it counts notes where a skip stands past that point.
+                    read_end = classify_read_end(raw.content, config)
+                    if any(m.start() >= read_end for m in pattern.finditer(raw.content)):
+                        note_discard("longer_name_past_read_limit")
+                    continue
             # Issue athenaeum#1168: mention-density union gate.
             if not _passes_mention_density_gate(name_key, occurrences, config):
                 # Raw files are unlinked after processing (librarian.py's
@@ -3136,7 +3185,8 @@ def tier2_request_params(
         + render_relevance_category_section(relevance_policy),
         person_candidates_section=_render_person_candidates_section(
             person_candidates, relevance_policy
-        ),
+        )
+        + _namesake_candidate_lines(person_candidates),
     )
     return {
         "model": _get_classify_model(config),
@@ -3275,6 +3325,7 @@ def tier2_classify(
         stop_reason=first_stop_reason,
         store=store,
         person_candidates=person_candidates,
+        private=_is_private(raw),
     )
     first_truncated = stats.truncated > truncated_before
     first_degraded = stats.degraded > degraded_before
@@ -3360,6 +3411,7 @@ def tier2_classify(
             stop_reason=retry_stop_reason,
             store=store,
             person_candidates=person_candidates,
+            private=_is_private(raw),
         )
         if not retry_stats.degraded and not retry_stats.truncated:
             # Recovered — clear the degrade recorded on the first attempt so
@@ -3470,6 +3522,11 @@ def _parse_relevance_category(
     return category, confidence
 
 
+def _is_private(raw: RawFile) -> bool:
+    """Whether *raw* is stricter than text with no label (athenaeum#4490)."""
+    return raw.note_guard is not None and raw.note_guard.restricted
+
+
 def parse_tier2_entities(
     text: str,
     ref: str,
@@ -3482,6 +3539,7 @@ def parse_tier2_entities(
     *,
     store: storage.StorageFacade | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
+    private: bool = False,
 ) -> list[ClassifiedEntity]:
     """Parse a Tier-2 classification response into entities.
 
@@ -3546,6 +3604,9 @@ def parse_tier2_entities(
     # drop as degraded, preserving pre-athenaeum#476 behavior.
     _truncated = stop_reason == "max_tokens"
 
+    # athenaeum#4490: a response about a stricter note is not repeated in a log.
+    shown = "(withheld)" if private else text[:200]
+
     def _record_drop(reason: str) -> None:
         if _truncated:
             log.warning(
@@ -3553,7 +3614,7 @@ def parse_tier2_entities(
                 TIER2_TRUNCATED_MARKER,
                 ref,
                 reason,
-                text[:200],
+                shown,
             )
             if stats is not None:
                 stats.truncated += 1
@@ -3563,7 +3624,7 @@ def parse_tier2_entities(
                 TIER2_DEGRADED_MARKER,
                 ref,
                 reason,
-                text[:200],
+                shown,
             )
             if stats is not None:
                 stats.degraded += 1
@@ -3865,6 +3926,7 @@ def tier2_reclassify_larger_budget(
         stop_reason=retry_stop_reason,
         store=store,
         person_candidates=person_candidates,
+        private=_is_private(raw),
     )
     return entities, retry_stats
 
@@ -4592,11 +4654,20 @@ def _naming_pieces(
     words = unicodedata.normalize("NFC", name).split()
     if not words:
         return set(), set()
+    # athenaeum#4511: for a one-word name, *first_name* holds the person page's own
+    # names, and the word counts only where it is not part of a longer one.
+    alone = len(words) == 1 and bool(first_name)
+    own = frozenset(w.casefold() for w in [*words, *(first_name.split() if alone else ())])
+
+    def of_page(text: str, pattern: str) -> list[tuple[int, int]]:
+        found = [m.span() for m in re.finditer(pattern, text, re.IGNORECASE)]
+        return own_mentions(text, found, own, firsts=ANY_NAME)[0] if alone else found
+
     # The name is looked for in the whole note, so a line break or a cut inside it
     # does not hide it.
     full = r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b"
-    spans = [m.span() for m in re.finditer(full, content, re.IGNORECASE)]
-    if spans and first_name:
+    spans = of_page(content, full)
+    if spans and first_name and not alone:
         first = r"\b" + re.escape(unicodedata.normalize("NFC", first_name)) + r"\b"
         after = spans[0][1]
         following = re.compile(r"[ \t\n]+([^\W\d_][\w'\u2019-]+)")
@@ -4608,7 +4679,7 @@ def _naming_pieces(
             spans.append(m.span())
     sections: list[tuple[int, int]] = []
     for heading in re.finditer(r"(?m)^(#{1,6})[ \t]+.*$", content):
-        if not re.search(full, heading.group(0), re.IGNORECASE):
+        if not of_page(heading.group(0), full):
             continue
         level = len(heading.group(1))
         nxt = re.compile(rf"(?m)^#{{1,{level}}}[ \t]+").search(content, heading.end())
@@ -4637,19 +4708,37 @@ def _nearest_first(count: int, anchors: list[int]) -> list[int]:
     return sorted(range(count), key=key)
 
 def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[str, str]:
-    """``matched name -> first name``, for person pages whose first name no other shares."""
+    """``matched name -> first name``, for person pages whose first name no other shares.
+
+    The matched one-word name of a person page with no full name maps to all the
+    names that page answers to (athenaeum#4511), which is what
+    :func:`_naming_pieces` needs for it.
+    """
     firsts: dict[str, set[Path]] = {}
     for name, _uid, path in matched:
         words = name.split()
         if words:
             firsts.setdefault(words[0].lower(), set()).add(path)
+    # The names of every page matched by one word, from one pass over the index.
+    called: dict[Path, list[str]] = {
+        path: [] for name, _uid, path in matched if len(name.split()) == 1
+    }
+    if called:
+        for key, other in index.items():
+            if other[1] in called:
+                called[other[1]].append(key)
     found: dict[str, str] = {}
     for name, _uid, _path in matched:
         words = name.split()
         entry = index.lookup(name)
-        if len(words) > 1 and entry is not None and entry.type == "person":
-            if len(firsts[words[0].lower()]) == 1:
-                found[name] = words[0]
+        if entry is None or entry.type != "person":
+            continue
+        if len(words) == 1:
+            names = called.get(entry.path, [])
+            if names and all(len(key.split()) == 1 for key in names):
+                found[name] = " ".join(names)
+        elif len(words) > 1 and len(firsts[words[0].lower()]) == 1:
+            found[name] = words[0]
     return found
 
 def parked(text: str, source_ref: str) -> str:
@@ -4701,6 +4790,12 @@ class UnreadableClassificationError(RuntimeError):
         self.truncated = truncated
 
 
+def _one_word_names(name: str, aliases: Sequence[str]) -> str:
+    """A person page's names when none is a full name, else ``""`` (athenaeum#4511)."""
+    names = (name, *aliases)
+    return " ".join(names) if all(len(n.split()) == 1 for n in names) else ""
+
+
 def late_person_passages(
     content: str,
     people: Sequence[tuple[str, str, Sequence[str]]],
@@ -4727,9 +4822,10 @@ def late_person_passages(
         first = words[0] if len(words) > 1 and firsts[words[0].lower()] == 1 else ""
         found: set[int] = set()
         for called in (name, *(a for a in aliases if len(a) >= 3)):
-            mentions, sections = _naming_pieces(
-                content, pieces, called, first if called == name else ""
-            )
+            given = first if called == name else ""
+            if len(called.split()) == 1:
+                given = _one_word_names(name, aliases)
+            mentions, sections = _naming_pieces(content, pieces, called, given)
             found |= mentions | sections
         late = sorted(i for i in found if pieces[i][1] > read_end)
         if late:
@@ -4944,9 +5040,10 @@ def hold_past_cap(
         found: set[int] = set()
         others = (a for a in aliases.get(str(action.existing_uid), ()) if len(a) >= 3)
         for called in (name, *others):
-            mentions, sections = _naming_pieces(
-                content, pieces, called, first if called == name else ""
-            )
+            given = first if called == name else ""
+            if len(called.split()) == 1:
+                given = _one_word_names(name, aliases.get(str(action.existing_uid), ()))
+            mentions, sections = _naming_pieces(content, pieces, called, given)
             found |= mentions | sections
         # Matched some other way: the whole note, so that nothing is lost.
         about = _with_surroundings(found, texts, listed) if found else range(len(pieces))
@@ -5590,53 +5687,44 @@ def _scrub_prose_compile_body(
     source_ref: str,
     attribution_context: AttributionContext | None,
 ) -> str | None:
-    """Settle the flagged values of one compiled body, then scrub what stays undecided.
+    """Settle the flagged values of one compiled body (athenaeum#3999, athenaeum#4003).
 
-    :func:`athenaeum.privacy_decide.settle_text` (athenaeum#3999) keeps a cleared value and
-    puts a pointer in place of a matched one; the athenaeum#2216 prose-compile scrub then
-    takes out every email address and phone number that is still undecided.
+    :func:`athenaeum.privacy_decide.settle_text` keeps a cleared value and puts a pointer in
+    place of a matched or an undecided one. A value no privacy rule looks for stays. The
+    athenaeum#2216 scrub that took it out is a backfill command now
+    (``athenaeum privacy scrub``).
+
+    A caller outside :func:`~athenaeum.privacy_decide.deciding` has nobody to ask, so what a
+    rule flags leaves the page.
 
     Shared by :func:`tier3_entity_from_response`, :func:`parse_merge_ops_response`
-    and :func:`tier3_merge_full` — the three helpers both the synchronous and
-    batch transports converge on (design §10.2). ``attribution_context=None``
-    (every pre-athenaeum#2216 caller, since the default is ``None``) or
-    ``body=None`` passes straight through unchanged, matching the
-    ``None``-default convention :func:`athenaeum.storage_migrate.plan_pii_migration`
-    and the other athenaeum#2210 writers already use.
+    and :func:`tier3_merge_full` -- the three helpers both the synchronous and
+    batch transports converge on (design §10.2). ``attribution_context=None`` or
+    ``body=None`` passes straight through unchanged.
 
-    *target_type* MUST be ``None`` (unknown — D3 passes) rather than ``""``
-    when the real type cannot be resolved, never the other way around.
-    ``check_contact_attribution``'s D3 check (and D1-role) test
-    ``target_type is not None`` rather than truthiness, so an empty string
-    reads as "definitely not a person" and wrongly flags D3 on every
-    token — this is exactly the merge-path bug athenaeum#2216 fixed by
-    threading the real resolved type instead of ``action.entity_type``
-    (always ``""`` on every merge action — see the callers below). The
-    ``is not None``-vs-truthiness asymmetry itself is deliberately NOT
-    touched here — that is athenaeum#2210's seam code, and changing its
-    semantics could move dispositions in athenaeum#2210's own tests; it is
-    tracked as a separate finding, not fixed in this issue.
+    *target_type* is ``None`` when the type of the page is not known, never ``""``: the
+    attribution checks read ``""`` as "not a person" (athenaeum#2216).
+
+    Raises:
+        UndecidedText: the body may not be written.
     """
     if attribution_context is None or body is None:
         return body
-    settled = settle_text(
-        body,
-        page=subject_uid,
-        page_type=target_type,
-        page_name=target_name,
-        source_ref=source_ref,
-        context=attribution_context,
-    )
-    scrubbed, _removed = scrub_compiled_contact_tokens(
-        settled.text,
-        subject_uid=subject_uid,
-        source_ref=source_ref,
-        context=attribution_context,
-        target_name=target_name,
-        target_type=target_type,
-        spans=settled.undecided,
-    )
-    return scrubbed
+    config = attribution_context.config
+    if attribution_context.store is None:
+        # With no store nothing can be put away, so a text with a flagged value stops here.
+        if flagged_spans(awake_rules(config), body, target_type, config):
+            raise UndecidedText("there is no store to put a flagged value in")
+        return body
+    with deciding_or_withholding(config):
+        return settle_text(
+            body,
+            page=subject_uid,
+            page_type=target_type,
+            page_name=target_name,
+            source_ref=source_ref,
+            context=attribution_context,
+        ).text
 
 
 def _not_for_the_wiki(
@@ -5687,8 +5775,8 @@ def tier3_entity_from_response(
     narrowing it is out of scope here.
 
     *attribution_context* (issue athenaeum#2216, keyword-only, ``None`` by
-    default): when given, the prose-compile scrub
-    (:func:`scrub_compiled_contact_tokens`) runs on the constructed entity's
+    default): when given, the privacy step
+    (:func:`_scrub_prose_compile_body`) runs on the constructed entity's
     body before it is returned — the entity's own freshly minted ``uid`` is
     the scrub's subject, since a create has no existing page to target. This
     is one of the three shared helpers the design (§10.2) names as the
@@ -6220,6 +6308,53 @@ def _person_hint_verify_note(
     return PERSON_HINT_VERIFY_NOTE
 
 
+#: Said to a merge into a person page named by one word, when the note also names
+#: others with that word (athenaeum#4511). Only the names vary. Inline, not a prompt
+#: file: one line put together by code around the names it found.
+NAMESAKE_NOTE = (
+    "Other people in this note who are not the page's subject: {names}. "
+    "Leave out what the note says about them."
+)
+
+
+def mark_namesakes(
+    actions: Sequence[EntityAction], content: str, index: Any, registry: Any = None
+) -> None:
+    """Set :attr:`EntityAction.others` on each update of a person page that needs it.
+
+    *content* is the whole note: the names come from it and from nowhere else.
+    """
+    namesakes = Namesakes(content, index, registry)
+    for action in actions:
+        if action.kind == "update" and action.existing_uid:
+            action.others = namesakes.of(action.existing_uid)
+
+
+#: Said to the classifier under the hint list, for a candidate the note also names others
+#: like (athenaeum#4511): what it claims for the page is all a hinted merge is given.
+#: Inline for the same reason as :data:`NAMESAKE_NOTE`.
+NAMESAKE_CLASSIFY_NOTE = (
+    "In this file, {others} is not candidate {uid}. Leave what the file says about them "
+    "out of that candidate's claim, and give it under their own name."
+)
+
+
+def _namesake_candidate_lines(candidates: "list[dict[str, str]] | None") -> str:
+    """:data:`NAMESAKE_CLASSIFY_NOTE` for each candidate it applies to, else ``""``."""
+    return "".join(
+        NAMESAKE_CLASSIFY_NOTE.format(others=c["others"], uid=c["uid"]) + "\n"
+        for c in candidates or ()
+        if c.get("others")
+    )
+
+
+def _namesake_section(action: EntityAction) -> str:
+    """:data:`NAMESAKE_NOTE` as a block of a merge request, ``""`` without other people."""
+    if not action.others:
+        return ""
+    return "\n" + NAMESAKE_NOTE.format(names=quoted(action.others)) + "\n"
+
+
 def _merge_type_guidance_section(
     store: storage.StorageFacade | None,
     target_type: str | None,
@@ -6353,7 +6488,8 @@ def tier3_merge_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location)
+        + _namesake_section(action),
     )
     model = _get_write_model(config)
     return {
@@ -6410,7 +6546,8 @@ def tier3_merge_full_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location)
+        + _namesake_section(action),
     )
     model = _get_write_model(config)
     return {
@@ -6464,7 +6601,8 @@ def tier3_merge_append_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location)
+        + _namesake_section(action),
     )
     model = _get_write_model(config)
     return {
@@ -7499,8 +7637,8 @@ def parse_merge_ops_response(
     Issue athenaeum#469. Returns ``(updated_body, escalation_item, needs_fallback)``.
 
     *attribution_context* (issue athenaeum#2216, keyword-only, ``None`` by
-    default): when given, the prose-compile scrub
-    (:func:`scrub_compiled_contact_tokens`) runs on every non-``None`` body
+    default): when given, the privacy step
+    (:func:`_scrub_prose_compile_body`) runs on every non-``None`` body
     this function returns, with ``action.existing_uid`` as the scrub's
     subject — this is one of the three shared helpers the design (§10.2)
     names as the convergence point both the synchronous (:func:`tier3_merge`)
@@ -7992,8 +8130,8 @@ def tier3_merge_full(
     same guidance as the patch attempt it replaces.
 
     *attribution_context* (issue athenaeum#2216, keyword-only, ``None`` by
-    default): when given, the prose-compile scrub
-    (:func:`scrub_compiled_contact_tokens`) runs on whichever body this
+    default): when given, the privacy step
+    (:func:`_scrub_prose_compile_body`) runs on whichever body this
     function returns (the append-mode delta-applied body, or the full-echo
     replacement), with ``action.existing_uid`` as the scrub's subject. This
     is one of the three shared helpers the design (§10.2) names as the
@@ -10506,6 +10644,8 @@ def close_moot_notices(pending_path: Path) -> int:
         if pq.recovered_observation:
             continue
         ref = pq.source.strip()
+        if ref.startswith(QUESTION_PREFIX):  # athenaeum#4490: names a card, not a file
+            continue
         if ref and local.probe(raw_root / ref).exists:
             continue
         moot.add(pq.raw_block)

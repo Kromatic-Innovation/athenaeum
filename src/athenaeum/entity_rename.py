@@ -525,15 +525,21 @@ def apply_rename(
 
 
 def pages_linking_to(store: StorageFacade, preview: RenamePreview) -> list[str]:
-    """The names of the pages with a ``[[link]]`` that still says the old name of *preview*."""
+    """The names of the pages with a ``[[link]]`` or a markdown link to the page that still
+    says the old name of *preview*."""
     old = {slugify(preview.old_name), preview.old_slug} - {""}
     found = []
     pages = dir_view(preview.page_path.parent).pages
     for listed in pages.list():
         name = listed.key.name
         text = (pages.read(name) or b"").decode("utf-8", errors="replace")
-        links = re.findall(r"\[\[([^\[\]]+)", text)
-        if any(slug in slugify(part) for link in links for part in link.split("|") for slug in old):
+        links = [
+            part
+            for link in re.findall(r"\[\[([^\[\]]+)", text)
+            for part in link.split("|")
+        ] + re.findall(r"\]\(([^()\s#]+)\.md(?=[)#\s])", text)
+        # The wiki index is rebuilt by the command; a link left in it is not a page's.
+        if name != "_index.md" and any(slug in slugify(part) for part in links for slug in old):
             found.append(name)
     return sorted(found)
 

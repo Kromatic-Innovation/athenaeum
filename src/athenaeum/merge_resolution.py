@@ -27,6 +27,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Literal, ParamSpec
@@ -74,13 +75,16 @@ from athenaeum.fold_bodies import (
 )
 from athenaeum.merge_provenance import record_merge_provenance
 from athenaeum.models import (
+    BUCKET_DURABILITY,
     UnreadableFrontmatterError,
     alias_key,
     aliases_of,
     has_stacked_frontmatter,
     has_unreadable_frontmatter,
     is_tombstone,
+    parse_bucket,
     parse_frontmatter,
+    parse_valid_until,
     render_frontmatter,
     resolve_page_type,
     slugify,
@@ -130,6 +134,7 @@ from athenaeum.store_boundary import (
     assert_same_surface,
     locator_for,
 )
+from athenaeum.stricter_note import keep_pointers, label_as, label_rule, labels_differ
 from athenaeum.undone_folds import (
     ERROR_UNDONE_BEFORE,
     UNDONE_BEFORE_MESSAGE,
@@ -766,6 +771,35 @@ def write_coordinate(meta: dict[str, Any], dimension: Dimension, value: Any) -> 
         meta[key] = value
 
 
+def _keep_longest_lived_expiry(meta: dict[str, Any], pages: list[dict[str, Any]]) -> None:
+    """Give the merged page *meta* the longest life any of *pages* has (athenaeum#4541).
+
+    A page with no ``valid_until`` has no end, so then neither has the merged one. A page
+    with no bucket is kept, so a shorter-lived page's bucket is not taken over.
+    """
+    ends = [parse_valid_until(page) for page in pages]
+    if any(end is None for end in ends):
+        meta.pop("valid_until", None)
+        meta.pop("valid_until_derived", None)
+    elif "valid_until" in meta:
+        meta["valid_until"] = max(end for end in ends if end).isoformat()
+    # The date is the compile's only if each page's own was; else it is an owner's.
+    recorded = any("valid_until_derived" in page for page in pages)
+    ours = "valid_until" in meta and all(
+        page.get("valid_until_derived")
+        and parse_valid_until({"valid_until": page["valid_until_derived"]}) == end
+        for page, end in zip(pages, ends, strict=True)
+    )
+    meta.pop("valid_until_derived", None)
+    if recorded:
+        meta["valid_until_derived"] = meta["valid_until"] if ours else ""
+    buckets = [parse_bucket(page) for page in pages]
+    if not all(buckets):
+        meta.pop("bucket", None)
+    elif "bucket" in meta:
+        meta["bucket"] = max(buckets, key=lambda b: BUCKET_DURABILITY.get(b, 0))
+
+
 def _widen_over_metas(dimension: Dimension, metas: list[dict[str, Any]]) -> Any:
     """Fold :func:`widen_dimension` across *metas* in order.
 
@@ -983,6 +1017,33 @@ def _with_public_name(
     if not public.count:
         return draft, False
     return render_frontmatter({**meta, "name": before or public.name}) + body, True
+
+
+def _label_refusal(
+    store: storage.StorageFacade, sources: list[str], target: Path
+) -> dict | None:
+    """Refuse to merge pages whose labels differ (athenaeum#4490). The question stays open."""
+    pages = [Path(s) for s in sources]
+    if not labels_differ([target, *pages], label_rule(storage.root_config(store))):
+        return None
+    return {
+        "ok": False,
+        "error_code": "labels_differ",
+        "message": "the pages have different labels (privacy.labels). Nothing was merged",
+        "resolved_block": None,
+    }
+
+
+def _with_pointers(sources: list[str], target: Path, pm: PendingMerge) -> PendingMerge:
+    """*pm* with every pointer to a kept-off note that its pages have (athenaeum#4490)."""
+    have: list[str] = []
+    for path in dict.fromkeys([target, *(Path(s) for s in sources)]):
+        try:
+            have.append(read_file_text(path))
+        except READ_ERRORS:
+            continue
+    draft = keep_pointers("\n".join(have), pm.draft_merged_body)
+    return pm if draft == pm.draft_merged_body else replace(pm, draft_merged_body=draft)
 
 
 def _held_refusal(exc: storage.HeldPublicWrite | UndecidedText | str) -> dict:
@@ -1455,6 +1516,8 @@ def _apply_fold_into_existing(
     # there. Backfill from the folded sources FIRST, here in the preflight,
     # so the repair reaches a fold that has never applied — the only kind
     # that can be stuck.
+    # athenaeum#4541: the pages that become one, as they are before any backfill.
+    merged_pages = [dict(prior_meta)] + [source_metas[s] for s in folded_sources]
     backfilled_coordinates = _backfill_stub_canonical_coordinates(
         prior_meta,
         [source_metas[s] for s in folded_sources] + [draft_meta],
@@ -1501,6 +1564,12 @@ def _apply_fold_into_existing(
         metas_in_order = [prior_meta, draft_meta] + [
             source_metas[s] for s in folded_sources
         ]
+        if (
+            dimension.kind == DimensionKind.INTERVAL
+            and parsed_coordinate(dimension, draft_meta) is None
+        ):
+            # The draft is not a page: one without dates says nothing about them.
+            metas_in_order.remove(draft_meta)
         try:
             widened_value = _widen_over_metas(dimension, metas_in_order)
             # Every side agreed, or widened cleanly into one covering
@@ -1750,6 +1819,7 @@ def _apply_fold_into_existing(
                     "value_b": _json_safe_coordinate(source_value),
                 }
 
+    _keep_longest_lived_expiry(widened_draft_meta, merged_pages)
     if widened_draft_meta != draft_meta:
         effective_draft_body = (
             render_frontmatter(widened_draft_meta) + draft_body_text
@@ -2686,6 +2756,9 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _fold_sources, resolved_target):
+                return refusal
+            target_pm = _with_pointers(_fold_sources, resolved_target, target_pm)
             # Issue athenaeum#4152: no writer's draft drops a value unasked.
             if refusal := drop_refusal(
                 target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
@@ -2868,6 +2941,18 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _sources, target_path):
+                return refusal
+            target_pm = _with_pointers(_sources, target_path, target_pm)
+            if _sources:  # athenaeum#4490: the new page is no looser than its sources
+                target_pm = replace(
+                    target_pm,
+                    draft_merged_body=label_as(
+                        target_pm.draft_merged_body,
+                        Path(_sources[0]),
+                        label_rule(storage.root_config(store)),
+                    ),
+                )
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
                 return refusal
             if refusal := _private_page_refusal(store, target_pm, location):

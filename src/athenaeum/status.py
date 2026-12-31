@@ -86,7 +86,7 @@ from athenaeum.hook_status import (
 )
 from athenaeum.intake import discover_raw_files
 from athenaeum.intake_settings import resolve_drop_log
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import non_mapping_block_body, parse_frontmatter
 from athenaeum.page_recompile import (
     BlockedPage,
     CandidateScan,
@@ -670,8 +670,7 @@ class CorpusScan:
 
 def _usable_front_matter(text: str) -> bool:
     try:
-        meta, _ = parse_frontmatter(text)
-        return meta is None or isinstance(meta, dict)
+        return non_mapping_block_body(text) is None
     except Exception:  # noqa: BLE001 - one page's text, whatever it raises
         return False
 

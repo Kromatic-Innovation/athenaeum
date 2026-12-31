@@ -72,23 +72,41 @@ def minutes_between(start: str, end: str) -> int | None:
     return minutes if minutes >= 0 else None
 
 
+def local_day(value: str) -> date | None:
+    """The local day of an ISO date or timestamp, or ``None`` when it cannot be read.
+
+    Counts by day are in local days. A timestamp with ``Z`` or an
+    offset, as most ledgers write, is an instant: its day is the local one, which west
+    of UTC in the evening, and east of it in the morning, is not the day written in
+    the text. A bare date, or a time with no zone, is already local.
+    """
+    text = (value or "").strip()
+    try:
+        if len(text) > 10:
+            moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+            if moment.tzinfo is not None:
+                return moment.astimezone().date()
+    except (ValueError, OverflowError):
+        pass
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
 def days_since(value: str, *, today: date | None = None) -> int | None:
     """Whole days between ``value`` (an ISO date/datetime) and ``today``.
 
     Issue athenaeum#1990: shared by :func:`athenaeum.decisions.age_days` and
     :mod:`athenaeum.decision_budget`. Returns ``None`` when ``value`` can't
-    be parsed. Only the date portion is used, so a full
-    ``YYYY-MM-DDThh:mm:ssZ`` timestamp works too.
+    be parsed. The day of *value* is :func:`local_day`'s, and *today* is a local day.
+    Never negative: a bare date written further east can be tomorrow here.
     """
-    if not value:
-        return None
-    day_part = value.strip()[:10]
-    try:
-        day = date.fromisoformat(day_part)
-    except ValueError:
+    day = local_day(value)
+    if day is None:
         return None
     ref = today or date.today()
-    return (ref - day).days
+    return max(0, (ref - day).days)
 
 
-__all__ = ["percentile", "parse_utc_timestamp", "minutes_between", "days_since"]
+__all__ = ["percentile", "parse_utc_timestamp", "minutes_between", "local_day", "days_since"]

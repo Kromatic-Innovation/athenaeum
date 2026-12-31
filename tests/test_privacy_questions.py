@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from dataclasses import replace
@@ -77,6 +78,13 @@ def questions(root: Path) -> list[PendingQuestion]:
     if not path.exists():
         return []
     return [q for q in parse_pending_questions(path) if q.conflict_type.startswith("privacy-")]
+
+
+class Terminal(io.StringIO):
+    """A standard input somebody can type at."""
+
+    def isatty(self) -> bool:
+        return True
 
 
 #: What the owner's own command records.
@@ -1038,9 +1046,13 @@ def test_a_refused_file_answer_can_be_given_with_the_command_it_names(
     # As if a minute had passed: an answer of the same second counts as given before.
     now = path.read_text(encoding="utf-8")
     path.write_text(re.sub(r"(Reopened\*\*: )20\d\d", r"\g<1>2020", now), encoding="utf-8")
-    (line,) = (n for n in path.read_text(encoding="utf-8").splitlines() if "Give it with:" in n)
-    command = shlex.split(line.partition("Give it with: ")[2])
-    assert command[0] == "athenaeum" and main(command[1:]) == 0
+    lines = path.read_text(encoding="utf-8").splitlines()
+    (line,) = (n for n in lines if "in a terminal with:" in n)
+    command = shlex.split(line.partition("in a terminal with: ")[2])
+    monkeypatch.setattr("sys.stdin", io.StringIO())
+    assert command[0] == "athenaeum" and main(command[1:]) == 1
+    monkeypatch.setattr("sys.stdin", Terminal())
+    assert main(command[1:]) == 0
     assert [q for q in questions(root) if not q.answered] == []
     assert ledger_rows(root)[-1]["outcome"] == ("clear" if verdict != "approve" else "revoked")
     assert (root / "privacy-rules").exists() is (verdict == "approve")
@@ -1088,7 +1100,8 @@ def test_only_the_owners_own_command_makes_something_public(
     done = answer(root, asked, verdict, **who)
     assert not done.applied
     if done.error_code != "not_a_person":
-        assert done.error_code == "owner_only" and "athenaeum decisions answer" in done.message
+        assert done.error_code == "owner_only" and "in a terminal" in done.message
+        assert "athenaeum decisions" not in done.message
     for _ in range(2):
         ingest(root)
         compile_store(root, Model({}), monkeypatch)
@@ -1154,7 +1167,7 @@ def test_an_answer_refused_for_want_of_a_right_is_not_tried_again(
         assert done.error_code == "held" and "ingest-answers" in done.message
         assert [row["outcome"] for row in ledger_rows(root)] == ["revoked"]
         return
-    assert done.error_code == "act_not_permitted" and "decisions answer" in done.message
+    assert done.error_code == "act_not_permitted" and "Ask the owner" in done.message
     assert ledger_rows(root) == [] and [q.answered for q in questions(root)] == [False]
 
 

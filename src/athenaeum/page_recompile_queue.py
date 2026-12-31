@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
+from athenaeum.metrics import local_day
 from athenaeum.page_recompile_plan import (
     PAGE_RECOMPILE_LEDGER_VERSION,
     PLAN_KIND,
@@ -421,9 +422,8 @@ def nights_since_progress(
         stamp = record.get("ts") or record.get("created_at")
         if not isinstance(stamp, str) or not stamp:
             continue
-        try:
-            seen = date.fromisoformat(stamp[:10])
-        except ValueError:
+        seen = local_day(stamp)
+        if seen is None:
             continue
         if latest is None or seen > latest:
             latest = seen
@@ -466,9 +466,8 @@ def applied_last_7_days(
         stamp = record.get("ts") or record.get("created_at")
         if not isinstance(stamp, str) or not stamp:
             continue
-        try:
-            seen = date.fromisoformat(stamp[:10])
-        except ValueError:
+        seen = local_day(stamp)
+        if seen is None:
             continue
         if seen.toordinal() >= cutoff:
             count += 1

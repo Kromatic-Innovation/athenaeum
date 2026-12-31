@@ -152,6 +152,7 @@ from athenaeum.dimension_proposals import list_pending_dimension_proposals
 from athenaeum.gone_merges import SHORT, GoneMerges
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
+from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
 from athenaeum.pending_merges import (
@@ -387,6 +388,9 @@ class QueueView(Protocol):
 
     @property
     def reads_everything(self) -> bool: ...
+
+    @property
+    def reads_notes(self) -> bool: ...
 
     def shows(self, item: Mapping[str, Any]) -> bool: ...
 
@@ -1713,15 +1717,15 @@ def _list_pending_decisions_unresolved(
     return [with_quotes(store, d, location=location, pages=page_map) for d in page]
 
 
-def _replace_in_strings(node: object, views: dict[str, str]) -> object:
+def _replace_in_strings(node: object, views: dict[str, str], prefix: str = "vault:") -> object:
     if isinstance(node, str):
         for ref, shown in views.items():
-            node = node.replace(f"vault:{ref}", shown)
+            node = node.replace(f"{prefix}{ref}", shown)
         return node
     if isinstance(node, list):
-        return [_replace_in_strings(x, views) for x in node]
+        return [_replace_in_strings(x, views, prefix) for x in node]
     if isinstance(node, dict):
-        return {k: _replace_in_strings(v, views) for k, v in node.items()}
+        return {k: _replace_in_strings(v, views, prefix) for k, v in node.items()}
     return node
 
 
@@ -1744,6 +1748,7 @@ def _resolve_value_refs(
     """
     from athenaeum.corrections import description_value_views
     from athenaeum.storage import load_config
+    from athenaeum.stricter_note import card_views, note_names, question_card
 
     knowledge_root = store.directory("wiki", location=location).parent
     # The values are read through *store*: the store is the knowledge root, for its
@@ -1754,6 +1759,36 @@ def _resolve_value_refs(
     for position, item in enumerate(items):
         payload = item.get("payload")
         description = payload.get("description") if isinstance(payload, dict) else None
+        source = payload.get("source") if isinstance(payload, dict) else None
+        # athenaeum#4490: by the source, since a listing without pointers has none left.
+        if include_sensitive and isinstance(source, str) and source.startswith(QUESTION_PREFIX):
+            config = config or storage.root_config(store)
+            card = question_card(source, store, config, vault_read_allowed=vault_read_allowed)
+            if card:
+                replaced = _replace_in_strings(item, card, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
+                payload = item.get("payload")
+                description = payload.get("description") if isinstance(payload, dict) else None
+        # A caller of this machine is told which note a question is from.
+        if shown_as is None and isinstance(source, str) and source.startswith(QUESTION_PREFIX):
+            config = config or storage.root_config(store)
+            names = note_names(source, store, config)
+            if names:
+                replaced = _replace_in_strings(item, names, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
+                payload = item.get("payload")
+        if include_sensitive and isinstance(description, str):
+            # athenaeum#4490: the card of a stricter note has the question's details.
+            config = config or load_config(knowledge_root)
+            shown = card_views(
+                description, store, config, vault_read_allowed=vault_read_allowed
+            )
+            if shown:
+                replaced = _replace_in_strings(item, shown, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
         if not isinstance(description, str) or "vault:" not in description:
             continue
         if config is None:
@@ -1911,7 +1946,7 @@ def collect_unframed_decisions(
     migrated = (
         load_migrated_queue(store, location=location) if report.persisted else report.records
     )
-    if view is not None and narrowed:
+    if view is not None and (narrowed or not view.reads_notes):
         migrated = [r for r in migrated if view.shows(r["item"])]
 
     # athenaeum#4154: an item whose every pair names a page that is no longer

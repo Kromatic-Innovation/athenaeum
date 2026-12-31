@@ -22,6 +22,16 @@ name that collides with an existing indexed page is either folded into that page
 is a bare email address is resolved to its owning entity or declined outright,
 never minted as an address-named page.
 
+**A one-word person name inside a longer name is not a mention.**
+A `person` page titled or aliased with one word is not matched or hinted (and, with no full
+name, is not given long-note passages) where the word is part of another indexed person's
+name, stands beside a word that reads as a name, or sits in an address or path naming someone
+else. Common words are mostly English. Each skip is logged. A note with a skipped mention past
+the classifier's read limit and none counted is also counted, as a rough signal.
+Where the note also names such other people, the merge into the page, and the classifier for a
+hinted page, are each told their names, quoted, and to leave their facts out. This applies to
+any person page with a one-word name or alias.
+
 **Sensitivity routing** decides whether a matched sensitive value is written into
 the wiki at all. `screen_raw_for_read` (`storage/value_routing.py`) runs at the top
 of `compile_file.process_one`, before Tier 0's passthrough write and before Tier 1/2/3

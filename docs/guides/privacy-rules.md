@@ -89,11 +89,15 @@ Chinese, Japanese, Thai, Korean and similar text does not show where a word ends
 next to such a character the value leaves as well. Text that no detector flags anywhere
 on the page stays, unless it lies inside something that leaves.
 
-A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
-Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
-it, for example in a run without a model. Nothing is lost: the pointer's record holds the
-exact text, `include_sensitive=true` shows it, and when you answer that it is
-[not private](#when-nobody-is-sure) it goes back.
+A known cost: the patterns also match ordinary text. Withheld as phone numbers are, among
+others, order and tracking numbers and other ids of ten to fifteen digits (also with dashes,
+as in `112-3456789-1234567`), times given in seconds (such as `1767225600`) and some ids
+inside a web address or a line of code (`.../orders/415-555-0134`, `x = 4155550134`).
+Withheld as street addresses are words such as "2024 Wall Street", or "1989 Tiananmen Square" in "the 1989 Tiananmen
+Square protests". Nothing is lost: the pointer's record holds the exact text and
+`include_sensitive=true` shows it. Answer [not private](#when-nobody-is-sure) once and it
+goes back on that page; list it in `wiki/_pii-allowlist.yml` to keep it on every page from
+then on.
 
 A matched email address or phone number is filed on the person's contact record when a
 setting keeps that field off the page and it is clear whose it is. In every other case
@@ -168,8 +172,37 @@ into another or split into sub-pages. A value listed in `wiki/_pii-allowlist.yml
 every page for as long as the entry is there, also when the librarian called it private before.
 The entry counts for later notes only: a pointer that is already on a page stays, and so does the
 question about it. Answer that one `not private` as well. Only a person's answer or entry makes
-such a row. A row that says a model wrote it counts for nothing. If the file is damaged, no clear
+such a row. A row that says a model wrote it counts for nothing, and neither does one that was
+changed after it was written, as [who is trusted with what](#who-is-trusted-with-what) says. If the file is damaged, no clear
 in it counts until it is repaired, so values are held back, not published.
+
+The allowlist is a YAML list. Each entry names one `value`, written as it stands in your notes,
+or one `pattern`, a regular expression that must match a whole value, and a `reason`, which every
+entry needs:
+
+```yaml
+- value: hello@example.com
+  reason: our public desk
+- value: "+1 415 555 0100"
+  reason: the switchboard
+- pattern: "[^@]+@example\\.invalid"
+  reason: addresses of the test domain
+```
+
+An entry that cannot be used clears
+nothing. `athenaeum doctor` gives its line number, and so does a run that has a flagged value to
+compare with it; neither shows a value.
+
+A command is not an address: `git@github.com`, `git@host:team/code` and `ssh deploy@host` are
+not flagged. A street at the end of a sentence is flagged without the full stop.
+
+A drop's excerpt in `wiki/_drops.jsonl` follows the privacy rules like a page does: a marker
+stands for each flagged value that the allowlist does not name. `athenaeum drops restore` gets
+the whole note from the copy kept for undo.
+
+Values are compared as they are written. `+1 415 555 0134`, `(415) 555-0134`, `415-555-0134` and
+`4155550134` are four values: each gets its own pointer and its own question, and an answer or a
+`value` entry for one does not cover the others. A `pattern` can cover them all.
 
 The librarian makes one model call for a compiled text that has flagged values without a
 decision, and none for any other. That is one call for a page.
@@ -193,6 +226,26 @@ its model. Without it the call uses the built-in small model,
 This applies to pages the librarian compiles from notes, to notes that are taken in as
 they are, and to auto-memory pages. A page written in any other way is not decided about,
 but it is checked, as the next section says.
+
+## Raw notes in git
+
+Without a setting that asks for it, athenaeum commits the notes in `raw/` as they were written,
+before it reads them, and what is committed stays in the history of the store. What a run does
+with a flagged value changes pages, not that history. A `storage.routes` entry or
+`sensitivity.routing.enabled` screens what it names out of a note before the note is committed,
+and a [label rule](#keep-a-stricter-note-off-a-looser-page) keeps a stricter note out of git. To
+keep all raw notes out, add `raw/` to the `.gitignore` of the store. None of this removes what
+is committed already.
+
+## A page titled with a first name alone
+
+Such a person page takes a note only where the first name stands on its own. The name is read as
+part of somebody else's when it lies inside a longer name or alias athenaeum already knows, or
+when a capitalised word that can be a name stands beside it on the same line, as in
+`Alex Longname`. This does not catch a surname set off by punctuation, as in `Longname, Alex` or
+`Alex (Longname)`, and in text written all in capitals or all in lower case only a longer name
+that is already known counts. Such a note can still reach the page. The words beside a name are
+mostly English.
 
 ## When nobody is sure
 
@@ -242,9 +295,14 @@ Without an answer the value stays private, for good. No model is asked about it 
 Only a person can answer: an agent, triage and a client over HTTP cannot.
 
 An answer that makes something public or adds a rule (`not private`, `approve`) is only taken
-from `athenaeum decisions answer` or `athenaeum decisions review` on this machine. A tool that
-answers over MCP gets the full command back, whatever it says about who answered; only a caller
-the server itself identified as a person, with a proof, is an exception. An answer file in
+from `athenaeum decisions answer` or `athenaeum decisions review` in a terminal on this machine.
+Without a terminal, for example when an agent runs the command, the answer is refused, unless the
+command has `--confirmed-by-owner`. **athenaeum cannot check that flag**: a program that runs
+under your account can do what you can, so do not let an agent pass it without asking you. The
+record of the answer in `raw/answers/` says `tty`, `no-terminal` or `confirmed-by-owner`. A tool
+that answers over MCP is told that you have to do it in a terminal, whatever it says about who
+answered; only a caller the server itself identified as a person, by a token or a signature, is
+an exception. An answer file in
 `raw/answers/` with one of these two answers is refused too, because what it says about itself
 proves nothing. Such a refusal is final: no later run applies the answer. `private` and `reject`
 publish nothing, so when the caller may not use the private records they wait for the next run.
@@ -261,8 +319,12 @@ The command:
 `current` stands for the question as it is now. The command prints it, with the number of values,
 and with `--include-sensitive` the values too.
 
-If the command is stopped halfway, the question stays open and the value private, until a new
-note brings it in. Answer again.
+If the command is stopped halfway, answer again, or let the next run finish it. Once your answer
+is written down, `not private` can put the value back at the next run, or it is back already. That
+run then closes the question. When you answer `private` to a question that is still open after such
+a stop, the value is taken off the page again; for a question about several values, every one that
+the stopped answer had let back. If the page cannot be changed at that moment, the command says so
+and the next run does it.
 
 Over the network, only a caller who may read the private location of the rule is told of these
 questions. For anybody else, that there is one, or how many values it is about, would tell
@@ -346,7 +408,9 @@ id and tells nothing of the value. For a memory page, whose id is that of a grou
 made with your store's key, and the names of the note files leave the headings of that page. In
 the text and the heading the value leaves a pointer, and you get the usual question. A value that
 was only in the name is put at the end of the text for that. File names in links are cleaned in
-the same way, unless they are those of a page you have.
+the same way, unless they are those of a page you have. A merge leaves a `[[link]]` or a
+markdown link to such a page as it is. A `uid` in a note that a rule flags is replaced by a
+made one, because it starts the file name.
 
 A shortened name never leads to another page: two notes that name different people "Ann Reed" and
 a number get two pages, and so do two notes about the same one. No later note joins such a page by
@@ -382,8 +446,9 @@ number; the other items of a list, such as the rest of `tags` or `aliases`, stay
 **What no detector flags is not noticed**, whatever the name of the field says.
 
 Not looked at are the names of fields (a question says so when a name shows the value too),
-fields a setting already keeps elsewhere, and those that belong on every page (`name`, `type`,
-`uid`, ...) or that athenaeum reads itself: ids, times, sources and marks. These are
+fields a setting already keeps elsewhere, and those that belong on every page (`name`,
+`preferred_name`, `type`, `uid`, `access`, `linkedin`, `linkedin_url`, `google_contact`,
+`google_contact_kromatic`, `handles_verified`, ...) or that athenaeum reads itself: ids, times, sources and marks. These are
 `asserter`, `audience`, `audit_findings`, `audit_version`, `basis`, `bucket`, `claim_kind`,
 `cluster_id`, `data_class`, `deprecated`, `disposition`, `do_not_email`, `ephemeral`,
 `folded_into`, `last_audited`, `memory_type`, `merge_rejected_with`, `merged_from`,
@@ -416,6 +481,27 @@ rule for it. Without one, or for a second page, the question is about the value 
 - `not private`: no rule, and the value goes back on this page, as above.
 
 To take a rule back, delete its file.
+
+### Who is trusted with what
+
+The files in `wiki/` are synced, so more than one computer or person may be able to write there.
+
+- `wiki/_privacy_clears.jsonl`, your recorded answers: every row has a seal, made with the store's
+  key from everything in it. A row that somebody changed, or wrote without the key, lets no value
+  stay, and you are asked again. The same goes for every row on a computer that does not have the
+  key, which is `_attribution/_key` in the private location. Somebody who can write the file can
+  still delete lines. That can bring back a `not private` you took back later, and nothing else.
+- `wiki/_pending_questions.md`: what is written there makes nothing public, as described above.
+- **Whoever can write `wiki/_pii-allowlist.yml`, a "not PII" verdict in `wiki/_verdicts/`,
+  `athenaeum.yaml` or a file in `privacy-rules/` decides like you.** An entry in the first two lets
+  a value stay on pages from the next note on, and the settings say what is looked for at all.
+  Give nobody write access to them whom you would not let decide.
+- A program that runs under your account can read the private location and its key, and can run
+  every command.
+
+`athenaeum doctor` counts the rows without a right seal in the row `privacy_questions`. No released
+version wrote such rows. If you ran an unreleased one, your answers from then do not count for
+later notes, and you are asked again when a note brings such a value; what is on your pages stays.
 
 ## A page that is held
 
@@ -463,6 +549,33 @@ the model does not call it private. When it does not answer, the page is left as
 A page you have had for a long time can be held in this way after an upgrade, because newer
 versions find more ways to write a phone number. Nothing on the page has changed. Run
 `athenaeum privacy settle --all --dry-run` to see how many of your pages have such values.
+
+`athenaeum privacy scrub` is the other way to clean such pages, without a model. It takes
+each email address and phone number off a page, also one that no rule looks for, files it
+with the person or parks it for review, and leaves a plain gap, not a pointer. It does not
+touch a value that you said is not private, one that
+`wiki/_pii-allowlist.yml` names, the page's own name, or the frontmatter. A value whose
+field is stored nowhere is left, because removing it would lose it. Without `--apply` it
+only counts. When the recorded decisions or an entry of the allowlist
+cannot be read it stops and changes nothing.
+
+What `scrub` takes off is kept in the private location. A value filed with a person is on that
+page's own record. A parked one is a file under `_attribution/suspects/` there, and
+`athenaeum attribution show <file name without .md>` prints its value.
+
+A page without a `uid` in its front matter is left alone, because nothing can be recorded for
+it. `scrub` counts its values and names it by its place among the wiki's pages sorted by file
+name, since a file name can itself be an address or a number. `settle` and `holds` name it the same way. Give the page a `uid` and run
+`scrub` again, or run `athenaeum privacy settle`, which leaves pointers on it for what a rule
+flags. Such a page does not make `--apply` fail: it exits 1 only when something failed.
+
+A compile used to do this to every page it wrote. It no longer does: an
+address or a number that no rule looks for stays on the page, and it stays in the questions and
+merge proposals that quote such text too. Where a route sends a value's class to the private
+location, a value is replaced by a pointer and recorded, where it used to leave a gap.
+
+`athenaeum compile --as-of` writes a historical copy of the wiki to the folder you name.
+That copy is not checked for private values: do not share it or sync it as it is.
 
 `athenaeum privacy holds` lists the held pages by page, rule and detector. The run summary
 counts them as `privacy-holds`, and `athenaeum doctor` warns about those of the last week.
@@ -645,7 +758,8 @@ A note with a label or a type that no rule picks is committed as usual, before a
 which page it is about, also when that page turns out to be in the private store. A note that
 is not committed is deleted once it is compiled, as every note is, and is then in no commit:
 you can bring it back only within `librarian.undo_window_days`.
-`librarian.hold_unscreened_raw: false` turns all of this off.
+`librarian.hold_unscreened_raw: false` turns all of this off. A note that is stricter than
+`unlabelled` under a label order (below) stays uncommitted either way.
 
 Memory files under `raw/auto-memory/` are different, because what they say goes into pages that
 have no `uid` and that no rule moves:
@@ -705,8 +819,138 @@ never had the location has no such list.
 If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.
 Until then the page can be in both places.
 
-`privacy.labels` takes no other key yet, and `select: {page_type: auto-memory}` is refused:
-those pages are built again from their notes.
+`select: {page_type: auto-memory}` is refused: those pages are built again from their notes.
+
+## Keep a stricter note off a looser page
+
+`privacy.labels` says which frontmatter key holds a page's label, the order of
+the labels, and where a note goes that is too strict for its page:
+
+```yaml
+storage:
+  adapters:
+    vault:
+      backing_store: markdown
+      surface_root: vault
+      sensitive: true
+      corpus_policy: {embedded: false, recallable: false, merge_eligible: false}
+privacy:
+  labels:
+    key: access                              # the default
+    order: [open, internal, confidential, personal]    # least strict first
+    unlabelled: internal                     # what a page or note with no label counts as
+    private_part: {store: vault}
+```
+
+`order`, `unlabelled` and `private_part` go together; with `key` alone the rule
+is off. A label selects a rule. It is not access control.
+
+A note joins a page only when the page's label is at least as strict as the
+note's. A note whose label cannot be told counts as the strictest, and a page
+whose label cannot be told takes no note.
+
+A label is what stands under the key at the top level of the frontmatter a note
+or page opens with, or of the records of a structured note: an array, one
+object, or an object to a line, with comment lines before them passed over. With
+several records the strictest counts. Invisible characters are dropped before
+reading. The same key under `metadata:` counts as a label too, as `metadata.type`
+counts as a type; with both, the stricter one. A label cannot be told when it is not in `order`, or when the opening
+frontmatter block cannot be read, has the key twice, follows blank lines, is
+followed directly by a second block, or writes the key in another case.
+
+Everything else is text, however much it looks like a label: a line in the body,
+a key nested under any other key than `metadata`, a block in a code fence, TOML frontmatter, and
+frontmatter quoted with `>`. No part of athenaeum reads those as fields.
+
+`athenaeum doctor` names the raw notes held because their label cannot be read.
+
+Athenaeum writes `internal`, `confidential` and `personal` itself. Keep them in
+`order`, or a page labelled with a missing one takes no note. Loading a rule that
+leaves one out logs a warning.
+
+When a page may not take a note, the note is not sent to the model for that
+page. The whole note is kept on a card in the `private_part` location, and the
+page gets one line that points to it
+(`[sensitive:stricter-note:<id> — ...]`), which `include_sensitive=true`
+resolves for a caller who may read that location. Each note has its own card,
+under a random id. A note still waiting in `raw/` that is added to keeps its
+card; one that is otherwise edited, or a new note with the same file name, gets
+another, and no card is replaced by other text. Before a raw file is removed its
+card is read back; if it does not hold the note's text, the note stays. No
+page's label changes. A new page made from a note
+gets a label at least as strict as the note's. If the card or the pointer cannot
+be written, the note stays in `raw/` and is tried again later, each time after a
+longer wait, for as long as it takes: a private location that is away never gets
+a note set aside. `athenaeum doctor` counts the notes waiting for it. A page that
+will not take the line is another matter: the note is tried a few times and then
+set aside like any note that keeps failing, and `doctor` says so. A question such a
+note raises is listed only for a caller who may read `private_part.store`, and the
+queue file and the drop ledger call the note by its card. Over HTTP that right is
+the one a grant declared in the private location gives, the owner's too: without
+such a grant there, nobody is told over HTTP that these questions exist. A page
+that cannot be written because of a file error gets its own line in `doctor` and
+is tried a few times in the same way; a full or read-only disk is waited out. A note set aside stays set aside when the page is writable again: edit the note to have it tried. `athenaeum drops restore` takes the card's name or the note's own, and needs the card to be readable. An answer to a question about a stricter note is never re-submitted as a new note: the question is held until you put the change on the page yourself and mark it `waived`, and `dismiss` closes it. The text of an answer is stored in `wiki/_pending_questions.md`, `raw/answers/` and the archive of questions, not in the private location, so a secret does not belong in an answer. A question names the page it is about by its title in `wiki/_pending_questions.md`, also when that page is confidential. A page
+whose label, or a note whose label, changes while the note is compiled is not
+written; the next run decides again.
+
+A page that a rule with `select` picks is private as a whole, so that rule comes
+first: a new page made from a stricter note gets the note's label, goes to the
+rule's location with all its text, and no card is made. An existing public page
+with a looser label gets the card and the pointer.
+
+`recall` and the listing of entities also find raw files. One that stays in
+`raw/` because it is stricter than `unlabelled`, because its label cannot be
+told, or because it waits for the private location, is shown only to a caller who
+may read `private_part.store`. Where a rule with `select` picks the file, that
+rule's location decides instead.
+
+A note stricter than `unlabelled` is not committed in `raw/`. This does not
+follow `librarian.hold_unscreened_raw`: that switch is about values not yet
+screened, and a label rule is your own wish. With the switch off, stricter notes
+are still held and other raw files are committed. Such a note that runs over a
+per-file bound is not quarantined, which would move it under `wiki/`: it stays
+in `raw/` and, after a model-call or time bound, is tried again a week later.
+Of a note too large to take in, only the frontmatter is read for its label (the
+records, for a structured note); an ordinary one is quarantined as before.
+
+The card is a file in the private
+location. When that location lies inside the repository and git does not ignore
+it, the card is committed like any other file there: put the location outside the
+repository, or ignore it, if the private part must not be in history.
+
+The cluster report under `raw/` is committed, and a file name can say what a note
+is about. A memory stricter than `unlabelled` is left out of it; a cluster it was
+in keeps a count (`stricter_members`), and the log gives the total. An answer that
+lets one page supersede another does not copy the passage of a stricter page onto
+a looser one, and changes neither label.
+
+The same labels also limit other writes:
+
+- Two pages with different labels are not merged, and the question stays open.
+- Content is not moved from one page to a looser one.
+- An answer or a correction is not written onto a page looser than
+  `unlabelled`, or one whose label is unknown.
+- A question raised by a note stricter than `unlabelled` does not repeat the
+  note's text. Its page, kind and claims are on the card, and listing the
+  decisions with `include_sensitive` shows them.
+- An opt-out in a stricter note still sets `do_not_email: true` on the page;
+  its wording and date go to the card.
+- A memory stricter than `unlabelled` is left out of the page compiled from its
+  cluster, and stays in `raw/`. A warning gives the count. A compiled page that
+  is written again keeps its label and its pointers.
+- A memory copied into intake, such as by the owner bridge, keeps its label, and
+  so does a note saved with `remember`.
+- A shape rule does not apply to a note stricter than `unlabelled`; the note is
+  compiled as usual.
+
+The files a run keeps for itself do not name a stricter note: the list of failed
+notes and the ledgers of refused writes use the raw file's ref, and `_index.md`
+leaves out a page stricter than `unlabelled`. A refused new page from such a
+note is not copied aside; the note stays in `raw/`. The log on this machine can
+name the pages a note is about.
+
+Pages compiled before you added the rule are not changed or split, and
+questions already open keep their text.
 
 ## The shipped rule
 
@@ -714,7 +958,7 @@ athenaeum ships one rule, `contact-details`, whose detectors are `email`, `phone
 and `street-address`. It changes nothing about where contact details are placed
 today: that is still `storage.mapping.pii`, `access.contact_details` and your
 `storage.routes`. While a sensitivity class routes values by pattern (for example
-`access.contact_details: protect`), the rule does not act on what that class finds;
+`access.contact_details: {protect: <surface>}` with `access.version: 2`), the rule does not act on what that class finds;
 `athenaeum doctor` says so.
 
 `access.contact_details: readable` does not turn this rule off. It only stops
@@ -729,6 +973,9 @@ privacy:
       detectors: []
       to: {field: contact_details}
 ```
+
+A compile then leaves email addresses and phone numbers on the page, and
+`athenaeum doctor` warns. `athenaeum privacy scrub` still takes them off when you run it.
 
 ## Routing by sensitivity class is deprecated
 

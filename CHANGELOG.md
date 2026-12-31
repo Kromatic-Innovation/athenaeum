@@ -101,6 +101,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   see how many pages have such values; `athenaeum privacy settle --all` has the librarian
   decide about them, at one or two model calls a page. There is no setting that turns the
   check off (athenaeum#4002).
+- **A compile no longer takes out an email address or phone number that no privacy rule
+  looks for.** The older step that removed them from compiled pages is now a command,
+  `athenaeum privacy scrub`. If a rule replaces the shipped one and leaves out the `email`
+  or `phone` detector (`detectors: []` leaves out both), and no sensitivity class routes
+  its matches, those values stay on compiled pages. `athenaeum doctor` warns when that is
+  so. A value whose field a setting stores nowhere (`to: []`) is still cut
+  (athenaeum#4003).
 - Notes taken in as they are and auto-memory pages now go through the librarian's privacy
   decision too, at one model call for each new text with flagged values (athenaeum#4002).
   In a run without a model those values are withheld until one can be asked (athenaeum#4000).
@@ -109,6 +116,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `wiki/_pii-allowlist.yml` too (athenaeum#4002).
 - The text of a bounce record no longer repeats its address, which is in the `identifier`
   field (athenaeum#4002).
+- A person page named by one word, such as a first name, is no longer matched,
+  hinted or given long-note passages by that word inside a longer personal name,
+  such as "Alex Longname". Some real mentions beside a capitalised word are now
+  missed. When a note is merged into a person page with a one-word name or alias and
+  also names others with that word, the merge is told their names and to leave out
+  what the note says about them. The classifier is told the same about a person it is
+  offered as a hint. Pages already filled this way are not changed; see
+  `athenaeum correct-notes` (athenaeum#4511).
 - When the librarian compiles a page, it now decides about each email address, phone
   number and street address on it instead of taking out every address and number. A
   general contact address can stay on a company's page; a private one moves to its
@@ -187,6 +202,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- **How the privacy rules read text (athenaeum#4490).** `git@host:path` and `ssh name@host` are
+  commands, not email addresses. A street at the end of a sentence is flagged without the full
+  stop. A link to an existing page is left as it is. A flagged `uid` in a note is replaced by a
+  made one. A rename rebuilds `wiki/_index.md` and names markdown links as well as wikilinks.
+  The hold message and the questions give the commands to run.
+- **A drop's excerpt follows the privacy rules like a page does (athenaeum#4490).** A marker
+  stands for each flagged value that the allowlist does not name, in the excerpt and the reason
+  of a row in `wiki/_drops.jsonl`.
+- **An allowlist entry that cannot be used is named (athenaeum#4490):** `athenaeum doctor` and
+  the run give its line number, never its value.
+- `athenaeum privacy scrub` takes email addresses and phone numbers off pages compiled
+  before the check before a write, and keeps each one off the wiki. It asks no model and
+  counts only unless `--apply` is given. It leaves what you said is not
+  private, and values that a setting stores nowhere (athenaeum#4003). It never prints a
+  value, and says where it keeps what it takes off. A compile no longer takes off an address
+  or number that no rule looks for: such a value stays on the page, and in questions and merge
+  proposals too. With a routed class a value now leaves a pointer and a record where it left a
+  gap.
 - Whole pages can be kept in a private store. A privacy rule with
   `select: {label: ...}` or `select: {page_type: ...}` and `to: {store: ...}` picks pages by
   their label or type; `privacy.labels.key` names the frontmatter key of the label (default
@@ -296,9 +329,69 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   still stop at such a file (athenaeum#3999).
 - Eval harness: layers for privacy decisions, with the public values that are hidden without a
   question apart from everything else (athenaeum#3999, athenaeum#4000).
+- `privacy.labels` keeps a note with a stricter label off a looser page. The note goes to
+  the private location `private_part` names and the page gets a pointer to it; the note is
+  not sent to the merge model for that page, and no page's label changes. A label that
+  cannot be told counts as the strictest, a stricter note is not committed in `raw/` (also
+  with `librarian.hold_unscreened_raw: false`, which is about unscreened values), the
+  committed cluster report counts stricter memories instead of naming them, and
+  two pages with different labels are not merged. Each note has its own card, read back
+  before the raw file is removed; `athenaeum doctor` names notes whose label cannot be read.
+  `recall` and the entity listing show a raw file that stays for one of these reasons only
+  to a caller who may read the private location. A question such a note raises is listed
+  only for that caller, and the queue file calls the note by its card. `metadata.access`
+  counts as a label. A page that will not take the pointer gets the note tried a few times
+  and then set aside, as for a page that cannot be written; a full or read-only disk is
+  waited out. The drop ledger calls the note by its card too, and `drops restore` takes that name or the note's own. An answer about such a note is held and never re-submitted as an unlabelled note. A record of a structured note that cannot be parsed counts as the strictest label, and `remember` keeps a written label with no `privacy.labels.order` too. Off unless `order`, `unlabelled` and
+  `private_part` are set; before this, `privacy.labels` was refused. See
+  [privacy rules](docs/guides/privacy-rules.md) (athenaeum#4490).
+- Eval harness: a layer for privacy decisions that reports how often a private value is
+  wrongly cleared apart from everything else (athenaeum#3999).
+- What you answer about a withheld value holds. Each row of `wiki/_privacy_clears.jsonl` has a
+  seal made with the store's key, so a row that somebody changed lets no value stay. `not private`
+  and `approve` need a terminal, or `athenaeum decisions answer --confirmed-by-owner`, and the
+  record of the answer says which it was. `private` to a question that was left open by a stopped
+  `not private` takes the value off the page again, and a run closes such a question when it has
+  finished the answer. See [Who is trusted with
+  what](docs/guides/privacy-rules.md#who-is-trusted-with-what) (athenaeum#4000, athenaeum#4001).
 
 ### Fixed
 
+- **A note nothing is made from leaves a trace in batch mode too** (athenaeum#4542). In `--batch-mode` a note the classifier assigned to nothing was deleted without a row in the drop ledger, so `athenaeum drops restore` could not find it, a note with a stricter label also got no card, and `librarian.drop_action: quarantine` was not applied. Both ways of running now write the same row and card. Also, the synchronous run checks whether a label changed before it checks a page for held values, as batch does, so a page that is not written records no hold.
+- A `daily` or `weekly` memory with no start date no longer gets a later expiry each
+  time a run writes its page again. It counts from the compile that first put it on the
+  page or last changed its text there, and the page's `valid_until` then stands for it;
+  file times are no longer read. A timestamp in a file name is now read as the local day
+  of its instant.
+- A page no longer takes the expiry of one memory when another on it has no bucket and
+  no `valid_until`, and folding two pages no longer gives the result an expiry or a
+  bucket that only one of them had (athenaeum#4541).
+- The latest date among the memories of the winning bucket now counts, and a
+  `valid_until` you write or remove on a compiled page stays until a memory new to the
+  page lasts longer.
+- A note with only text between two `---` lines at its start (a sentence, a list, a
+  number) is compiled again instead of stopping the run. The text stays in the note's
+  body, and no `originSessionId` is written into it (athenaeum#4543).
+- A date or number YAML cannot build (`due: 2026-13-45`) stays text instead of stopping
+  the run. The source label of a dropped file is written where it can be read
+  (athenaeum#4543).
+- A recompile whose shared page goes to a private store plans no link to it and says so in
+  its result (`shared-page-not-linked`), where it reported `attach-refused` after a plan
+  that looked fine (athenaeum#4535).
+- Counts by day were off by one for some hours of each day, west of UTC in the evening
+  and east of it in the morning: `athenaeum status` (nights since page-recompile
+  progress, plans applied in the last 7 days), the age of a waiting decision, and the
+  queue depth by day. A UTC timestamp is now read as the local day of its instant, and
+  a count is never negative. The decision budget's item age, which can withhold
+  auto-apply, now counts whole 24 hours, so your time zone does not move it.
+- When `athenaeum.yaml` is there but cannot be used, `athenaeum doctor` now has a
+  failed `settings_file` row and exits with 1, and the Claude Code SessionStart hook
+  `index-check` says so. Before, for a YAML mistake, an unreadable file or a file that is
+  not a list of settings, neither said anything while every compile and save was
+  refused.
+- A batch run that a later run collects no longer sends a merge request for a
+  person the note was only offered as a hint. It costs one request less, and the
+  page is changed only when the classify result names it (athenaeum#4513).
 - `athenaeum doctor` now warns, in the `attribution_files` row, when a place your
   settings chose holds attribution files or withheld values that git ignores, so they
   are never committed: an edited `.gitignore` block, or a line of your own. It covers

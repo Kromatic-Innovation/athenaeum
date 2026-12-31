@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.cli import main
 from athenaeum.merge import compile_as_of, merge_clusters_to_wiki
 from athenaeum.storage import dir_view
 
@@ -207,3 +208,15 @@ class TestDocumentedLimitation:
         # (valid-time) cannot resurrect it even on a very early date.
         assert "Keeper guidance" in text
         assert "Superseded guidance" not in text
+
+
+def test_the_export_says_it_is_not_checked(
+    temporal_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "export"
+    args = ["compile", "--path", str(temporal_root), "--as-of", "2024-06-01", "--out", str(out)]
+
+    assert main(args) == 0
+
+    said = capsys.readouterr().err
+    assert "not checked for private values" in said and "do not share or sync it" in said

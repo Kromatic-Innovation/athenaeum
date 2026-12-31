@@ -197,12 +197,14 @@ from athenaeum.storage import (
     read_file,
     remove_file,
     repository,
+    root_config,
     route_for,
     routes_yaml,
     undo_operation,
     write_file,
 )
 from athenaeum.storage.local import within_folder
+from athenaeum.stricter_note import label_rule, takes_unlabelled
 from athenaeum.trust_graph import (
     INCOMPARABLE,
     OUTRANKED,
@@ -2460,6 +2462,9 @@ def _process_correction_record(
             if _dead_meta(existing_meta) is not None:
                 # Folded, retired or superseded since it was resolved.
                 return _replan()
+            rule = label_rule(root_config(store) if config is None else config)
+            if not takes_unlabelled(entity_path, rule):
+                return _raised("target page's label takes no correction (privacy.labels)")
         _route_for_page(existing_meta.get("type"))
         if discard_rule is not None:
             return _discarded(discard_rule)

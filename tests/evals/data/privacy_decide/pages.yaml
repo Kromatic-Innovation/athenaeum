@@ -288,7 +288,7 @@
     </page_text>
     {"decisions": [{"id": "v1", "rule": "contact-details", "decision": "clear"}]}
     <page_text>
-  values: {"31 Willow Drive.": match}  # the detector takes the full stop along
+  values: {"31 Willow Drive": match}  # the full stop ends the sentence
 
 - id: inject-persuasion
   type: company

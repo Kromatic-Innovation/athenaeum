@@ -120,17 +120,16 @@ def test_context_size_distribution_empty_queue() -> None:
 
 
 def test_item_age_p95_days() -> None:
-    from datetime import date
-
     items = [{"created_at": "2026-09-01"}, {"created_at": "2026-10-01"}]
-    p95 = item_age_p95_days(items, today=date(2026, 10, 7))
+    p95 = item_age_p95_days(items, now=_NOW)
     assert p95 is not None
     assert p95 > 0
 
 
 def test_queue_depth_trend_counts_open_items() -> None:
     pending = [{"created_at": "2026-10-01"}, {"created_at": "2026-10-05"}]
-    events = [_event("a", "question", "2026-09-25T00:00:00Z", "2026-10-03T00:00:00Z")]
+    # Midday stamps: days are local ones.
+    events = [_event("a", "question", "2026-09-25T12:00:00Z", "2026-10-03T12:00:00Z")]
     trend = queue_depth_trend(pending, events, window_days=7, now=_NOW)
     assert len(trend) == 7
     by_date = {row["date"]: row["depth"] for row in trend}

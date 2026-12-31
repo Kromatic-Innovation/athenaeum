@@ -36,7 +36,13 @@ from athenaeum.intake_settings import (
     resolve_drop_log,
 )
 from athenaeum.models import RawFile
-from athenaeum.storage import facade_for, purge_undo, read_undo
+from athenaeum.storage import (
+    facade_for,
+    load_config,
+    open_facade,
+    purge_undo,
+    read_undo,
+)
 from athenaeum.storage.facade import StorageFacade, open_store
 from tests.storage.facade_support import facade
 from tests.store_support import wiki_index
@@ -203,7 +209,7 @@ class TestDropLedger:
         )
         raw_ledger_text = store.ledgers.read(DROP_LEDGER_FILENAME).decode("utf-8")
         assert "priya.k@example.com" not in raw_ledger_text
-        assert "p***@example.com" in raw_ledger_text
+        assert "[sensitive:contact-details" in raw_ledger_text
 
 
 # ---------------------------------------------------------------------------
@@ -893,3 +899,27 @@ class TestRestoreIgnoresLaterUnrelatedUndoEntries:
 
         dest = restore_drop(store, "sessions/" + path.name, cache_dir=cache)
         assert dest.read_bytes() == b"the dropped bytes"
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+def test_the_excerpt_of_a_drop_follows_the_privacy_rules(tmp_path: Path, cleared: bool) -> None:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text("storage: {history: none}\n")
+    street = "12 Harbour Road"
+    if cleared:
+        (root / "wiki" / "_pii-allowlist.yml").write_text(
+            f"- value: {street}\n  reason: the office\n"
+        )
+    store = open_facade(load_config(root), root, create=True)
+
+    row = record_drop(
+        store,
+        raw_ref="sessions/a.md",
+        content=f"Ann lives at {street} today.",
+        stage="classify",
+        reason=f"no page for {street}",
+        run_id="r",
+    )
+
+    assert (street in row.excerpt) is cleared and (street in str(row.reason)) is cleared

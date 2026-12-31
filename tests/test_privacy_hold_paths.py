@@ -375,7 +375,6 @@ def test_a_commit_has_the_value_of_a_held_page_only_in_its_source_note(
 ) -> None:
     """A real run on a store without settings, with git history. The value is in no commit
     but as the source note, and nothing says there that a page was held."""
-    leave_undecided_in_the_text(monkeypatch)
     from tests.test_librarian_auto_memory import _write_am
 
     root = seed(tmp_path / "k", {"recall": {"extra_intake_roots": ["raw/auto-memory"]}})
@@ -404,9 +403,9 @@ def test_a_commit_has_the_value_of_a_held_page_only_in_its_source_note(
         found = git("log", "--all", "--format=", "--name-only", f"-S{value}").split("\n")
         wanted = {"raw/auto-memory/-home-code/feedback_desk.md"} if value == EMAIL else set()
         assert {p for p in found if p} == wanted
-        assert {p for p in files_holding(root, value) if not p.startswith((".git/", "raw/"))} == (
-            set()
-        )
+        # ``excluded/`` is the private location: the other page's value is on a card there.
+        outside = (".git/", "raw/", "excluded/")
+        assert {p for p in files_holding(root, value) if not p.startswith(outside)} == set()
     names = set(git("log", "--all", "--format=", "--name-only").split("\n"))
     assert not {n for n in names if "holds" in n or n.startswith("excluded/")}
 

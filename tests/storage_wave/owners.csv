@@ -31,11 +31,13 @@ wx-shared,tests/evals/test_eval_hook_resolution_1887.py
 wx-shared,tests/evals/test_eval_token_budgets.py
 wx-shared,tests/evals/test_evals_concurrency_wiring.py
 wx-shared,tests/evals/test_evals_yml_north_star_model_2309.py
+wa2-models,tests/evals/test_first_name_eval.py
 wx-shared,tests/evals/test_floor_scan_hardening.py
 wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wa2-models,tests/evals/test_label_pairs_eval_stub.py
 wa2-models,tests/evals/test_late_people_eval.py
 wx-shared,tests/evals/test_live_eval_markers.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
@@ -199,6 +201,10 @@ wb25-ops-host,tests/test_4375_no_model_reachable.py
 wb07-decisions-verdicts,tests/test_4393_gone_merge_questions.py
 wa1-config,tests/test_4412_drained_queues.py
 wa2-models,tests/test_4416_answer_outlives_its_note.py
+wa2-models,tests/test_4511_first_name_mentions.py
+wa2-models,tests/test_4511_hint_consult.py
+wl1-wl3-librarian,tests/test_4511_namesake_note.py
+wb03-pii-attribution,tests/test_4513_resumed_hint.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -401,6 +407,7 @@ wb08-corrections,tests/test_corrections_withheld_value.py
 wl1-wl3-librarian,tests/test_correspondent_contact_record.py
 wl1-wl3-librarian,tests/test_create_name_gate_1173.py
 wb23-spend-batch,tests/test_create_name_variant_gate_1657.py
+wb07-decisions-verdicts,tests/test_days_across_time_zones.py
 wb09-retire-erasure,tests/test_decay_bucket.py
 wb09-retire-erasure,tests/test_decay_bucket_classify.py
 wb09-retire-erasure,tests/test_decay_sweep.py
@@ -500,6 +507,7 @@ wb14-intake,tests/test_example_adapter.py
 wb27-cli-ledgers,tests/test_example_export_adapters.py
 wb08-corrections,tests/test_example_field_stewards.py
 wb27-cli-ledgers,tests/test_exit_codes_doc_parity.py
+wx-shared,tests/test_expiry_of_flagged_names.py
 wa1-config,tests/test_extra_intake_roots_join.py
 wx-shared,tests/test_extract_release_notes.py
 wb18-relevance-rules,tests/test_field_constraints.py
@@ -518,6 +526,7 @@ wa2-models,tests/test_freetext_writeback.py
 wa2-models,tests/test_frontmatter_depth.py
 wa2-models,tests/test_frontmatter_edit.py
 wb04-pending-merges,tests/test_frontmatter_one_definition_4151.py
+wa2-models,tests/test_frontmatter_text_block.py
 wb16-search-index,tests/test_fts5_schema_version.py
 wb05-mcp-memory,tests/test_gate_store_is_the_root_3919.py
 wb27-cli-ledgers,tests/test_generated_docs_parity.py
@@ -632,6 +641,7 @@ wx-shared,tests/test_measure_session_shapes.py
 wb24-metrics,tests/test_measurement_docs.py
 wb05-mcp-memory,tests/test_memory_class_backfill.py
 wb05-mcp-memory,tests/test_memory_discovery.py
+wb10-merge-dedupe,tests/test_memory_expiry_days.py
 wx-shared,tests/test_memory_index.py
 wa2-models,tests/test_memory_taxonomy.py
 wb10-merge-dedupe,tests/test_merge_drop_guard_4152.py
@@ -728,6 +738,7 @@ wb07-decisions-verdicts,tests/test_precedence.py
 wb07-decisions-verdicts,tests/test_preload_4410.py
 wl1-wl3-librarian,tests/test_pricing_config.py
 wb29-uncovered-modules,tests/test_prior_rulings_2077.py
+wa2-models,tests/test_privacy_040_together.py
 wx-shared,tests/test_privacy_attribution_outcome.py
 wb04-pending-merges,tests/test_privacy_clears_carry.py
 wb03-pii-attribution,tests/test_privacy_decide.py
@@ -737,7 +748,8 @@ wb03-pii-attribution,tests/test_privacy_hold.py
 wb03-pii-attribution,tests/test_privacy_hold_net.py
 wb08-corrections,tests/test_privacy_hold_paths.py
 wa2-models,tests/test_privacy_match_or_clear.py
-wb04-pending-merges,tests/test_privacy_names.py
+wb27-cli-ledgers,tests/test_privacy_names.py
+wb03-pii-attribution,tests/test_privacy_owner_said.py
 wa2-models,tests/test_privacy_put_back.py
 wb25-ops-host,tests/test_privacy_put_back_races.py
 wb06-answers,tests/test_privacy_questions.py
@@ -840,7 +852,7 @@ wb22-subjects-owner,tests/test_relatedness_compile_integration.py
 wa2-models,tests/test_relevance_always_report.py
 wb18-relevance-rules,tests/test_relevance_classify.py
 wb18-relevance-rules,tests/test_relevance_explicit_remember.py
-wb18-relevance-rules,tests/test_relevance_gate.py
+wl1-wl3-librarian,tests/test_relevance_gate.py
 wb18-relevance-rules,tests/test_relevance_hint_2654.py
 wb05-mcp-memory,tests/test_relevance_index_exclusion.py
 wa1-config,tests/test_relevance_index_policy_4492.py
@@ -902,6 +914,7 @@ wa2-models,tests/test_scoped_access.py
 wa2-models,tests/test_scoped_claims.py
 wa2-models,tests/test_screening.py
 wx-shared,tests/test_scripts_are_referenced.py
+wb03-pii-attribution,tests/test_scrubbers_are_backfills.py
 wb16-search-index,tests/test_search.py
 wb05-mcp-memory,tests/test_security_posture_tool_parity.py
 wb06-answers,tests/test_self_declared_authority_removed.py
@@ -976,6 +989,10 @@ wb19-sync-federation,tests/test_store_smudge_filter.py
 wx-shared,tests/test_store_support.py
 wx-shared,tests/test_store_sync_read.py
 wx-shared,tests/test_store_sync_write.py
+wb10-merge-dedupe,tests/test_stricter_note.py
+wa2-models,tests/test_stricter_note_page_rules.py
+wb12-page-recompile,tests/test_stricter_note_recompile.py
+wx-shared,tests/test_stricter_raw_served.py
 wb13-page-structure,tests/test_structured_upsert.py
 wb15-raw-recovery,tests/test_stuck_ledger_retired_entries.py
 wb15-raw-recovery,tests/test_stuck_ledger_versioned_write.py

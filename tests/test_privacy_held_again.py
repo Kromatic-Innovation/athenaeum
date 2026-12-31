@@ -495,9 +495,12 @@ def test_a_held_page_does_not_make_another_refused_page_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     from athenaeum import batch as batch_module
-    from athenaeum import compile_file, tiers
+    from athenaeum import compile_file, privacy_decide, tiers
     from tests.privacy_support import COMPANY_PAGE, PERSON_UID, two_page_model
 
+    # Only the person page is written by something that skips the privacy step here: nothing
+    # takes a value off a page after that step (athenaeum#4003), so the other page needs it.
+    monkeypatch.setattr(privacy_decide, "_divided", privacy_decide._divided.func)
     root = seed(tmp_path / "k", MAPPED)
     note(root, 0, "Ada Quill of Larkspur Press gave a personal address today.\n")
     real_scrub = tiers._scrub_prose_compile_body

@@ -405,6 +405,7 @@ def guard_entity_field_constraints(
     *,
     source: str = "unknown",
     location: str | None = None,
+    private_ref: str | None = None,
 ) -> tuple[bool, tuple[ConstraintViolation, ...]]:
     """Admit or refuse one entity write by its declared per-type field constraints.
 
@@ -444,18 +445,21 @@ def guard_entity_field_constraints(
         return True, ()
 
     files = storage.dir_view(wiki_path).files
-    files.put(f"{FIELD_CONSTRAINT_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
+    # athenaeum#4490: for a stricter note no copy is parked and each record names its
+    # ref, not the page, its file or the value; the caller keeps the raw file.
+    if private_ref is None:
+        files.put(f"{FIELD_CONSTRAINT_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
 
     for v in violations:
         record = {
             "ts": now_iso(),
-            "filename": filename,
+            "filename": filename if private_ref is None else "",
             "type": v.entity_type,
             "field": v.field,
             "rule": v.rule,
-            "value": v.value,
+            "value": v.value if private_ref is None else "(withheld)",
             "uid": v.uid,
-            "name": v.name,
+            "name": v.name if private_ref is None else private_ref,
             "source": source,
         }
         files.append(
@@ -467,9 +471,9 @@ def guard_entity_field_constraints(
         "wiki write REJECTED (issue athenaeum#1416): %d declared field "
         "constraint violation(s) for %s -- parked at %s/%s, recorded in %s",
         len(violations),
-        filename,
+        private_ref or filename,
         FIELD_CONSTRAINT_REJECTED_DIR_NAME,
-        filename,
+        private_ref or filename,
         FIELD_CONSTRAINT_LEDGER_NAME,
     )
     return False, violations

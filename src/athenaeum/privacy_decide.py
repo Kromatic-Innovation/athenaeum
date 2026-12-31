@@ -102,6 +102,7 @@ from athenaeum.storage import (
     note_discard,
     open_value_key,
     own_field,
+    page_links,
     placement_for,
     read_clears,
     recent_holds,
@@ -269,6 +270,20 @@ def deciding(
         yield
     finally:
         _DECIDER.reset(token)
+
+
+@contextmanager
+def deciding_or_withholding(config: dict[str, Any] | None) -> Iterator[None]:
+    """For a writer that must not leave an undecided value on a page (athenaeum#4003).
+
+    Inside :func:`deciding` nothing changes. Outside it no model is asked, as with no
+    client: a value without a recorded clear leaves the page and waits for a decision.
+    """
+    if _DECIDER.get() is not None:
+        yield
+        return
+    with deciding(None, config, None):
+        yield
 
 
 #: Nobody answered: a limit was reached or the call failed. A reply came that could not be read.
@@ -780,9 +795,12 @@ class _Reading:
         page_type: str | None,
         config: dict[str, Any] | None,
         fields: Mapping[tuple[int, int], str] | None = None,
+        linked: Sequence[tuple[int, int]] = (),
     ) -> None:
         flags = flagged_spans(rules, text, page_type, config)
         found, self.failed, self._kept = flags.spans, flags.failed, flags.pointers
+        # A link to a page that is there is left as it is: its name is public already.
+        found = [s for s in found if not any(a <= s.start and s.end <= b for a, b in linked)]
         if fields:
             found = _whole_fields(found, fields)
         places = self._all_places(text, found)
@@ -1033,16 +1051,15 @@ def _open_page(
     if key is not None and uid:
         assert context.store is not None
         try:
-            clears = read_clears(context.store, location=context.location)
+            clears = read_clears(context.store, location=context.location, key=key)
             allowed = allowed_values(context.store, location=context.location)
-            if allowed.unusable:
-                log.warning("privacy: %d allowlist entries cannot be used", allowed.unusable)
             patterns = list(allowed.patterns)
             clears = reconcile_allowlist(
                 context.store,
                 clears,
                 allowed.wanted(rules.values(), key),
                 location=context.location,
+                key=key,
             )
         except AccessDenied:
             raise
@@ -1077,7 +1094,7 @@ def _standing_clears(
     if key is None or context.store is None:
         return {}
     try:
-        clears = read_clears(context.store, location=context.location)
+        clears = read_clears(context.store, location=context.location, key=key)
     except ClearsUnreadable:
         return {}
     revs = {rule.name: rule_revision(rule) for rule in active_rules(context.config)}
@@ -1402,19 +1419,20 @@ def settle_text(
     context: AttributionContext,
     need_answer: bool = False,
     fields: Mapping[tuple[int, int], str] | None = None,
+    only_private: bool = False,
 ) -> Settled:
     """Settle every value the privacy rules flag in *text*, the body of page *page*.
 
     Returns the text with a pointer for each value that is matched or undecided and without
     the values a setting stores nowhere, and the values that may stay. An email address or
-    phone number no rule looks for is left for the scrubber, which the caller runs next with
-    :attr:`Settled.undecided`.
+    phone number no rule looks for stays; ``athenaeum privacy scrub`` can take it off a page
+    later.
 
     *fields* names the places in *text* that are each the whole value of a frontmatter field.
     What a rule flags in one is decided about, and leaves, as a whole.
 
     With *need_answer* nothing is withheld for want of one: the text is that of a page that
-    is there already.
+    is there already. With *only_private* only what is on record as private leaves it.
 
     Raises:
         UndecidedText: a detector failed, or with *need_answer* not one of the values could be
@@ -1424,7 +1442,8 @@ def settle_text(
         return Settled(text)
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
-    reading = _Reading(rules, text, page_type, context.config, fields)
+    linked = page_links(context.store, text, location=context.location)
+    reading = _Reading(rules, text, page_type, context.config, fields, linked)
     items = reading.items
     if reading.failed:
         if decider is None:
@@ -1457,6 +1476,8 @@ def settle_text(
         )
         if need_answer and decided and all(d.startswith(WAITING) for d in decided.values()):
             raise UndecidedText("no value could be decided about")
+        if only_private:
+            decided = {i.id: MATCH if decided.get(i.id) == MATCH else CLEAR for i in items}
     groups = list(reading.groups(decided))
     withheld, aside = _divided(groups)
     made: dict[tuple[str, str, str, str], str] = {}
@@ -1495,6 +1516,7 @@ def settle_parts(
     entity_index: EntityIndex | None = None,
     context: Callable[[], AttributionContext] | None = None,
     fields: Mapping[int, str] | None = None,
+    only_private: bool = False,
 ) -> list[str]:
     """Settle the texts a writer other than the tier-3 merge puts on page *page*.
 
@@ -1531,6 +1553,7 @@ def settle_parts(
         source_ref=source_ref,
         context=built,
         fields=whole,
+        only_private=only_private,
     ).text.split(mark)
     if len(settled) != len(given):
         decider.failed = True

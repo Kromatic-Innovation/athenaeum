@@ -61,7 +61,6 @@ from athenaeum.storage.allowed import (
     allowed_values,
     allowlist_matches,
 )
-from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.files import wiki_class
 from athenaeum.storage.clears import (
@@ -75,8 +74,9 @@ from athenaeum.storage.clears import (
     clear_page_ref,
     read_clears,
     rule_revision,
+    stored_key,
 )
-from athenaeum.storage.flagged import flagged_spans
+from athenaeum.storage.flagged import flagged_spans, page_links
 from athenaeum.storage.screen import ScreeningError
 from athenaeum.storage.value_key import ValueKey
 
@@ -205,10 +205,15 @@ def describe(page: str, held: Sequence[Held]) -> str:
             "The log says which record it is"
         )
     named = page.removeprefix("name:") if page != UNNAMED_PAGE else "--all"
+    renamed = "" if page == UNNAMED_PAGE or page.startswith("name:") else (
+        f". If a value is in its name, 'athenaeum entity rename --uid {page} --name \"...\" "
+        "--reslug --drop-old-name --apply' gives it another"
+    )
     return (
         start + "nobody has decided about them. A page from before may have some too, "
         "because the rules now find more. "
         f"If the page exists, 'athenaeum privacy settle {named}' decides about what is on it"
+        + renamed
     )
 
 
@@ -376,7 +381,13 @@ def uncleared(
         )
         page_type = resolve_page_type(dict(meta)) or None
         looked = [] if same_body else [(body, flagged_spans(rules, body, page_type, config))]
-        found = [(t[s.start : s.end], s) for t, flags in looked for s in flags.spans]
+        linked = page_links(store, body) if any(f.spans for _, f in looked) else []
+        found = [
+            (t[s.start : s.end], s)
+            for t, flags in looked
+            for s in flags.spans
+            if not any(a <= s.start and s.end <= b for a, b in linked)
+        ]
         if found:
             public = _public_values(rules, stored, config)
             found = [(t, s) for t, s in found if _identity(t, s.detector) not in public]
@@ -433,19 +444,6 @@ def shown_page(ref: str, values: Iterable[str]) -> str:
     return ref
 
 
-def stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:
-    """The store's key, or ``None`` when it has none. Read only: none is made, or moved.
-
-    Raises:
-        ValueError: a key is there and cannot be used.
-        AccessDenied: this caller may not read it.
-    """
-    try:
-        secret = stored_attribution_key(store.directory(), config)
-    except AttributionKeyError as exc:
-        log.warning("privacy: %s", exc)
-        raise ValueError("the key cannot be used") from exc
-    return None if secret is None else ValueKey(secret)
 
 
 class _Decided:
@@ -480,9 +478,9 @@ class _Decided:
         try:
             key = stored_key(store, config)
             record = CLEARS_FILENAME
-            clears = read_clears(store)
+            clears = read_clears(store, key=key)
             if key is None:
-                if any(True for _ in clears):
+                if clears.unsealed:
                     log.warning(
                         "privacy: the key of the value hashes is missing, so the rows of %s "
                         "cannot be used",

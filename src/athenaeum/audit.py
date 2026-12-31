@@ -1531,6 +1531,11 @@ def apply_verdict_to_meta(meta: dict[str, Any], verdict: AuditVerdict) -> tuple[
     for name, value in verdict.coordinate_fills.items():
         if _is_populated(meta.get(name)):
             continue
+        # A page with this key has its end date set, or left open, by the compile.
+        # One written here would be read as the owner's and could hide a memory.
+        if name == "valid_until" and "valid_until_derived" in meta:
+            findings[name] = "undeterminable: the compile sets this date"
+            continue
         meta[name] = value
         findings.pop(name, None)
         filled += 1

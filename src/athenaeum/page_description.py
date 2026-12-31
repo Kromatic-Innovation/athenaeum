@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.ledger_records import count_by_reason
-from athenaeum.models import _FM_RE, parse_frontmatter
+from athenaeum.models import _FM_RE, has_unreadable_frontmatter, parse_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 if TYPE_CHECKING:
@@ -590,7 +590,7 @@ def insert_description(text: str, description: str) -> str | None:
     and the index's line scanner reads it back verbatim.
     """
     match = _FM_RE.match(text)
-    if match is None:
+    if match is None or has_unreadable_frontmatter(text):
         return None
     value = normalize_description(description)
     if value is None:

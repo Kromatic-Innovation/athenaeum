@@ -18,6 +18,7 @@ from athenaeum.privacy_rules import (
     Hit,
     PrivacyRuleError,
     active_rules,
+    default_rule,
     detect,
     parse_rules,
 )
@@ -230,10 +231,16 @@ def test_a_bad_rule_is_refused_by_load_config(
     assert isinstance(caught.value, StorageConfigError)
 
 
+def test_a_labels_block_with_an_order_alone_is_refused(tmp_path: Path) -> None:
+    cfg = _cfg()
+    cfg["privacy"]["labels"] = {"order": ["open"]}
+    with pytest.raises(StorageConfigError, match="needs order, unlabelled and private_part"):
+        _load(tmp_path, cfg)
+
+
 @pytest.mark.parametrize(
     ("labels", "message"),
     [
-        ({"key": "access", "order": ["open"]}, "does not support an order of labels yet"),
         ({"key": ""}, "needs a key"),
         ({}, "needs a key"),
         (["access"], "must be a mapping"),
@@ -862,3 +869,20 @@ def test_doctor_names_the_rules_a_class_route_puts_to_sleep() -> None:
     assert row.status == "ok"
     assert "'contact-details' does not act on email" in row.detail
     assert "class 'pii' routes those values by pattern" in row.detail
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("Clone git@github.com:team/code.git today.", []),
+        ("Clone git@host.example.com:team/code.git today.", []),
+        ("Then ssh deploy@host.example.com and look.", []),
+        ("Write git@host.example.com: she reads it.", ["git@host.example.com"]),
+        ("Write deploy@host.example.com today.", ["deploy@host.example.com"]),
+        ("She lives at 12 Harbour Road.", ["12 Harbour Road"]),
+        ("She lives at 12 Harbour St. today.", ["12 Harbour St."]),
+    ],
+)
+def test_what_is_no_value(text: str, values: list[str]) -> None:
+    hits = detect([default_rule()], text)
+    assert [text[h.span[0] : h.span[1]] for h in hits if h.span] == values

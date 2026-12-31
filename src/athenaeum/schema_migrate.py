@@ -42,7 +42,7 @@ from typing import Any
 
 from athenaeum import schema_migrations, storage
 from athenaeum.ledger_records import count_by_reason
-from athenaeum.models import _FM_RE, parse_frontmatter
+from athenaeum.models import _FM_RE, has_unreadable_frontmatter, parse_frontmatter
 
 log = logging.getLogger(__name__)
 
@@ -250,7 +250,7 @@ def insert_schema_fields(text: str, to_version: int, fields: dict[str, Any]) -> 
     insertion").
     """
     match = _FM_RE.match(text)
-    if match is None:
+    if match is None or has_unreadable_frontmatter(text):
         return None
     end = match.end(1)
     newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"

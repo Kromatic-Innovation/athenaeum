@@ -602,6 +602,28 @@ _LIST_PARSER: argparse.ArgumentParser | None = None
 #: athenaeum#2532): the terminal this command runs in.
 _REVIEW_CHANNEL_HOST = "cli"
 _REVIEW_CHANNEL_SURFACE = "tty"
+#: What ``decisions answer`` records when it was not run in a terminal, and when it was told
+#: that the owner agreed (``--confirmed-by-owner``).
+_NO_TERMINAL, _CONFIRMED = "no-terminal", "confirmed-by-owner"
+
+
+def _at_a_terminal(args: argparse.Namespace) -> bool:
+    """Whether somebody can type at this command. ``decisions review`` has looked already."""
+    known = getattr(args, "at_a_terminal", None)
+    if known is not None:
+        return bool(known)
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
+def _given_at(args: argparse.Namespace) -> str:
+    """The surface an answer is recorded with. What a caller says of itself counts, but not
+    that there was a terminal."""
+    said = str(getattr(args, "channel_surface", "") or "").strip()
+    if _at_a_terminal(args):
+        return said or _REVIEW_CHANNEL_SURFACE
+    if said and said != _REVIEW_CHANNEL_SURFACE:
+        return said
+    return _CONFIRMED if getattr(args, "confirmed_by_owner", False) else _NO_TERMINAL
 
 
 def _review_ordered_options(presentation: dict) -> list[dict]:
@@ -764,6 +786,7 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
             answerer_kind=None,
             channel_host=_REVIEW_CHANNEL_HOST,
             channel_surface=_REVIEW_CHANNEL_SURFACE,
+            at_a_terminal=True,
             evidence_strength=None,
             evidence_ref=None,
         )
@@ -1166,7 +1189,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         "channel": surface_channel(
             {
                 "host": getattr(args, "channel_host", "") or "",
-                "surface": getattr(args, "channel_surface", "") or "",
+                "surface": _given_at(args),
             },
             host="cli",
             surface="tty",
@@ -1261,7 +1284,9 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             )
 
     said = read_privacy_verdict(PRIVACY_VALUE_CONFLICT_TYPE, str(parsed["verdict"]))
-    if said == NOT_PRIVATE_VERDICT:
+    if said == NOT_PRIVATE_VERDICT and (
+        _at_a_terminal(args) or getattr(args, "confirmed_by_owner", False)
+    ):
         print(
             "Reading every page before the value goes back. In a large store this takes up to "
             "half a minute.",
@@ -1291,7 +1316,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             # "unattributed" placeholder when none is named), the channel,
             # the shown fingerprint and the evidence -- built above.
             **record_kwargs,
-            owner_said=True,  # this command is the owner's, on this machine
+            # A program that runs under the owner's account can start this command too.
+            owner_said=_at_a_terminal(args) or bool(getattr(args, "confirmed_by_owner", False)),
             config=config,
         )
     except CoordinateAnswerRefused as exc:
@@ -1644,6 +1670,16 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="With --shown-fingerprint current, also print the withheld values.",
     )
     answer_p.add_argument(
+        "--confirmed-by-owner",
+        action="store_true",
+        help=(
+            "For a script or an agent that runs without a terminal: the owner of the store has "
+            "seen this question about a withheld value and has given this answer. Without a "
+            "terminal, `not private` and `approve` to such a question are refused unless this is "
+            "passed. Never pass it without asking the owner."
+        ),
+    )
+    answer_p.add_argument(
         "--answerer-id",
         default="",
         help="Who decided, e.g. a user name or an agent's name.",
@@ -1666,7 +1702,10 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     answer_p.add_argument(
         "--channel-surface",
         default="",
-        help="The surface on that host (default: tty).",
+        help=(
+            "The surface on that host. Default: `tty` in a terminal, else `no-terminal`, or "
+            "`confirmed-by-owner` with that flag. `tty` counts only when there is a terminal."
+        ),
     )
     answer_p.add_argument(
         "--evidence-strength",

@@ -23,7 +23,9 @@ answer the value stays private, and nothing else waits for you.
 To get fewer questions, list what you know to be public, such as your own switchboard, in
 `wiki/_pii-allowlist.yml` before the first run.
 
-Pages you have already are not touched by the upgrade, and nobody asks about them. But when the
+Pages you have already are not touched by the upgrade, and flagged values that stand on them are
+not asked about. A value that an earlier version had already withheld, with a pointer on a page and
+no question, can get its question on the first run after the upgrade. When the
 librarian next merges something into one of them, it goes over the whole text, so the values that
 stood there before leave too, each with a question.
 `athenaeum privacy settle --all --dry-run` counts the flagged values on them. Without `--dry-run`

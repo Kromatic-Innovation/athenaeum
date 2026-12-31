@@ -14,6 +14,7 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ from athenaeum.storage.clears import ANY_PAGE, rule_revision
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
 
+log = logging.getLogger("athenaeum")
+
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
 
@@ -39,6 +42,7 @@ __all__ = [
     "allowlist_reason",
     "parse_allowlist",
     "stored_allowlist",
+    "unusable_allowlist_lines",
 ]
 
 _READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, ConflictError)
@@ -85,6 +89,35 @@ def stored_allowlist(
     return parse_allowlist(
         lambda: _text(store.config.read(name, location=location)), name
     )
+
+
+def unusable_allowlist_lines(
+    store: StorageFacade, *, location: str | None = None
+) -> list[int]:
+    """The line of each entry of the allowlist of *store* that cannot be used, never a value.
+
+    A file that cannot be read as a list of entries counts as its first line.
+    """
+    errors = stored_allowlist(store, location=location)[1]
+    if not errors:
+        return []
+    import yaml
+
+    try:
+        name = f"wiki/{ALLOWLIST_FILENAME}"
+        node = yaml.compose(_text(store.config.read(name, location=location)))
+        entries = node.value if isinstance(node, yaml.SequenceNode) else []
+    except (yaml.YAMLError, *_READ_ERRORS, UnicodeDecodeError):
+        entries = []
+    found = []
+    for error in errors:
+        at = re.search(r": entry (\d+)", error)
+        found.append(
+            entries[int(at[1])].start_mark.line + 1
+            if at and int(at[1]) < len(entries)
+            else 1
+        )
+    return sorted(found)
 
 
 def parse_allowlist(
@@ -230,6 +263,14 @@ def allowed_values(store: StorageFacade, *, location: str | None = None) -> Allo
         if page and page != pair:
             pairs.add((page, value))
     patterns = tuple(e for e in entries if e.pattern is not None)
+    if errors:
+        lines = ", ".join(map(str, unusable_allowlist_lines(store, location=location)))
+        log.warning(
+            "wiki/%s: an entry that cannot be used clears nothing (line %s); "
+            "athenaeum doctor says what an entry needs",
+            ALLOWLIST_FILENAME,
+            lines,
+        )
     return Allowed(frozenset(pairs), patterns, len(errors))
 
 

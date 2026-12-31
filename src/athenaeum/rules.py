@@ -127,6 +127,7 @@ from athenaeum.models import (
     RawFileTooLargeError,
     parse_frontmatter,
 )
+from athenaeum.page_labels import held_back
 from athenaeum.provenance import parse_source
 from athenaeum.storage import (
     AccessDenied,
@@ -2170,6 +2171,11 @@ def run_shape_rule_phase(
                 summary["no_match_rows_suppressed"] = (
                     summary.get("no_match_rows_suppressed", 0) + 1
                 )
+            continue
+        # athenaeum#4490: a rule writes a note's values into a page or moves its file,
+        # and neither keeps the label of a note stricter than text with none. Such a note
+        # is left to the tiers, which do.
+        if held_back(config, raw.content):
             continue
         summary["files_matched"] += 1
         rule_tag = matched_rule.qualified_name

@@ -746,8 +746,9 @@ def gate_raw_content(
             )
             kept.append(item.text)
         elif decision.capture == CAPTURE_DROP and decision.rule is not None:
+            # Longer than a row keeps: the drop log leaves values out before it cuts.
             drops.append(
-                RelevanceDrop(decision.rule, index, item.text.strip()[:_EXCERPT_CHARS])
+                RelevanceDrop(decision.rule, index, item.text.strip()[: 4 * _EXCERPT_CHARS])
             )
         else:
             kept.append(item.text)

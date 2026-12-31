@@ -74,6 +74,7 @@ from athenaeum.storage import (
     require_writable_path,
     root_arg,
 )
+from athenaeum.stricter_note import guard_for
 
 log = logging.getLogger(__name__)
 
@@ -166,6 +167,16 @@ def tier0_handle_upsert(
         return None
 
     target_registry = person_registry if etype == PERSON_TYPE else None
+
+    guard = None
+    if store is not MISSING:
+        guard = guard_for(
+            raw,
+            store,
+            config,
+            root=root_arg(store, "knowledge_root"),
+            location=location,
+        )
 
     if uid:
         if target_registry is not None:
@@ -318,6 +329,10 @@ def tier0_handle_upsert(
     require_writable_path(
         existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
+
+    if guard is not None and not guard.accepts(read_text(existing_path)):
+        guard.keep_off(existing_path, index=index)  # athenaeum#4490
+        return entity, True
 
     write_page_text(
         existing_path,
@@ -601,6 +616,17 @@ def tier0_bounce_verdict_mark(
         existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
+    guard = guard_for(
+        raw,
+        store,
+        config,
+        root=root_arg(store, "knowledge_root"),
+        location=location,
+    )
+    if guard is not None and not guard.accepts(read_text(existing_path)):
+        guard.keep_off(existing_path, index=index)  # athenaeum#4490
+        return entity, True
+
     write_page_text(
         existing_path,
         render_frontmatter(merged_meta) + "\n" + existing_body,
@@ -779,6 +805,21 @@ def tier0_do_not_email_mark(
     require_writable_path(
         existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
+
+    guard = guard_for(
+        raw,
+        store,
+        config,
+        root=root_arg(store, "knowledge_root"),
+        location=location,
+    )
+    if guard is not None and not guard.accepts(read_text(existing_path)):
+        # athenaeum#4490: the opt-out itself is recorded, so that nobody is written to;
+        # the wording and the date of the note go with the note.
+        flagged = {**existing_meta, "do_not_email": True, "updated": updated_today}
+        write_page_text(existing_path, render_frontmatter(flagged) + "\n" + existing_body)
+        guard.keep_off(existing_path, index=index)
+        return entity, True
 
     write_page_text(
         existing_path,

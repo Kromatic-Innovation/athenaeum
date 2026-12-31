@@ -418,8 +418,7 @@ def test_a_kill_while_records_are_removed_leaves_none_for_good(
     assert [text_of(root, PAGE).count(value) for value in VALUES] == [1] * 5
     compile_store(root, Model({}), monkeypatch)
     assert cards_of(root) == []
-    (again,) = still_open(root)  # nobody could say that it was answered
-    assert answer(root, again, "not private").applied and still_open(root) == []
+    assert still_open(root) == []  # the run finished the answer
     with opened(root) as store:
         assert set(open_counts(store, load_config(root)).values()) == {0}
         assert the_cards(store, root).any()  # the index says that they were there
@@ -443,45 +442,13 @@ def test_private_after_a_kill_counts_for_the_value_of_the_question(
         patched.setattr(Cards, "remove", killed)
         with pytest.raises(_Killed):
             answer(root, second, "not private")
-    compile_store(root, Model({}), monkeypatch)
     before = text_of(root, PAGE)
-    assert EMAIL in before and other in before and cards_of(root) == []
+    assert EMAIL in before and other in before
     (again,) = still_open(root)
     done = answer(root, again, "private")
-    assert done.applied and f"`athenaeum privacy settle {UID}` takes it off now" in done.message
-    assert text_of(root, PAGE) == before and still_open(root) == []
-
-    def no_model(**params: Any) -> Any:
-        raise AssertionError("a person has decided")
-
-    from types import SimpleNamespace
-
-    from athenaeum import provider
-    from athenaeum.cli import main
-
-    client = SimpleNamespace(messages=SimpleNamespace(create=no_model))
-    monkeypatch.setattr(provider, "build_llm_client", lambda *args, **kwargs: client)
-    assert main(["privacy", "settle", UID, "--path", str(root)]) == 0
+    assert done.applied and "1 value(s)" in done.message and still_open(root) == []
     now = text_of(root, PAGE)
     assert (EMAIL in now) + (other in now) == 1 and len(pointed_to(root)) == 1
-
-
-def test_private_after_a_kill_about_several_values_claims_nothing(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    asked = five(root, monkeypatch)
-
-    def killed(self: Cards, record_ids: list[str]) -> None:
-        raise _Killed
-
-    with monkeypatch.context() as patched:
-        patched.setattr(Cards, "remove", killed)
-        with pytest.raises(_Killed):
-            answer(root, asked, "not private")
-    (again,) = still_open(root)
-    done = answer(root, again, "private")
-    assert done.applied and privacy_questions.STANDS_THERE in done.message
-    assert VALUES[0] in text_of(root, PAGE) and still_open(root) == []
 
 
 def test_private_after_a_kill_when_the_value_is_not_there_any_more(
@@ -499,7 +466,8 @@ def test_private_after_a_kill_when_the_value_is_not_there_any_more(
     path = root / "wiki" / PAGE
     path.write_text(text_of(root, PAGE).replace(EMAIL, "gone"), encoding="utf-8")
     (again,) = still_open(root)
-    assert answer(root, again, "private").message == "it was settled before"
+    done = answer(root, again, "private")
+    assert done.applied and "nothing was taken off" in done.message
 
 
 def test_a_value_taken_out_by_hand_is_told_once_and_goes_back_with_its_pointer(

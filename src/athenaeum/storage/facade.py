@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 import athenaeum.storage.registry as _registry
 from athenaeum.config import resolve_access_declared
 from athenaeum.config_core import ConfigFileError, UnusableConfig
+from athenaeum.page_labels import STRICTER_NOTE, held_back, labelled
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -621,7 +622,9 @@ def open_store(
         None if config is None else resolve_storage_git_hooks_and_signing(config)
     )
     modes = _checked_modes(namespace_modes)
-    if seed_message is not None and RawScreening(config, root, cache_dir=cache_dir).active:
+    if seed_message is not None and (
+        labelled(config) or RawScreening(config, root, cache_dir=cache_dir).active
+    ):
         raise ValueError(
             "seed_message is refused while raw screening is configured: it would commit "
             "unscreened raw files; open without it and call history(...).seed(message)"
@@ -704,7 +707,7 @@ def open_store(
             intake_roots=intake,
         )
         note_private_root(config, Path(root))
-        if store._screening.active and not has_raw_hold(root):
+        if (store._screening.active or labelled(config)) and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())
@@ -2355,6 +2358,39 @@ class VaultSpace:
             and all(self.may_read(place, caller) for place in places)
         )
 
+    def note_cards(self, pointers: Iterable[str], location: str) -> dict[str, str]:
+        """``{pointer: card text}`` for the kept-off notes of *location* the ambient caller
+        may read (athenaeum#4490).
+
+        A decision or listing read, so the location authorizer decides (:meth:`may_read`,
+        with its audit row) and the class read policy does not. A pipeline caller is never
+        handed a value. Each text is marked as :meth:`resolve` marks one, so that a write
+        refuses it.
+        """
+        facade = self._facade
+        caller = facade._caller()
+        if caller.transport == "system" and caller.system_name in _PIPELINE_SYSTEM_CALLERS:
+            return {}
+        if location not in facade._locations or not self.may_read(location, caller):
+            return {}
+        shown: dict[str, str] = {}
+        for pointer in pointers:
+            match = _screen._POINTER_RE.fullmatch(pointer)
+            if match is None or match.group(1) != STRICTER_NOTE:
+                continue
+            # Read as :meth:`read` reads a record, through this store's own backend and
+            # after its own check: a directory view would ask every store of the folder.
+            try:
+                raw = facade._locations[location].backend.read(
+                    _screen.unowned_record_key(STRICTER_NOTE, match.group(2))
+                )
+            except (OSError, KeyError, ValueError):
+                continue
+            card = _withheld.card_from(raw.decode("utf-8", "replace"), STRICTER_NOTE)
+            if card is not None and card.value is not None:
+                shown[pointer] = _screen.REVEALED_MARK + card.value
+        return shown
+
     def read_check(self) -> VaultReadAsked:
         """A ``vault -> bool`` check for the ambient caller, asking the authorizer once per vault.
 
@@ -2769,6 +2805,8 @@ class StorageFacade:
         # location decides. A name that is neither, a rule since removed, is for the
         # install's owner (athenaeum#3999).
         owner = caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS
+        if sensitivity_class == STRICTER_NOTE:  # the location's grant decides, as for a rule
+            return True
         return owner or _withheld.rule_named(sensitivity_class, self._config) is not None
 
     def _sensitive(self, location: str) -> bool:
@@ -3858,7 +3896,9 @@ class StorageFacade:
             from athenaeum.models import parse_frontmatter
 
             said = parse_frontmatter(text)[0]
-            if _screen.needs_processing(said, screening.whole, screening.labels):
+            if _screen.needs_processing(
+                said, screening.whole, screening.labels, stricter=held_back(self._config, text)
+            ):
                 report.needs_processing.append(item)
                 continue
             ref = Ref("raw", item, None, home)
@@ -4042,10 +4082,13 @@ class StorageFacade:
         if screening.max_bytes and len(data) > screening.max_bytes:
             raise ScreeningError(f"raw:{name} is over the size limit; it stays unadopted")
         try:
-            meta = parse_frontmatter(data.decode("utf-8"))[0]
+            text = data.decode("utf-8")
+            meta = parse_frontmatter(text)[0]
         except UnicodeDecodeError as exc:
             raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
-        if _screen.needs_processing(meta, screening.whole, screening.labels):
+        if _screen.needs_processing(
+            meta, screening.whole, screening.labels, stricter=held_back(self._config, text)
+        ):
             raise ScreeningError(
                 f"raw:{name} cannot be screened without being processed; it stays unadopted"
             )

@@ -85,6 +85,7 @@ from athenaeum.models import (
     RawFile,
     WikiEntity,
     coerce_source_type,
+    has_unreadable_frontmatter,
     parse_asserter,
     parse_bucket,
     parse_claim_kind,
@@ -102,7 +103,13 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
-from athenaeum.page_names import public_links, public_name, with_cut_values, without_slugs
+from athenaeum.page_names import (
+    public_links,
+    public_name,
+    repeatable_id,
+    with_cut_values,
+    without_slugs,
+)
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry, PersonRegistryEntry
 from athenaeum.privacy_decide import settle_note
 from athenaeum.recovery_yield import evaluate as evaluate_recovery_yield
@@ -313,6 +320,8 @@ def persist_recovered_origin_session_id(
     no-op case:
 
     * *path* has no YAML frontmatter block at all (never synthesize one).
+    * The text between the ``---`` lines is no set of fields: it is the writer's
+      own, or a block that cannot be read, and no key goes into it (athenaeum#4543).
     * *path* already carries a non-empty ``originSessionId`` (idempotent --
       the file's own existing claim always outranks a re-recovered one, and a
       file that already has the key is never rewritten -- byte- and
@@ -339,8 +348,9 @@ def persist_recovered_origin_session_id(
         )
 
     def plan(text: str) -> str | None:
+        if has_unreadable_frontmatter(text):
+            return None
         meta, _body = parse_frontmatter(text)
-        meta = meta if isinstance(meta, dict) else {}
         existing = meta.get("originSessionId")
         if existing is not None and str(existing).strip():
             return None
@@ -1938,6 +1948,17 @@ def tier0_passthrough(
     else:
         config = storage.store_config(store)
         cut: list[str] = []
+        # The uid starts the file name, so a flagged value in it is left out like one in a name.
+        named = public_name(
+            uid, page_id=uid, store=store, config=config, page_type=etype, location=location
+        )
+        if named.count:
+            uid = repeatable_id(store, config, "uid", uid)
+            meta["uid"] = uid
+            cut += named.cut
+            registry = target_registry
+            if (registry.get_by_uid(uid) if registry else index.get_by_uid(uid)) is not None:
+                return None
         for field in ("name", "preferred_name"):
             named = public_name(
                 str(meta.get(field) or "").strip(),

@@ -39,7 +39,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -67,12 +67,15 @@ from athenaeum.decision_framing import (
     privacy_verdicts,
     read_privacy_verdict,
 )
-from athenaeum.models import parse_frontmatter, resolve_page_type
+from athenaeum.models import parse_frontmatter, render_frontmatter, resolve_page_type
 from athenaeum.page_names import may_be_shortened, was_shortened
 from athenaeum.privacy_decide import (
     NO_REPLY,
+    UndecidedText,
     Withheld,
     decide_again,
+    deciding,
+    settle_note,
     waiting_since_now,
 )
 from athenaeum.privacy_rules import (
@@ -164,6 +167,11 @@ _OFFERED = re.compile(r"\(from privacy:[^:()\s]+:[0-9a-f]{32}:([a-z0-9_-]+)\)")
 _PENDING, _ARCHIVE = "_pending_questions.md", "_pending_questions_archive.md"
 #: The recorded answer of a question that another one about the same value replaced.
 JOINED = "settled by another question about the same value on the same page"
+#: The recorded answer of a question whose answer was written down before athenaeum was
+#: stopped, and that a run finished.
+CARRIED_OUT = "the answer you gave before was carried out"
+#: What a run may write as an answer. It counts only when no value waits for the question.
+CLOSED_BY_A_RUN = frozenset({JOINED, CARRIED_OUT})
 
 
 @dataclass(frozen=True)
@@ -530,6 +538,9 @@ _WHERE_TO_READ = (
 _ALLOWLIST = (
     "An entry in wiki/_pii-allowlist.yml counts for later notes only and does not answer this: "
     "answer `not private` as well."
+    "\n`athenaeum decisions list` shows the id of this question. To answer, run "
+    "`athenaeum decisions answer --type question --id <id> --answer '{\"verdict\": \"...\"}' "
+    "--shown-fingerprint current`, with the answer in place of the three dots."
 )
 
 
@@ -837,7 +848,34 @@ def _review(store: StorageFacade, config: dict[str, Any] | None, key: ValueKey) 
                 resolve_question_by_id(
                     _wiki(store) / _PENDING, question.id, JOINED, agent="librarian"
                 )
+    _close_carried_out(store, config, key)
     return _raise_due(store, config, key, found)
+
+
+def _close_carried_out(
+    store: StorageFacade, config: dict[str, Any] | None, key: ValueKey
+) -> None:
+    """Close the questions the owner has answered and athenaeum could not close, because it was
+    stopped. What was left to do of a `private` is done first.
+
+    One that offers a rule stays open unless the value went back: whether the rule was wanted
+    is not on record.
+    """
+    questions = [q for q in _privacy_questions(store) if not q.answered]
+    waiting = _asked_now(store, config) if questions else set()
+    clears = read_clears(store, key=key) if questions else Clears()
+    for question in questions:
+        said = _said_to(question, clears)
+        if not said or question.fingerprint in waiting:
+            continue
+        if any(row.outcome == OUTCOME_REVOKED for row in said):
+            if question.conflict_type == PRIVACY_RULE_CONFLICT_TYPE:
+                continue
+            if _private_again(store, config, question, key, _Pointers(store, config)).left:
+                continue
+        resolve_question_by_id(
+            _wiki(store) / _PENDING, question.id, CARRIED_OUT, agent="librarian"
+        )
 
 
 def _open_now(store: StorageFacade, fingerprint: str) -> PendingQuestion | None:
@@ -863,7 +901,7 @@ def _raise_due(
     """
     due: dict[tuple[str, str], list[_Open]] = {}
     before, offered = _raised_before(store)
-    clears = read_clears(store)
+    clears = read_clears(store, key=key)
     queue = _privacy_questions(store)
     in_queue = {question.fingerprint for question in queue}
     for one in found:
@@ -970,7 +1008,7 @@ def short_names(
 
 def rename_command(uid: str) -> str:
     """How the owner gives the page *uid* another name."""
-    return f'`athenaeum entity rename --uid {uid} --name "..." --apply`'
+    return f'`athenaeum entity rename --uid {uid} --name "..." --reslug --apply`'
 
 
 def _short_name_words(ones: Iterable[_Open], config: dict[str, Any] | None) -> str:
@@ -1025,9 +1063,10 @@ def settle_question(
     cards, and a rule last, after everything it needs was checked. With *ask_now* the answer
     ``one by one`` raises the single questions here, and not in the next run.
     """
-    if answer == JOINED:
-        if settled_before(store, config, question):
-            return "applied", JOINED
+    if answer in CLOSED_BY_A_RUN:
+        done = _is_carried_out if answer == CARRIED_OUT else settled_before
+        if done(store, config, question):
+            return "applied", answer
         return "refused", "the value is still to be decided about"
     if not _MARK.fullmatch(question.fingerprint):
         return "stale", (
@@ -1093,6 +1132,17 @@ def settled_before(
         return False
 
 
+def _is_carried_out(
+    store: StorageFacade, config: dict[str, Any] | None, question: PendingQuestion
+) -> bool:
+    """Whether the owner answered *question*, by the sealed rows, and no value waits for it."""
+    try:
+        said = _said_to(question, read_clears(store, key=stored_key(store, config)))
+        return bool(said) and question.fingerprint not in _asked_now(store, config)
+    except READ_ERRORS:
+        return False
+
+
 def withdrawn_rightly(
     store: StorageFacade, config: dict[str, Any] | None, question: PendingQuestion
 ) -> bool:
@@ -1129,11 +1179,9 @@ def _settle(
     if not _add_those_of_no_page(_with_open_ones(every), asked, found, pointers):
         return "held", "the private record of the value cannot be read"
     if not found:
-        if _own_record(every, question):
-            if private:
-                return "applied", _private_after_all(store, config, every, question, key, pointers)
-            return "applied", "it was settled before"
-        return "held", "the private record of the value cannot be read"
+        if not _own_record(every, question):
+            return "held", "the private record of the value cannot be read"
+        return _settled_already(store, config, question, key, pointers, private=private)
     if as_shown and not _shows(question, found, key, config):
         _reword(store, question, found, key, config)
         now = _open_now(store, question.fingerprint)
@@ -1146,11 +1194,15 @@ def _settle(
             "the question did not say what it is about now, for example another page; it is "
             "open and up to date now, so read it again"
         )
-    _say(store, config, every, key, found, private=private)
+    _say(store, config, every, key, found, question.fingerprint, private=private)
     for one in found:
         one.advance(STATE_MATCHED if private else STATE_OWNER_SAID)
     if private:
-        return "applied", "the value stays off the page"
+        taken = _private_again(store, config, question, key, pointers)
+        if taken.left:
+            return "held", taken.said()
+        off = f"; {taken.said()}" if taken.count or taken.stuck else ""
+        return "applied", f"the value stays off the page{off}"
     # From here on the answer is recorded, so it is applied whatever happens. The next run does
     # what is left of it.
     said = {(one.card.record_id, one.page.ref) for one in found}
@@ -1162,58 +1214,180 @@ def _settle(
     return "applied", _what_happened(store, found, done) + _name_stays(found)
 
 
-def _private_after_all(
+def _settled_already(
     store: StorageFacade,
     config: dict[str, Any] | None,
-    every: Iterable[Cards],
     question: PendingQuestion,
     key: ValueKey,
     pointers: _Pointers,
-) -> str:
-    """What becomes of ``private`` when no record waits for an answer to *question* any more:
-    an earlier one was carried out, and nobody could write that it was.
+    *,
+    private: bool,
+) -> tuple[str, str]:
+    """The answer to a *question* no value waits for: an earlier answer was written down, and
+    athenaeum was stopped before it could close the question."""
+    said = _said_to(question, read_clears(store, key=key))
+    if not private:
+        if any(row.outcome == OUTCOME_REVOKED for row in said):
+            return "refused", (
+                "nothing was changed: you answered `private` to this question before, and the "
+                "value stays off the page"
+            )
+        return "applied", "it was settled before"
+    taken = _private_again(store, config, question, key, pointers)
+    if taken.left:
+        return "held", taken.said()
+    if taken.count or taken.stuck:
+        return "applied", taken.said()
+    if any(row.outcome == OUTCOME_CLEAR for row in said):
+        return "applied", (
+            "written down for later notes. The privacy rules do not find the value on the page "
+            "now, so nothing was taken off it: look at the page yourself"
+        )
+    return "applied", "the value is off the page already: it was settled before"
 
-    The record a question about one value names leads to the hash of that value, so the answer
-    counts for it. A question about several values names none.
-    """
-    settled = "it was settled before"
-    ref = question.entity.rpartition("(")[2].removesuffix(")")
-    page, clears = pointers.page(ref) if ref else None, read_clears(store)
-    if page is None:
-        return settled
-    text = store.pages.read(page.name, location=page.location).decode("utf-8")
-    cleared = {
-        (hit.rule, text[slice(*hit.span)])
-        for hit in detect(active_rules(config), text)
-        if hit.span is not None
-        and _owner_let(clears, hit.rule, ref, key, text[slice(*hit.span)])
-    }
-    if question.conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
-        return f"{settled}, and nothing was changed. {STANDS_THERE}" if cleared else settled
-    record_id = (question.source.split(":") + ["", ""])[2]
-    keys = set().union(*(cards.keys_of(record_id) for cards in every))
-    revisions = {rule.name: rule_revision(rule) for rule in active_rules(config)}
-    rows = [
-        Clear(ref, rule, revisions[rule], key.of(value), by=BY_OPERATOR, outcome=OUTCOME_REVOKED)
-        for rule, value in sorted(cleared)
-        if keys & {key.of(value), key.exact(value)}
+
+def _said_to(question: PendingQuestion, clears: Clears) -> list[Clear]:
+    """What the owner said to *question*, as it stands: one row for each value, page and rule."""
+    return [
+        row
+        for row in clears
+        if row.by == BY_OPERATOR
+        and row.question == question.fingerprint
+        and _MARK.fullmatch(question.fingerprint)
     ]
-    if not rows:
-        return settled
-    append_clears(store, rows)
-    named = page.uid if _SHOWN_UID.fullmatch(page.uid) else "--all"
-    return (
-        "written down. The value is still on the page, because an earlier answer let it back: "
-        f"`athenaeum privacy settle {named}` takes it off now"
-    )
 
 
-#: Added to the reply to ``private`` for a question about several values that was settled before.
-STANDS_THERE = (
-    "The page has a value now that you called not private, in this question or another one. If it "
-    "is private after all, take it out of the page yourself, and out of notes that are still to "
-    "be read"
-)
+@dataclass
+class _Taken:
+    """What :func:`_private_again` did: how many values it took off, on how many pages one is
+    left because the page could not be changed now, and how many are where no pointer can
+    stand, such as the name of a page."""
+
+    count: int = 0
+    left: int = 0
+    stuck: int = 0
+
+    def said(self) -> str:
+        if self.left:
+            return (
+                "written down, but the page could not be changed now, so the value is still on "
+                "it. The next run takes it off"
+            )
+        said = []
+        if self.count:
+            said.append(f"{self.count} value(s) that stood on the page are off it again")
+        if self.stuck:
+            said.append(
+                f"{self.stuck} value(s) are still in the name of the page or in a field that "
+                "athenaeum does not change: take them out there yourself"
+            )
+        return "; ".join(said)
+
+
+def _private_again(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    question: PendingQuestion,
+    key: ValueKey,
+    pointers: _Pointers,
+) -> _Taken:
+    """Make private what an earlier answer to *question* let back, and take it off its page.
+
+    The rows of that answer say which values on which pages. They are taken back first, so a
+    run that finds the question open finishes what is left (:func:`_close_carried_out`).
+    """
+    clears = read_clears(store, key=key)
+    said = _said_to(question, clears)
+    revoked = [
+        replace(row, outcome=OUTCOME_REVOKED, origin=None)
+        for row in said
+        if row.outcome == OUTCOME_CLEAR
+    ]
+    append_clears(store, revoked, key=key)
+    for cards, card in _with_open_ones(every_cards(store, config, key)):
+        for page, status in card.statuses.items():
+            if status in (STATE_OWNER_SAID, STATE_NO_PLACE) and any(
+                row.page == page and row.rule == cards.rule for row in said
+            ):
+                value = cards.value_of(card.record_id)
+                keys = {row.key for row in said if row.page == page and row.rule == cards.rule}
+                if value is not None and key.of(value) in keys:
+                    cards.set_statuses(card.record_id, {page: STATE_MATCHED})
+    taken = _Taken()
+    for ref in sorted({row.page for row in said}):
+        page = pointers.page(ref)
+        keys = {row.key for row in said if row.page == ref}
+        if page is not None:
+            off = _take_off(store, config, page, keys, key)
+            if off is None:
+                taken.left += 1
+            else:
+                taken.count, taken.stuck = taken.count + off[0], taken.stuck + off[1]
+    return taken
+
+
+#: How often a page is read again because another process changed it meanwhile.
+_PAGE_TRIES = 5
+
+
+def _take_off(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    page: _Page,
+    keys: Collection[str],
+    key: ValueKey,
+) -> tuple[int, int] | None:
+    """Take the values with the hashes *keys*, which are on record as private, off *page*: a
+    pointer stands for each, as when a note brings one. How many are off, and how many are in
+    a place where none can stand; ``None`` when it failed."""
+
+    def there(text: str) -> set[str]:
+        flagged = (
+            text[slice(*hit.span)]
+            for hit in detect(active_rules(config), text)
+            if hit.span is not None
+        )
+        return {hashed for value in flagged if (hashed := key.of(value)) in keys}
+
+    try:
+        for _ in range(_PAGE_TRIES):
+            found = store.pages.meta(page.name, location=page.location)
+            if found is None:
+                return 0, 0
+            text = store.pages.read(page.name, location=page.location).decode("utf-8")
+            before = there(text)
+            if not before:
+                return 0, 0
+            meta, body = parse_frontmatter(text)
+            with deciding(None, config, None):
+                changed, new_body = settle_note(
+                    meta,
+                    body,
+                    store=store,
+                    page=page.ref,
+                    page_type=page.page_type,
+                    page_name=page.title or None,
+                    source_ref=f"wiki/{page.name}",
+                    only_private=True,
+                )
+            head = text[: len(text) - len(body)]
+            if changed != meta:
+                head = render_frontmatter(changed) + "\n"
+            new = head + new_body
+            try:
+                if new != text:
+                    store.pages.put(
+                        page.name, new.encode("utf-8"), expect=found.version, location=page.location
+                    )
+            except ConflictError:
+                continue
+            after = there(new)
+            return len(before - after), len(after)
+    except ConfigFileError:
+        raise
+    except (*READ_ERRORS, UndecidedText) as exc:
+        log.warning("privacy: a value is not off its page yet (%s)", type(exc).__name__)
+    return None
 
 
 def _what_happened(
@@ -1257,10 +1431,12 @@ def _say(
     every: Iterable[Cards],
     key: ValueKey,
     found: Iterable[_Open],
+    question: str,
     *,
     private: bool,
 ) -> None:
-    """Write down what the owner says of the values *found*, each for its page."""
+    """Write down what the owner says of the values *found*, each for its page, in answer to
+    the question with the fingerprint *question*."""
     every = list(every)
     rules = {rule.name: rule for rule in active_rules(config)}
     rows: dict[tuple[str, str, str], Clear] = {}
@@ -1279,11 +1455,12 @@ def _say(
                 key=key.of(one.value),
                 outcome=OUTCOME_REVOKED if private else OUTCOME_CLEAR,
                 by=BY_OPERATOR,
+                question=question,
             )
             rows[row.slot] = row
     for one in found:  # before anything is recorded: an answer is applied whole or not at all
         one.cards.check_writable(one.card.record_id)
-    append_clears(store, rows.values())
+    append_clears(store, rows.values(), key=key)
 
 
 def _name_stays(ones: Iterable[_Open]) -> str:
@@ -1507,7 +1684,7 @@ def put_back(
     key = stored_key(store, config)
     if key is None:
         return {}
-    clears = read_clears(store)
+    clears = read_clears(store, key=key)
     pointers = pointers or _Pointers(store, config)
     done: dict[tuple[str, str], str] = {}
     for cards in every_cards(store, config, key):

@@ -808,6 +808,22 @@ def access_log_warning() -> str:
     )
 
 
+def config_file_warning() -> str:
+    """Why the store's ``athenaeum.yaml`` cannot be used, or ``""``.
+
+    The store still opens on the default settings for reading, so without this a
+    session hears nothing while every compile and every save is refused.
+    """
+    try:
+        storage.require_usable_config_file(_knowledge_root())
+    except storage.StorageConfigError as exc:
+        return (
+            f"athenaeum: {exc}. Nothing is compiled, written to the store or committed "
+            "until it is fixed; run `athenaeum doctor`."
+        )
+    return ""
+
+
 def cmd_index_check(_args: argparse.Namespace) -> int:
     warning = memory_link_warning()
     try:
@@ -815,7 +831,7 @@ def cmd_index_check(_args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 -- skip, say why on stdout, exit 0
         print(_store_failure("index check", exc, warning))
         return 0
-    notice = access_log_warning()
+    notice = "\n".join(filter(None, (config_file_warning(), access_log_warning())))
     # SessionStart also fires on resume, compaction and clear: once is enough.
     if notice and _starts_a_session():
         from athenaeum.claude_code_adapter import store_failure_output

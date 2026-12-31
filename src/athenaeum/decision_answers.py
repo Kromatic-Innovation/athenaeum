@@ -109,6 +109,7 @@ from athenaeum.decision_framing import (
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import local
+from athenaeum.stricter_note import label_rule, takes_unlabelled
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a hard import
     from athenaeum.answers import PendingQuestion
@@ -602,9 +603,10 @@ def _persons_answers(
 _NO_NAME = frozenset({"", "unattributed"})
 
 #: The surfaces a person can answer at without a name being recorded: the
-#: terminal, the question window of a chat host, and a file written by hand. Any
-#: other one is a tool's, so an answer from it needs a recorded person.
-_PERSONS_SURFACES = frozenset({"", "tty", "question-ui"})
+#: command, in a terminal or without one, the question window of a chat host, and a
+#: file written by hand. Any other one is a tool's, so an answer from it needs a
+#: recorded person.
+_PERSONS_SURFACES = frozenset({"", "tty", "no-terminal", "confirmed-by-owner", "question-ui"})
 _MCP_ADAPTER = "athenaeum-mcp"
 
 
@@ -636,14 +638,15 @@ _REFUSED_KEY = "refused"
 
 def proven_person(acted_by: Mapping[str, Any] | None) -> bool:
     """Whether *acted_by*, as this process just made it from the caller's identity, is a person
-    with a proof. Never to be asked about one that was read from a file."""
+    with a proof. Never to be asked about one that was read from a file. That the caller runs
+    under the owner's account is no proof: an agent on that computer does too."""
     from athenaeum.access.vocab import IdentityProof
 
     try:
         proof = IdentityProof((acted_by or {}).get("proof"))
     except ValueError:
         return False
-    strong = proof.rank() >= IdentityProof.LOCAL_ACCOUNT.rank()
+    strong = proof.rank() > IdentityProof.LOCAL_ACCOUNT.rank()
     return strong and (acted_by or {}).get("kind") == "person"
 
 
@@ -2106,6 +2109,13 @@ def _apply_question_answer(
     )
 
 
+#: Without the command: an agent that reads this could run it.
+_OWNER_DOES_IT = (
+    "This answer is not kept for later. Ask the owner to answer this question there; the guide "
+    "'Privacy rules' says how"
+)
+
+
 def _apply_privacy_answer(
     pending_path: Path,
     pq: "PendingQuestion",
@@ -2120,13 +2130,12 @@ def _apply_privacy_answer(
     need not be asked about. Refused, or not possible now, the question stays open and the
     value private.
 
-    ``approve`` and ``not private`` also need *owner_said*: this process was called by the
-    owner's command, or by a person it has a proof of. What an answer file says about who
-    wrote it is a claim, so these two are never applied from a file that was found, and a
-    refusal of one of them is final. The others publish nothing: an answer the caller had no
-    right to apply waits for the next run.
+    ``approve`` and ``not private`` also need *owner_said*: this process was called in a
+    terminal, or told that the owner agreed, or called by a person it has a proof of. What an
+    answer file says about who wrote it is a claim, so these two are never applied from a file
+    that was found, and a refusal of one of them is final. The others publish nothing: an
+    answer the caller had no right to apply waits for the next run.
     """
-    from athenaeum.answer_ingest import privacy_answer_command
     from athenaeum.answers import resolve_by_id
     from athenaeum.privacy_questions import settle_question
 
@@ -2141,7 +2150,6 @@ def _apply_privacy_answer(
         )
 
     verdict = read_privacy_verdict(pq.conflict_type, answer.verdict)
-    command = privacy_answer_command(store, pq.id, verdict or answer.verdict)
     final = verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT)
 
     def refused(why: str, error_code: str) -> Any:
@@ -2153,8 +2161,8 @@ def _apply_privacy_answer(
         return refused("only a person may answer this question", ERROR_NOT_A_PERSON)
     if final and not owner_said:
         return refused(
-            f"{verdict!r} is only taken from the owner's own command on this machine. "
-            f"This answer is not kept for later. Give it with: {command}",
+            f"{verdict!r} can make something public, so it is only taken from the owner of the "
+            f"store, in a terminal on the owner's computer. {_OWNER_DOES_IT}",
             ERROR_OWNER_ONLY,
         )
     config = storage.load_config(store.directory())
@@ -2167,16 +2175,27 @@ def _apply_privacy_answer(
         )
     if state == "forbidden":
         return refused(
-            f"{detail}. This answer is not kept for later. The owner can give it with: {command}",
+            f"{detail}. {_OWNER_DOES_IT}",
             "act_not_permitted",
         )
     if state != "applied":
         code = {"refused": "invalid_decision", "stale": ERROR_STALE}.get(state, "held")
         return outcome(False, detail, code)
     result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
-    if not result["ok"]:
+    if not result["ok"] and not _closed_by_a_run(pending_path, answer.decision_id):
         return outcome(False, result.get("message", ""), result.get("error_code"))
     return outcome(True, detail)
+
+
+def _closed_by_a_run(pending_path: Path, decision_id: str) -> bool:
+    """Whether a run finished the answer to the question *decision_id* meanwhile, and closed it."""
+    from athenaeum.answers import answer_body, parse_pending_questions
+    from athenaeum.privacy_questions import CARRIED_OUT
+
+    return any(
+        q.id == decision_id and q.answered and answer_body(q) == CARRIED_OUT
+        for q in parse_pending_questions(pending_path)
+    )
 
 
 def _attach_short_name_observation(
@@ -2284,6 +2303,21 @@ def _apply_short_name_escalated_answer(
             applied=False,
             error_code="uid_not_found",
             message=f"no page found for uid {target_uid!r}; item stays open",
+        )
+
+    if pq.recovered_observation and not takes_unlabelled(
+        page_path, label_rule(storage.root_config(store))
+    ):
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="labels_differ",
+            message=(
+                f"page uid {target_uid!r} has a label that takes no unlabelled text "
+                "(privacy.labels); item stays open"
+            ),
         )
 
     new_name = answer.name.strip()
