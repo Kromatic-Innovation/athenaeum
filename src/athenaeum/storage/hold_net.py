@@ -381,7 +381,7 @@ def uncleared(
         )
         page_type = resolve_page_type(dict(meta)) or None
         looked = [] if same_body else [(body, flagged_spans(rules, body, page_type, config))]
-        linked = page_links(store, body) if any(f.spans for _, f in looked) else []
+        linked = page_links(store, config, body) if any(f.spans for _, f in looked) else []
         found = [
             (t[s.start : s.end], s)
             for t, flags in looked

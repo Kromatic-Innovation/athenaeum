@@ -1442,7 +1442,7 @@ def settle_text(
         return Settled(text)
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
-    linked = page_links(context.store, text, location=context.location)
+    linked = page_links(context.store, context.config, text, location=context.location)
     reading = _Reading(rules, text, page_type, context.config, fields, linked)
     items = reading.items
     if reading.failed:

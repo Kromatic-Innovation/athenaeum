@@ -537,7 +537,8 @@ _WHERE_TO_READ = (
 _ALLOWLIST = (
     "An entry in wiki/_pii-allowlist.yml counts for later notes only and does not answer this: "
     "answer `not private` as well."
-    "\n`athenaeum decisions list` shows the id of this question. To answer, run "
+    "\n`athenaeum decisions list` shows the id of this question. To answer, type this at a "
+    "terminal: "
     "`athenaeum decisions answer --type question --id <id> --answer '{\"verdict\": \"...\"}' "
     "--shown-fingerprint current`, with the answer in place of the three dots."
 )
