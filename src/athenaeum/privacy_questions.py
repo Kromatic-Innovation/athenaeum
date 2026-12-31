@@ -194,6 +194,17 @@ class _Pointers:
             for listed in self._store.pages.list(location=location)
         ]
 
+    @functools.cached_property
+    def _by_stem(self) -> dict[str, list[tuple[str, str]]]:
+        """The files by the name before ``.md``, and by each part of it that ends at a ``-``."""
+        found: dict[str, list[tuple[str, str]]] = {}
+        for location, name in self._names:
+            stem = name.rpartition("/")[2].removesuffix(".md")
+            starts = {stem, *(stem[: dash.start()] for dash in re.finditer("-", stem))}
+            for start in starts:
+                found.setdefault(start, []).append((location, name))
+        return found
+
     def _read(self, location: str, name: str) -> tuple[_Page, str] | None:
         try:
             text = self._store.pages.read(name, location=location).decode("utf-8")
@@ -224,11 +235,7 @@ class _Pointers:
         """The pages with the pointer to *record_id*: *expected* if they have it, else all."""
         found: dict[str, _Page] = {}
         for ref in expected:
-            stem = ref.removeprefix("name:")
-            for location, name in self._names:
-                file_stem = name.rpartition("/")[2].removesuffix(".md")
-                if file_stem != stem and not file_stem.startswith(f"{stem}-"):
-                    continue
+            for location, name in self._by_stem.get(ref.removeprefix("name:"), ()):
                 read = self._read(location, name)
                 if read is not None and read[0].ref == ref and record_id in read[1]:
                     found[ref] = read[0]
