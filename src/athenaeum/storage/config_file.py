@@ -13,6 +13,7 @@ Layering: tier 3, storage group. Imports no storage module but
 from __future__ import annotations
 
 import logging
+import os
 import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -161,7 +162,8 @@ def _lost_settings(root: Path | str, text: str | None) -> str | None:
         recorded = local.settings_record(root)
     except OSError:
         _UNREAD.add(str(root))
-        if commit is None:
+        # with wiki/ itself closed there is no page to guard, and doctor says why
+        if commit is None and os.access(Path(root) / "wiki", os.R_OK | os.X_OK):
             what = "it is gone" if text is None else "it sets nothing that can be used"
             return (
                 f"{what}, and whether this store had settings cannot be told: "
