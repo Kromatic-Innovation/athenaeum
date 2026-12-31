@@ -206,7 +206,7 @@ def test_a_record_that_is_lost_still_holds_the_value(
     moss(root, STREET, 2, "bbbb0003", "Bryn")
     compile_store(root, Model({STREET: "clear"}), monkeypatch)
     bryn = root / "wiki" / "bbbb0003-bryn.md"
-    assert not bryn.exists() or STREET not in bryn.read_text(encoding="utf-8")
+    assert bryn.exists() and STREET not in bryn.read_text(encoding="utf-8")
 
 
 def test_a_record_that_came_back_counts_again(

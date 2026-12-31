@@ -101,9 +101,10 @@ def test_a_new_page_is_not_named_after_a_value(
     assert f"name: {name}\n" in text and made.name.endswith(f"-{name_mark(uid)}.md")
     assert "# Home of Ann: [sensitive:" in text if lead else "# [sensitive:" in text
     (asked,) = questions(root)
-    # Only its text gets the value back.
+    # Its text gets the value back, its name does not.
     assert answer(root, asked, "not private").applied
-    assert public(root, value) <= {f"wiki/{made.name}"} and "name: Home of Ann:" not in text
+    assert public(root, value) == {f"wiki/{made.name}"}
+    assert f"name: {name}\n" in made.read_text(encoding="utf-8")
 
 
 @TRANSPORTS
@@ -406,7 +407,7 @@ def test_an_approved_merge_brings_no_value_into_a_name(root: Path, kind: str) ->
     target = "Topic" if kind.startswith("fold") else given
     done = _approve(root, kind, [wiki / n for n in reversed(names)], target, draft)
     assert done["ok"], done
-    assert public(root, PHONE) <= {"wiki/_pending_merges.md"}
+    assert public(root, PHONE) == {"wiki/_pending_merges.md"}  # the proposal
     shown = [p.read_text(encoding="utf-8") for p in pages(root)]
     if kind.startswith("fold"):
         assert any("name: Topic\n" in t and "Plain." in t for t in shown)
@@ -622,8 +623,8 @@ def test_a_memory_page_gives_no_guess_a_check(
     plain = f"home-code-{hashlib.sha1(path.encode()).hexdigest()[:8]}"
     assert plain not in text and name_mark(plain) not in text + made.name
     assert "## From `-home-code`\n" in text and "feedback_ann" not in text
-    for file in (root / "wiki").rglob("*"):
-        assert not file.is_file() or name_mark(plain) not in file.read_text(encoding="utf-8")
+    for file in [p for p in (root / "wiki").rglob("*") if p.is_file()]:
+        assert name_mark(plain) not in file.read_text(encoding="utf-8")
 
 
 def test_other_memory_pages_keep_the_id_of_their_cluster(
