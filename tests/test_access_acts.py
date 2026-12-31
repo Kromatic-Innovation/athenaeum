@@ -999,7 +999,7 @@ def test_ingest_merges_command_applies_nothing_on_a_corrupt_config(working_insta
     _write_config(kb, CORRUPT)
     before = path.read_text()
     rc, out = _cli(["ingest-merges", "--path", str(kb)])
-    assert rc == 0 and "Archived 0 resolved merge" in out, out
+    assert rc == 1 and "athenaeum.yaml cannot be used" in out, out
     assert path.read_text() == before
 
 
@@ -1256,3 +1256,30 @@ def test_a_recorded_person_resolves_only_through_the_person_prefix(
         store=open_test_store(tmp_path),
     )
     assert verdict.allowed is allowed, verdict
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["ingest-merges"],
+        ["ingest-answers"],
+        ["reresolve-questions"],
+        ["access", "migrate", "--apply"],
+        ["dedupe", "persons", "--apply"],
+        ["decay-sweep", "--apply"],
+    ],
+    ids=" ".join,
+)
+def test_a_command_that_would_do_nothing_on_a_corrupt_config_fails(
+    working_install: Path, command: list[str]
+) -> None:
+    kb = working_install
+    _write_config(kb, CORRUPT)
+    root = ["--knowledge-root"] if command[0] == "dedupe" else ["--path"]
+    before = {p: p.read_bytes() for p in (kb / "wiki").rglob("*") if p.is_file()}
+
+    rc, out = _cli([*command, *root, str(kb)])
+
+    assert rc == 1, out
+    assert f"{kb.resolve() / 'athenaeum.yaml'} cannot be used" in out
+    assert {p: p.read_bytes() for p in (kb / "wiki").rglob("*") if p.is_file()} == before

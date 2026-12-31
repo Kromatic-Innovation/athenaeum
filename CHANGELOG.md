@@ -90,6 +90,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- `ingest-merges`, `ingest-answers`, `reresolve-questions`, `access migrate`,
+  `dedupe persons --apply` and `decay-sweep --apply` exit 1 and say on stderr that
+  `athenaeum.yaml` cannot be used, where they did nothing and exited 0
+  (athenaeum#4531).
 - **A page with an email address, phone number or street address that nobody decided about
   is no longer written.** Just before any page others may read is written, its text is
   checked against the privacy rules. A flagged value that neither the librarian, you nor

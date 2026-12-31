@@ -25,6 +25,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _refuse_external_wiki_root,
+    _refuse_unusable_config,
     exit_when_compile_disabled,
     wiki_root_location,
 )
@@ -275,6 +276,13 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     if not args.find and not args.apply:
         print("error: pass --find or --apply", file=sys.stderr)
         return 2
+
+    if args.apply:
+        from athenaeum.storage import load_config
+
+        unusable = _refuse_unusable_config(load_config(wiki_root.parent))
+        if unusable is not None:
+            return unusable
 
     if args.find:
         if not _local_storage.probe(wiki_root).is_dir:
