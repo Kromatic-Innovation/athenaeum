@@ -12,13 +12,14 @@ import time
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import athenaeum.librarian as librarian
 import athenaeum.merge as merge_mod
-from athenaeum import storage
+from athenaeum import audit, storage
 from athenaeum._cmd_run import add_run_subparser, cmd_run
 from athenaeum.comparator import widen_dimension
 from athenaeum.dimensions import build_registry
@@ -27,6 +28,7 @@ from athenaeum.intake import discover_auto_memory_files
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.request_context import RequestContext
 from tests.conftest import init_git_repo
+from tests.test_audit import _wiki_store
 from tests.test_merge_drop_guard_4152 import _approve, _proposal
 from tests.test_merge_drop_guard_4152 import _page as _wiki_page
 from tests.test_merge_drop_guard_4152 import _run as _scan
@@ -251,6 +253,7 @@ def test_ten_compiles_of_unchanged_notes_move_nothing(tmp_path: Path) -> None:
         ("Ring [sensitive:pii:ab12 - withheld] now.", "Ring 555-010-0177 now.", False),
         ("Ship it.[^src-1]", "Ship it.[^src-2]\n\n[^src-2]: a note", False),
         ("Ship it.\n\n<!-- checked -->", "## Plan\n\nShip   it.", False),
+        ("See [[old-page]].", "See [[new-page]].", False),  # repointed by a fold
         ("Ship it on Monday.", "Ship it on Tuesday.", True),
     ],
 )
@@ -289,6 +292,80 @@ def test_a_run_counts_an_edit_and_nothing_else(
         assert cmd_run(parser.parse_args(args)) == 0
         meta, _ = parse_frontmatter(_page(root).read_text(encoding="utf-8"))
         assert str(meta["valid_until"]) == until, day
+
+
+def _pointer(n: int) -> str:
+    return f"[sensitive:pii:{n:032x} - value withheld]"
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("Ring {1} now.", "Ring {1} or {2} instead, and cancel the launch now."),
+        ("Mail {1}, {2}.", "Mail {1}, {2}, {3}."),
+        ("{1}", "{2}"),
+        ("Door code {1}", "Door code is not needed, the door is open"),
+        ("{1} is on call", "Nobody is on call"),
+    ],
+)
+def test_an_edit_beside_a_pointer_counts(old: str, new: str) -> None:
+    head = "## From `scope/feedback_a.md`\n\n"
+    old, new = (t.format("", *map(_pointer, (1, 2, 3))) for t in (old, new))
+
+    assert merge_mod._edited_sections(head + old, head + new)
+
+
+def test_a_pointer_is_not_matched_to_text_that_stayed() -> None:
+    page = "## From `scope/feedback_a.md`\n\nRoom 12.\n\n## From `scope/feedback_b.md`\n\n{}."
+
+    assert merge_mod._edited_sections(page.format(_pointer(1)), page.format(_pointer(2)))
+
+
+@pytest.mark.parametrize("tail", ["", ". The meeting moved."])
+def test_many_pointers_are_compared_quickly(tail: str) -> None:
+    head = "## From `scope/feedback_a.md`\n\n"
+    plain = head + ", ".join(f"555-010-{n:04d}" for n in range(2000))
+    marked = head + ", ".join(map(_pointer, range(2000)))
+    started = time.monotonic()
+
+    for one, other in ((marked, plain), (plain, marked), (marked, marked)):
+        assert bool(merge_mod._edited_sections(one, other + tail)) is bool(tail)
+
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    "header", ["scope/feedback_renamed.md", "scope-moved/feedback_a.md"]
+)
+def test_a_renamed_note_with_the_same_text_is_not_new(header: str) -> None:
+    old = "## From `scope/feedback_a.md`\n\nShip it."
+
+    assert not merge_mod._edited_sections(old, f"## From `{header}`\n\nShip it.")
+
+
+def test_the_audit_sets_no_end_date_on_a_page_the_compile_left_open(tmp_path: Path) -> None:
+    _note(tmp_path, A, _mid(1), bucket="", text="The office door.")
+    _note(tmp_path, B, _mid(10))
+    _compile(tmp_path, [A, B], date(2026, 6, 10))
+    client = SimpleNamespace(
+        messages=SimpleNamespace(
+            create=lambda **_k: SimpleNamespace(
+                content=[
+                    SimpleNamespace(type="text", text='{"valid_until": {"value": "2026-06-12"}}')
+                ],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+        )
+    )
+    store = _wiki_store(_page(tmp_path).parent)
+
+    report = audit.build_audit_report(store, client=client, model="claude-haiku-4-5-20251001")
+    assert report.audited[0].coordinate_fills["valid_until"] == "2026-06-12"  # the path is real
+    audit.apply_audit_report(report, store)
+
+    meta, _ = parse_frontmatter(_page(tmp_path).read_text(encoding="utf-8"))
+    assert "valid_until" not in meta
+    assert _compile(tmp_path, [A, B], date(2026, 6, 24)) == ""
 
 
 def test_nothing_on_a_page_tests_a_guess_at_a_number_in_a_note(tmp_path: Path) -> None:

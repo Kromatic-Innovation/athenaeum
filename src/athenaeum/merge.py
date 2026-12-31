@@ -859,6 +859,9 @@ def _latest_until(notes: Iterable[ExpiryNote], horizon: int, today: date) -> str
 _SECTION_START = "## From `"
 # What stands where a privacy rule took a value out.
 _STAND_IN_RE = re.compile(r"\[sensitive:[^\[\]]*\]")
+_VALUE_HINT_RE = re.compile(r"[\d@]")  # a number, a street, an address
+_VALUE_MAX = 80
+_SENTENCE_END_RE = re.compile(r"[.!?]\s+[A-Z]")  # no value goes on past one
 
 
 def _page_sections(body: str) -> dict[str, list[str]]:
@@ -870,39 +873,68 @@ def _page_sections(body: str) -> dict[str, list[str]]:
         header, _, text = chunk.partition("\n")
         # Footnote definitions and comments end at their line; a heading is one line.
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-        text = re.sub(r"(?m)^(?:\[\^[^\]]*\]:|#).*$|\[\^[^\]]*\]", "", text)
+        text = re.sub(r"(?m)^(?:\[\^[^\[\]\n]*\]:|#).*$|\[\^[^\[\]\n]*\]", "", text)
+        text = re.sub(r"\[\[[^\[\]\n]*\]\]", "[[]]", text)  # a fold elsewhere repoints links
         paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", text))
         sections[header.rstrip()] = [p for p in paragraphs if p]
     return sections
 
 
+def _is_filled(pieces: list[str], plain: str) -> bool:
+    """Whether *plain* is *pieces* with a short value in each place between them.
+
+    The pieces are looked for one after the other, never going back.
+    """
+    if not plain.startswith(pieces[0]):
+        return False
+    end = len(pieces[0])
+    last = len(plain) - len(pieces[-1])
+    for index, piece in enumerate(pieces[1:], 1):
+        if index == len(pieces) - 1:
+            at = last if plain.endswith(piece) else -1
+        else:
+            at = plain.find(piece, end + 1, end + 1 + _VALUE_MAX + len(piece))
+        gap = plain[end : max(at, end)]
+        if not (0 < len(gap) <= _VALUE_MAX and _VALUE_HINT_RE.search(gap)):
+            return False
+        if _SENTENCE_END_RE.search(gap):
+            return False
+        end = at + len(piece)
+    return True
+
+
 def _same(one: str, other: str) -> bool:
-    """Whether two texts differ only in what stands in for a withheld value."""
+    """Whether *other* is *one* with values put in as pointers, or back.
+
+    Two texts that both have pointers are compared as they stand.
+    """
     if one == other:
         return True
     for marked, plain in ((one, other), (other, one)):
-        if _STAND_IN_RE.search(marked):
-            pattern = ".+?".join(map(re.escape, _STAND_IN_RE.split(marked)))
-            if re.fullmatch(pattern, plain):
-                return True
+        if _STAND_IN_RE.search(marked) and not _STAND_IN_RE.search(plain):
+            return _is_filled(_STAND_IN_RE.split(marked), plain)
     return False
 
 
 def _edited_sections(old: str, new: str) -> set[str]:
-    """The headers in *new* whose note has no section in *old*, or other text there.
+    """The headers in *new* whose section has text that is new to the page, or lost some.
 
-    A paragraph that only moved, to another section or another place, is no edit.
+    A paragraph that only moved is no edit, so neither is a section under another name
+    whose text was all on the page. A pointer stands for a value only where the same
+    section lost one paragraph and gained the other.
     """
     before, after = _page_sections(old), _page_sections(new)
-    all_before = [p for paragraphs in before.values() for p in paragraphs]
-    all_after = [p for paragraphs in after.values() for p in paragraphs]
+    all_before = {p for paragraphs in before.values() for p in paragraphs}
+    all_after = {p for paragraphs in after.values() for p in paragraphs}
     edited = set()
     for header, paragraphs in after.items():
-        shown = next((h for h in before if _same(h, header)), None)
+        shown = next((h for h in before if _same(h, header)), "")
+        gone = [p for p in before.get(shown, ()) if p not in all_after]
+        come = [p for p in paragraphs if p not in all_before]
         if (
-            shown is None
-            or any(not any(_same(p, q) for q in all_before) for p in paragraphs)
-            or any(not any(_same(p, q) for q in all_after) for p in before[shown])
+            (not shown and not paragraphs)  # only a heading to go by
+            or any(not any(_same(p, q) for q in gone) for p in come)
+            or any(not any(_same(p, q) for q in come) for p in gone)
         ):
             edited.add(header)
     return edited
@@ -913,9 +945,8 @@ def _settle_expiry(entry: MergedWikiEntry, view: Any, config: dict[str, Any] | N
 
     - An undated note counts from the compile that first gives it a section on the
       page, or changes the text of that section, never from a file time
-      (athenaeum#4538). Otherwise the page's own date stands for it: nothing is
-      recorded about a note, so nothing on a page lets a reader test a guess at one
-      (athenaeum#4000). *entry* must hold the text as it will be written.
+      (athenaeum#4538). Otherwise the page's own date stands for it: the page keeps
+      only the date the compile wrote. *entry* must hold the text as it will be written.
     - A date on the page that this pass did not write is the owner's. It stays, and only
       a note that is new to the page or edited can move it later.
     - A page with a member that has no end loses a date this pass wrote.

@@ -252,8 +252,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - A `daily` or `weekly` memory with no start date no longer gets a later expiry each
   time a run writes its page again. It counts from the compile that first put it on the
-  page or last changed its text there, and the page's `valid_until` then stands for it; file times are no longer read.
-  A timestamp in a file name is now read as the local day of its instant.
+  page or last changed its text there, and the page's `valid_until` then stands for it;
+  file times are no longer read. A timestamp in a file name is now read as the local day
+  of its instant.
 - A page no longer takes the expiry of one memory when another on it has no bucket and
   no `valid_until`, and folding two pages no longer gives the result an expiry or a
   bucket that only one of them had (athenaeum#4541).
