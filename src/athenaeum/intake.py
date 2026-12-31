@@ -1952,7 +1952,8 @@ def tier0_passthrough(
         named = public_name(
             uid, page_id=uid, store=store, config=config, page_type=etype, location=location
         )
-        if named.count:
+        # Digits alone are another system's identifier, and its joins need it.
+        if named.count and not re.fullmatch(r"[0-9]+", uid):
             uid = repeatable_id(store, config, "uid", uid)
             meta["uid"] = uid
             cut += named.cut

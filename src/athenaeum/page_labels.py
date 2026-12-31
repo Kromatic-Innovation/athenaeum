@@ -158,6 +158,15 @@ def _records(text: str) -> list[Mapping[str, Any] | None]:
     return found
 
 
+def _is_text(block: str) -> bool:
+    """Whether the frontmatter *block* is readable and is no set of fields."""
+    try:
+        node = yaml.compose(block, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        return False
+    return node is not None and not isinstance(node, yaml.MappingNode)
+
+
 def _top_keys(block: str) -> list[str] | None:
     """The top-level keys of the frontmatter *block*, a key as often as it is written;
     ``None`` when the block is no mapping."""
@@ -187,7 +196,9 @@ class Labels:
         A label is what stands under the key at the top level of the frontmatter the text
         opens with, or of the records of a structured note. Anything else is text. A
         frontmatter block that cannot be read, has the key twice or is followed directly
-        by a second block makes the label unknown.
+        by a second block makes the label unknown. A block that is a sentence, a list or
+        a number is the writer's text (athenaeum#4543) and carries no label, unless a
+        line in it begins with the key: then nobody can tell.
         """
         shown = _visible(text)
         body = shown.lstrip(" \t\r\n")
@@ -198,6 +209,10 @@ class Labels:
             ]
             return self._strictest(found or [LabelRead(self.unlabelled)])
         block = frontmatter_block(body)
+        if block is not None and _is_text(block) and not has_stacked_frontmatter(body):
+            if self._begins_a_line(block):
+                return LabelRead(None)
+            return LabelRead(self.unlabelled)
         # The readers take a block only at the very start: one that follows blank lines
         # is one they cannot read.
         if block is None or has_unreadable_frontmatter(shown) or has_stacked_frontmatter(body):
@@ -206,6 +221,11 @@ class Labels:
         if keys is None or sum(_norm(k) == _norm(self.key) for k in keys) > 1:
             return LabelRead(None)
         return self._of_value(parse_frontmatter(body)[0], keys)
+
+    def _begins_a_line(self, block: str) -> bool:
+        """Whether a line of *block* begins with the key, indented, quoted or listed."""
+        start = rf"""(?mi)^[\s>"'`*\[{{-]*{re.escape(self.key)}(?!\w)"""
+        return re.search(start, _visible(block)) is not None
 
     def _of_value(self, fields: Mapping[str, Any], keys: Sequence[str]) -> LabelRead:
         """The label of one set of *fields*, whose keys are written as *keys*."""

@@ -931,3 +931,30 @@ def test_a_link_a_model_writes_to_a_page_you_have_stays(
     text = made.read_text(encoding="utf-8")
     assert f"[[{other}]]" in text and f"]({other}.md)" in text
     assert not said or f"Call {said}" not in text
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("uid", ["4155550134", "415555013412345"], ids=["ten", "fifteen"])
+def test_a_uid_of_digits_alone_stays(
+    root: Path, monkeypatch: pytest.MonkeyPatch, uid: str, batch: bool
+) -> None:
+    note(root, 0, page(json.dumps(uid), "company", "Moss", "Ordinary."))
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    (made,) = pages(root)
+    assert made.name == f"{uid}-moss.md"
+    assert f"uid: '{uid}'" in made.read_text(encoding="utf-8")
+
+
+def test_a_rename_that_keeps_the_old_name_says_that_markdown_links_stay(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.cli import main
+
+    (root / "wiki" / f"{UID}-moss.md").write_text(page(UID, "company", "Moss"), encoding="utf-8")
+
+    renamed = ["entity", "rename", "--uid", UID, "--name", "Lichen", "--reslug", "--apply"]
+    assert main([*renamed, "--path", str(root)]) == 0
+
+    assert "markdown links to the old file stay" in capsys.readouterr().out

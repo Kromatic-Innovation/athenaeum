@@ -205,7 +205,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - **How the privacy rules read text (athenaeum#4490).** `git@host:path` and `ssh name@host` are
   commands, not email addresses. A street at the end of a sentence is flagged without the full
   stop. A link to a page that `wiki/_index.md` names is left as it
-  is. A flagged `uid` in a note is replaced by a made one. A rename rebuilds `wiki/_index.md` and names markdown links as well as wikilinks.
+  is. A `uid` flagged as an address or a written phone
+  number is replaced by a made one; digits alone stay. A frontmatter block that is a sentence, a
+  list or a number carries no label unless a line in it begins with the label's key. A rename rebuilds `wiki/_index.md` and names markdown links as well as wikilinks.
   The hold message and the questions give the commands to run.
 - **A drop's excerpt follows the privacy rules like a page does (athenaeum#4490).** A marker
   stands for each flagged value that the allowlist does not name, in the excerpt and the reason
