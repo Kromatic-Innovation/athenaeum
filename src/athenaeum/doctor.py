@@ -2495,7 +2495,7 @@ def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
     from athenaeum.storage import READ_ERRORS, AccessDenied
 
     try:
-        count = unasked_count(store, config)
+        count, unread = unasked_count(store, config)
     except AccessDenied:
         raise
     except READ_ERRORS as exc:
@@ -2504,7 +2504,8 @@ def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
     return CheckResult(
         "privacy_questions",
         "warn" if count else "ok",
-        f"{count} value(s) kept off a page wait for you without an open question",
+        f"{count} value(s) kept off a page wait for you without an open question"
+        + (f"; {unread} with an answer in the queue file no run has read yet" if unread else ""),
         fix="the next 'athenaeum run' asks about them" if count else "",
     )
 

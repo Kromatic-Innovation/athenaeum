@@ -26,7 +26,6 @@ from athenaeum.storage import (
 from athenaeum.storage import clears as clears_mod
 from athenaeum.storage.clears import (
     BY_ALLOWLIST,
-    BY_NAME_FIELD,
     BY_OPERATOR,
     OUTCOME_REVOKED,
     Clear,
@@ -89,14 +88,13 @@ def test_carry_replaces_no_clear_the_target_has(root: Path) -> None:
     assert _stands(store, "aaaa0002")
 
 
-def test_carry_leaves_a_name_and_a_revoked_clear_behind(root: Path) -> None:
+def test_carry_leaves_a_revoked_clear_behind(root: Path) -> None:
     store = facade_for(root)
-    append_clears(store, [_clear("aaaa0001", by=BY_NAME_FIELD)])
     append_clears(store, [
         _clear("aaaa0003", by=BY_ALLOWLIST),
         _clear("aaaa0003", by=BY_ALLOWLIST, outcome=OUTCOME_REVOKED),
     ])
-    assert carry_clears(store, ["aaaa0001", "aaaa0003"], "aaaa0002") == 0
+    assert carry_clears(store, ["aaaa0003"], "aaaa0002") == 0
 
 
 def test_a_ledger_that_cannot_be_read_stops_no_merge(root: Path) -> None:

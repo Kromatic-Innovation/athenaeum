@@ -1420,6 +1420,7 @@ def process_one(
                     tags=c.tags if c.is_new else [],
                     access=c.access if c.is_new else "",
                     existing_uid=c.existing_uid,
+                    cut_from_name=c.cut_from_name,
                     observations=c.observations or note_start(raw.content, c.name, config),
                 )
             )

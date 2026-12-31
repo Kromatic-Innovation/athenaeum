@@ -345,6 +345,10 @@ def answer_predates_reopening(pq: "PendingQuestion", name: str, resolved_at: str
     """Whether an answer file was given to *pq* before it was put again."""
     if not pq.reopened_at:
         return False
+    if pq.conflict_type.startswith("privacy-"):
+        # The time is in the synced file, and one in the future would block every answer. An
+        # answer to these is checked against the words of the question instead (athenaeum#4000).
+        return name in pq.refused_answers
     if name in pq.refused_answers:
         return True
     try:

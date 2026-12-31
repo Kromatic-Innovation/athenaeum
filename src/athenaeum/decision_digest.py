@@ -75,7 +75,7 @@ from athenaeum.decision_framing import (
     split_answerable,
     state_digest_for,
 )
-from athenaeum.decision_presentations import load_presentations, stored_presentation
+from athenaeum.decision_presentations import load_presentations
 from athenaeum.decision_settings import (
     resolve_decisions_digest_batch_size,
     resolve_decisions_max_sources_per_merge,
@@ -86,6 +86,7 @@ from athenaeum.decisions import (
     age_days,
     collect_unframed_decisions,
     presentations_shown,
+    stored_framing,
 )
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
 
@@ -223,7 +224,7 @@ def queue_digest(
     def framing_of(item: dict[str, Any]) -> dict[str, Any] | None:
         if shown_as is not None:
             return known_as_shown.get(str(item.get("id")))
-        return stored_presentation(stored, item.get("id"), state_digest_for(item))
+        return stored_framing(stored, item)
 
     pending: list[dict[str, Any]] = []
     held_total = 0

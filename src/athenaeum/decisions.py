@@ -808,17 +808,18 @@ def question_to_decision(
         return confirmation_to_decision(pq)
     if pq.decision_kind == "coordinate":
         return coordinate_to_decision(pq)
+    # The queue file is synced. Of a question about a withheld value only what an answer is
+    # checked against is shown, so nobody can add words the owner would go by.
+    checked = pq.conflict_type in PRIVACY_CONFLICT_TYPES
+    is_date = re.fullmatch(r"\d{4}-\d\d-\d\d", pq.created_at)
     payload: dict = {
         "entity": pq.entity,
         "source": pq.source,
         "question": pq.question,
         "conflict_type": pq.conflict_type,
         "description": pq.description,
-        "raised_by": pq.raised_by,
+        "raised_by": pq.raised_by if not checked else "",
     }
-    # The queue file is synced. Of a question about a withheld value only what an answer is
-    # checked against is shown, so nobody can add words the owner would go by.
-    checked = pq.conflict_type in PRIVACY_CONFLICT_TYPES
     if pq.previous_answer and not checked:
         payload["previous_answer"] = pq.previous_answer
     if with_proposal and not checked:
@@ -829,7 +830,7 @@ def question_to_decision(
     return {
         "type": "question",
         "id": pq.id,
-        "created_at": pq.created_at,
+        "created_at": pq.created_at if is_date or not checked else "",
         "summary": _with_subjects(pq.question, subjects) + _how_many(pq),
         "confidence": None,
         "payload": payload,
@@ -1674,7 +1675,7 @@ def _list_pending_decisions_unresolved(
     for d in decisions:
         digest = state_digest_for(d)
         if shown_as is None:
-            known = stored_presentation(stored, d.get("id"), digest)
+            known = stored_framing(stored, d)
         else:
             known = shown_presentation(known_as_shown.get(str(d.get("id"))), d, shown_as)
         presented = known
@@ -1685,7 +1686,7 @@ def _list_pending_decisions_unresolved(
         framed = frame_decision(
             d, max_context_tokens=max_item_context_tokens, stored_presentation=presented
         )
-        if known is None and isinstance(d.get("id"), str):
+        if known is None and isinstance(d.get("id"), str) and not _always_framed_here(d):
             fresh[d["id"]] = {"state_digest": digest, "presentation": framed["presentation"]}
         framed_items.append(framed)
     decisions = framed_items
@@ -1801,7 +1802,7 @@ def _show_withheld_values(
         values = values_asked_about(store, config, mark, vault_read_allowed) if mark else {}
         item["withheld_values"] = list(values)
         views = {
-            value: f"A model's view, not checked: the page seems to say it is {seems}"
+            value: f'The page\'s words, chosen by a model and checked by nobody: "{seems}"'
             for value, seems in values.items()
             if seems
         }
@@ -2055,6 +2056,26 @@ def collect_unframed_decisions(
     return [d for d in decisions if d.get("state") != STATE_HELD]
 
 
+def _always_framed_here(item: dict[str, Any]) -> bool:
+    """Whether *item* is a question about a withheld value."""
+    payload = item.get("payload")
+    return isinstance(payload, dict) and payload.get("conflict_type") in PRIVACY_CONFLICT_TYPES
+
+
+def stored_framing(
+    stored: dict[str, dict[str, Any]], item: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The stored presentation of *item* as it is now, ``None`` when there is none.
+
+    Never one of a question about a withheld value (athenaeum#4000): the store of them is a
+    synced file, and whoever can write there could change what "private" and "not private" are
+    called, or recommend one. Such a question is always framed here, from the template.
+    """
+    if _always_framed_here(item):
+        return None
+    return stored_presentation(stored, item.get("id"), state_digest_for(item))
+
+
 def presentations_shown(
     store: storage.StorageFacade,
     stored: dict[str, dict[str, Any]],
@@ -2081,7 +2102,7 @@ def presentations_shown(
     )
     found: dict[str, dict[str, Any]] = {}
     for item in items:
-        known = stored_presentation(stored, item.get("id"), state_digest_for(item))
+        known = stored_framing(stored, item)
         shown = None if known is None else shown_as({"id": item["id"]})["id"]
         if known is not None and isinstance(shown, str):
             found[shown] = known

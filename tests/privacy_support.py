@@ -182,7 +182,6 @@ def with_reasons(answer: Any, user: str) -> Any:
     for entry in cleared:
         value = values.get(entry.get("id"), "")
         own = [line for line in user.splitlines() if value and value in line and '"id"' not in line]
-        entry.setdefault("as", "the public desk")
         entry.setdefault("because", own[0][:300] if own else "")
     return json.dumps(reply)
 

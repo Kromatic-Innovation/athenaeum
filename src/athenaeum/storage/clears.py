@@ -35,7 +35,6 @@ StorageFacade = Any
 __all__ = [
     "ANY_PAGE",
     "BY_ALLOWLIST",
-    "BY_NAME_FIELD",
     "BY_OPERATOR",
     "CLEARS_FILENAME",
     "Clear",
@@ -63,10 +62,10 @@ OUTCOME_REVOKED = "revoked"
 
 BY_OPERATOR = "operator"
 BY_ALLOWLIST = "allowlist"
-BY_NAME_FIELD = "name-field"
-_WRITERS = frozenset({BY_OPERATOR, BY_ALLOWLIST, BY_NAME_FIELD})
-#: Who wrote the rows of a model. They are read as rows and count for nothing.
-_A_MODEL = "librarian"
+_WRITERS = frozenset({BY_OPERATOR, BY_ALLOWLIST})
+#: Who wrote the rows of a model, and those for a value in a page's own name, in versions that
+#: were never released. They are read as rows and count for nothing.
+_COUNT_FOR_NOTHING = frozenset({"librarian", "name-field"})
 #: What a person said: an answer, an allowlist entry or a "not PII" verdict.
 _BY_A_PERSON = frozenset({BY_OPERATOR, BY_ALLOWLIST})
 
@@ -113,7 +112,7 @@ def _from_row(row: Any) -> Clear:
         raise ValueError
     if texts["outcome"] not in (OUTCOME_CLEAR, OUTCOME_REVOKED) or texts["by"] not in (
         *_WRITERS,
-        _A_MODEL,
+        *_COUNT_FOR_NOTHING,
     ):
         raise ValueError
     return Clear(**texts, origin=row.get("from"))
@@ -197,7 +196,7 @@ def read_clears(store: StorageFacade, *, location: str | None = None) -> Clears:
             row = _from_row(json.loads(line))
         except (ValueError, KeyError, TypeError, RecursionError):
             raise ClearsUnreadable(f"line {number} of {CLEARS_FILENAME} is damaged") from None
-        if row.by != _A_MODEL:
+        if row.by not in _COUNT_FOR_NOTHING:
             rows.append(row)
     return Clears(rows)
 
@@ -240,8 +239,7 @@ def carry_clears(
 
     Repeating a call adds nothing, and a clear taken back on *target* stays taken back. A
     ledger that cannot be read or written carries nothing and stops no merge: the value is
-    then asked about again. A clear given because the page has the value as its name does
-    not describe another page, so it is not carried.
+    then asked about again.
     """
     pages = {s for s in sources if s and s not in (target, ANY_PAGE)}
     if not pages or not target:
@@ -250,7 +248,7 @@ def carry_clears(
         clears = read_clears(store, location=location)
         copies: dict[_Slot, Clear] = {}
         for row in clears:
-            if row.page not in pages or row.by == BY_NAME_FIELD:
+            if row.page not in pages:
                 continue
             if row.outcome != OUTCOME_CLEAR and row.by != BY_OPERATOR:
                 continue

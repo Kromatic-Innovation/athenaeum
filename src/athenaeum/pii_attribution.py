@@ -646,6 +646,16 @@ def require_usable_key(store: storage.StorageFacade, config: dict[str, Any] | No
         ) from exc
 
 
+def value_key_secret_of(store: storage.StorageFacade, config: dict[str, Any] | None) -> bytes:
+    """The deployment's key alone, minted when there is none, without the indexes of a whole
+    :class:`AttributionContext`."""
+    if config is None:
+        config = storage.own_config(store)
+    place = storage.attribution_place(store, config, surface_class=pii.PII_ENTITY_CLASS)
+    root = place.root if isinstance(place, storage.Destination) else place
+    return _load_or_mint_value_key_secret(root)
+
+
 def value_key_for(context: AttributionContext, value: str) -> str:
     """The keyed hash of *value* for logs and suspect filenames (design §4.3).
 

@@ -30,7 +30,6 @@ __all__ = [
     # athenaeum#3999
     "ANY_PAGE",
     "BY_ALLOWLIST",
-    "BY_NAME_FIELD",
     "BY_OPERATOR",
     "WHOLE_FIELD",
     "BACK",
@@ -81,7 +80,6 @@ __all__ = [
     "AllowlistEntry",
     "Checked",
     "DECISIONS",
-    "NOT_RECORDED",
     "Held",
     "HeldMemory",
     "HeldPublicWrite",
@@ -617,8 +615,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         (
             "ANY_PAGE",
             "BY_ALLOWLIST",
-            "BY_NAME_FIELD",
-            "BY_OPERATOR",
+                    "BY_OPERATOR",
             "Clear",
             "Clears",
             "ClearsUnreadable",
@@ -697,8 +694,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         (
             "Checked",
             "DECISIONS",
-            "NOT_RECORDED",
-            "Held",
+                    "Held",
             "HeldPublicWrite",
             "hold_counts",
             "hold_rows",

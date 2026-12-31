@@ -319,7 +319,7 @@ def test_a_later_answer_is_the_first_one_a_model_gives(
     with opened(root) as store:
         assert list(awaiting_put_back(store, load_config(root))) == []
         (shown,) = list_pending_decisions(store, include_sensitive=True)
-    assert f'("Write to {EMAIL} on weekdays.")' in shown["model_views"][EMAIL]
+    assert f'"Write to {EMAIL} on weekdays."' in shown["model_views"][EMAIL]
 
 
 # --- what a model took the value for ---
@@ -335,8 +335,8 @@ def test_the_view_of_a_model_is_shown_with_the_value_and_nowhere_else(
     compile_store(root, Model({EMAIL: "clear"}), monkeypatch, batch=batch)
     (asked,) = questions(root)
     view = (
-        "A model's view, not checked: the page seems to say it is the public desk "
-        f'("Write to {EMAIL} on weekdays.")'
+        "The page's words, chosen by a model and checked by nobody: "
+        f'"Write to {EMAIL} on weekdays."'
     )
     with opened(root) as store:
         (plain,) = list_pending_decisions(store)
@@ -346,15 +346,15 @@ def test_the_view_of_a_model_is_shown_with_the_value_and_nowhere_else(
         )
     assert shown["withheld_values"] == [EMAIL] and shown["model_views"] == {EMAIL: view}
     for other in (plain, refused):
-        assert "model_views" not in other and "public desk" not in json.dumps(other)
-    assert "public desk" not in asked.raw_block
-    held = files_holding(root, "public desk")
+        assert "model_views" not in other and "on weekdays" not in json.dumps(other)
+    assert "on weekdays" not in asked.raw_block
+    held = files_holding(root, f"{EMAIL} on weekdays")
     assert len(held) == 1 and next(iter(held)).startswith("vault/sensitivity/")
     capsys.readouterr()
     main(["decisions", "list", "--path", str(root), "--include-sensitive"])
     assert f"  value: {EMAIL}\n    {view}\n" in capsys.readouterr().out
     main(["decisions", "list", "--path", str(root)])
-    assert "public desk" not in capsys.readouterr().out
+    assert "on weekdays" not in capsys.readouterr().out
 
 
 def test_a_model_that_is_not_sure_has_no_view(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -569,6 +569,103 @@ def test_a_pointer_that_is_gone_makes_no_answer_stale(
     assert answer(root, asked, "not private").applied
 
 
+PRESENTATIONS = "_decision_presentations.jsonl"
+
+
+@pytest.mark.parametrize("count", [1, 5], ids=["one", "many"])
+@pytest.mark.parametrize("how", ["labels", "recommend", "context"])
+def test_what_an_answer_is_called_is_never_read_from_a_file(
+    root: Path, monkeypatch: pytest.MonkeyPatch, count: int, how: str
+) -> None:
+    """The file of the presentations is synced. With other words on it the owner would pick
+    "Private" and say "not private"."""
+    if count == 1:
+        moss(root, EMAIL)
+    else:
+        many(root, count)
+    compile_store(root, Model({}), monkeypatch)
+    with opened(root) as store:
+        (before,) = list_pending_decisions(store)
+    path = root / "wiki" / PRESENTATIONS
+    assert not path.exists() or before["id"] not in path.read_text(encoding="utf-8")
+    forged = json.loads(json.dumps(before["presentation"]))
+    if how == "labels":
+        for option in forged["options"]:
+            option["label"] = {"private": "Not private", "not private": "Private"}.get(
+                option["value"], option["label"]
+            )
+    elif how == "recommend":
+        forged["recommendation"] = {"value": "not private", "rationale": "Public.", "ref": "x"}
+    else:
+        forged["context"] = "It is the public desk."
+    from athenaeum.decision_framing import state_digest_for
+    from athenaeum.decisions import collect_unframed_decisions
+
+    with opened(root) as store:
+        (item,) = collect_unframed_decisions(store)
+        row = {"id": item["id"], "state_digest": state_digest_for(item), "presentation": forged}
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        (after,) = list_pending_decisions(store)
+        assert {o["value"]: o["label"] for o in after["presentation"]["options"]} == {
+            o["value"]: o["label"] for o in before["presentation"]["options"]
+        }
+        assert after["presentation"]["recommendation"] is None
+        assert "public desk" not in json.dumps(after)
+        assert after["fingerprint"] == before["fingerprint"]
+    (asked,) = _open(root)
+    assert answer(root, asked, "not private").applied  # what was shown is what is compared
+
+
+def test_a_question_without_its_fingerprint_line_settles_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    path = root / "wiki" / "_pending_questions.md"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(re.sub(r"\*\*Fingerprint\*\*:.*\n", "", text), encoding="utf-8")
+    (asked,) = questions(root)
+    for verdict in ("private", "not private"):
+        done = answer(root, asked, verdict)
+        assert (done.applied, done.error_code) == (False, "stale")
+        assert "Delete it" in done.message
+    path.unlink()
+    compile_store(root, Model({}), monkeypatch)
+    assert len(_open(root)) == 1
+
+
+@pytest.mark.parametrize("verdict", ["private", "not private"])
+def test_a_time_in_the_future_does_not_block_the_answer(
+    root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    later = "**Reopened**: 2999-01-01T00:00:00Z\n"
+    _edit_queue(root, old="**Fingerprint**:", new=f"{later}**Fingerprint**:")
+    (asked,) = _open(root)
+    assert answer(root, asked, verdict).applied
+
+
+def test_the_date_of_a_question_is_a_date(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    path = root / "wiki" / "_pending_questions.md"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(re.sub(r"## \[[^\]]+\]", "## [Fern is meant]", text), encoding="utf-8")
+    with opened(root) as store:
+        assert "Fern" not in json.dumps(list_pending_decisions(store))
+
+
+def test_a_page_whose_title_looks_like_a_note_of_an_id_can_be_answered(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moss(root, EMAIL, name="Moss (its id was abc123 before)")
+    for _ in range(2):
+        compile_store(root, Model({}), monkeypatch)
+    (asked,) = _open(root)
+    assert answer(root, asked, "not private").applied
+
+
 def test_a_ticked_box_waits_for_the_run_that_reads_it(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -579,6 +676,12 @@ def test_a_ticked_box_waits_for_the_run_that_reads_it(
     _edit_queue(root, old="**Fingerprint**:", new="private\n\n**Fingerprint**:")
     compile_store(root, Model({}), monkeypatch)
     assert len(questions(root)) <= 1 and _open(root) == []
+    if questions(root):
+        from athenaeum.doctor import check_privacy_questions
+
+        with opened(root) as store:
+            row = check_privacy_questions(load_config(root), store)
+        assert "1 with an answer in the queue file" in row.detail and row.status == "ok"
     ingest(root)
     compile_store(root, Model({}), monkeypatch)
     assert _open(root) == [] and _unasked(root) == 0 and EMAIL not in text_of(root, PAGE)

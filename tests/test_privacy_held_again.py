@@ -48,8 +48,6 @@ UID = "bbbb0001"
 PAGE = f"{UID}-moss.md"
 EMAIL = "desk@mossreed.example.com"
 TEXT = page(UID, "company", "Moss", f"Write to {EMAIL} about it.")
-#: A page may show the address that is its name, and that is written down as a clear.
-NAMED = page(UID, "company", EMAIL, f"Write to {EMAIL} about it.")
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
 
 
@@ -354,27 +352,17 @@ def _fails_once(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list
     return left
 
 
-#: Every read and write between a value and the decision about it, in both steps.
-READS = pytest.mark.parametrize(
-    ("module", "name"),
-    [
-        (hold_net, "read_clears"),
-        (hold_net, "allowed_values"),
-        (privacy_decide, "read_clears"),
-        (privacy_decide, "allowed_values"),
-        (privacy_decide, "append_clears"),
-    ],
-    ids=lambda x: x if isinstance(x, str) else x.__name__.rpartition(".")[2],
-)
+#: Every read of what a person said, by the check before a page is written.
+READS = pytest.mark.parametrize("name", ["read_clears", "allowed_values"])
 
 
 @TRANSPORTS
 @READS
 def test_one_failed_read_does_not_hold_a_cleared_value_for_good(
-    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, module: Any, name: str
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, name: str
 ) -> None:
-    note(root, 0, NAMED)
-    left = _fails_once(monkeypatch, module, name)
+    _allow(root)
+    left = _fails_once(monkeypatch, hold_net, name)
     model = Model({})
     first = compile_store(root, model, monkeypatch, batch=batch)
     assert left == [0] and first == 1 and not list((root / "wiki").glob(f"{UID}-*.md"))
@@ -383,7 +371,7 @@ def test_one_failed_read_does_not_hold_a_cleared_value_for_good(
     assert f"Write to {EMAIL}" in made.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["read_clears", "allowed_values"])
+@READS
 def test_one_failed_read_does_not_hold_a_memory_for_good(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -699,48 +687,6 @@ def test_a_page_that_was_written_gets_the_note_three_times_at_most(
     assert text_of(root, COMPANY_PAGE).count("General enquiries") == 3
 
 
-def _decisions_cannot_be_written(monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool], list[int]]:
-    real, failing, tries = privacy_decide.append_clears, [True], []
-
-    def append(*args: Any, **kwargs: Any) -> Any:
-        tries.append(1)
-        if failing[0]:
-            raise OSError(30, "Read-only file system")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(privacy_decide, "append_clears", append)
-    return failing, tries
-
-
-@TRANSPORTS
-def test_a_decision_that_cannot_be_written_down_is_tried_three_times_and_then_daily(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, batch: bool
-) -> None:
-    from datetime import timedelta
-
-    from athenaeum.storage import held_memory
-
-    root = seed(tmp_path / "k", MAPPED)
-    note(root, 0, NAMED)
-    failing, tries = _decisions_cannot_be_written(monkeypatch)
-    model = Model({})
-
-    def once() -> None:
-        compile_store(root, model, monkeypatch, batch=batch)
-
-    for _ in range(6):
-        caplog.clear()
-        once()
-        assert "could not be written down" in caplog.text and EMAIL not in caplog.text
-    assert len(tries) == 3 and model.asked == []
-    assert "decision-not-recorded" in {row["detector"] for row in hold_rows()}
-    monkeypatch.setattr(held_memory, "LONGEST_WAIT", timedelta(0))  # the next night
-    failing[0] = False
-    once()
-    assert len(tries) == 4
-    assert any(EMAIL in p.read_text(encoding="utf-8") for p in (root / "wiki").glob("*.md"))
-
-
 def test_a_held_memory_costs_no_other_call_either(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -788,7 +734,7 @@ def test_what_the_owner_decides_while_the_model_is_asked_stands(
     assert not (root / "wiki" / PAGE).exists()
 
 
-@pytest.mark.parametrize("why", ["not written", "not read", "detector"])
+@pytest.mark.parametrize("why", ["not read", "detector"])
 def test_a_memory_named_like_a_value_is_not_named_in_a_report(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -811,14 +757,11 @@ def test_a_memory_named_like_a_value_is_not_named_in_a_report(
     def failing(*args: Any, **kwargs: Any) -> Any:
         raise OSError(5, "Input/output error")
 
-    if why == "not written":
-        monkeypatch.setattr(privacy_decide, "append_clears", failing)
-    elif why == "not read":
+    if why == "not read":
         for module in (privacy_decide, hold_net):
             monkeypatch.setattr(module, "read_clears", failing)
     caplog.clear()
-    if why != "not written":
-        allow(root, number)
+    allow(root, number)
     compile_store(root, Model({}), monkeypatch, retire=False)
     rows = hold_rows()
     assert rows and not any(number in json.dumps(row) for row in rows)

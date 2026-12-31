@@ -1033,6 +1033,7 @@ def _action_to_json(action: EntityAction) -> dict[str, Any]:
         # Issue athenaeum#2653: a hint-derived action keeps its verify guards
         # (tier-3 presence_only / verify note) across a spilled work document.
         "from_person_hint": action.from_person_hint,
+        "cut_from_name": list(action.cut_from_name),
     }
 
 
@@ -1045,6 +1046,7 @@ def _action_from_json(raw: Any) -> EntityAction | None:
         return None
     tags = raw.get("tags")
     uid = raw.get("existing_uid")
+    cut = raw.get("cut_from_name")
     return EntityAction(
         kind=kind,
         name=name,
@@ -1055,6 +1057,7 @@ def _action_from_json(raw: Any) -> EntityAction | None:
         observations=str(raw.get("observations") or ""),
         # Absent on a work document written before athenaeum#2653: not a hint.
         from_person_hint=raw.get("from_person_hint") is True,
+        cut_from_name=tuple(str(v) for v in cut) if isinstance(cut, list) else (),
     )
 
 
@@ -1295,7 +1298,6 @@ def _note_held(
         privacy_decide.held_memory(store, config),
         subject=raw.ref,
         digest=raw.read_hash,
-        written=written,
     )
     result.privacy_held[raw.ref] = HeldNote(raw, remembered, written, waits=not other)
 
@@ -2261,6 +2263,7 @@ def process_batch_run(
                     tags=c.tags if c.is_new else [],
                     access=c.access if c.is_new else "",
                     existing_uid=c.existing_uid,
+                    cut_from_name=c.cut_from_name,
                     observations=c.observations
                     or note_start(st.raw.content, c.name, config),
                 )

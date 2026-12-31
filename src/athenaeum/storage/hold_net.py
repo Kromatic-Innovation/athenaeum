@@ -56,10 +56,8 @@ from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.files import wiki_class
 from athenaeum.storage.clears import (
     ANY_PAGE,
-    BY_NAME_FIELD,
     BY_OPERATOR,
     CLEARS_FILENAME,
-    OUTCOME_CLEAR,
     OUTCOME_REVOKED,
     Clears,
     ClearsUnreadable,
@@ -101,8 +99,6 @@ UNREADABLE = "unreadable"
 #: Stands for the detector beside :data:`UNREADABLE` when it is the recorded decisions that
 #: cannot be read. Its count is 0: the values are counted under their rules.
 DECISIONS = "recorded-decisions"
-#: The same when a decision was made and could not be written down.
-NOT_RECORDED = "decision-not-recorded"
 #: Stands for the rule when a setting stores such a value nowhere.
 STORED_NOWHERE = "stored-nowhere"
 #: Said for a page whose name may have the value in it.
@@ -188,11 +184,6 @@ class HeldPublicWrite(ScreeningError, OSError):
 def describe(page: str, held: Sequence[Held]) -> str:
     """One sentence on a hold, with the command that settles it."""
     flagged = [h for h in held if h.rule != UNREADABLE]
-    if any(h.detector == NOT_RECORDED for h in held):
-        return (
-            f"page {page} was not written: a decision about a value in it could not be written "
-            "down, so it does not count"
-        )
     if not flagged:
         return f"page {page} was not written: the privacy check could not read what it needs"
     rules = ", ".join(sorted({h.rule for h in flagged}))
@@ -324,7 +315,7 @@ def uncleared(
         if s.dropped is not None
         and (same := _identity(body[s.start : s.end], s.detector)) not in public
     }
-    decided = _Decided.load(store, config, rules, ref, meta) if values or dropped else None
+    decided = _Decided.load(store, config, rules, ref) if values or dropped else None
     open_values = [
         v
         for v in values
@@ -376,7 +367,6 @@ class _Decided:
         config: dict[str, Any] | None,
         rules: Sequence[PrivacyRule],
         ref: str,
-        names: str,
         key: ValueKey,
         clears: Clears,
         allowed: Allowed,
@@ -384,7 +374,6 @@ class _Decided:
     ) -> None:
         self._store, self._config, self._ref = store, config, ref
         self._rules = {rule.name: rule for rule in rules}
-        self._names = names
         self._key, self._clears, self._patterns = key, clears, allowed.patterns
         self._allowed, self._said = allowed, said
 
@@ -395,7 +384,6 @@ class _Decided:
         config: dict[str, Any] | None,
         rules: Sequence[PrivacyRule],
         ref: str,
-        meta: Mapping[str, Any],
     ) -> _Decided | None:
         """``None`` when any record of a decision cannot be read: then nothing is decided."""
         record = "the key of the value hashes"
@@ -425,9 +413,8 @@ class _Decided:
             why = str(exc) if isinstance(exc, ClearsUnreadable) else type(exc).__name__
             log.warning("privacy: %s cannot be used: %s", record, why)
             return None
-        names = "\n".join(str(meta.get(field) or "") for field in ("name", "preferred_name"))
         with_rows = Clears([*clears, *rows])
-        return cls(store, config, rules, ref, names, key, with_rows, allowed, clears)
+        return cls(store, config, rules, ref, key, with_rows, allowed, clears)
 
     def state_for(self, shown: str) -> str | None:
         """What was read about the page, hashed (:func:`decisions_state`)."""
@@ -442,22 +429,8 @@ class _Decided:
         rev = rule_revision(rule)
         if self._clears.standing(*slot, rev) is not None:
             return True
-        if any(allowlist_matches(s, self._patterns) for s in value.spellings):
-            return True
-        return (
-            own is not None
-            and (own.by, own.outcome, own.rev) == (BY_NAME_FIELD, OUTCOME_CLEAR, rev)
-            and self._is_the_name(rule, value)
-        )
+        return any(allowlist_matches(s, self._patterns) for s in value.spellings)
 
-    def _is_the_name(self, rule: PrivacyRule, value: _Value) -> bool:
-        """Whether the page still has *value* as its name, which is what the row rests on."""
-        named = {
-            _identity(self._names[s.start : s.end], s.detector)
-            for s in flagged_spans([rule], self._names, None, self._config).spans
-            if s.rule is not None
-        }
-        return _identity(value.spellings[0], value.detector) in named
 
 # ---------------------------------------------------------------------------
 # The report
