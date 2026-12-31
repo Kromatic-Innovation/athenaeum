@@ -271,6 +271,20 @@ def deciding(
         _DECIDER.reset(token)
 
 
+@contextmanager
+def deciding_or_withholding(config: dict[str, Any] | None) -> Iterator[None]:
+    """For a writer that must not leave an undecided value on a page (athenaeum#4003).
+
+    Inside :func:`deciding` nothing changes. Outside it no model is asked, as with no
+    client: a value without a recorded clear leaves the page and waits for a decision.
+    """
+    if _DECIDER.get() is not None:
+        yield
+        return
+    with deciding(None, config, None):
+        yield
+
+
 #: Nobody answered: a limit was reached or the call failed. A reply came that could not be read.
 NO_REPLY, BAD_REPLY = "no-reply", "bad-reply"
 
@@ -1406,8 +1420,8 @@ def settle_text(
 
     Returns the text with a pointer for each value that is matched or undecided and without
     the values a setting stores nowhere, and the values that may stay. An email address or
-    phone number no rule looks for is left for the scrubber, which the caller runs next with
-    :attr:`Settled.undecided`.
+    phone number no rule looks for stays; ``athenaeum privacy scrub`` can take it off a page
+    later.
 
     *fields* names the places in *text* that are each the whole value of a frontmatter field.
     What a rule flags in one is decided about, and leaves, as a whole.

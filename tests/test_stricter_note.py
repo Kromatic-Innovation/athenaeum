@@ -1499,8 +1499,8 @@ def test_a_note_whose_card_does_not_read_back_stays_in_raw(
 ) -> None:
     real = storage_cards.put_record
 
-    def other_text(dest: Any, name: str, rendered: str) -> None:
-        real(dest, name, rendered.replace(SENTINEL, _HAWK))
+    def other_text(dest: Any, name: str, rendered: str, **kw: Any) -> None:
+        real(dest, name, rendered.replace(SENTINEL, _HAWK), **kw)
 
     monkeypatch.setattr(storage_cards, "put_record", other_text)
     root = _root(tmp_path, [])

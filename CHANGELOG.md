@@ -101,6 +101,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   see how many pages have such values; `athenaeum privacy settle --all` has the librarian
   decide about them, at one or two model calls a page. There is no setting that turns the
   check off (athenaeum#4002).
+- **A compile no longer takes out an email address or phone number that no privacy rule
+  looks for.** The older step that removed them from compiled pages is now a command,
+  `athenaeum privacy scrub`. If a rule replaces the shipped one and leaves out the `email`
+  or `phone` detector (`detectors: []` leaves out both), and no sensitivity class routes
+  its matches, those values stay on compiled pages. `athenaeum doctor` warns when that is
+  so. A value whose field a setting stores nowhere (`to: []`) is still cut
+  (athenaeum#4003).
 - Notes taken in as they are and auto-memory pages now go through the librarian's privacy
   decision too, at one model call for each new text with flagged values (athenaeum#4002).
   In a run without a model those values are withheld until one can be asked (athenaeum#4000).
@@ -195,6 +202,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum privacy scrub` takes email addresses and phone numbers off pages compiled
+  before the check before a write, and keeps each one off the wiki. It asks no model and
+  counts only unless `--apply` is given. It leaves what you or the librarian said is not
+  private, and values that a setting stores nowhere (athenaeum#4003). It never prints a
+  value, and says where it keeps what it takes off. A compile no longer takes off an address
+  or number that no rule looks for: such a value stays on the page, and in questions and merge
+  proposals too. With a routed class a value now leaves a pointer and a record where it left a
+  gap.
 - Whole pages can be kept in a private store. A privacy rule with
   `select: {label: ...}` or `select: {page_type: ...}` and `to: {store: ...}` picks pages by
   their label or type; `privacy.labels.key` names the frontmatter key of the label (default
