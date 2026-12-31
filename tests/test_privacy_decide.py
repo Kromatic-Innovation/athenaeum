@@ -1523,7 +1523,9 @@ def test_a_value_its_contact_record_refuses_is_set_aside(store: Store) -> None:
     )  # fmt: skip
     assert EMAIL not in scrubbed and removed == [EMAIL]
     (held,) = files_holding(store.root, EMAIL)
-    assert held.startswith("vault/_attribution/")
+    assert held.startswith("vault/sensitivity/contact-details/")
+    (suspect,) = (store.root / "vault" / "_attribution").rglob("*-*.md")
+    assert Path(held).stem in suspect.read_text(encoding="utf-8")
 
 
 def _marked_and_damaged(store: Store) -> Path:
