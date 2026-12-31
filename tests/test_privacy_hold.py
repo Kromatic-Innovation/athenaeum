@@ -615,3 +615,27 @@ def test_a_listed_value_stays_in_a_field_with_other_words(
     (made,) = (root / "wiki").glob("cccc0077*.md")
     assert made.read_text(encoding="utf-8").count(listed) == 2
     assert "[sensitive:" not in made.read_text(encoding="utf-8")
+
+
+@TRANSPORTS
+def test_a_field_with_a_value_that_is_not_listed_leaves_as_a_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    listed, other = "desk@moss.example.com", "other@moss.example.com"
+    root = seed(tmp_path / "k", {})
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- value: {listed}\n  reason: the desk\n", encoding="utf-8"
+    )
+    note(
+        root,
+        0,
+        f"---\nuid: cccc0077\ntype: company\nname: Fern Co\n"
+        f"description: Reach {listed} or {other}\n---\n\n# Fern Co\n\nReach {listed}\n",
+    )
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    (made,) = (root / "wiki").glob("cccc0077*.md")
+    head, body = made.read_text(encoding="utf-8").split("# Fern Co")
+    assert listed not in head and other not in head and "[sensitive:" in head
+    assert f"Reach {listed}" in body
