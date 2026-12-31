@@ -151,33 +151,82 @@ def test_two_things_never_meet_because_of_the_cut(
 
 
 @TRANSPORTS
-@pytest.mark.parametrize("again", [PHONE, OTHER], ids=["same", "another-number"])
 def test_a_note_that_is_tried_again_makes_no_second_page(
-    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, again: str
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
-    """Its first try wrote the page and then failed. The uid comes from the note and the place
-    of the subject in it, so another reading of the number changes nothing."""
-    from athenaeum import page_names
+    """Its first try wrote the page and then failed."""
+    from athenaeum.page_names import repeatable_id
 
-    text = "Ann told us.\n"
-    for value in (PHONE, again, again):
-        note(root, 0, text)  # the same file is there again
-        compile_store(root, Naming(f"Ann Reed {value}", "A chef."), monkeypatch, batch=batch)
+    name = f"Ann Reed {PHONE}"
+    for _ in range(3):
+        note(root, 0, "Ann told us.\n")  # the same file is there again
+        compile_store(root, Naming(name, "A chef."), monkeypatch, batch=batch)
         assert len(pages(root)) == 1
     (made,) = pages(root)
+    ref = "sessions/20240410T120000Z-aabbccd0.md"
     with opened(root) as store:
-        ref = "sessions/20240410T120000Z-aabbccd0.md"
-        ids = [page_names.repeatable_id(store, load_config(root), ref, n, 0) for n in range(2)]
-    assert made.name.startswith(ids[0]) and ids[0] != ids[1]
+        assert made.name.startswith(repeatable_id(store, load_config(root), ref, name, 0))
 
 
-def test_another_subject_at_the_same_place_of_a_note_gets_its_own_page(
-    root: Path, monkeypatch: pytest.MonkeyPatch
+@TRANSPORTS
+@pytest.mark.parametrize(
+    "names",
+    [(f"Ann Reed {PHONE}", f"Ann Reed {OTHER}"), (PHONE, OTHER, "12 Harbour Road")],
+    ids=["one-name", "no-name"],
+)
+def test_another_note_in_the_same_file_joins_nobody(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, names: tuple[str, ...]
 ) -> None:
-    for name in (f"Ann Reed {PHONE}", f"Bob Moss {PHONE}", f"Bob Moss {PHONE}"):
-        note(root, 0, "They told us.\n")
-        compile_store(root, Naming(name, "Prints."), monkeypatch)
-    assert sorted(p.name.split("-")[1] for p in pages(root)) == ["ann", "bob"]
+    """An inbox file that is emptied and filled again."""
+    for number, name in enumerate(names):
+        note(root, 0, f"They told us, {number}.\n")
+        compile_store(root, Naming(name, f"Fact {number}."), monkeypatch, batch=batch)
+    texts = [p.read_text(encoding="utf-8") for p in pages(root)]
+    assert len(texts) == len(names)
+    assert all(sum(f"Fact {n}" in t for t in texts) == 1 for n in range(len(names)))
+
+
+@TRANSPORTS
+def test_two_of_one_name_in_a_note_stay_apart_in_any_order(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    class Pair(Naming):
+        def respond(self, params: dict[str, Any]) -> str:
+            said = params["messages"][0]["content"]
+            if "## Entity to create" in said:
+                return f"# Ann\n\n{'A chef' if 'A chef' in said else 'A judge'}.\n"
+            found = super().respond(params)
+            if not found.startswith('[{"name"'):
+                return found
+            one = json.loads(found)[0]
+            both = [("A chef.", PHONE), ("A judge.", OTHER)]
+            return json.dumps([
+                {**one, "name": f"Ann Reed {number}", "observations": text}
+                for text, number in (both if self.name == "first" else reversed(both))
+            ])  # fmt: skip
+
+    for order in ("first", "second"):
+        note(root, 0, "Of two Anns.\n")
+        compile_store(root, Pair(order, ""), monkeypatch, batch=batch)
+        texts = [p.read_text(encoding="utf-8") for p in pages(root)]
+        assert len(texts) == 2
+        assert not any("A chef" in t and "A judge" in t for t in texts)
+
+
+def test_nobody_writes_a_note_under_the_reference_of_another(root: Path) -> None:
+    """The uid of a shortened name comes from the reference of the note. Who could write under
+    a given one again could check a guess of the name with it."""
+    from athenaeum.remember import remember_write
+
+    made: list[str] = []
+    with opened(root) as store:
+        for source in ("desk", "desk", "desk/20240410T120000Z-aabbccd0.md", "../raw/sessions"):
+            before = {p for p in (root / "raw").rglob("*") if p.is_file()}
+            remember_write(store, "The same text.", source)
+            made += [str(p) for p in {p for p in (root / "raw").rglob("*") if p.is_file()} - before]
+    assert len(made) == len(set(made)) >= 2
+    assert all(re.search(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.md$", name) for name in made)
+    assert not (root / "raw" / "desk" / "20240410T120000Z-aabbccd0.md").is_file()
 
 
 def test_the_model_cannot_join_another_name_to_a_shortened_one(
@@ -320,6 +369,17 @@ def test_a_rename_away_from_a_value_says_what_stays(
     assert "0134" not in log and "Home of Ann" in log and UID in log
 
 
+def test_an_old_page_gets_another_file_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = page(UID, "company", f"Home of Ann {PHONE}")
+    root = seed(tmp_path / "k", UNMAPPED, pages={f"{UID}-home-of-ann-1-415-555-0134.md": old})
+    out = _rename(root, capsys, "Ann House", "--reslug")
+    assert "--drop-old-name" in out
+    (made,) = pages(root)
+    assert "0134" not in made.name and PHONE in made.read_text(encoding="utf-8")
+
+
 def test_a_rename_names_the_pages_that_still_link_by_the_old_name(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -353,6 +413,100 @@ def test_an_approved_merge_brings_no_value_into_a_name(root: Path, kind: str) ->
     else:
         assert any(f"name: Home of Ann ({name_mark('aaaa0001')})" in t for t in shown)
         assert done["name_shortened"].endswith(name_mark("aaaa0001"))
+
+
+OLD_NAME = f"Ann Reed {PHONE}"
+
+
+def _old(root: Path, uid: str, kind: str, name: str, slug: str, more: str = "") -> Path:
+    path = root / "wiki" / f"{uid}-{slug}.md"
+    text = page(uid, kind, name, "Plain.").replace("\n---\n", f"\n{more}---\n", 1)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("into", ["old", "plain"])
+def test_a_page_with_an_old_name_is_folded_whole(root: Path, into: str) -> None:
+    from tests.test_privacy_hold_paths import _approve
+
+    old = _old(root, "aaaa0001", "concept", OLD_NAME, "ann-reed-1-415-555-0134")
+    plain = _old(root, "aaaa0002", "concept", "Topic", "topic")
+    target, source = (old, plain) if into == "old" else (plain, old)
+    name = OLD_NAME if into == "old" else "Topic"
+    draft = f"---\nuid: {target.name[:8]}\ntype: concept\nname: {name}\n---\n\nBoth.\n"
+    done = _approve(root, "fold-into-existing", [source, target], name, draft)
+    assert done["ok"], done
+    text = target.read_text(encoding="utf-8")
+    assert "Both." in text and source.stem in text
+    assert "folded" in source.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["name", "body"])
+def test_a_fold_that_is_held_changes_nothing(root: Path, where: str) -> None:
+    from athenaeum.merge_resolution import resolve_merge
+    from athenaeum.pending_merges import parse_pending_merges
+    from athenaeum.storage import facade_for
+    from tests.test_privacy_hold_paths import _approve
+
+    files = [
+        _old(root, "aaaa0001", "concept", "Variant", "variant"),
+        _old(root, "aaaa0002", "concept", "Topic", "topic"),
+    ]
+    before = [f.read_bytes() for f in files]
+    more = f"aliases: ['Desk {OTHER}']\n" if where == "name" else ""
+    said = OTHER if where == "body" else "Both"
+    draft = f"---\nuid: aaaa0002\ntype: concept\nname: Topic\n{more}---\n\n{said}.\n"
+    done = _approve(root, "fold-into-existing", files, "Topic", draft)
+    assert (done["ok"], done["error_code"]) == (False, "held_for_privacy")
+    queue = root / "wiki" / "_pending_merges.md"
+    again = resolve_merge(
+        queue, parse_pending_merges(queue)[0].id, "approve", store=facade_for(root)
+    )
+    assert again["error_code"] == "held_for_privacy"
+    assert [f.read_bytes() for f in files] == before
+
+
+def test_duplicates_of_which_one_has_an_old_name_are_merged(root: Path) -> None:
+    import dataclasses
+
+    from athenaeum.dedupe import find_duplicate_persons, merge_duplicate_persons
+
+    link = "linkedin_url: https://www.linkedin.com/in/ann-reed\n"
+    _old(root, "bbbb0001", "person", "Ann Reed", "ann-reed", link)
+    old = _old(root, "bbbb0002", "person", OLD_NAME, "ann-reed-1-415-555-0134", link)
+    old.write_text(old.read_text(encoding="utf-8").replace(f"# {OLD_NAME}\n", "# Ann\n"), "utf-8")
+    (root / "wiki" / "bbbb0001-ann-reed.md").write_text(
+        page("bbbb0001", "person", "Ann Reed", "A long text about her work. " * 5).replace(
+            "\n---\n", f"\n{link}---\n", 1
+        ),
+        encoding="utf-8",
+    )
+    with opened(root) as store:
+        pairs = [
+            dataclasses.replace(p, confidence="HIGH", approved=True)
+            for p in find_duplicate_persons(store)
+        ]
+        assert [p.canonical_uid for p in pairs] == ["bbbb0001"]
+        report = merge_duplicate_persons(pairs, apply=True, store=store)
+    assert (report.merged, report.errors) == (1, [])
+    (left,) = pages(root)
+    assert left.name == "bbbb0001-ann-reed.md"
+    assert f"- {OLD_NAME}" in left.read_text(encoding="utf-8")  # an alias
+
+
+def test_an_old_page_comes_back_from_its_undo_copy(root: Path) -> None:
+    from athenaeum.storage import Ref, restore_undo
+    from athenaeum.storage.undo import put_undo
+
+    old = _old(root, "aaaa0001", "concept", OLD_NAME, "ann-reed-1-415-555-0134")
+    old.write_text(old.read_text(encoding="utf-8").replace(f"# {OLD_NAME}\n", ""), "utf-8")
+    kept = old.read_bytes()
+    with opened(root) as store:
+        entry = put_undo(store, Ref("pages", old.name))
+        assert entry is not None
+        old.unlink()
+        restore_undo(store, entry)
+    assert old.read_bytes() == kept
 
 
 @pytest.mark.parametrize("where", ["child", "standalone"])

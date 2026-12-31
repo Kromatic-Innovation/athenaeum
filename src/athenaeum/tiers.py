@@ -2251,17 +2251,19 @@ def _with_public_name(
     index: "EntityIndex | None",
     config: dict[str, Any] | None,
     raw_ref: str,
-    position: int,
+    seen: set[str],
 ) -> ClassifiedEntity:
-    """*c*, the subject at *position* in the note *raw_ref*, without the flagged values nobody
+    """*c*, a subject of the note *raw_ref*, without the flagged values nobody
     cleared in its name (athenaeum#4000).
 
     Not when a page has that very name: that one keeps it, and the note is for it. What was
     cut is said in the observations, so that the page still gets it, behind a pointer.
 
-    The new page gets its uid here, because the mark in the name is made from it. It is the
-    same when the note is tried again. So the page a try before has written is found by it, and
-    becomes the target of an update, as it would with a name that was not shortened.
+    The new page gets its uid here, because the mark in the name is made from it. It is made
+    with the key of the store from the note and the whole name, value included. So it is the
+    same when the note is tried again, and the page a try before has written is the target of
+    an update, as with a name that was not shortened; another name in the note gives another
+    page. *seen* has the uids given to the subjects of the note before.
     """
     if index is None or index.store is None:
         return c
@@ -2284,17 +2286,20 @@ def _with_public_name(
         observations = with_cut_values(
             observations, named.cut, config=config, page_type=page_type
         )
-    for n in itertools.count():
-        uid = repeatable_id(index.store, config, raw_ref, position, n)
-        name = f"{named.left} ({name_mark(uid)})"
-        c = replace(c, name=name, observations=observations, cut_from_name=named.cut)
-        if index.get_by_uid(uid) is None:
-            return replace(c, new_uid=uid)
-        there = index.lookup(name)
-        if there is not None and there.uid == uid:
-            return replace(c, is_new=False, existing_uid=uid)
-        # The note has another subject at this place now.
-    raise AssertionError("unreachable")
+    ids = (
+        repeatable_id(index.store, config, raw_ref, c.name, n) for n in itertools.count()
+    )
+    uid = next(uid for uid in ids if uid not in seen)
+    seen.add(uid)
+    c = replace(
+        c,
+        name=f"{named.left} ({name_mark(uid)})",
+        observations=observations,
+        cut_from_name=named.cut,
+    )
+    if index.get_by_uid(uid) is None:
+        return replace(c, new_uid=uid)
+    return replace(c, is_new=False, existing_uid=uid)
 
 
 def _same_type(of_page: str | None, wanted: str | None) -> bool:
@@ -2459,7 +2464,8 @@ def gate_create_name_classifications(
     escalations: list[EscalationItem] = []
     disambiguated: list[str] = []
     folded: list[str] = []
-    for position, c in enumerate(classified):
+    shortened: set[str] = set()
+    for c in classified:
         if not c.is_new:
             # Issue athenaeum#3538: matching an existing page by a generic
             # heading name would keep a grab-bag page accreting; drop it.
@@ -2475,7 +2481,7 @@ def gate_create_name_classifications(
                 continue
             kept.append(c)
             continue
-        c = _with_public_name(c, index, config, raw_ref, position)
+        c = _with_public_name(c, index, config, raw_ref, shortened)
         if not c.is_new:
             kept.append(c)
             continue

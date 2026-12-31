@@ -28,7 +28,9 @@ import logging
 import os
 import re
 from collections import Counter, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -253,21 +255,61 @@ def _parts(data: bytes) -> tuple[Mapping[str, Any], str] | None:
 
 
 def _public_values(
-    rules: Sequence[PrivacyRule],
-    stored: bytes | None,
-    names: Iterable[str],
-    config: dict[str, Any] | None,
+    rules: Sequence[PrivacyRule], stored: bytes | None, config: dict[str, Any] | None
 ) -> set[tuple[bool, str]]:
-    """The flagged values the page has now, in its text and its *names*. Whole values:
-    ``ann@..`` is not in ``joann@..``."""
-    parts = None if stored is None else _parts(stored)
-    if parts is None:
-        return set()
+    """The flagged values the text of the page has now, and that of a page it is written
+    anew from (:func:`shown_openly`). Whole values: ``ann@..`` is not in ``joann@..``."""
+    texts = [parts[1] for data in (stored,) if data is not None and (parts := _parts(data))]
+    texts += [p[1] for _, data, text in _SHOWN.get() if text and (p := _parts(data))]
     return {
         _identity(text[s.start : s.end], s.detector)
-        for text in (parts[1], *names)
+        for text in texts
         for s in flagged_spans(rules, text, None, config).spans
     }
+
+
+#: The pages of :func:`shown_openly`: the file name, the page, and whether its text counts.
+_SHOWN: ContextVar[tuple[tuple[str, bytes, bool], ...]] = ContextVar("_SHOWN", default=())
+
+
+@contextmanager
+def shown_openly(*pages: tuple[str, bytes], same_page: bool = False) -> Iterator[None]:
+    """For the writes inside: what others can see already on *pages*, each a file name and a
+    page, is nothing new in the name of another page (athenaeum#4000).
+
+    For a step that takes several pages, as a merge does, or writes a page under another file
+    name. With *same_page* it is that very page, so what its text has is not new in a text.
+    """
+    more = tuple((name, data, same_page) for name, data in pages)
+    token = _SHOWN.set((*_SHOWN.get(), *more))
+    try:
+        yield
+    finally:
+        _SHOWN.reset(token)
+
+
+def _in_a_name(value: str) -> str:
+    """*value* so that it is the same in a name and in the file name made from it."""
+    bare = re.sub(r"[^a-z0-9]", "", value.casefold())
+    return bare[1:] if len(bare) == 11 and bare.isdigit() and bare[0] == "1" else bare
+
+
+def _names_shown_now(
+    rules: Sequence[PrivacyRule], name: str, stored: bytes | None, config: dict[str, Any] | None
+) -> set[str]:
+    """The flagged values others can see now, on the page *name* or one of
+    :func:`shown_openly`."""
+    pages = [(name, stored)] if stored is not None else []
+    pages += [(file, data) for file, data, _ in _SHOWN.get()]
+    found = set()
+    for file, data in pages:
+        if (parts := _parts(data)) is None:
+            continue
+        stem = PurePosixPath(file).name.removesuffix(".md")
+        for text in (parts[1], *_names(parts[0]), *_file_names(parts[0], stem)):
+            spans = flagged_spans(rules, text, None, config).spans
+            found |= {_in_a_name(text[s.start : s.end]) for s in spans}
+    return found
 
 
 #: The fields besides the aliases that others see a page by.
@@ -331,12 +373,18 @@ def uncleared(
             else tuple(rule for rule in active_rules(config) if rule.detectors)
         )
         page_type = resolve_page_type(dict(meta)) or None
-        # Each text for itself. A name is looked at only when this write brings it.
-        texts = [] if same_body else [body]
-        texts += new_names
-        looked = [(t, flagged_spans(rules, t, page_type, config)) for t in texts]
+        looked = [] if same_body else [(body, flagged_spans(rules, body, page_type, config))]
         found = [(t[s.start : s.end], s) for t, flags in looked for s in flags.spans]
-        public = _public_values(rules, stored, had, config) if found else set()
+        if found:
+            public = _public_values(rules, stored, config)
+            found = [(t, s) for t, s in found if _identity(t, s.detector) not in public]
+        # Each name for itself, and only when this write brings it.
+        named = [(n, flagged_spans(rules, n, page_type, config)) for n in new_names]
+        new = [(n[s.start : s.end], s) for n, flags in named for s in flags.spans]
+        if new:
+            shown = _names_shown_now(rules, name, stored, config)
+            found += [(n, s) for n, s in new if _in_a_name(n) not in shown]
+        looked += named
     except ConfigFileError:
         raise  # no decision about this page: nothing can be written
     except READ_ERRORS:
@@ -347,18 +395,14 @@ def uncleared(
     spellings: dict[tuple[str, str, tuple[bool, str]], list[str]] = {}
     for text, span in found:
         same = _identity(text, span.detector)
-        if span.rule is not None and span.dropped is None and same not in public:
+        if span.rule is not None and span.dropped is None:
             spellings.setdefault((span.rule, span.detector, same), []).append(text)
     values = [
         _Value(rule, detector, tuple(dict.fromkeys(spelled)))
         for (rule, detector, _), spelled in spellings.items()
     ]
     # A setting stores these nowhere, so no clear lets them stay, of whichever rule.
-    dropped = {
-        same
-        for text, s in found
-        if s.dropped is not None and (same := _identity(text, s.detector)) not in public
-    }
+    dropped = {_identity(text, s.detector) for text, s in found if s.dropped is not None}
     decided = _Decided.load(store, config, rules, ref) if values or dropped else None
     open_values = [
         v
@@ -371,9 +415,9 @@ def uncleared(
     if values and decided is None:
         held.append(Held(UNREADABLE, DECISIONS, 0))
     held += [Held(rule, detector, count) for (rule, detector), count in sorted(counts.items())]
-    shown = shown_page(ref, (s for v in values for s in v.spellings))
-    state = None if decided is None or not held else decided.state_for(shown)
-    return Checked(shown, tuple(held), state)
+    shown_as = shown_page(ref, (s for v in values for s in v.spellings))
+    state = None if decided is None or not held else decided.state_for(shown_as)
+    return Checked(shown_as, tuple(held), state)
 
 
 def shown_page(ref: str, values: Iterable[str]) -> str:

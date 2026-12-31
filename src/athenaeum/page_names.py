@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "PublicName",
+    "may_be_shortened",
     "name_mark",
     "public_line",
     "public_links",
@@ -54,6 +55,10 @@ _START = re.compile(rf"^(?:{_EDGES}|{_SMALL}\b)+", re.IGNORECASE)
 _END = re.compile(rf"(?:{_EDGES}|\b{_SMALL})+$", re.IGNORECASE)
 _LINK = re.compile(r"\[\[([^\[\]|#]+)")
 
+#: How long a mark is; every name with one ends in it, as does the file name.
+_MARK_WIDTH = 8
+_MARKED_FILE = re.compile(rf"(?:^|-)[0-9a-f]{{{_MARK_WIDTH}}}\.md$")
+
 _LOCK = threading.Lock()
 _COUNT = [0]
 
@@ -73,10 +78,15 @@ class PublicName:
 def name_mark(page_id: str) -> str:
     """The mark a shortened name of the page *page_id* has."""
     for n in range(1000):
-        mark = hashlib.sha256(f"shortened\0{page_id}\0{n}".encode()).hexdigest()[:8]
+        mark = hashlib.sha256(f"shortened\0{page_id}\0{n}".encode()).hexdigest()[:_MARK_WIDTH]
         if not re.search(r"\d{4}", mark) and re.search("[a-f]", mark):  # not like a number
             break
     return mark
+
+
+def may_be_shortened(file: str) -> bool:
+    """Whether the name of a page's *file* ends as one with a mark does."""
+    return _MARKED_FILE.search(file) is not None
 
 
 def was_shortened(name: str, page_id: str) -> bool:
