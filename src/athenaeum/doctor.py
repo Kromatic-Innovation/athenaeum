@@ -2570,12 +2570,17 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
 
 def check_allowlist(store: StorageFacade) -> CheckResult:
     """Whether every entry of ``wiki/_pii-allowlist.yml`` can be used."""
-    from athenaeum.storage import unusable_allowlist_lines
+    from athenaeum.storage import ClearsUnreadable, unusable_allowlist_lines
 
     try:
         lines = unusable_allowlist_lines(store)
-    except (local.LocalRefusal, BackendKeyError):
-        return CheckResult("allowlist", "warn", "wiki/_pii-allowlist.yml cannot be read here")
+    except ClearsUnreadable as exc:
+        return CheckResult(
+            "allowlist",
+            "warn",
+            f"{exc}: nothing on it counts, so flagged values are withheld",
+            fix="give the account that runs athenaeum the right to read the file",
+        )
     if not lines:
         return CheckResult("allowlist", "ok", "every entry can be used")
     listed = ", ".join(map(str, lines))

@@ -24,15 +24,18 @@ from athenaeum.pii_attribution import AttributionContext, value_key_secret_of
 from athenaeum.privacy_decide import awake_rules, flagged_spans, undecided
 from athenaeum.storage import (
     AccessDenied,
+    ClearsUnreadable,
     ConflictError,
     StorageFacade,
     open_value_key,
+    root_config,
     stored_allowlist,
 )
 
 log = logging.getLogger(__name__)
 
 __all__ = [
+    "page_uid",
     "PublicName",
     "may_be_shortened",
     "name_mark",
@@ -150,6 +153,30 @@ def repeatable_id(
     return key.exact("\0".join(["page", *map(str, about)]))[:16]
 
 
+def page_uid(
+    uid: str,
+    has_page: Callable[[str], bool],
+    *,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    page_type: str | None,
+    location: str | None = None,
+) -> str:
+    """The uid of the page a note that says *uid* means (athenaeum#4490).
+
+    A note taken in as a page with a flagged ``uid`` got a made one (:func:`repeatable_id`),
+    which a later note does not say. *uid* itself comes first. Every lookup of a page by a
+    note's uid goes through here.
+    """
+    if not uid or re.fullmatch(r"[0-9]+", uid) or has_page(uid):
+        return uid
+    config = config if config is not None else root_config(store)
+    if not flagged_spans(awake_rules(config), uid, page_type, config).spans:
+        return uid
+    made = repeatable_id(store, config, "uid", uid)
+    return made if has_page(made) else uid
+
+
 def _norm(value: str) -> str:
     return contact_patterns.normalize_identifier(value)
 
@@ -174,7 +201,7 @@ def _without_values(
         patterns = stored_allowlist(store, location=location)[0]
     except AccessDenied:
         raise
-    except (OSError, ConflictError) as exc:
+    except (ClearsUnreadable, OSError, ConflictError) as exc:
         log.warning("privacy: the allowlist cannot be used: %s", type(exc).__name__)
         patterns = []
     gone = [False] * len(text)

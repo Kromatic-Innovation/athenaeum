@@ -22,9 +22,10 @@ from typing import Any
 
 from athenaeum.pii_classification_decision import CLEARING_CLASSES
 from athenaeum.privacy_rules import PrivacyRule, detect
+from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local
 from athenaeum.storage.backend import BackendKeyError, ConflictError
-from athenaeum.storage.clears import ANY_PAGE, rule_revision
+from athenaeum.storage.clears import ANY_PAGE, ClearsUnreadable, rule_revision
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
 
@@ -79,16 +80,29 @@ class AllowlistEntry:
     pattern: str | None = None
 
 
+class AllowlistUnreadable(ClearsUnreadable):
+    """The allowlist may be there and cannot be read. It is a record of what was decided, so
+    nothing may be taken for allowed, or for no longer allowed, without it."""
+
+
 def stored_allowlist(
     store: StorageFacade, *, location: str | None = None
 ) -> tuple[list[AllowlistEntry], list[str]]:
-    """What :func:`athenaeum.pii.load_pii_allowlist` gives, for the allowlist of *store*."""
+    """What :func:`athenaeum.pii.load_pii_allowlist` gives, for the allowlist of *store*.
+
+    Raises:
+        AllowlistUnreadable: the file, or its folder, cannot be read.
+    """
     name = f"wiki/{ALLOWLIST_FILENAME}"
-    if store.config.meta(name, location=location) is None:
-        return [], []
-    return parse_allowlist(
-        lambda: _text(store.config.read(name, location=location)), name
-    )
+    try:
+        if store.config.meta(name, location=location) is None:
+            return [], []
+        data = store.config.read(name, location=location)
+    except AccessDenied:
+        raise
+    except _READ_ERRORS as exc:
+        raise AllowlistUnreadable(f"{name} cannot be read ({type(exc).__name__})") from None
+    return parse_allowlist(lambda: _text(data), name)
 
 
 def unusable_allowlist_lines(

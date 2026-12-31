@@ -78,6 +78,7 @@ from athenaeum.merge_settings import (
     resolve_structured_upsert,
 )
 from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
+from athenaeum.page_names import page_uid
 from athenaeum.page_settings import (
     _field_group_identities,
     _warn_field_group,
@@ -486,6 +487,15 @@ def kept_for_private_store(
         return None
     meta, _body = parse_frontmatter(raw.content)
     uid = str(meta.get("uid") or "").strip() if meta else ""
+    if meta:
+        uid = page_uid(
+            uid,
+            lambda wanted: index.get_by_uid(wanted) is not None,
+            store=store,
+            config=config,
+            page_type=str(meta.get("type") or "") or None,
+            location=location,
+        )
     if not uid or index.get_by_uid(uid) is not None:
         return None
     try:
@@ -540,7 +550,16 @@ def tier0_structured_upsert(
     if spec is None:
         return None
 
-    uid = str(meta.get("uid", "") or "").strip()
+    uid = page_uid(
+        str(meta.get("uid", "") or "").strip(),
+        lambda wanted: index.get_by_uid(wanted) is not None,
+        store=store,
+        config=config,
+        page_type=etype or None,
+        location=location,
+    )
+    if uid:
+        meta["uid"] = uid  # the page's own: a flagged one the note says is not written
     name = str(meta.get("name", "") or "").strip()
 
     def refuse(

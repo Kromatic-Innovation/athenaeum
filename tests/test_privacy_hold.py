@@ -27,12 +27,14 @@ from tests.privacy_support import (
     PERSON_PAGE,
     PERSON_UID,
     PRIVATE_EMAIL,
+    Model,
     allow,
     compile_store,
     files_holding,
     ledger_rows,
     note,
     opened,
+    page,
     seed,
     text_of,
     two_notes,
@@ -556,3 +558,29 @@ def test_a_hold_says_how_to_rename_a_page() -> None:
     held = [Held("contact-details", "phone", 1)]
     assert "entity rename --uid abc123 " in describe("abc123", held)
     assert "entity rename" not in describe("name:Pine", held)
+
+
+@TRANSPORTS
+def test_a_run_that_cannot_read_the_allowlist_withholds_and_revokes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    listed, other = "desk@moss.example.com", "hello@moss.example.com"
+    # git cannot commit a file it cannot read, whatever the file is
+    root = seed(tmp_path / "k", {"storage": {"history": "none"}})
+    allowlist = root / "wiki" / "_pii-allowlist.yml"
+    allowlist.write_text(f"- value: {listed}\n  reason: the desk\n", encoding="utf-8")
+    note(root, 0, page("bbbb0001", "company", "Moss", f"Write {listed}."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    ledger = root / "wiki" / "_privacy_clears.jsonl"
+    before = ledger.read_bytes()
+    allowlist.chmod(0)
+    try:
+        note(root, 1, page("cccc0001", "company", "Reed", f"Write {listed} or {other}."))
+        assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+    finally:
+        allowlist.chmod(0o644)
+
+    (made,) = (root / "wiki").glob("cccc0001*.md")
+    text = made.read_text(encoding="utf-8")
+    assert listed not in text and other not in text
+    assert b"revoked" not in ledger.read_bytes()[len(before) :]

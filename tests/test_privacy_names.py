@@ -960,3 +960,63 @@ def test_a_rename_that_keeps_the_old_name_says_that_markdown_links_stay(
     assert main([*renamed, "--path", str(root)]) == 0
 
     assert "markdown links to the old file stay" in capsys.readouterr().out
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("uid", ["ann@moss.example.com", PHONE], ids=["address", "number"])
+@pytest.mark.parametrize("page_type", ["person", "company"])
+def test_a_later_note_with_a_flagged_uid_means_the_page_made_for_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch, uid: str, page_type: str, batch: bool
+) -> None:
+    """As a plain uid: live by the uid, under another name too; batch by the name."""
+    note(root, 0, page(json.dumps(uid), page_type, "Moss Works", "First."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    (made,) = pages(root)
+    name = "Moss Works" if batch else "Lichen Trading"
+    note(root, 1, page(json.dumps(uid), page_type, name, "Second."))
+
+    model = Model({}, merge={"# Moss Works": "SECONDX."})
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
+
+    assert pages(root) == [made]
+    if not batch:  # a batch run binds no note by uid, flagged or plain
+        assert "SECONDX" in made.read_text(encoding="utf-8")
+    assert uid not in made.read_text(encoding="utf-8")
+
+
+def test_a_page_uid_is_looked_up_as_it_was_made(root: Path) -> None:
+    from athenaeum.page_names import page_uid, repeatable_id
+    from athenaeum.storage import facade_for
+
+    store, config = facade_for(root), load_config(root)
+    said = "ann@moss.example.com"
+    made = repeatable_id(store, config, "uid", said)
+
+    def looked(*pages: str) -> str:
+        return page_uid(said, pages.__contains__, store=store, config=config, page_type="person")
+
+    assert looked(made) == made
+    assert looked(said, made) == said  # the uid as it is said comes first
+    assert looked() == said
+
+
+@TRANSPORTS
+def test_an_opt_out_note_reaches_the_page_made_for_its_flagged_uid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    upsert = {"company": {"sections": ["Notes"], "set_keys": ["do_not_email"]}}
+    root = seed(tmp_path / "up", {"librarian": {"structured_upsert": upsert}}, pages={})
+    uid = json.dumps("ann@moss.example.com")
+    note(root, 0, page(uid, "company", "Moss Works", "First."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    (made,) = pages(root)
+    note(
+        root, 1,
+        f"---\nuid: {uid}\ntype: company\nname: Moss Works\ndo_not_email: true\n---\n",
+    )
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    assert pages(root) == [made]
+    assert "do_not_email: true" in made.read_text(encoding="utf-8")
+    assert "ann@" not in made.read_text(encoding="utf-8")
