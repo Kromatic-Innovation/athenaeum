@@ -25,6 +25,7 @@ from athenaeum.storage import (
     dir_view,
     facade_for,
     load_config,
+    local,
     resolve_indexed_surfaces,
     resolve_locator_surfaces,
 )
@@ -88,8 +89,6 @@ def _tree_digest(root: Path) -> dict[str, str]:
         p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(root.rglob("*"))
         if p.is_file() and ".git" not in p.relative_to(root).parts
-        # written by the first write under any such settings, not by the move (athenaeum#4552)
-        and p.name != "settings-seen"
     }
 
 
@@ -117,6 +116,8 @@ def kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         related="related:\n  - uid: recipe-soup\n",
     )
     (_recipes(root) / "README.md").write_text("recipes store\n")
+    # A store in use already holds the record its first write left (athenaeum#4552).
+    local.write_settings_record(root)
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "seed")
     _git(_recipes(root), "add", "-A")
