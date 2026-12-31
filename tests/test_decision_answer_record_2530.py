@@ -202,7 +202,7 @@ class TestRecordFields:
         assert meta["shown_fingerprint"] == fp
         assert meta["answerer"] == {"id": "ana", "kind": "human"}
         assert meta["channel"]["host"] == "cli"
-        assert meta["channel"]["surface"] == "tty"
+        assert meta["channel"]["surface"] == "no-terminal"  # as this test has none
         assert meta["channel"]["adapter"] == "athenaeum-cli"
         assert meta["channel"]["adapter_version"]
         assert meta["evidence"] == {"strength": "asserted", "ref": None}

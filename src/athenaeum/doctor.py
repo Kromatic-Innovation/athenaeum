@@ -2571,11 +2571,12 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
 def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
     """Whether every withheld value that waits for the owner has a question (athenaeum#4000)."""
     from athenaeum.privacy_questions import short_names, unasked_count
-    from athenaeum.storage import READ_ERRORS, AccessDenied
+    from athenaeum.storage import READ_ERRORS, AccessDenied, read_clears
 
     try:
         count, unread = unasked_count(store, config)
         shortened = len(short_names(store, config))
+        unsealed = read_clears(store).unsealed
     except AccessDenied:
         raise
     except READ_ERRORS as exc:
@@ -2583,12 +2584,31 @@ def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
         return CheckResult("privacy_questions", "warn", why)
     return CheckResult(
         "privacy_questions",
-        "warn" if count else "ok",
+        "warn" if count or unsealed else "ok",
         f"{count} value(s) kept off a page wait for you without an open question"
         + (f"; {unread} with an answer in the queue file no run has read yet" if unread else "")
         + (f"; {shortened} page(s) got a shortened name" if shortened else "")
-        + (" (athenaeum privacy holds)" if shortened else ""),
-        fix="the next 'athenaeum run' asks about them" if count else "",
+        + (" (athenaeum privacy holds)" if shortened else "")
+        + (
+            f"; {unsealed} row(s) of wiki/_privacy_clears.jsonl have no right seal, so what they "
+            "say does not count"
+            if unsealed
+            else ""
+        ),
+        fix="; ".join(
+            [*(["the next 'athenaeum run' asks about them"] if count else ())]
+            + [
+                *(
+                    [
+                        "see 'Who is trusted with what' in docs/guides/privacy-rules.md: another "
+                        "program or an unreleased version wrote the rows, or this computer does "
+                        "not have the store's key"
+                    ]
+                    if unsealed
+                    else ()
+                )
+            ]
+        ),
     )
 
 

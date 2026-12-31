@@ -1047,7 +1047,7 @@ def _open_page(
     if key is not None and uid:
         assert context.store is not None
         try:
-            clears = read_clears(context.store, location=context.location)
+            clears = read_clears(context.store, location=context.location, key=key)
             allowed = allowed_values(context.store, location=context.location)
             if allowed.unusable:
                 log.warning("privacy: %d allowlist entries cannot be used", allowed.unusable)
@@ -1057,6 +1057,7 @@ def _open_page(
                 clears,
                 allowed.wanted(rules.values(), key),
                 location=context.location,
+                key=key,
             )
         except AccessDenied:
             raise
@@ -1091,7 +1092,7 @@ def _standing_clears(
     if key is None or context.store is None:
         return {}
     try:
-        clears = read_clears(context.store, location=context.location)
+        clears = read_clears(context.store, location=context.location, key=key)
     except ClearsUnreadable:
         return {}
     revs = {rule.name: rule_revision(rule) for rule in active_rules(context.config)}
@@ -1415,6 +1416,7 @@ def settle_text(
     context: AttributionContext,
     need_answer: bool = False,
     fields: Mapping[tuple[int, int], str] | None = None,
+    only_private: bool = False,
 ) -> Settled:
     """Settle every value the privacy rules flag in *text*, the body of page *page*.
 
@@ -1427,7 +1429,7 @@ def settle_text(
     What a rule flags in one is decided about, and leaves, as a whole.
 
     With *need_answer* nothing is withheld for want of one: the text is that of a page that
-    is there already.
+    is there already. With *only_private* only what is on record as private leaves it.
 
     Raises:
         UndecidedText: a detector failed, or with *need_answer* not one of the values could be
@@ -1470,6 +1472,8 @@ def settle_text(
         )
         if need_answer and decided and all(d.startswith(WAITING) for d in decided.values()):
             raise UndecidedText("no value could be decided about")
+        if only_private:
+            decided = {i.id: MATCH if decided.get(i.id) == MATCH else CLEAR for i in items}
     groups = list(reading.groups(decided))
     withheld, aside = _divided(groups)
     made: dict[tuple[str, str, str, str], str] = {}
@@ -1508,6 +1512,7 @@ def settle_parts(
     entity_index: EntityIndex | None = None,
     context: Callable[[], AttributionContext] | None = None,
     fields: Mapping[int, str] | None = None,
+    only_private: bool = False,
 ) -> list[str]:
     """Settle the texts a writer other than the tier-3 merge puts on page *page*.
 
@@ -1544,6 +1549,7 @@ def settle_parts(
         source_ref=source_ref,
         context=built,
         fields=whole,
+        only_private=only_private,
     ).text.split(mark)
     if len(settled) != len(given):
         decider.failed = True

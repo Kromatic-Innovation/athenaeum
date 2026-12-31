@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -42,6 +43,7 @@ from athenaeum.storage import (
     DiscardedPlacement,
     append_clears,
     local,
+    read_clears,
     rule_revision,
 )
 from athenaeum.storage.loading import load_config
@@ -472,7 +474,9 @@ def test_ledger_never_contains_the_value(store: Store) -> None:
     row = json.loads(text)
     for form in (value, value.lower(), pii.mask_contact_address(value), "Quill", "example"):
         assert form.lower() not in text.lower()
-    assert set(row) == {"v", "page", "rule", "rev", "key", "outcome", "by", "at", "from"}
+    assert set(row) == {
+        "v", "page", "rule", "rev", "key", "outcome", "by", "at", "from", "question", "seal",
+    }  # fmt: skip
     assert row["key"] == pii_attribution.value_key_for(store.context(), value)
     assert len(row["key"]) == len(row["rev"]) == 64
 
@@ -682,11 +686,8 @@ def test_the_allowlist_outranks_what_the_librarian_decided(store: Store, before:
 
 def test_an_operator_who_took_a_clear_back_outranks_the_allowlist(store: Store) -> None:
     store.let(GENERAL, page=COMPANY_UID)
-    path = store.root / "wiki" / "_privacy_clears.jsonl"
-    row = json.loads(path.read_text(encoding="utf-8"))
-    path.write_text(
-        json.dumps({**row, "outcome": "revoked", "by": "operator"}) + "\n", encoding="utf-8"
-    )
+    (row,) = read_clears(store.facade)
+    append_clears(store.facade, [dataclasses.replace(row, outcome="revoked")])
     _allow(store, GENERAL)
     text = f"Write to {GENERAL} about it."
     assert store.company(text, Client(decisions({}))).cleared == frozenset()

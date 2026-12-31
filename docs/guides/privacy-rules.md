@@ -162,7 +162,8 @@ into another or split into sub-pages. A value listed in `wiki/_pii-allowlist.yml
 every page for as long as the entry is there, also when the librarian called it private before.
 The entry counts for later notes only: a pointer that is already on a page stays, and so does the
 question about it. Answer that one `not private` as well. Only a person's answer or entry makes
-such a row. A row that says a model wrote it counts for nothing. If the file is damaged, no clear
+such a row. A row that says a model wrote it counts for nothing, and neither does one that was
+changed after it was written, as [who is trusted with what](#who-is-trusted-with-what) says. If the file is damaged, no clear
 in it counts until it is repaired, so values are held back, not published.
 
 The librarian makes one model call for a compiled text that has flagged values without a
@@ -236,9 +237,14 @@ Without an answer the value stays private, for good. No model is asked about it 
 Only a person can answer: an agent, triage and a client over HTTP cannot.
 
 An answer that makes something public or adds a rule (`not private`, `approve`) is only taken
-from `athenaeum decisions answer` or `athenaeum decisions review` on this machine. A tool that
-answers over MCP gets the full command back, whatever it says about who answered; only a caller
-the server itself identified as a person, with a proof, is an exception. An answer file in
+from `athenaeum decisions answer` or `athenaeum decisions review` in a terminal on this machine.
+Without a terminal, for example when an agent runs the command, the answer is refused, unless the
+command has `--confirmed-by-owner`. **athenaeum cannot check that flag**: a program that runs
+under your account can do what you can, so do not let an agent pass it without asking you. The
+record of the answer in `raw/answers/` says `tty`, `no-terminal` or `confirmed-by-owner`. A tool
+that answers over MCP is told that you have to do it in a terminal, whatever it says about who
+answered; only a caller the server itself identified as a person, by a token or a signature, is
+an exception. An answer file in
 `raw/answers/` with one of these two answers is refused too, because what it says about itself
 proves nothing. Such a refusal is final: no later run applies the answer. `private` and `reject`
 publish nothing, so when the caller may not use the private records they wait for the next run.
@@ -255,8 +261,12 @@ The command:
 `current` stands for the question as it is now. The command prints it, with the number of values,
 and with `--include-sensitive` the values too.
 
-If the command is stopped halfway, the question stays open and the value private, until a new
-note brings it in. Answer again.
+If the command is stopped halfway, answer again, or let the next run finish it. Once your answer
+is written down, `not private` can put the value back at the next run, or it is back already. That
+run then closes the question. When you answer `private` to a question that is still open after such
+a stop, the value is taken off the page again; for a question about several values, every one that
+the stopped answer had let back. If the page cannot be changed at that moment, the command says so
+and the next run does it.
 
 Over the network, only a caller who may read the private location of the rule is told of these
 questions. For anybody else, that there is one, or how many values it is about, would tell
@@ -403,6 +413,27 @@ rule for it. Without one, or for a second page, the question is about the value 
 - `not private`: no rule, and the value goes back on this page, as above.
 
 To take a rule back, delete its file.
+
+### Who is trusted with what
+
+The files in `wiki/` are synced, so more than one computer or person may be able to write there.
+
+- `wiki/_privacy_clears.jsonl`, your recorded answers: every row has a seal, made with the store's
+  key from everything in it. A row that somebody changed, or wrote without the key, lets no value
+  stay, and you are asked again. The same goes for every row on a computer that does not have the
+  key, which is `_attribution/_key` in the private location. Somebody who can write the file can
+  still delete lines. That can bring back a `not private` you took back later, and nothing else.
+- `wiki/_pending_questions.md`: what is written there makes nothing public, as described above.
+- **Whoever can write `wiki/_pii-allowlist.yml`, a "not PII" verdict in `wiki/_verdicts/`,
+  `athenaeum.yaml` or a file in `privacy-rules/` decides like you.** An entry in the first two lets
+  a value stay on pages from the next note on, and the settings say what is looked for at all.
+  Give nobody write access to them whom you would not let decide.
+- A program that runs under your account can read the private location and its key, and can run
+  every command.
+
+`athenaeum doctor` counts the rows without a right seal in the row `privacy_questions`. No released
+version wrote such rows. If you ran an unreleased one, your answers from then do not count for
+later notes, and you are asked again when a note brings such a value; what is on your pages stays.
 
 ## A page that is held
 

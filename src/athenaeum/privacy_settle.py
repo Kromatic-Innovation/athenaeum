@@ -278,8 +278,9 @@ def said_not_private(store: StorageFacade, config: dict[str, Any]) -> Callable[[
     if allowed.unusable:
         raise ClearsUnreadable(f"{allowed.unusable} entry(ies) of the allowlist cannot be used")
     rows = list(clears)
-    key = recorded_value_key(store, config) if rows else None
-    if rows and key is None:
+    recorded = bool(rows) or clears.unsealed > 0
+    key = recorded_value_key(store, config) if recorded else None
+    if recorded and key is None:
         raise ClearsUnreadable("the key of the recorded decisions cannot be read")
     norm = contact_patterns.normalize_identifier
     pairs = {(page, norm(value)) for page, value in allowed.pairs}

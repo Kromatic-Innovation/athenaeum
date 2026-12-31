@@ -690,7 +690,8 @@ Answer one queue item with a JSON object, validated against that item's publishe
 | `--answerer-kind` | — | human, agent, unknown | Whether the answerer is a human or an agent (default: unknown). Needs --answerer-id. An agent answer on an authority-routed item is refused. |
 | `--apply` | `immediate` | immediate, deferred | immediate (default): after writing the answer record, apply ONLY that one answer file now and report the outcome (applied / refused with an error code / held). deferred: only write the record; the next `athenaeum ingest-answers` tick applies it. |
 | `--channel-host` | `` | — | Where the answer was given (default: cli). |
-| `--channel-surface` | `` | — | The surface on that host (default: tty). |
+| `--channel-surface` | `` | — | The surface on that host. Default: `tty` in a terminal, else `no-terminal`, or `confirmed-by-owner` with that flag. `tty` counts only when there is a terminal. |
+| `--confirmed-by-owner` | off (flag absent) | — | For a script or an agent that runs without a terminal: the owner of the store has seen this question about a withheld value and has given this answer. Without a terminal, `not private` and `approve` to such a question are refused unless this is passed. Never pass it without asking the owner. |
 | `--evidence-ref` | — | — | A reference for the evidence (needs --evidence-strength). |
 | `--evidence-strength` | — | unverified, asserted, verified | How well the answer is evidenced. Above unverified needs --shown-fingerprint. |
 | `--id` | — | — | The decision id being answered. |
