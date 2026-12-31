@@ -472,6 +472,10 @@ def test_a_run_goes_on_when_the_record_cannot_be_written(
     assert main(["init", "--path", str(root)]) == 0
     mine = {"storage": {"adapters": {"mine": _private("mine")}}}
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(mine), encoding="utf-8")
+    note = "---\nuid: aaaa0001\ntype: concept\nname: Fern\n---\n\nThey print by hand.\n"
+    raw = root / "raw" / "notes"
+    raw.mkdir(parents=True, exist_ok=True)
+    (raw / "20260101T000000Z-aaaa0001.md").write_text(note, encoding="utf-8")
     folder = root / "wiki" / "_store"
     folder.mkdir(exist_ok=True)
     folder.chmod(0o500)
@@ -723,7 +727,7 @@ def test_every_way_of_writing_a_page_makes_the_record(tmp_path: Path, how: str) 
         storage.dir_view(root / "wiki").pages.put("b.md", page)
     else:
         with store.transaction() as txn:
-            txn.put("default", storage.Key("pages", "b.md"), page, expect=None)
+            txn.put(storage.DEFAULT_ADAPTER_NAME, storage.Key("pages", "b.md"), page, expect=None)
 
     assert (root / _RECORD).exists()
 
