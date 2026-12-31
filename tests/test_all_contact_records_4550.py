@@ -140,7 +140,9 @@ def test_a_record_that_cannot_be_read_does_not_answer_that_mail_is_allowed(
     (root / "vault" / name).write_text(text, encoding="utf-8")
     with opened(root) as store:
         state = reader(root, store, tmp_path)
-    assert state.marked and name in state.reason
+    assert state.marked and "cannot be read" in state.reason
+    # The name of the file is made from an address: only who is given those sees it.
+    assert (name in state.reason) is (reader not in (_withheld, _many))
 
 
 def test_a_broken_record_of_somebody_else_changes_nothing(root: Path, tmp_path: Path) -> None:

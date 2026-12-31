@@ -1579,7 +1579,7 @@ def _excluded_block_for_hit(
     if not records:
         return ""
 
-    record_meta = pii.read_person_records(records)
+    record_meta = pii.read_person_records(records, name_files=True)
     fields, redactions, classifications = pii.assemble_excluded_read(
         page_path,
         fm,

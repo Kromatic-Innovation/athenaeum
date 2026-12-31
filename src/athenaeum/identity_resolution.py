@@ -507,7 +507,7 @@ def _assemble_contact_values(
         index = pii.ExcludedRecordIndex(surface_root)
     if with_pii:
         records = pii.person_records(surface_root, uid, index=index)
-        record_meta = pii.read_person_records(records) if records else None
+        record_meta = pii.read_person_records(records, name_files=True) if records else None
     else:
         from athenaeum.request_context import internal_listing
 

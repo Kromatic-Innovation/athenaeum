@@ -4932,18 +4932,22 @@ def person_records(
         return found + [path for path in index.named_after(wanted) if path not in found]
 
 
-def read_person_records(paths: Iterable[Path]) -> dict[str, Any]:
+def read_person_records(paths: Iterable[Path], *, name_files: bool = False) -> dict[str, Any]:
     """What the contact records *paths* of one person say, as one record. For reading only.
 
     The first one that says something counts, except that a do-not-email mark on any of them
     counts, a closed address is closed, and lists are joined. When one cannot be read, nobody
-    knows what it says about mail, so the person is not to be mailed.
+    knows what it says about mail, so the person is not to be mailed. The reason says which
+    file it is only with *name_files*, for a caller who is given the contact details: the name
+    of such a file is made from an address. The log names it always.
     """
     joined: dict[str, Any] = {}
     for path in paths:
         meta = read_bounce_record(path)
         if not meta and _present(path):
-            why = f"the contact record {path.name} of this person cannot be read; repair it"
+            log.warning("contact record %s cannot be read; repair it", path.name)
+            which = f" ({path.name})" if name_files else ""
+            why = f"a contact record of this person cannot be read{which}; repair it"
             meta = {DO_NOT_EMAIL_FIELD: {"value": True, "source": "athenaeum", "reason": why}}
         joined = _with_record(joined, meta) if joined else dict(meta)
     return joined
@@ -5456,7 +5460,7 @@ def _joined_read(
     if not records:
         record_meta: dict[str, Any] = {}
     elif include_excluded:
-        record_meta = read_person_records(records)
+        record_meta = read_person_records(records, name_files=True)
     else:
         # athenaeum#3486 disposition: a withheld read still needs the record's field
         # names for its redaction markers and its do-not-email state, and no value
@@ -6782,7 +6786,8 @@ def _facts_for_identifier(
     uid = str(read_bounce_record(record_path).get("uid", "")).strip() or None
     # An address can be on several records, and its person can have others without it.
     own = person_records(index.contacts_root, uid, index=index) if uid is not None else []
-    meta = read_person_records([*matches, *(path for path in own if path not in matches)])
+    every = [*matches, *(path for path in own if path not in matches)]
+    meta = read_person_records(every, name_files=True)
     page_frontmatter: dict[str, Any] | None = None
     if uid is not None and locate is not None:
         page_path = locate(uid)

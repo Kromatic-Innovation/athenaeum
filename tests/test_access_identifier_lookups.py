@@ -751,7 +751,7 @@ def test_the_record_cache_is_written_with_the_mark(tmp_path: Path) -> None:
 
     (path,) = sorted((_cache_dir() / "contact-index").glob("*.json"))
     stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["format"] == 3
+    assert stored["format"] == 4
     assert sorted(entry[3] for entry in stored["records"].values()) == [False, False, True]
 
 
