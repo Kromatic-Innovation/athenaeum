@@ -2190,7 +2190,10 @@ class ExcludedRecordIndex:
         found = []
         for path in [*self._by_name.get("", ()), *self._unreadable]:
             if path not in self._broken_text:
-                data = dir_view(path.parent).pages.read(path.name) or b""
+                # Away for a moment, as in a sync: it is looked for again the next time.
+                data = dir_view(path.parent).pages.read(path.name) if _present(path) else None
+                if data is None:
+                    continue
                 text = data.decode("utf-8", "replace").replace("\0", "")
                 self._broken_text[path] = text, _values_in(text)
             text, values = self._broken_text[path]
