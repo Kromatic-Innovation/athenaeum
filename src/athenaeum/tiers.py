@@ -47,6 +47,7 @@ from __future__ import annotations
 import bisect
 import copy
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -173,7 +174,14 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
-from athenaeum.page_names import public_line, public_name, was_shortened, with_cut_values
+from athenaeum.page_names import (
+    name_mark,
+    public_line,
+    public_name,
+    repeatable_id,
+    was_shortened,
+    with_cut_values,
+)
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
@@ -2239,23 +2247,31 @@ class CreateNameGateOutcome:
 
 
 def _with_public_name(
-    c: ClassifiedEntity, index: "EntityIndex | None", config: dict[str, Any] | None
+    c: ClassifiedEntity,
+    index: "EntityIndex | None",
+    config: dict[str, Any] | None,
+    raw_ref: str,
+    position: int,
 ) -> ClassifiedEntity:
-    """*c* without the flagged values nobody cleared in its name (athenaeum#4000).
+    """*c*, the subject at *position* in the note *raw_ref*, without the flagged values nobody
+    cleared in its name (athenaeum#4000).
 
     Not when a page has that very name: that one keeps it, and the note is for it. What was
-    cut is said in the observations, so that the page still gets it, behind a pointer. The new
-    page gets its uid here, because the mark in the name is made from it.
+    cut is said in the observations, so that the page still gets it, behind a pointer.
+
+    The new page gets its uid here, because the mark in the name is made from it. It is the
+    same when the note is tried again. So the page a try before has written is found by it, and
+    becomes the target of an update, as it would with a name that was not shortened.
     """
     if index is None or index.store is None:
         return c
     hit = index.lookup(c.name)
     if hit is not None and _same_type(hit.type, c.entity_type):
         return c
-    uid, page_type = generate_uid(), c.entity_type or None
+    page_type = c.entity_type or None
     named = public_name(
         c.name,
-        page_id=uid,
+        page_id="",
         store=index.store,
         config=config,
         page_type=page_type,
@@ -2268,9 +2284,17 @@ def _with_public_name(
         observations = with_cut_values(
             observations, named.cut, config=config, page_type=page_type
         )
-    return replace(
-        c, name=named.name, observations=observations, cut_from_name=named.cut, new_uid=uid
-    )
+    for n in itertools.count():
+        uid = repeatable_id(index.store, config, raw_ref, position, n)
+        name = f"{named.left} ({name_mark(uid)})"
+        c = replace(c, name=name, observations=observations, cut_from_name=named.cut)
+        if index.get_by_uid(uid) is None:
+            return replace(c, new_uid=uid)
+        there = index.lookup(name)
+        if there is not None and there.uid == uid:
+            return replace(c, is_new=False, existing_uid=uid)
+        # The note has another subject at this place now.
+    raise AssertionError("unreachable")
 
 
 def _same_type(of_page: str | None, wanted: str | None) -> bool:
@@ -2435,7 +2459,7 @@ def gate_create_name_classifications(
     escalations: list[EscalationItem] = []
     disambiguated: list[str] = []
     folded: list[str] = []
-    for c in classified:
+    for position, c in enumerate(classified):
         if not c.is_new:
             # Issue athenaeum#3538: matching an existing page by a generic
             # heading name would keep a grab-bag page accreting; drop it.
@@ -2451,7 +2475,10 @@ def gate_create_name_classifications(
                 continue
             kept.append(c)
             continue
-        c = _with_public_name(c, index, config)
+        c = _with_public_name(c, index, config, raw_ref, position)
+        if not c.is_new:
+            kept.append(c)
+            continue
         try:
             validate_create_name(
                 c.name,

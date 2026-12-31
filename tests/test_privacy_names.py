@@ -150,6 +150,36 @@ def test_two_things_never_meet_because_of_the_cut(
     assert len(marks) == 2
 
 
+@TRANSPORTS
+@pytest.mark.parametrize("again", [PHONE, OTHER], ids=["same", "another-number"])
+def test_a_note_that_is_tried_again_makes_no_second_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, again: str
+) -> None:
+    """Its first try wrote the page and then failed. The uid comes from the note and the place
+    of the subject in it, so another reading of the number changes nothing."""
+    from athenaeum import page_names
+
+    text = "Ann told us.\n"
+    for value in (PHONE, again, again):
+        note(root, 0, text)  # the same file is there again
+        compile_store(root, Naming(f"Ann Reed {value}", "A chef."), monkeypatch, batch=batch)
+        assert len(pages(root)) == 1
+    (made,) = pages(root)
+    with opened(root) as store:
+        ref = "sessions/20240410T120000Z-aabbccd0.md"
+        ids = [page_names.repeatable_id(store, load_config(root), ref, n, 0) for n in range(2)]
+    assert made.name.startswith(ids[0]) and ids[0] != ids[1]
+
+
+def test_another_subject_at_the_same_place_of_a_note_gets_its_own_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (f"Ann Reed {PHONE}", f"Bob Moss {PHONE}", f"Bob Moss {PHONE}"):
+        note(root, 0, "They told us.\n")
+        compile_store(root, Naming(name, "Prints."), monkeypatch)
+    assert sorted(p.name.split("-")[1] for p in pages(root)) == ["ann", "bob"]
+
+
 def test_the_model_cannot_join_another_name_to_a_shortened_one(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -286,6 +316,22 @@ def test_a_rename_away_from_a_value_says_what_stays(
     text = made.read_text(encoding="utf-8")
     assert (PHONE in text) != drop and ("0134" in made.name) != drop
     assert ("# Ann House" in text) == drop
+    log = (root / "wiki" / "_rename_provenance.jsonl").read_text(encoding="utf-8")
+    assert "0134" not in log and "Home of Ann" in log and UID in log
+
+
+def test_a_rename_names_the_pages_that_still_link_by_the_old_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = page(UID, "company", f"Home of Ann {PHONE}")
+    file = f"{UID}-home-of-ann-1-415-555-0134"
+    by_file = page("cccc0001", "company", "Fern", f"See [[{file}]].")
+    by_name = page("cccc0002", "company", "Moss", f"See [[Home of Ann {PHONE}]].")
+    made = {f"{file}.md": old, "cccc0001-fern.md": by_file, "cccc0002-moss.md": by_name}
+    root = seed(tmp_path / "k", UNMAPPED, pages=made)
+    out = _rename(root, capsys, "Ann House", "--drop-old-name", "--reslug")
+    assert "1 page(s) still link" in out and "cccc0002-moss.md" in out
+    assert "cccc0001-fern.md" not in out.split("still link")[1]
 
 
 @pytest.mark.parametrize("kind", ["create-merged", "fold-into-existing"])
@@ -370,6 +416,37 @@ def test_a_memory_page_is_not_named_after_a_value(
     assert [f for f in files_holding(root, PHONE) if f.split("/")[0] not in ("raw", "wiki")]
 
 
+def test_a_memory_page_gives_no_guess_a_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The id of a cluster is a plain hash of the paths of its notes."""
+    import hashlib
+
+    path = "-home-code/feedback_ann_4155550134.md"
+    root = _memories(tmp_path, path.split("/")[1], "ann")
+    compile_store(root, Model({}), monkeypatch, retire=False)
+    (made,) = (root / "wiki").glob("auto-*.md")
+    text = made.read_text(encoding="utf-8")
+    plain = f"home-code-{hashlib.sha1(path.encode()).hexdigest()[:8]}"
+    assert plain not in text and name_mark(plain) not in text + made.name
+    assert "## From `-home-code`\n" in text and "feedback_ann" not in text
+    for file in (root / "wiki").rglob("*"):
+        assert not file.is_file() or name_mark(plain) not in file.read_text(encoding="utf-8")
+
+
+def test_other_memory_pages_keep_the_id_of_their_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    root = _memories(tmp_path, "feedback_ann.md", "ann")
+    compile_store(root, Model({}), monkeypatch, retire=False)
+    (made,) = (root / "wiki").glob("auto-*.md")
+    digest = hashlib.sha1(b"-home-code/feedback_ann.md").hexdigest()[:8]
+    text = made.read_text(encoding="utf-8")
+    assert f"cluster_id: home-code-{digest}" in text and "feedback_ann.md`" in text
+
+
 def test_a_memory_page_that_exists_keeps_its_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -404,6 +481,8 @@ def test_a_link_brings_no_value_in(root: Path, monkeypatch: pytest.MonkeyPatch) 
     links = [
         "[[home-of-ann-1-415-555-0134]]",
         "[[moss-303-555-0142]]",
+        "[[oak-1-206-555-0177]]",
+        "[[elm-40-oak-road-springfield-il-62704]]",
         "[[cccc0001-press-1-212-555-0155]]",
         "[[fern-press]]",
     ]
@@ -412,10 +491,10 @@ def test_a_link_brings_no_value_in(root: Path, monkeypatch: pytest.MonkeyPatch) 
     assert compile_store(root, Model({}), monkeypatch) == 0
     (made,) = [p for p in pages(root) if p != old]
     text = made.read_text(encoding="utf-8")
-    assert "0134" not in text and "0142" not in text
-    assert links[2] in text and links[3] in text and "[[home-of-ann]]" in text
+    assert all(part not in text for part in ("0134", "0142", "0177", "oak-road", "Oak Road"))
+    assert links[4] in text and links[5] in text and "[[home-of-ann]]" in text
     # What was in a link of another page is not lost.
-    assert len(files_holding(root, "303 555 0142")) == 1
+    assert len(files_holding(root, "303-555-0142")) == 1
 
 
 def test_the_owner_is_told_that_a_name_was_shortened(

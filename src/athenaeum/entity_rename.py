@@ -134,6 +134,8 @@ class RenamePreview:
     _cut = 0
     # How many are in the old name, and whether that one is left out of the page.
     _old_cut = 0
+    # The old name as the log may have it.
+    _old_shown = ""
     _drop = False
 
 
@@ -255,7 +257,7 @@ def build_rename_preview(
         )
 
     old_name = str(meta.get("name", "") or "").strip()
-    count = old_count = 0
+    count, old = 0, PublicName(old_name)
     if old_name != new_name:  # a page keeps the name it has
 
         def named(name: str) -> PublicName:
@@ -269,7 +271,7 @@ def build_rename_preview(
 
         try:
             public = named(new_name)
-            old_count = named(old_name).count
+            old = named(old_name)
         except UndecidedText as exc:
             return RenamePreview(
                 uid=uid, page_path=page_path, old_name=old_name, new_name=new_name, error=str(exc)
@@ -323,7 +325,8 @@ def build_rename_preview(
         aliases_to_add=aliases_to_add,
         rewritten_text=rewritten_text,
     )
-    preview._cut, preview._old_cut, preview._drop = count, old_count, drop_old_name
+    preview._cut, preview._old_cut, preview._drop = count, old.count, drop_old_name
+    preview._old_shown = old.name
     preview._source_version = None if page_meta is None else page_meta.version
     return preview
 
@@ -486,14 +489,18 @@ def apply_rename(
             link_details=link_details,
         )
 
+    shown_slug = preview.old_slug
+    if preview._old_cut:  # the log is synced with the wiki
+        shown_slug = slugify(preview._old_shown)
+        link_details = [{**link, "from_slug": shown_slug} for link in link_details]
     provenance_written = record_rename_provenance(
         store,
         uid=preview.uid,
-        old_name=preview.old_name,
+        old_name=preview._old_shown if preview._old_cut else preview.old_name,
         new_name=preview.new_name,
         by=by,
         reason=reason,
-        old_slug=preview.old_slug if preview.reslug else None,
+        old_slug=shown_slug if preview.reslug else None,
         new_slug=preview.new_slug if preview.reslug else None,
         links_rewritten=link_details or None,
         provenance_path=provenance_path,
@@ -510,6 +517,20 @@ def apply_rename(
         link_details=link_details,
         provenance_written=provenance_written,
     )
+
+
+def pages_linking_to(store: StorageFacade, preview: RenamePreview) -> list[str]:
+    """The names of the pages with a ``[[link]]`` that still says the old name of *preview*."""
+    old = {slugify(preview.old_name), preview.old_slug} - {""}
+    found = []
+    pages = dir_view(preview.page_path.parent).pages
+    for listed in pages.list():
+        name = listed.key.name
+        text = (pages.read(name) or b"").decode("utf-8", errors="replace")
+        links = re.findall(r"\[\[([^\[\]]+)", text)
+        if any(slug in slugify(part) for link in links for part in link.split("|") for slug in old):
+            found.append(name)
+    return sorted(found)
 
 
 def record_rename_provenance(

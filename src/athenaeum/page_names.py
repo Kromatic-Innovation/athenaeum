@@ -20,9 +20,15 @@ from typing import Any
 
 from athenaeum import contact_patterns, pii
 from athenaeum.models import slugify
-from athenaeum.pii_attribution import AttributionContext
+from athenaeum.pii_attribution import AttributionContext, value_key_secret_of
 from athenaeum.privacy_decide import awake_rules, flagged_spans, undecided
-from athenaeum.storage import AccessDenied, ConflictError, StorageFacade, stored_allowlist
+from athenaeum.storage import (
+    AccessDenied,
+    ConflictError,
+    StorageFacade,
+    open_value_key,
+    stored_allowlist,
+)
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +38,7 @@ __all__ = [
     "public_line",
     "public_links",
     "public_name",
+    "repeatable_id",
     "reset_shortened_names",
     "shortened_names",
     "was_shortened",
@@ -115,6 +122,22 @@ def public_name(
     count = len(cut) + len(discarded)
     log.info("privacy: %d value(s) left out of the name of a page", count)
     return PublicName(f"{left} ({name_mark(page_id)})", cut, count, left)
+
+
+def repeatable_id(
+    store: StorageFacade, config: dict[str, Any] | None, *about: object
+) -> str:
+    """An id of 16 characters that is the same each time for what *about* says, such as a note
+    and the place of a subject in it. Made with the key of the store, so nobody can check a
+    guess of what it was made from.
+
+    Raises:
+        UndecidedText: the key cannot be used.
+    """
+    key = open_value_key(lambda: value_key_secret_of(store, config))
+    if key is None:
+        raise undecided("the key for the name of a page cannot be used")
+    return key.exact("\0".join(["page", *map(str, about)]))[:16]
 
 
 def _norm(value: str) -> str:
@@ -218,8 +241,8 @@ def public_links(
     values that were in one.
 
     A file name writes a value with dashes ("home-of-ann-1-415-555-0134"), so a link is read
-    with spaces too, and the values *cut* from the page's own name are looked for as they are
-    in a file name. A link to a page that is there stays: its name is public already.
+    with spaces and capitals too, and the values *cut* from the page's own name are looked for
+    as they are in a file name. A link to a page that is there stays: its name is public already.
     """
     cut = tuple(cut)
     found: list[str] = []
@@ -229,14 +252,17 @@ def public_links(
         if is_page(target.strip()):
             return match.group(0)
         left = without_slugs(target, cut)
-        spaced = re.sub(r"[-_]+", " ", left) if " " not in left else left
-        clean, gone, dropped = _without_values(
-            spaced, store=store, config=config, page_type=None, location=location
-        )
-        if gone or dropped:
-            clean = _END.sub("", _START.sub("", clean))
-            left = clean if " " in left else slugify(clean)
-            found.extend(gone)
+        # A detector knows a number with dashes, and a street in words with capitals.
+        words = re.sub(r"[-_]+", " ", left).title()
+        for text in [left] if " " in left else [left, words]:
+            clean, gone, dropped = _without_values(
+                text, store=store, config=config, page_type=None, location=location
+            )
+            if gone or dropped:
+                clean = _END.sub("", _START.sub("", clean))
+                left = clean if " " in left else slugify(clean)
+                found.extend(gone)
+                break
         return f"[[{left.strip() or 'withheld'}"
 
     def every(each: Any) -> Any:

@@ -1032,7 +1032,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     """
     import getpass
 
-    from athenaeum.entity_rename import apply_rename, build_rename_preview
+    from athenaeum.entity_rename import apply_rename, build_rename_preview, pages_linking_to
     from athenaeum.storage import load_config
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
@@ -1105,6 +1105,10 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
         if result.reslugged:
             print(f"  reslugged to {result.page_path.name}; {result.links_rewritten} "
                   "inbound-wikilink file(s) rewritten")
+        if args.drop_old_name and (linking := pages_linking_to(store, preview)):
+            print(f"  {len(linking)} page(s) still link to it by the old name:")
+            for name in linking:
+                print(f"    {name}")
         if not result.provenance_written:
             print("  WARN provenance record was not written (see debug log)", file=sys.stderr)
         rebuild_recall_index(storage.facade_for(knowledge_root), cfg, args)

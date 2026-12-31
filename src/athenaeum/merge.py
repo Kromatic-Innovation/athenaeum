@@ -129,7 +129,13 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
-from athenaeum.page_names import PublicName, name_mark, public_name, with_cut_values
+from athenaeum.page_names import (
+    PublicName,
+    name_mark,
+    public_name,
+    repeatable_id,
+    with_cut_values,
+)
 from athenaeum.pii_attribution import AttributionContext, build_attribution_context
 from athenaeum.privacy_decide import (
     UndecidedText,
@@ -301,6 +307,9 @@ class MergedWikiEntry:
     resolved_members: list[AutoMemoryFile] = field(default_factory=list)
     #: The names of members that are not shown, because a flagged value is in them.
     hidden_names: frozenset[str] = frozenset()
+    #: The cluster id its page shows, when it is not :attr:`cluster_id`. That one is a hash of
+    #: the paths of its notes, so a guess of what is in a path could be checked with it.
+    shown_id: str = ""
     #: Whether a detector failed on its names, so that it cannot be written now.
     names_unread: bool = False
 
@@ -415,30 +424,31 @@ def _make_names_public(
 ) -> None:
     """Take the flagged values nobody cleared out of the names *entry* shows (athenaeum#4000):
     the names of its members, and, unless it is *named* already, its own, which is made of
-    the names of their files. Its id is that of its cluster."""
+    the names of their files. When there is one, the id of the cluster the page shows is made
+    with the key of the store, and the names of those files leave its headings."""
 
     def public(name: str) -> PublicName:
         return public_name(
-            name,
-            page_id=entry.cluster_id,
-            store=store,
-            config=config,
-            page_type="auto-memory",
+            name, page_id="", store=store, config=config, page_type="auto-memory"
         )
 
     names = {name: public(name) for name in entry.member_names}
+    files = {path: public(Path(path).stem.replace("_", " ")) for path in entry.member_paths}
+    own = public(entry.topic_slug)
     entry.hidden_names = frozenset(name for name, clean in names.items() if clean.count)
-    cut = [value for clean in names.values() for value in clean.cut]
-    if not named:
-        files = {path: public(Path(path).stem.replace("_", " ")) for path in entry.member_paths}
-        if any(clean.count for clean in files.values()):
-            cut += [value for clean in files.values() for value in clean.cut]
-            left = [f"{clean.left}.md" if clean.count else path for path, clean in files.items()]
-            slug = public(derive_topic_slug(left, entry.cluster_id)).left
-            entry.topic_slug = slugify(f"{slug} {name_mark(entry.cluster_id)}")
-        elif (own := public(entry.topic_slug)).count:
-            cut += own.cut
-            entry.topic_slug = slugify(own.name)
+    cleaned = [clean for clean in (*names.values(), *files.values(), own) if clean.count]
+    if not cleaned:
+        return
+    scope = entry.cluster_id.rpartition("-")[0] or "unscoped"
+    entry.shown_id = f"{scope}-{repeatable_id(store, config, 'cluster', entry.cluster_id)[:8]}"
+    for path, clean in files.items():
+        if clean.count:
+            entry.body = entry.body.replace(f"/{Path(path).name}`", "`")
+    if not named and (own.count or any(clean.count for clean in files.values())):
+        left = [f"{clean.left}.md" if clean.count else path for path, clean in files.items()]
+        slug = public(derive_topic_slug(left, entry.shown_id)).left
+        entry.topic_slug = slugify(f"{slug} {name_mark(entry.shown_id)}")
+    cut = [value for clean in cleaned for value in clean.cut]
     entry.body = with_cut_values(entry.body, cut, config=config, page_type="auto-memory")
 
 
@@ -1344,7 +1354,7 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
     meta: dict[str, Any] = {
         "name": entry.topic_slug,
         "type": "auto-memory",
-        "cluster_id": entry.cluster_id,
+        "cluster_id": entry.shown_id or entry.cluster_id,
         "cluster_centroid_score": round(entry.cluster_centroid_score, 4),
         "contradictions_detected": bool(entry.contradictions_detected),
         "origin_scopes": list(entry.origin_scopes),
@@ -1738,7 +1748,8 @@ def merge_clusters_to_wiki(
         base = entry.topic_slug
         if base in slug_counts:
             slug_counts[base] += 1
-            suffix = re.sub(r"[^a-z0-9]+", "-", entry.cluster_id.lower()).strip("-")
+            shown = entry.shown_id or entry.cluster_id
+            suffix = re.sub(r"[^a-z0-9]+", "-", shown.lower()).strip("-")
             entry.topic_slug = (
                 f"{base}-{suffix}" if suffix else f"{base}-{slug_counts[base]}"
             )
