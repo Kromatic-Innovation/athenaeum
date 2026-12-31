@@ -3374,6 +3374,103 @@ def has_config(root: Path | str) -> bool:
     return os.path.isfile(_locate(_config_kind(), root=root))
 
 
+#: Under the knowledge root: this store has had settings with a ``storage`` or ``privacy``
+#: section (athenaeum#4552). It holds that and nothing about what they said.
+SETTINGS_RECORD_RELPATH = "wiki/_store/settings-seen"
+_SETTINGS_RECORD_TEXT = (
+    "This store has had settings of its own in athenaeum.yaml.\n"
+    "While this file is here, an empty or missing athenaeum.yaml stops every write, and so\n"
+    "does an empty one of the sections named below.\n"
+)
+_SETTINGS_RECORD_SECTIONS = "sections:"
+
+
+def history_stamp(root: Path | str) -> tuple[int, int] | None:
+    """What changes when the git history of the store at *root* moves, or ``None``."""
+    try:
+        info = os.stat(Path(root) / ".git" / "logs" / "HEAD")
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
+#: Every section that can mark a store: what a record whose names cannot be read stands for.
+_ALL_MARKING_SECTIONS = frozenset({"storage", "privacy", "access"})
+
+
+def settings_record(root: Path | str) -> frozenset[str] | None:
+    """The names of the sections the record at *root* says had content; ``None`` when
+    there is no record. A record whose names cannot be read stands for all of them.
+    Raises :class:`OSError` when it cannot be told whether there is one."""
+    path = Path(root) / SETTINGS_RECORD_RELPATH
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return None
+    except UnicodeDecodeError:
+        return _ALL_MARKING_SECTIONS
+    except OSError:
+        path.stat()  # raises when even that cannot be seen
+        return _ALL_MARKING_SECTIONS
+    return _recorded_sections(text) or _ALL_MARKING_SECTIONS
+
+
+def _recorded_sections(text: str) -> frozenset[str]:
+    """Every name on every ``sections:`` line: a file two machines wrote, conflict markers
+    and all, loses none."""
+    found: set[str] = set()
+    for line in text.splitlines():
+        if line.startswith(_SETTINGS_RECORD_SECTIONS):
+            found.update(line[len(_SETTINGS_RECORD_SECTIONS) :].split())
+    return frozenset(found) & _ALL_MARKING_SECTIONS
+
+
+def _settings_record_bytes(sections: frozenset[str]) -> bytes:
+    named = " ".join(sorted(sections))
+    return f"{_SETTINGS_RECORD_TEXT}{_SETTINGS_RECORD_SECTIONS} {named}\n".encode()
+
+
+def settings_record_names(data: bytes) -> frozenset[str]:
+    """The section names a record with these bytes stands for."""
+    return _recorded_sections(data.decode("utf-8", "replace")) or _ALL_MARKING_SECTIONS
+
+
+def merge_settings_records(*sides: bytes | None) -> bytes | None:
+    """The record a merge of two changed records leaves: the union, never fewer names."""
+    present = [side for side in sides if side is not None]
+    if not present:
+        return None
+    found: set[str] = set()
+    for side in present:
+        found |= _recorded_sections(side.decode("utf-8", "replace")) or _ALL_MARKING_SECTIONS
+    return _settings_record_bytes(frozenset(found))
+
+
+def has_settings_record(root: Path | str) -> bool:
+    try:
+        return settings_record(root) is not None
+    except OSError:
+        return False  # not known to be there: the caller then writes it, or says it cannot
+
+
+def write_settings_record(root: Path | str, sections: frozenset[str]) -> None:
+    """Write the record at *root*, or add *sections* to it. It holds their names and
+    nothing about what they said. A store without a ``wiki/`` has none."""
+    path = Path(root) / SETTINGS_RECORD_RELPATH
+    if not path.parent.parent.is_dir():
+        return
+    known = settings_record(root)
+    if known is not None and sections <= known:
+        return
+    path.parent.mkdir(exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
+    try:
+        os.write(fd, _settings_record_bytes((known or frozenset()) | sections))
+    finally:
+        os.close(fd)
+
+
 def is_config_marker(root: Path | str) -> bool:
     """Whether ``athenaeum.yaml`` at *root* is exactly the marker a store opening wrote;
     ``False`` for anything that cannot be read as that file (a directory of that name)."""

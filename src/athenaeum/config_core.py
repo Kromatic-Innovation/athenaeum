@@ -568,6 +568,29 @@ BAD_VALUE = "a value in it cannot be read"
 NEVER_DEFAULTS = frozenset({local.NOT_UTF8, BAD_VALUE})
 
 
+#: Top-level sections that are a set of fields: anything else in their place would be read
+#: as no settings at all (athenaeum#4552).
+#: The key a message names for going on with the default settings (athenaeum#4552).
+HARMLESS_SETTING = "auto_recall: true"
+
+#: What ``storage:`` itself holds: the keys read, and the two removed ones, which are
+#: refused by name elsewhere.
+STORAGE_KEYS = (
+    "adapters",
+    "backend",
+    "excluded_fields",
+    "excluded_read_mapping",
+    "git",
+    "history",
+    "intake_roots",
+    "mapping",
+    "pii_scan_exclude",
+    "routes",
+)
+
+_SECTIONS = ("storage", "privacy", "access", "serve", "recall", "librarian", "spend", "llm")
+
+
 def settings_in_text(text: str) -> tuple[dict[str, Any], str | None]:
     """The user's own settings in *text*, and why *text* cannot be used (or ``None``)."""
     try:
@@ -578,9 +601,14 @@ def settings_in_text(text: str) -> tuple[dict[str, Any], str | None]:
         return {}, f"it is not valid YAML{where}"
     except (ValueError, RecursionError):  # such as a date with month 13
         return {}, BAD_VALUE
-    if raw is None or isinstance(raw, dict):
-        return raw or {}, None
-    return {}, "it is not a list of `key: value` settings"
+    if raw is None:
+        return {}, None
+    if not isinstance(raw, dict):
+        return {}, "it is not a list of `key: value` settings"
+    for key in _SECTIONS:
+        if raw.get(key) is not None and not isinstance(raw[key], dict):
+            return {}, f"`{key}:` must be a set of fields"
+    return raw, None
 
 
 def parse_config(text: str | None, knowledge_dir: Path) -> dict[str, Any]:

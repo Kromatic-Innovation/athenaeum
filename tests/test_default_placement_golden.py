@@ -189,6 +189,9 @@ def _written(root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
         for top in ("wiki", "vault", "excluded")
         for path in sorted((root / top).rglob("*"))
         if path.is_file()
+        # these stores declare a private location, so they hold the record of having
+        # settings (athenaeum#4552), which is no placement
+        and path.name != "settings-seen"
         and not path.name.startswith(".")
         and not any(part.startswith("_attribution") for part in path.parts)
     }

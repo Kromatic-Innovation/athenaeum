@@ -934,6 +934,7 @@ wb05-mcp-memory,tests/test_serve_transport.py
 wb05-mcp-memory,tests/test_serve_unknown_session.py
 wb05-mcp-memory,tests/test_serve_vault_read_4276.py
 wl1-wl3-librarian,tests/test_session_end.py
+wb27-cli-ledgers,tests/test_settings_lost_4552.py
 wb20-raise-witness,tests/test_shadow_linkage.py
 wb24-metrics,tests/test_shadow_parity.py
 wb14-intake,tests/test_shape_rule_extra_intake_descent.py

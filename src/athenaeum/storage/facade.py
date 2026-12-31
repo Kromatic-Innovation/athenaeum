@@ -99,7 +99,7 @@ from athenaeum.storage.backends.files import (
 )
 from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
-from athenaeum.storage.config_file import require_usable_config_file
+from athenaeum.storage.config_file import note_settings, require_usable_config_file
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
     Discard,
@@ -2973,6 +2973,13 @@ class StorageFacade:
             self._marker_tried = True
         return allowed
 
+    def _note_page_write(self, namespace: str, name: str) -> None:
+        """After a page was written: record that the store has settings (athenaeum#4552).
+        Made with a page, so it is committed with that page."""
+        hidden = any(part.startswith(("_", ".")) for part in name.split("/"))
+        if namespace == "pages" and name.endswith(".md") and not hidden:
+            note_settings(self._knowledge_root)
+
     def _require_usable_settings(self) -> None:
         """Refuse a write while the store's ``athenaeum.yaml`` cannot be used, and in a
         store opened on the defaults that stood in for one: the rules in it may route or
@@ -3203,6 +3210,7 @@ class StorageFacade:
                 )
                 for location, key in targets
             }
+        self._note_page_write(ref.namespace, ref.name)
         if ref.namespace == "raw" and op == "put":
             for location, _ in targets:  # each location is recorded with its own bytes
                 self._mark_adopted(ref, [location], stamped.get(location, data))
@@ -4563,9 +4571,15 @@ class StorageFacade:
             gate=gate,
             on_step=on_step,
             screen=lambda location, key, data: self._screen_staged(caller, location, key, data),
-            applied=self._mark_applied_raw,
+            applied=self._after_commit,
             undo=self._undo_copy,
         )
+
+    def _after_commit(self, steps: Sequence[_txn.Step], skipped: Sequence[str]) -> None:
+        self._mark_applied_raw(steps, skipped)
+        for step in steps:
+            if step.kind == "put" and step.label() not in skipped:
+                self._note_page_write(step.key.namespace, step.key.name)
 
     def _screen_staged(self, caller: RequestContext, location: str, key: Key, data: bytes) -> bytes:
         """Screen (and, for raw, stamp) a transaction ``put`` as it is staged.

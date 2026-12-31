@@ -337,6 +337,7 @@ class TestArtifactRegistryClassMembership:
             "pii-allowlist",
             "field-constraints",
             "relevance-policy",
+            "store-settings-record",
         } == {
             "shape-rules",
             "entity-templates",

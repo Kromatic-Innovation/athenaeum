@@ -60,6 +60,8 @@ import contextlib
 import hashlib
 import heapq
 import importlib.util
+import json
+import logging
 import math
 import os
 import re
@@ -77,6 +79,7 @@ from typing import Any, NamedTuple, Protocol, runtime_checkable
 from athenaeum import storage
 from athenaeum.authority import is_pointer_stub
 from athenaeum.config import resolve_index_globs
+from athenaeum.config_core import ConfigFileError, UnusableConfig
 from athenaeum.contact_patterns import (
     is_pii_flagged,
 )
@@ -754,6 +757,53 @@ def _index_until(meta: dict[str, Any] | None) -> str:
     if meta and meta.get("bucket") == "daily":
         return ""
     return validity_bound_str(meta or {}, "valid_until")
+
+
+def _kept_index(
+    store: storage.StorageFacade,
+    location: str | None,
+    config: dict[str, Any] | None,
+    present: bool,
+) -> bool:
+    """Whether a build must leave the index as it is, because ``athenaeum.yaml`` cannot be
+    used: an index built on the defaults holds what the settings leave out (athenaeum#4552).
+    Raises :class:`~athenaeum.config_core.ConfigFileError` when there is no index to keep."""
+    try:
+        if isinstance(config, UnusableConfig):
+            raise ConfigFileError(config.reason)
+        storage.require_usable_config_file(storage.compile_wiki(store, location)[2])
+    except ConfigFileError as exc:
+        if not present:
+            raise
+        logging.getLogger(__name__).warning("%s; the index is left as it is", exc)
+        return True
+    return False
+
+
+#: The manifest entry for the settings that say which pages an index leaves out.
+_EXCLUSIONS_KEY = "page_exclusions"
+
+
+def _exclusions_token(config: dict[str, Any] | None) -> str | None:
+    """A hash of those settings, ``None`` for a store with none."""
+    found = {k: (config or {}).get(k) for k in ("storage", "privacy") if (config or {}).get(k)}
+    if not found:
+        return None
+    return hashlib.sha256(json.dumps(found, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _exclusions_changed(manifest: dict[str, Any] | None, config: dict[str, Any] | None) -> bool:
+    """Whether a page an earlier build let in may have to leave: every page is read again
+    then, since a page that did not change keeps its row without being looked at."""
+    return manifest is not None and manifest.get(_EXCLUSIONS_KEY) != _exclusions_token(config)
+
+
+def _exclusions_record(
+    config: dict[str, Any] | None, manifest: dict[str, Any] | None, *, partial: bool
+) -> dict[str, Any]:
+    """A build of named files only checked no other page, so it keeps what was recorded."""
+    token = (manifest or {}).get(_EXCLUSIONS_KEY) if partial else _exclusions_token(config)
+    return {} if token is None else {_EXCLUSIONS_KEY: token}
 
 
 def _index_exclusion_reason(
@@ -2097,6 +2147,8 @@ class FTS5Backend:
         that does not get the lock within *lock_wait* seconds raises
         :class:`IndexBusy` and has changed nothing (athenaeum#4418).
         """
+        if _kept_index(store, location, config, _index_present(cache_dir)):
+            return 0
         _require_caller_for_intake(indexed_roots)
         with _fts5_build_lock(cache_dir, lock_wait):
             return self._build_index_locked(
@@ -2226,7 +2278,12 @@ class FTS5Backend:
         partial = only_files is not None and bool(prior)
         if not partial:
             prior = _prior_under_policy(prior, stored, policy, indexed_roots)
-        record = _policy_record(policy, stored, partial=partial)
+            if _exclusions_changed(stored, config):
+                prior = None
+        record = {
+            **_policy_record(policy, stored, partial=partial),
+            **_exclusions_record(config, stored, partial=partial),
+        }
         current = list(
             _scan_indexed_records(
                 wiki_res.store,
@@ -3773,6 +3830,8 @@ class VectorBackend:
         rebuild in full, or embed more than :data:`ONLY_UPDATE_PAGES`, it raises
         :class:`FullRebuildNeeded` and changes nothing.
         """
+        if _kept_index(store, location, config, local.probe(cache_dir / _VECTOR_MANIFEST).exists):
+            return 0
         _require_caller_for_intake(indexed_roots)
         try:
             self._get_chromadb()
@@ -3877,6 +3936,8 @@ class VectorBackend:
         partial = only_files is not None and bool(prior)
         if not partial:
             prior = _prior_under_policy(prior, stored, policy, indexed_roots)
+            if _exclusions_changed(stored, config):
+                prior = None
 
         def _scan(with_prior: dict[str, tuple[str, str, str]] | None) -> tuple[
             list[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]],
@@ -4005,6 +4066,7 @@ class VectorBackend:
                     _SOURCE_KEY: source,
                     # A full build read every file, named files or not.
                     **_policy_record(policy, stored, partial=False),
+                    **_exclusions_record(config, stored, partial=False),
                 },
                 stats=current_stats,
                 last_full_rehash_at=now,
@@ -4048,6 +4110,7 @@ class VectorBackend:
                 "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
                 _SOURCE_KEY: source,
                 **_policy_record(policy, stored, partial=partial),
+                **_exclusions_record(config, stored, partial=partial),
             },
             stats=current_stats,
             last_full_rehash_at=(now if stale and not partial else last_rehash),
@@ -5399,6 +5462,8 @@ def reindex_would_change(
     recorded = stored  # what the last build wrote, whatever is previewed below
 
     def _unchecked(manifest: dict[str, Any] | None) -> set[str]:
+        if _exclusions_changed(manifest, config):
+            return set(_manifest_hashes(manifest))
         if not _policy_changed(manifest, policy):
             return set()
         return {n for n in _manifest_hashes(manifest) if _under_prefixes(n, intake)}

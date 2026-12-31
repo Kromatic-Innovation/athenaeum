@@ -3581,12 +3581,25 @@ def check_deferred_journals(
     )
 
 
-def check_settings_file(config: dict[str, Any]) -> list[CheckResult]:
+def check_settings_file(
+    config: dict[str, Any], knowledge_dir: Path | None = None
+) -> list[CheckResult]:
     """A failed row when *config* stands in for an ``athenaeum.yaml`` that cannot be used."""
     from athenaeum.config_core import UnusableConfig
 
     if not isinstance(config, UnusableConfig):
-        return []
+        from athenaeum.storage import settings_notes
+
+        notes = [] if knowledge_dir is None else settings_notes(knowledge_dir)
+        return [
+            CheckResult(
+                "settings_file",
+                "warn",
+                note,
+                fix="correct athenaeum.yaml, then run `athenaeum doctor` again",
+            )
+            for note in notes
+        ]
     return [
         CheckResult(
             "settings_file",
@@ -4118,7 +4131,7 @@ def run_checks(
     plugin = find_plugin_install(resolved_claude_dir, project_dir=project_dir)
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home, plugin=plugin)
     return [
-        *check_settings_file(config),
+        *check_settings_file(config, knowledge_dir),
         check_package_version(fetch=fetch),
         check_interpreter_version(),
         mcp_result,
