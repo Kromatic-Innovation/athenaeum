@@ -37,6 +37,8 @@ __all__ = [
     "LabelRead",
     "Labels",
     "STRICTER_NOTE",
+    "QUESTION_PREFIX",
+    "POINTER_REFUSED",
     "labels_of",
     "may_join",
     "parse_labels",
@@ -44,6 +46,10 @@ __all__ = [
 
 #: The name the cards and pointers of kept-off notes go under. No privacy rule may have it.
 STRICTER_NOTE = "stricter-note"
+#: What the queue calls the note of a question a stricter note raised; the id of its card follows.
+QUESTION_PREFIX = f"{STRICTER_NOTE}-question:"
+#: The stuck-ledger reason for a note whose pointer a page refused.
+POINTER_REFUSED = "PointerRefused"
 
 log = logging.getLogger(__name__)
 
@@ -164,7 +170,19 @@ class Labels:
 
     def _of_value(self, fields: Mapping[str, Any], keys: Sequence[str]) -> LabelRead:
         """The label of one set of *fields*, whose keys are written as *keys*."""
-        near = [k for k in keys if _norm(str(k)) == _norm(self.key)]
+        nested = fields.get("metadata")
+        if isinstance(nested, Mapping):
+            # ``metadata.<key>`` is a label as ``metadata.type`` is a type; with both, the
+            # stricter one.
+            inner = {k: v for k, v in nested.items() if _norm(str(k)) == _norm(self.key)}
+            if inner:
+                found = [self._of_value(inner, list(inner))]
+                rest = {k: v for k, v in fields.items() if k != "metadata"}
+                if any(_norm(str(k)) == _norm(self.key) for k in [*keys, *rest]):
+                    found.append(self._of_value(rest, keys))
+                return self._strictest(found)
+        # The parsed fields too: a YAML merge key brings a key that is not written here.
+        near = [k for k in [*keys, *fields] if _norm(str(k)) == _norm(self.key)]
         if not near:
             return LabelRead(self.unlabelled)
         if self.key not in fields:

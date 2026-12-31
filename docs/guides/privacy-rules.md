@@ -501,12 +501,13 @@ A label is what stands under the key at the top level of the frontmatter a note
 or page opens with, or of the records of a structured note: an array, one
 object, or an object to a line, with comment lines before them passed over. With
 several records the strictest counts. Invisible characters are dropped before
-reading. A label cannot be told when it is not in `order`, or when the opening
+reading. The same key under `metadata:` counts as a label too, as `metadata.type`
+counts as a type; with both, the stricter one. A label cannot be told when it is not in `order`, or when the opening
 frontmatter block cannot be read, has the key twice, follows blank lines, is
 followed directly by a second block, or writes the key in another case.
 
 Everything else is text, however much it looks like a label: a line in the body,
-a key nested under another key, a block in a code fence, TOML frontmatter, and
+a key nested under any other key than `metadata`, a block in a code fence, TOML frontmatter, and
 frontmatter quoted with `>`. No part of athenaeum reads those as fields.
 
 `athenaeum doctor` names the raw notes held because their label cannot be read.
@@ -528,7 +529,11 @@ page's label changes. A new page made from a note
 gets a label at least as strict as the note's. If the card or the pointer cannot
 be written, the note stays in `raw/` and is tried again later, each time after a
 longer wait, for as long as it takes: a private location that is away never gets
-a note set aside. `athenaeum doctor` counts the notes waiting for it. A page
+a note set aside. `athenaeum doctor` counts the notes waiting for it. A page that
+will not take the line is another matter: the note is tried a few times and then
+set aside like any note that keeps failing, and `doctor` says so. A question such a
+note raises is listed only for a caller who may read `private_part.store`, and the
+queue file calls the note by its card. A page
 whose label, or a note whose label, changes while the note is compiled is not
 written; the next run decides again.
 

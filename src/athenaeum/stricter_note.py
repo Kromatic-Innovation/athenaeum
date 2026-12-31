@@ -5,9 +5,10 @@ Both compile transports ask a :class:`NoteGuard`, built once for each note, befo
 note's text goes to the merge model or onto a page. When the page may not take the note,
 the whole note goes to a card in the location ``privacy.labels.private_part`` names, and
 one line with the pointer to the card is added to the page. Nothing else on the page
-changes. A card has one note, whatever the number of pages that point to it, and its id
-comes from the name of the note's file, so that a second run, or a changed note, writes
-the same card and adds no second line.
+changes. A card has one note, whatever the number of pages that point to it. Its id is
+random; while the note waits in ``raw/``, a record in the cache, found by the path of the
+note's file, says which card it has, so that a second run, or a note that was added to,
+writes the same card and adds no second line.
 
 Without ``privacy.labels`` there is no guard and nothing here runs.
 
@@ -37,6 +38,7 @@ from athenaeum.models import (
     render_frontmatter,
 )
 from athenaeum.page_labels import (
+    QUESTION_PREFIX,
     STRICTER_NOTE,
     LabelRead,
     Labels,
@@ -82,11 +84,15 @@ __all__ = [
     "note_fits_unlabelled",
     "refuses_rewrite",
     "takes_unlabelled",
+    "QUESTION_PREFIX",
+    "note_names",
 ]
 
 log = logging.getLogger(__name__)
 
 _ID_TRIES = 64
+#: The heading of the card under which the note's own name stands.
+_NOTE_FILE = "Note file"
 #: What a log line says in place of a name that only a stricter note gave.
 WITHHELD = "(withheld)"
 
@@ -121,9 +127,17 @@ def keep_label_and_pointers(page: Path, new: str, labels: Labels | None) -> str:
     if labels is None or text is None:
         return new
     old, _body = parse_frontmatter(text)
-    if labels.key in old:
+    nested = old.get("metadata")
+    inner = nested.get(labels.key) if isinstance(nested, dict) else None
+    if labels.key in old or inner is not None:
         meta, body = parse_frontmatter(new)
-        new = render_frontmatter({**meta, labels.key: old[labels.key]}) + "\n" + body
+        if labels.key in old:
+            meta = {**meta, labels.key: old[labels.key]}
+        if inner is not None:
+            under = meta.get("metadata")
+            under = under if isinstance(under, dict) else {}
+            meta = {**meta, "metadata": {**under, labels.key: inner}}
+        new = render_frontmatter(meta) + "\n" + body
     return keep_pointers(text, new)
 
 
@@ -164,6 +178,8 @@ class NoteGuard:
         self._written: str | None = None
         #: Set when the card could not be written, so that the run backs off the note.
         self.unplaced = False
+        #: Set when a page would not take the pointer: tried a limited number of times.
+        self.page_refused = False
 
     def accepts(self, page_text: str) -> bool:
         return may_join(self.found.label, self.labels.of(page_text), self.labels.order)
@@ -291,7 +307,10 @@ class NoteGuard:
         if not self._questions:
             return self._text
         listed = "\n".join(self._questions)
-        return f"{self._text.rstrip()}\n\n## Questions about this note\n\n{listed}\n"
+        return (
+            f"{self._text.rstrip()}\n\n## Questions about this note\n\n{listed}\n"
+            f"\n## {_NOTE_FILE}\n\n{self.ref}\n"
+        )
 
     def move_to(self, location: str) -> None:
         """Keep the card through the surface *location* of the store."""
@@ -374,6 +393,7 @@ class NoteGuard:
                     location=self._location,
                 )
             ):
+                self.unplaced = self.page_refused = True
                 raise NotPlacedError(f"{self.ref}: the page {path.name} refused the pointer")
             view.pages.put(path.name, new.encode("utf-8"), expect=found.version)
         except (OSError, ValueError, ConflictError, StorageConfigError) as exc:
@@ -407,6 +427,9 @@ class NoteGuard:
                 f"- page: {item.entity_name}; kind: {item.conflict_type}; {' '.join(said)}"
             ] = None
         pointer = self.place()
+        # The queue is a file beside the wiki, so it gets no name of the note: only its card
+        # says which note it is.
+        name = f"{QUESTION_PREFIX}{self._card_id()}"
         description = (
             f"A note with a stricter label raised {len(self._questions)} question(s). "
             "The page, kind and claims of each are on its card. List the decisions with "
@@ -415,8 +438,8 @@ class NoteGuard:
         self._said.add(description)
         return [
             EscalationItem(
-                raw_ref=self.ref,
-                entity_name=self.ref,
+                raw_ref=name,
+                entity_name=name,
                 # Not the first question's kind: an answer to some kinds puts the
                 # question's own text back into intake.
                 conflict_type="ambiguous",
@@ -686,6 +709,19 @@ def card_views(
     if labels is None or (vault_read_allowed and not vault_read_allowed(labels.store)):
         return {}
     return store.vault.note_cards(_pointers(text), labels.store)
+
+
+def note_names(source: str, store: StorageFacade, config: dict[str, Any] | None) -> dict[str, str]:
+    """``{queue name: note name}`` for the question whose ``source`` is *source*, when it is
+    from a stricter note and this caller may read its card; else empty."""
+    labels = labels_of(config)
+    if labels is None or not source.startswith(QUESTION_PREFIX):
+        return {}
+    pointer = note_pointer(source.removeprefix(QUESTION_PREFIX))
+    value = store.vault.note_cards([pointer], labels.store).get(pointer, "")
+    _before, found, after = value.rpartition(f"\n## {_NOTE_FILE}\n\n")
+    name = after.strip()
+    return {source: name} if found and name else {}
 
 
 def label_as(rendered: str, source: Path, labels: Labels | None) -> str:

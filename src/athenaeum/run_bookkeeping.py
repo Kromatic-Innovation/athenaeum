@@ -47,6 +47,7 @@ from athenaeum.config_core import resolve_cache_dir
 from athenaeum.models import RawFile
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import NameVectorCache
+from athenaeum.page_labels import POINTER_REFUSED
 from athenaeum.provider import names_model_access_error
 from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
@@ -285,6 +286,20 @@ def record_unplaced(
     the list the live loop holds; without it the list is read and written here."""
 
     def wait(entries: dict[str, dict[str, Any]], raw: Any) -> None:
+        if getattr(getattr(raw, "note_guard", None), "page_refused", False):
+            # A page that will not take the line is not the private location being away:
+            # counted like any failure, and the note is set aside in the end.
+            crossed = record_stuck_failure(
+                entries,
+                raw,
+                error=POINTER_REFUSED,
+                action=None,
+                threshold=librarian_stuck_file_threshold(ctx.config),
+                now=ctx.now,
+            )
+            if crossed is not None:
+                surface_newly_stuck(ctx, raw, crossed)
+            return
         entry = entries.get(raw.ref)
         earlier = (
             entry
@@ -302,7 +317,8 @@ def record_unplaced(
         )
         entries[raw.ref] |= {"failures": failures, "waits": waits + 1}
 
-    _record_waiting(ctx, raws, ledger, wait)
+    # Once a run for each note, however often it failed.
+    _record_waiting(ctx, list({raw.ref: raw for raw in raws}.values()), ledger, wait)
 
 
 def record_refused(ctx: Any, raws: list[Any]) -> None:

@@ -158,6 +158,15 @@ def _picked_members(
     return found
 
 
+def _member_exists(ref: str, indexed_roots: list[Path]) -> bool:
+    """Whether the memory file *ref* of the report is there. One that cannot be read is."""
+    path = resolve_member_path(ref, indexed_roots)
+    try:
+        return path is not None and _storage.read_file(path) is not None
+    except (OSError, _storage_local.LocalRefusal, _storage.BackendKeyError):
+        return True
+
+
 def forget_picked_memories(
     store: _storage.StorageFacade, config: dict[str, object] | None
 ) -> None:
@@ -169,12 +178,21 @@ def forget_picked_memories(
     roots = resolve_extra_intake_roots(root, config=config)
     output_path = resolve_cluster_output_path(store, config=config)
     rows = read_cluster_rows(output_path) if _storage.label_rules(config) else []
-    gone = {
-        str(row.get("cluster_id", "")) for row in rows if _picked_members([row], roots, config)
-    }
-    if gone:
+    changed = False
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if _picked_members([row], roots, config):
+            changed = True
+            continue
+        members = [str(member) for member in row.get("member_paths", ())]
+        # athenaeum#4490: the name of a file that is gone stays out.
+        there = [m for m in members if _member_exists(m, roots)]
+        changed |= there != members
+        if there:
+            kept.append({**row, "member_paths": there})
+    if changed:
         _write_cluster_report_and_prune(
-            splice_cluster_report(rows, gone, []), output_path, store, config
+            splice_cluster_report(kept, set(), []), output_path, store, config
         )
 
 

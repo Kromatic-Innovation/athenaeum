@@ -26,21 +26,23 @@ from athenaeum import (
     memory_passes,
     run_bookkeeping,
     storage,
+    stricter_note,
 )
 from athenaeum.answer_ingest import _writeback_source
-from athenaeum.answers import PendingQuestion
+from athenaeum.answers import PendingQuestion, parse_pending_questions
 from athenaeum.batch import collect_pending_batches, process_batch_run
-from athenaeum.clusters import Cluster
+from athenaeum.clusters import Cluster, resolve_cluster_output_path
 from athenaeum.comparator import CompareOutcome
 from athenaeum.config_core import StorageConfigError
 from athenaeum.content_hashing import content_hash
-from athenaeum.decisions import list_pending_decisions
+from athenaeum.decision_digest import queue_digest
+from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.delta import _relpath_for
 from athenaeum.doctor import check_unreadable_labels
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import run
-from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki
+from athenaeum.merge import merge_cluster_row, merge_clusters_to_wiki, read_cluster_rows
 from athenaeum.merge_resolution import _with_pointers
 from athenaeum.models import (
     AutoMemoryFile,
@@ -52,12 +54,14 @@ from athenaeum.models import (
     render_frontmatter,
     stamp_tombstone,
 )
-from athenaeum.page_labels import may_join
+from athenaeum.page_labels import POINTER_REFUSED, QUESTION_PREFIX, may_join
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
 from athenaeum.quarantine import quarantine_file, release_quarantine
+from athenaeum.queue_access import QueueReader
 from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.request_context import RequestContext
+from athenaeum.run_settings import librarian_stuck_file_threshold
 from athenaeum.storage import cards as storage_cards
 from athenaeum.storage import content_reader_for, load_config, screen
 from athenaeum.storage.facade import VaultSpace
@@ -73,6 +77,7 @@ from athenaeum.stricter_note import (
     label_rule,
     takes_unlabelled,
 )
+from athenaeum.stuck_ledger import load_stuck_ledger
 from athenaeum.unfold import UNFOLD_DIRECT, unfold_page
 from athenaeum.wiki_index import rebuild_index
 from tests.store_support import wiki_index
@@ -880,7 +885,7 @@ def test_what_a_reader_takes_as_a_field_is_read(text: str) -> None:
         "---\nname: a\n---\nAccess: rear entrance\n",
         "Forwarded:\n---\naccess: confidential\n---\nx\n",
         "---\nname: a\n---\nIntro.\n\n---\n\nAccess: rear entrance\n",
-        "---\nmetadata:\n  access: confidential\n---\nx\n",
+        "---\nextra:\n  access: confidential\n---\nx\n",
         "---\nfield_sources: {access: a note}\n---\nx\n",
         "---\nname: a\n---\n```\n---\naccess: confidential\n---\n```\n",
         '---\ndescription: "rooms, access: rear"\n---\nx\n',
@@ -1069,6 +1074,70 @@ def test_a_card_is_shown_by_the_location_grant_and_never_to_the_pipeline(
     assert views("cli", vault_read_allowed=lambda _location: False) == {}
     monkeypatch.setattr(VaultSpace, "may_read", lambda *_a, **_k: False)
     assert views("cli") == {}
+
+
+def test_a_question_of_a_stricter_note_is_listed_only_with_the_right_to_its_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path, ["---\naccess: confidential\n---\n\nSomebody wrote in.\n"])
+    _compile_as(root, monkeypatch, False, _classifying(f"{SENTINEL.lower()}@example.com"))
+    queue = (root / "wiki" / "_pending_questions.md").read_text()
+    note_name = next((root / "raw").rglob("*.md"), None)
+    assert QUESTION_PREFIX in queue and "sessions/" not in queue and note_name is None
+    config = load_config(root)
+
+    class Closed(QueueReader):
+        def may_read(self, location: str | None) -> bool:
+            return location != "vault" and super().may_read(location)
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(config, root)
+        [mine] = list_pending_decisions(store)
+        assert mine["payload"]["source"].startswith("sessions/")  # which note it is
+        assert QUESTION_PREFIX not in mine["payload"]["source"]
+        open_to = QueueReader(store, owner=True)
+        closed = Closed(store, owner=True)
+        assert collect_unframed_decisions(store, view=open_to)
+        assert collect_unframed_decisions(store, view=closed) == []
+        [asked] = parse_pending_questions(root / "wiki" / "_pending_questions.md")
+        assert open_to.shows_question(asked) and not closed.shows_question(asked)
+        digest = queue_digest(store, config=config, view=closed)
+        assert digest["pending_total"] == 0 and digest["actionable_now"] == []
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
+def test_no_merge_request_carries_a_note_that_names_several_looser_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note = (
+        "---\naccess: confidential\n---\n\nThornhollow, Brackenfold and Okonvar Press "
+        f"heard of {SENTINEL}.\n"
+    )
+    root = _root(tmp_path, [note])
+    asked = _compile(root, monkeypatch, batch)
+
+    assert not [a for a in asked if "## Existing page content" in a and SENTINEL in a]
+    [card] = _cards(root)
+    for uid in ("zq000001", "zq000003", "zq000004"):
+        assert card.pointer in _page(root, uid)
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "label"),
+    [
+        ("base: &b {access: confidential}\n<<: *b\n", "confidential"),
+        ("metadata:\n  access: confidential\n", "confidential"),
+        ("metadata:\n  access: open\n", "open"),
+        ("access: open\nmetadata:\n  access: confidential\n", "confidential"),
+        ("access: confidential\nmetadata:\n  access: open\n", "confidential"),
+        ("access: open\nmetadata:\n  access: mystery\n", None),
+    ],
+    ids=["merge-key", "under-metadata", "looser-under", "both-a", "both-b", "unlisted"],
+)
+def test_where_a_label_is_read(frontmatter: str, label: str | None) -> None:
+    rule = label_rule({"privacy": {"labels": LABELS}})
+    assert rule is not None
+    assert rule.of(f"---\n{frontmatter}---\n\nText.\n") == label
 
 
 @pytest.mark.parametrize("label", ["open", "confidential"])
@@ -1571,3 +1640,71 @@ def test_a_note_with_several_refused_pages_counts_once_a_run(
     calls = [_run(root, monkeypatch, batch, respond) for _attempt in range(5)]
 
     assert all(calls[:3]) and calls[3:] == [0, 0], calls
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
+def test_a_page_that_refuses_the_pointer_is_tried_a_limited_number_of_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note = f"---\naccess: confidential\n---\n\nThornhollow heard of {SENTINEL}.\n"
+    root = _root(tmp_path, [note])
+    monkeypatch.setattr(stricter_note, "admit_page_write", lambda *_a, **_k: False)
+    # The waits between the tries are the usual ones; here they are none.
+    monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", "0")
+    threshold = librarian_stuck_file_threshold(load_config(root))
+    asked: list[str] = []
+
+    def respond(params: dict[str, Any]) -> str:
+        asked.append(params["messages"][0]["content"])
+        return "[]"
+
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: _FakeClient(respond))
+    for _run in range(threshold):
+        run(_store(root), batch_mode=batch)
+
+    [entry] = load_stuck_ledger(_store(root)).values()
+    assert entry["last_error"] == POINTER_REFUSED and entry["failures"] == threshold
+    before = len(asked)
+    assert before
+    run(_store(root), batch_mode=batch)
+    assert len(asked) == before  # set aside
+    result = doctor.check_held_notes(_store(root), load_config(root), root / "wiki")
+    assert result.status == "warn" and "would not take the line" in result.detail
+
+
+def test_the_cluster_report_drops_the_name_of_a_file_that_is_gone(tmp_path: Path) -> None:
+    config = {
+        **CONFIG,
+        "recall": {"extra_intake_roots": ["raw/auto-memory"]},
+        "privacy": {
+            **CONFIG.get("privacy", {}),
+            "rules": [
+                {
+                    "name": "journal",
+                    "description": "Kept apart.",
+                    "select": {"page_type": "journal"},
+                    "to": {"store": "vault"},
+                }
+            ],
+        },
+    }
+    root = _root(tmp_path, [], config)
+    scope = "-Users-x-Code-home"
+    _write_am(
+        root / "raw" / "auto-memory" / scope,
+        "feedback_tea.md",
+        name="tea",
+        session="s-1",
+        turn=1,
+        body="Tea.",
+    )
+    members = [f"{scope}/feedback_tea.md", f"{scope}/feedback_{SENTINEL.lower()}.md"]
+    _write_clusters(
+        root,
+        [{"cluster_id": "c", "member_paths": members, "centroid_score": 1.0, "rationale": "x"}],
+    )
+    store = _store(root)
+    memory_passes.forget_picked_memories(store, load_config(root))
+    report = resolve_cluster_output_path(store, config=load_config(root))
+    [row] = read_cluster_rows(report)
+    assert row["member_paths"] == members[:1]
