@@ -487,23 +487,24 @@ def kept_for_private_store(
         return None
     meta, _body = parse_frontmatter(raw.content)
     uid = str(meta.get("uid") or "").strip() if meta else ""
-    if meta:
-        uid = page_uid(
-            uid,
-            lambda wanted: (
-                index.get_by_uid(wanted) is not None
-                or storage.private_page_with(store, config, wanted) is not None
-            ),
-            store=store,
-            config=config,
-            page_type=str(meta.get("type") or "") or None,
-            location=location,
-        )
-        if uid:
-            meta["uid"] = uid
-    if not uid or index.get_by_uid(uid) is not None:
-        return None
+    # Both lookups read the list of pages in private stores, which may not be readable.
     try:
+        if meta:
+            uid = page_uid(
+                uid,
+                lambda wanted: (
+                    index.get_by_uid(wanted) is not None
+                    or storage.private_page_with(store, config, wanted) is not None
+                ),
+                store=store,
+                config=config,
+                page_type=str(meta.get("type") or "") or None,
+                location=location,
+            )
+            if uid:
+                meta["uid"] = uid
+        if not uid or index.get_by_uid(uid) is not None:
+            return None
         storage.place_of_new_page(store, config or storage.store_config(store), meta)
     except ReadOnlySurfaceError as exc:
         if check_tier0_bounce_conformance(raw.content).conforms:

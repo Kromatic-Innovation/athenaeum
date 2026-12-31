@@ -627,16 +627,25 @@ def test_doctor_counts_a_note_for_a_page_that_is_private(
     "damage",
     ["{", "[]", '{"places": {"vault": []}, "moved": {}}', '{"places": [], "moved": {}}', "\xff"],
 )
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
 def test_a_damaged_list_makes_the_notes_wait(
-    root: Path, cache: Path, away: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any, damage: str
+    root: Path,
+    cache: Path,
+    away: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: Any,
+    damage: str,
+    batch: bool,
 ) -> None:
     (listed,) = (cache / "storage_moves").glob("places-*.json")
     whole = json.loads(listed.read_bytes())["places"]
     listed.write_bytes(damage.encode("latin-1"))
     note(root, 0, labelled("internal", body=LATER))
     note(root, 1, f"Ada Quill {LATER}.\n")
+    # A flagged uid has a made one, which is looked for in the list too.
+    note(root, 2, page(json.dumps("ann@moss.example.com"), "person", "Ada Quill", LATER))
     for _ in range(2):  # the first run must not take the damaged list for an empty one
-        assert compile_store(root, Creating({}, "Ada Quill"), monkeypatch) == 0
+        assert compile_store(root, Creating({}, "Ada Quill"), monkeypatch, batch=batch) == 0
     assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
     assert "list of pages in private stores is damaged" in caplog.text
     shutil.rmtree(away)

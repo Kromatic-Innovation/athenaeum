@@ -1974,8 +1974,11 @@ def tier0_passthrough(
             if (registry.get_by_uid(uid) if registry else index.get_by_uid(uid)) is not None:
                 return None
             if location in (None, storage.DEFAULT_ADAPTER_NAME):
-                if storage.private_page_with(store, config, uid) is not None:
-                    return None  # kept by the step that keeps notes of private pages
+                try:
+                    if storage.private_page_with(store, config, uid) is not None:
+                        return None  # kept by the step that keeps notes of private pages
+                except storage.ReadOnlySurfaceError:
+                    return None
         for field in ("name", "preferred_name"):
             named = public_name(
                 str(meta.get(field) or "").strip(),
