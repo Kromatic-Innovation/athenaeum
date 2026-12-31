@@ -255,7 +255,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   file and changed its `uid`. This holds for every command that makes a contact record. Two runs
   that file one address under `emails` for two people at the same moment give it to the first one
   only. `athenaeum storage migrate-pii --rename-name-email` no longer
-  replaces a page or a contact record of somebody with the new name. `athenaeum doctor` names the
+  replaces a page or a contact record of somebody with the new name, and no longer removes a page
+  whose file name differs from the new one in capitals only. `migrate-pii` refuses when the contact
+  record in its way cannot be read, and keeps the text below the fields of one it adds to.
+  `athenaeum doctor` names the
   people whose contact record may be under somebody else, in the row `contact_record_owner`. See
   [A contact record under the wrong
   person](docs/guides/troubleshooting.md#a-contact-record-under-the-wrong-person) (athenaeum#4545).

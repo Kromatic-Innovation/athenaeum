@@ -5,6 +5,7 @@ Every person, organisation and address here is invented."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -371,6 +372,78 @@ def test_a_rename_that_was_stopped_before_the_old_page_went_is_finished(
     assert main(argv) == 0
     assert not (root / "wiki" / "aaaa0005-jane-doe-at-acme.md").exists()
     assert records(root) == {"aaaa0005": ["jane.doe@acme.example.com"]}
+
+
+def test_a_rename_to_another_spelling_of_the_same_file_name_keeps_the_page(root: Path) -> None:
+    """On a volume that folds case, `jane-doe.md` is the file `Jane-Doe.md`."""
+    text = page("aaaa0005", "person", "jane.doe@acme.example.com", "Keep this.")
+    old, new = root / "wiki" / "Jane-Doe.md", root / "wiki" / "jane-doe.md"
+    old.write_text(text, encoding="utf-8")
+    if not new.exists():  # a volume that does not: the same file by a second link
+        os.link(old, new)
+    argv = ["storage", "migrate-pii", "--path", str(root), "--all", "--rename-only", "--apply"]
+    assert main(argv) == 0
+    meta, body = parse_frontmatter(old.read_text(encoding="utf-8"))
+    assert (meta["name"], meta["uid"]) == ("Jane Doe", "aaaa0005") and "Keep this." in body
+    assert records(root) == {"aaaa0005": ["jane.doe@acme.example.com"]}
+
+
+def test_a_new_name_with_reslug_keeps_a_page_whose_file_name_differs_in_case(root: Path) -> None:
+    text = page("aaaa0005", "person", "J. Doe", "Keep this.")
+    path = root / "wiki" / "Jane-Doe.md"
+    path.write_text(text, encoding="utf-8")
+    argv = ["entity", "rename", "--uid", "aaaa0005", "--name", "Jane Doe", "--reslug", "--apply"]
+    assert main([*argv, "--path", str(root)]) == 0
+    assert "Keep this." in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE)
+def test_migrate_pii_refuses_when_the_record_cannot_be_read(
+    root: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    (root / "vault").mkdir(exist_ok=True)
+    there = root / "vault" / PERSON_PAGE
+    there.write_text(text, encoding="utf-8")
+    path = root / "wiki" / PERSON_PAGE
+    before = page(PERSON_UID, "person", "Ada Quill", "Write to ada@home.example.com.")
+    path.write_text(before, "utf-8")
+    argv = ["storage", "migrate-pii", "--path", str(root), "--page", str(path), "--apply"]
+    assert main(argv) != 0
+    assert "cannot be read" in capsys.readouterr().err
+    assert (there.read_text("utf-8"), path.read_text("utf-8")) == (text, before)
+    main(["storage", "migrate-pii", "--path", str(root), "--all", "--apply"])
+    assert (there.read_text("utf-8"), path.read_text("utf-8")) == (text, before)
+
+
+def test_migrate_pii_keeps_the_text_of_a_record_it_adds_to(root: Path) -> None:
+    (root / "vault").mkdir(exist_ok=True)
+    there = root / "vault" / PERSON_PAGE
+    fields = render_frontmatter({"uid": PERSON_UID, "pii": True, "emails": [LATER]})
+    there.write_text(fields + "\nKeep this.\n", encoding="utf-8")
+    path = root / "wiki" / PERSON_PAGE
+    text = page(PERSON_UID, "person", "Ada Quill", "Write to ada@home.example.com.")
+    path.write_text(text, "utf-8")
+    argv = ["storage", "migrate-pii", "--path", str(root), "--page", str(path), "--apply"]
+    assert main(argv) == 0
+    assert "Keep this." in there.read_text("utf-8")
+    assert records(root) == {PERSON_UID: [LATER, "ada@home.example.com"]}
+
+
+@pytest.mark.parametrize("more", [[], [VALUE]], ids=["nothing-new", "an-address"])
+def test_a_fold_onto_a_file_named_after_the_person_writes_the_uid(
+    root: Path, more: list[str]
+) -> None:
+    from athenaeum.contact_record_fold import fold_absorbed_contact_records
+
+    (root / "vault").mkdir(exist_ok=True)
+    own = root / "vault" / f"{PERSON_UID}.md"
+    own.write_text(render_frontmatter({"pii": True, "emails": [LATER]}) + "\n", encoding="utf-8")
+    fields = {"uid": JOE, "pii": True, "emails": [LATER, *more]}
+    (root / "vault" / "joe.md").write_text(render_frontmatter(fields) + "\n", encoding="utf-8")
+    with opened(root) as store:
+        place = build_attribution_context(store, load_config(root)).contacts_place
+        fold_absorbed_contact_records(place, [(JOE, PERSON_UID)])
+    assert records(root) == {PERSON_UID: [LATER, *more]}
 
 
 # --- doctor ---
