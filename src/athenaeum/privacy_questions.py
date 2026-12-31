@@ -313,7 +313,11 @@ def _fingerprint(
 
 
 def _open_values(
-    store: StorageFacade, config: dict[str, Any] | None, key: ValueKey, replaced: set[str]
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    key: ValueKey,
+    replaced: set[str],
+    pointers: _Pointers | None = None,
 ) -> Iterator[_Open]:
     """The undecided values that stand behind a pointer on some page.
 
@@ -321,7 +325,7 @@ def _open_values(
     value which may go back (:func:`_followed`). When such a page has a question of its own,
     the fingerprint of the other goes to *replaced*.
     """
-    pointers = _Pointers(store, config)
+    pointers = pointers or _Pointers(store, config)
     for cards in every_cards(store, config, key):
         for card in cards.with_open_ones():
             card = _followed(cards, card, pointers)
@@ -1040,9 +1044,10 @@ def _settle(
         return "held", "the key of the value hashes is missing"
     asked = f"{ASKED}{question.fingerprint}"
     # Follows the pointer first, for a page that was merged since the last run.
-    found = [one for one in _open_values(store, config, key, set()) if one.status == asked]
+    pointers = _Pointers(store, config)  # one reading of the pages for the whole answer
+    values = _open_values(store, config, key, set(), pointers)
+    found = [one for one in values if one.status == asked]
     every = list(every_cards(store, config, key))
-    pointers = _Pointers(store, config)
     if not _add_those_of_no_page(_with_open_ones(every), asked, found, pointers):
         return "held", "the private record of the value cannot be read"
     if not found:
@@ -1066,7 +1071,8 @@ def _settle(
         one.advance(STATE_MATCHED if private else STATE_OWNER_SAID)
     if private:
         return "applied", "the value stays off the page"
-    done = put_back(store, config, {(one.card.record_id, one.page.ref) for one in found})
+    said = {(one.card.record_id, one.page.ref) for one in found}
+    done = put_back(store, config, said, pointers)
     words = [WHAT_HAPPENED[outcome] for outcome in dict.fromkeys(done.values())]
     return "applied", "; ".join(words or [WHAT_HAPPENED[BUSY]])
 
@@ -1288,6 +1294,7 @@ def put_back(
     store: StorageFacade,
     config: dict[str, Any] | None,
     only: Collection[tuple[str, str]] | None = None,
+    pointers: _Pointers | None = None,
 ) -> dict[tuple[str, str], str]:
     """Put back what a person said may stand on its page: ``{(record id, page): outcome}``.
 
@@ -1302,7 +1309,7 @@ def put_back(
     if key is None:
         return {}
     clears = read_clears(store)
-    pointers, others = _Pointers(store, config), PointedTo(store)
+    pointers, others = pointers or _Pointers(store, config), PointedTo(store)
     done: dict[tuple[str, str], str] = {}
     for cards in every_cards(store, config, key):
         for card in cards.with_open_ones():
