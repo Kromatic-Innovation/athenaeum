@@ -1389,6 +1389,21 @@ def validity_windows_disjoint(
 MEMORY_BUCKETS: frozenset[str] = frozenset({"daily", "weekly", "durable"})
 
 
+#: Durability ORDER over :data:`MEMORY_BUCKETS`, least to
+#: most durable. Used ONLY to fold several memories or pages down to one page-level
+#: bucket; it is not a validity concept.
+#:
+#: ``daily`` < ``weekly`` < ``durable`` is the ordering the bucket names
+#: already imply, and most-durable-wins is the only safe direction: the fold
+#: decides how long the COMPILED page lives, so a single transient member
+#: must not be able to put an expiry on a cluster that also holds a durable
+#: claim (the pre-athenaeum#1840 first-non-empty-member-wins fold could, purely
+#: as an artifact of cluster-row member order). The converse direction is
+#: harmless — an over-long horizon only means the sweep looks at the page
+#: later, whereas an over-short one deletes a durable fact.
+BUCKET_DURABILITY: dict[str, int] = {"daily": 1, "weekly": 2, "durable": 3}
+
+
 def coerce_bucket(value: object) -> str:
     """Validate a ``bucket:`` value against :data:`MEMORY_BUCKETS` — a WRITE-time
     boundary function, not a fail-open reader (issue athenaeum#904).

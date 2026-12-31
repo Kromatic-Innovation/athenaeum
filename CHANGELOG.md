@@ -337,6 +337,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Fixed
 
 - **A note nothing is made from leaves a trace in batch mode too** (athenaeum#4542). In `--batch-mode` a note the classifier assigned to nothing was deleted without a row in the drop ledger, so `athenaeum drops restore` could not find it, a note with a stricter label also got no card, and `librarian.drop_action: quarantine` was not applied. Both ways of running now write the same row and card. Also, the synchronous run checks whether a label changed before it checks a page for held values, as batch does, so a page that is not written records no hold.
+- A `daily` or `weekly` memory with no start date no longer gets a later expiry each
+  time a run writes its page again. It counts from the compile that first put it on the
+  page or last changed its text there, and the page's `valid_until` then stands for it;
+  file times are no longer read. A timestamp in a file name is now read as the local day
+  of its instant.
+- A page no longer takes the expiry of one memory when another on it has no bucket and
+  no `valid_until`, and folding two pages no longer gives the result an expiry or a
+  bucket that only one of them had (athenaeum#4541).
+- The latest date among the memories of the winning bucket now counts, and a
+  `valid_until` you write or remove on a compiled page stays until a memory new to the
+  page lasts longer.
 - Counts by day were off by one for some hours of each day, west of UTC in the evening
   and east of it in the morning: `athenaeum status` (nights since page-recompile
   progress, plans applied in the last 7 days), the age of a waiting decision, and the

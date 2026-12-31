@@ -27,9 +27,9 @@ list:
   pairs, via :func:`athenaeum.metrics.minutes_between` (the same shared
   implementation this module calls directly — see the layering note
   below) (:func:`decision_time_percentiles`).
-- **p95 item age** — over the LIVE queue's age, via
-  :func:`athenaeum.metrics.days_since` (ditto, :func:`athenaeum.decisions.age_days`'s
-  shared implementation) (:func:`item_age_p95_days`).
+- **p95 item age** — over the LIVE queue's currently-pending items, in whole 24
+  hours of elapsed time (:func:`item_age_p95_days`), not the calendar days that
+  :func:`athenaeum.decisions.age_days` counts.
 - **queue depth trend** — reconstructed day-by-day from the live queue's
   ``created_at`` plus the ledger's ``answered_at`` (:func:`queue_depth_trend`).
   This UNDERCOUNTS any day before this module started recording answer
@@ -58,7 +58,7 @@ edge would close a 3-cycle
 ``tests/test_import_graph_acyclic.py`` forbids. The day-diff/decision-time
 math both modules need lives one layer down, in :mod:`athenaeum.metrics`
 (L3), which each imports independently — see that module's
-:func:`~athenaeum.metrics.days_since` / :func:`~athenaeum.metrics.
+:func:`~athenaeum.metrics.parse_utc_timestamp` / :func:`~athenaeum.metrics.
 minutes_between`.
 """
 
