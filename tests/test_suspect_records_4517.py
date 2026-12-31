@@ -225,6 +225,70 @@ def test_a_fold_that_takes_the_contact_record_away_keeps_the_value(
     assert shown(root, suspect, capsys)["value"] == VALUE
 
 
+MARK = {"value": True, "reason": "asked us"}
+
+
+@pytest.mark.parametrize("shape", ["uid", "named-after-him"])
+@pytest.mark.parametrize("held_back", [False, True], ids=["carried", "held-back"])
+def test_a_fold_that_carries_all_leaves_the_suspect_its_value(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    held_back: bool,
+    shape: str,
+) -> None:
+    """The fold takes over the mark, the end and the text too (athenaeum#4556). A value the
+    attribution holds back is in its suspect only: not in the text of the record that stays."""
+    from athenaeum.contact_record_fold import fold_absorbed_contact_records
+
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, f"other:{JOE_UID}") == 0
+    joes = _contact(root)
+    meta, _ = parse_frontmatter(joes.read_text(encoding="utf-8"))
+    assert meta["uid"] == JOE_UID and VALUE in meta["emails"]
+    meta |= {"do_not_email": MARK, "identifier": VALUE, "valid_until": "2020-01-01"}
+    if shape == "named-after-him":
+        del meta["uid"]
+        joes = joes.rename(joes.with_name(f"{JOE_UID}.md"))
+    joes.write_text(render_frontmatter(meta) + "\nBy hand.\n", encoding="utf-8")
+    if held_back:
+        narrow = pii_attribution.AttributionVerdict(
+            disposition=pii_attribution.DISPOSITION_NON_PERSONAL,
+            checks=(pii_attribution.CheckEvidence(check_id=pii_attribution.CHECK_D1_NARROW),),
+            candidates=(),
+            value_key=suspect.stem.partition("-")[0],
+        )
+        monkeypatch.setattr(pii_attribution, "check_contact_attribution", lambda *a, **k: narrow)
+        monkeypatch.setattr(pii_attribution, "is_d1_narrow", lambda verdict: verdict is narrow)
+    with opened(root) as store:
+        context = context_of(store, root)
+        folded = fold_absorbed_contact_records(
+            context.contacts_place, [(JOE_UID, PERSON_UID)], attribution_context=context
+        )
+    assert folded.records_folded == 1 and folded.errors == []
+    (stays,) = (p for p in (root / "vault").glob("*.md") if pii.uid_on_record(p) == PERSON_UID)
+    text = stays.read_text(encoding="utf-8")
+    assert "By hand." in text and "asked us" in text
+    assert (VALUE in text) is not held_back
+    assert through_the_pointer(root) == VALUE
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
+def test_a_refused_merge_leaves_the_suspects_as_they_are(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.contact_record_fold import refuse_unreadable_contacts
+
+    suspect = met(root, monkeypatch)
+    broken = f"---\nuid: {JOE_UID}\nname: [Joe\n---\n"
+    (root / "vault" / "joe.md").write_text(broken, encoding="utf-8")
+    before = {p: p.read_bytes() for p in (root / "vault").rglob("*") if p.is_file()}
+    with opened(root) as store:
+        assert refuse_unreadable_contacts(store, [{"uid": JOE_UID, "type": "person"}])
+    assert {p: p.read_bytes() for p in (root / "vault").rglob("*") if p.is_file()} == before
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
 def test_a_place_chosen_later_leaves_the_suspects_readable(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

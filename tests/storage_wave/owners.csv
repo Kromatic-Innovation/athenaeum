@@ -754,7 +754,7 @@ wa2-models,tests/test_privacy_match_or_clear.py
 wb27-cli-ledgers,tests/test_privacy_names.py
 wb03-pii-attribution,tests/test_privacy_owner_said.py
 wa2-models,tests/test_privacy_put_back.py
-wb25-ops-host,tests/test_privacy_put_back_races.py
+wx-shared,tests/test_privacy_put_back_races.py
 wb06-answers,tests/test_privacy_questions.py
 wb19-sync-federation,tests/test_privacy_questions_remote.py
 wa1-config,tests/test_privacy_rules.py
@@ -1008,7 +1008,7 @@ wb07-decisions-verdicts,tests/test_supersession_undo.py
 wb22-subjects-owner,tests/test_surface_divergence.py
 wb04-pending-merges,tests/test_surface_queue_3919.py
 wb27-cli-ledgers,tests/test_surface_repair_3919.py
-wb27-cli-ledgers,tests/test_suspect_records_4517.py
+wb11-fold-repair,tests/test_suspect_records_4517.py
 wb19-sync-federation,tests/test_sync_filing_checks.py
 wb19-sync-federation,tests/test_sync_held_decision.py
 wb19-sync-federation,tests/test_sync_integrate.py
