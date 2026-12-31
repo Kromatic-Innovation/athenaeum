@@ -294,7 +294,7 @@ def _privacy_outcome(
     if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT):
         if settled_before(store, config, pq):
             return "applied", "it was settled before; nothing is changed"
-        return "reopen", "this answer is not taken from this file. Give it in a terminal: " + (
+        return "reopen", "this answer is not taken from this file. Give it in a terminal with: " + (
             privacy_answer_command(store, pq.id, verdict)
         )
     if (pq.answered_by_agent or pq.answerer_unknown) and answer not in CLOSED_BY_A_RUN:

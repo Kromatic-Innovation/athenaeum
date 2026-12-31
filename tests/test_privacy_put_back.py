@@ -4,6 +4,7 @@ Every person, organisation and address here is invented."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -15,7 +16,16 @@ from athenaeum import privacy_questions
 from athenaeum.cli import main
 from athenaeum.privacy_questions import awaiting_put_back, open_counts, put_back
 from athenaeum.privacy_rules import active_rules
-from athenaeum.storage import BACK, Cards, load_config, restore_value, stored_key, txn
+from athenaeum.storage import (
+    BACK,
+    Cards,
+    append_clears,
+    load_config,
+    read_clears,
+    restore_value,
+    stored_key,
+    txn,
+)
 from tests.privacy_support import (
     COMPANY_PAGE,
     MAPPED,
@@ -40,6 +50,7 @@ from tests.test_privacy_questions import (
     UID,
     UNMAPPED,
     VALUES,
+    Terminal,
     answer,
     merged,
     moss,
@@ -835,12 +846,9 @@ def test_a_value_with_a_pointer_in_it_and_that_pointers_value_go_back_together(
         cards.set_statuses(whole.record_id, {UID: said})
         path = root / "wiki" / PAGE
         path.write_text(text.replace(f"Write to {pointer}", whole.pointer), encoding="utf-8")
-        row = ledger_rows(root)[-1]
+        (row,) = read_clears(store)
         key = stored_key(store, config).of(f"Write to {pointer}")
-        ledger = root / "wiki" / "_privacy_clears.jsonl"
-        ledger.write_text(
-            ledger.read_text(encoding="utf-8") + json.dumps({**row, "key": key}) + "\n"
-        )
+        append_clears(store, [dataclasses.replace(row, key=key)])
         if reverse:
             real = Cards.with_open_ones
             monkeypatch.setattr(Cards, "with_open_ones", lambda self: list(real(self))[::-1])
@@ -1010,6 +1018,7 @@ def test_the_command_says_that_it_reads_every_page(
     asked = asked_about(root, monkeypatch)
     command = ["decisions", "answer", "--type", "question", "--path", str(root), "--json"]
     command += ["--shown-fingerprint", "current", "--include-sensitive", "--id", asked.id]
+    monkeypatch.setattr("sys.stdin", Terminal())
     capsys.readouterr()
     assert main([*command, "--answer", json.dumps({"verdict": verdict})]) == 0
     out = capsys.readouterr()

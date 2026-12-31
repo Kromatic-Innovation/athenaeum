@@ -418,8 +418,7 @@ def test_a_kill_while_records_are_removed_leaves_none_for_good(
     assert [text_of(root, PAGE).count(value) for value in VALUES] == [1] * 5
     compile_store(root, Model({}), monkeypatch)
     assert cards_of(root) == []
-    (again,) = still_open(root)  # nobody could say that it was answered
-    assert answer(root, again, "not private").applied and still_open(root) == []
+    assert still_open(root) == []  # the run finished the answer
     with opened(root) as store:
         assert set(open_counts(store, load_config(root)).values()) == {0}
         assert the_cards(store, root).any()  # the index says that they were there

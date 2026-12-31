@@ -2182,9 +2182,20 @@ def _apply_privacy_answer(
         code = {"refused": "invalid_decision", "stale": ERROR_STALE}.get(state, "held")
         return outcome(False, detail, code)
     result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
-    if not result["ok"]:
+    if not result["ok"] and not _closed_by_a_run(pending_path, answer.decision_id):
         return outcome(False, result.get("message", ""), result.get("error_code"))
     return outcome(True, detail)
+
+
+def _closed_by_a_run(pending_path: Path, decision_id: str) -> bool:
+    """Whether a run finished the answer to the question *decision_id* meanwhile, and closed it."""
+    from athenaeum.answers import answer_body, parse_pending_questions
+    from athenaeum.privacy_questions import CARRIED_OUT
+
+    return any(
+        q.id == decision_id and q.answered and answer_body(q) == CARRIED_OUT
+        for q in parse_pending_questions(pending_path)
+    )
 
 
 def _attach_short_name_observation(

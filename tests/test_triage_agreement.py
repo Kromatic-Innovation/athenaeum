@@ -376,7 +376,7 @@ def test_labels_lists_what_was_open_and_has_been_answered(
     assert set(lines) == set(asked)
     for kind, line in lines.items():
         assert set(line) == {"id", "kind", "answer", "answered_at", "names_a_person", "channel"}
-        assert line["channel"] == "cli/tty"
+        assert line["channel"] == "cli/no-terminal"
         assert line["id"] == asked[kind]["id"] and line["id"] != unanswered["id"]
         assert line["answer"] == ANSWERS[kind]
         assert line["answered_at"].endswith("Z")

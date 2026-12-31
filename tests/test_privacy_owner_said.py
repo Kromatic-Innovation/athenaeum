@@ -32,7 +32,7 @@ from tests.privacy_support import (
     seed,
     text_of,
 )
-from tests.test_privacy_questions import EMAIL, answer, ingest, questions
+from tests.test_privacy_questions import EMAIL, Terminal, answer, ingest, questions
 
 PAGE, UID = PERSON_PAGE, PERSON_UID
 MOSS = "bbbb0001-moss.md"
@@ -312,11 +312,6 @@ def test_doctor_calls_no_field_of_a_private_record_undeclared(
 
 
 # --- who gave the answer ---
-
-
-class Terminal(io.StringIO):
-    def isatty(self) -> bool:
-        return True
 
 
 def command(root: Path, verdict: str, *more: str) -> int:
