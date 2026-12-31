@@ -25,6 +25,7 @@ from typing import Any
 import yaml
 
 from athenaeum.config_core import StorageConfigError
+from athenaeum.contact_patterns import is_service_address
 from athenaeum.page_labels import STRICTER_NOTE, parse_labels
 from athenaeum.schemas import WikiBase
 from athenaeum.sensitivity import (
@@ -662,8 +663,6 @@ def _meant(detector: str, text: str, span: tuple[int, int]) -> tuple[int, int] |
     """The span of a match as it is meant; ``None`` when it is no value at all."""
     start, end = span
     if detector == "email":
-        from athenaeum.pii import is_service_address  # pii imports this module
-
         value = text[start:end]
         if is_service_address(value) or _SSH.search(text, max(0, start - 8), start):
             return None
