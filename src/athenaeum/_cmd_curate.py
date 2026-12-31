@@ -469,6 +469,9 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         return 1
 
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config)
+    if unusable is not None:
+        return unusable
     # athenaeum#3857: the verdict effects run under the store; athenaeum#3919: the
     # comparator is handed it.
     store = facade_for(knowledge_root, config)

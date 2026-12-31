@@ -1283,3 +1283,43 @@ def test_a_command_that_would_do_nothing_on_a_corrupt_config_fails(
     assert rc == 1, out
     assert f"{kb.resolve() / 'athenaeum.yaml'} cannot be used" in out
     assert {p: p.read_bytes() for p in (kb / "wiki").rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["repair", "--bounce-fold", "--apply"],
+        ["repair", "--contact-records"],
+        ["repair", "--value-quoting"],
+        ["repair", "--all", "--apply"],
+        ["repair", "--fold-targets", "--apply"],
+        ["repair", "--tombstone-status"],
+        ["repair", "--backfill-sources", "--apply"],
+        ["storage", "move-private", "--apply"],
+        ["pii-restore", "--apply"],
+        ["decisions", "scan-retractions"],
+        ["decisions", "revalidate", "--apply"],
+        ["decisions", "recompare", "--apply"],
+        ["decisions", "scrub-pii", "--apply"],
+        ["dedupe", "wiki-pages"],
+        ["fold-migrate", "--apply"],
+        ["access", "log", "archive", "--apply"],
+        ["calibration", "close-not-applicable", "--apply"],
+        ["calibration", "review", "--id", "a", "--verdict", "approve"],
+    ],
+    ids=" ".join,
+)
+def test_a_command_that_writes_stops_on_a_corrupt_config(
+    working_install: Path, command: list[str]
+) -> None:
+    kb = working_install
+    _write_config(kb, CORRUPT)
+    named = command[0] in ("repair", "pii-restore")
+    root = ["--knowledge-root"] if named else ["--path"]
+    before = {p: p.read_bytes() for p in (kb / "wiki").rglob("*") if p.is_file()}
+
+    rc, out = _cli([*command, *root, str(kb)])
+
+    assert rc == 1, out
+    assert f"{kb.resolve() / 'athenaeum.yaml'} cannot be used" in out, out
+    assert {p: p.read_bytes() for p in (kb / "wiki").rglob("*") if p.is_file()} == before

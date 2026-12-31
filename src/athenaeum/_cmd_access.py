@@ -116,6 +116,10 @@ def cmd_access_log_archive(args: argparse.Namespace) -> int:
     """
     from athenaeum.access import archive_status, run_archive
 
+    settings = load_config(args.path.expanduser(), enforce_spend_ledger=False)
+    unusable = _refuse_unusable_config(settings)
+    if unusable is not None:
+        return unusable
     bounds = _ledger_bounds(args)
     try:
         if args.apply:
