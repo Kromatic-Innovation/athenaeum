@@ -84,6 +84,15 @@ def _marked(settings: dict[str, Any]) -> frozenset[str]:
     return frozenset(names)
 
 
+def _unread_history(root: Path | str) -> None:
+    _UNREAD.add(str(root))
+    _LOG.warning(
+        "%s: the git history of athenaeum.yaml could not be read, so it cannot say "
+        "whether this store had settings",
+        root,
+    )
+
+
 def _read_history(root: Path | str) -> _History:
     _UNREAD.discard(str(root))
     try:
@@ -94,24 +103,23 @@ def _read_history(root: Path | str) -> _History:
             raise OSError(log.stderr.strip())
         newest: str | None = None
         by_section: dict[str, str] = {}
+        unread = ""
         for commit in log.stdout.split():
             shown = run_git(root, "show", f"{commit}:./athenaeum.yaml", check=False, text=True)
             if shown.returncode != 0:
-                raise OSError(shown.stderr.strip())
+                unread = shown.stderr.strip() or commit
+                continue  # what the other versions give still counts
             names = _marked(settings_in_text(shown.stdout)[0])
             newest = newest or (commit if names else None)
             for name in names:
                 by_section.setdefault(name, commit)
             if len(by_section) == len(_MARKING):
                 break
+        if unread:
+            _unread_history(root)
         return newest, by_section
     except (OSError, GitCommandError, UnicodeDecodeError):
-        _UNREAD.add(str(root))
-        _LOG.warning(
-            "%s: the git history of athenaeum.yaml could not be read, so it cannot say "
-            "whether this store had settings",
-            root,
-        )
+        _unread_history(root)
     return None, {}
 
 

@@ -664,6 +664,8 @@ def _integrate_at(repo: Repository, tip: str, cfg: SyncSettings) -> IntegrateRes
 def _classify(path: str, roots: tuple[PageRoot, ...]) -> tuple[str, PageRoot | None]:
     """The kind of file *path* is (design note §5): page, record, derived, store or unregistered."""
     pure = PurePosixPath(path)
+    if f"/{path}".endswith(f"/{storage_local.SETTINGS_RECORD_RELPATH}"):
+        return "settings-record", None
     if "_store" in pure.parts[:-1]:
         return "store", None
     parent = "" if str(pure.parent) == "." else str(pure.parent)
@@ -746,7 +748,9 @@ def _merge(
         mine_t, mine_ok = _text(mine)
         theirs_t, theirs_ok = _text(theirs)
         readable = base_ok and mine_ok and theirs_ok
-        if kind == "store":
+        if kind == "settings-record":
+            final[path] = storage_local.merge_settings_records(mine, theirs)
+        elif kind == "store":
             final[path] = theirs
             held.append(_held_item(HELD_STORE_FILE, ("config-never-merged",), blobs))
         elif kind == "page" and root is not None and _erased_uid(

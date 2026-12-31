@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import storage
+from athenaeum import storage, sync_integrate
 from athenaeum._cli_shared import _refuse_unusable_config
 from athenaeum.cli import main
 from athenaeum.config_core import ConfigFileError, UnusableConfig
@@ -696,13 +696,79 @@ def test_what_an_older_run_leaves_with_a_linked_folder_is_the_empty_file(tmp_pat
     assert "had settings" in (_unusable(root) or "")
 
 
-def test_the_record_is_nothing_to_commit(tmp_path: Path) -> None:
-    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+def test_the_record_is_made_with_the_first_page_and_committed_with_it(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = _store(tmp_path, yaml.safe_dump(_STORE_ONLY), committed=True)
+    raw = root / "raw" / "notes"
+    raw.mkdir(parents=True)
+    assert main(["run", "--path", str(root)]) == 0  # no page yet
+    assert not (root / _RECORD).exists()
 
-    storage.config_file.note_settings(root)
+    note = "---\nuid: aaaa0001\ntype: concept\nname: Fern\n---\n\nThey print by hand.\n"
+    (raw / "20260101T000000Z-aaaa0001.md").write_text(note, encoding="utf-8")
+    assert main(["run", "--path", str(root)]) == 0
+
+    assert list((root / "wiki").glob("*fern*.md"))
+    assert _RECORD in _git(root, "ls-files").split()
+
+
+@pytest.mark.parametrize("how", ["view", "transaction"])
+def test_every_way_of_writing_a_page_makes_the_record(tmp_path: Path, how: str) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS))
+    store = storage.facade_for(root, storage.load_config(root))
+    page = b"---\nname: b\nuid: b1\n---\n\nb\n"
+    if how == "view":
+        storage.dir_view(root / "wiki").pages.put("b.md", page)
+    else:
+        with store.transaction() as txn:
+            txn.put("default", storage.Key("pages", "b.md"), page, expect=None)
 
     assert (root / _RECORD).exists()
-    assert _git(root, "status", "--porcelain") == ""
+
+
+_CONFLICT = "<<<<<<< HEAD\nsections: privacy\n=======\nsections: storage\n>>>>>>> theirs\n"
+
+
+@pytest.mark.parametrize("section", ["privacy", "storage"])
+def test_a_record_with_conflict_markers_loses_no_name(tmp_path: Path, section: str) -> None:
+    root = _store(tmp_path, f"auto_recall: false\n{section}:\n")
+    (root / "wiki" / "_store").mkdir()
+    (root / _RECORD).write_text(_CONFLICT, encoding="utf-8")
+
+    assert f"`{section}:` is there and empty" in (_unusable(root) or "")
+    (root / "athenaeum.yaml").write_text(_HARMLESS, encoding="utf-8")
+    _write(root)  # and stops nothing
+
+
+def test_two_machines_with_a_record_merge_to_the_union() -> None:
+    mine, theirs = b"x\nsections: privacy\n", b"x\nsections: access storage\n"
+    merged = storage.local.merge_settings_records(mine, theirs)
+    assert merged is not None
+    assert merged.decode().splitlines()[-1] == "sections: access privacy storage"
+    assert sync_integrate._classify(_RECORD, ())[0] == "settings-record"
+
+
+def test_one_old_version_that_cannot_be_shown_keeps_the_others(
+    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(_STORE_ONLY), encoding="utf-8")
+    _git(root, "commit", "-q", "-am", "second")
+    oldest = _git(root, "rev-list", "--max-parents=0", "HEAD").strip()
+    _lose(root, "empty")
+    real = storage.config_file.run_git
+
+    def damaged(*args: Any, **kwargs: Any) -> Any:
+        if args[1] == "show" and args[2].startswith(oldest):
+            return subprocess.CompletedProcess([], 128, "", "fatal: unable to read")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(storage.config_file, "run_git", damaged)
+
+    assert "had settings" in (_unusable(root) or "")
+    assert "history of athenaeum.yaml could not be read" in caplog.text
 
 
 @pytest.mark.parametrize("record", [True, False])

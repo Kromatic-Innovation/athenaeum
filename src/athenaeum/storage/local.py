@@ -3409,11 +3409,33 @@ def settings_record(root: Path | str) -> frozenset[str] | None:
     except OSError:
         path.stat()  # raises when even that cannot be seen
         return _ALL_MARKING_SECTIONS
+    return _recorded_sections(text) or _ALL_MARKING_SECTIONS
+
+
+def _recorded_sections(text: str) -> frozenset[str]:
+    """Every name on every ``sections:`` line: a file two machines wrote, conflict markers
+    and all, loses none."""
+    found: set[str] = set()
     for line in text.splitlines():
         if line.startswith(_SETTINGS_RECORD_SECTIONS):
-            names = line[len(_SETTINGS_RECORD_SECTIONS) :].split()
-            return frozenset(names) or _ALL_MARKING_SECTIONS
-    return _ALL_MARKING_SECTIONS
+            found.update(line[len(_SETTINGS_RECORD_SECTIONS) :].split())
+    return frozenset(found) & _ALL_MARKING_SECTIONS
+
+
+def _settings_record_bytes(sections: frozenset[str]) -> bytes:
+    named = " ".join(sorted(sections))
+    return f"{_SETTINGS_RECORD_TEXT}{_SETTINGS_RECORD_SECTIONS} {named}\n".encode()
+
+
+def merge_settings_records(*sides: bytes | None) -> bytes | None:
+    """The record a merge of two changed records leaves: the union, never fewer names."""
+    present = [side for side in sides if side is not None]
+    if not present:
+        return None
+    found: set[str] = set()
+    for side in present:
+        found |= _recorded_sections(side.decode("utf-8", "replace")) or _ALL_MARKING_SECTIONS
+    return _settings_record_bytes(frozenset(found))
 
 
 def has_settings_record(root: Path | str) -> bool:
@@ -3421,24 +3443,6 @@ def has_settings_record(root: Path | str) -> bool:
         return settings_record(root) is not None
     except OSError:
         return False  # not known to be there: the caller then writes it, or says it cannot
-
-
-def _keep_out_of_git(root: Path) -> None:
-    """Name the record in the repository's own exclude file: it is this machine's, and a
-    run that stops before its first commit must leave nothing to commit."""
-    info = root / ".git" / "info"
-    line = f"/{SETTINGS_RECORD_RELPATH}"
-    if not info.parent.is_dir():
-        return
-    try:
-        info.mkdir(exist_ok=True)
-        path = info / "exclude"
-        data = path.read_bytes() if path.is_file() else b""
-        if line.encode() not in data.splitlines():
-            gap = b"" if not data or data.endswith(b"\n") else b"\n"
-            path.write_bytes(data + gap + line.encode() + b"\n")
-    except OSError:
-        pass  # the record is then committed with the next change, which does no harm
 
 
 def write_settings_record(root: Path | str, sections: frozenset[str]) -> None:
@@ -3451,13 +3455,10 @@ def write_settings_record(root: Path | str, sections: frozenset[str]) -> None:
     if known is not None and sections <= known:
         return
     path.parent.mkdir(exist_ok=True)
-    _keep_out_of_git(Path(root))
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o644)
     try:
-        named = " ".join(sorted((known or frozenset()) | sections))
-        text = f"{_SETTINGS_RECORD_TEXT}{_SETTINGS_RECORD_SECTIONS} {named}\n"
-        os.write(fd, text.encode("utf-8"))
+        os.write(fd, _settings_record_bytes((known or frozenset()) | sections))
     finally:
         os.close(fd)
 
