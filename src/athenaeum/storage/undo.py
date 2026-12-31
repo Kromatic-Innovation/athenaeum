@@ -665,12 +665,15 @@ def restore_undo(
     Returns the :class:`~athenaeum.storage.routing.Ref` written, or ``None`` for an entry
     :func:`put_undo_file` recorded by path, which is written back to that path.
     """
+    from athenaeum.storage.hold_net import shown_openly
+
     header, data = _read_entry(undo_id, cache_dir)
     if header["ref"] is None:
         from athenaeum.storage.wiki_dir import write_file
 
         target = header["path"]
-        write_file(target, data)
+        with shown_openly((os.path.basename(target), data)):  # the page had these names
+            write_file(target, data)
         mode = header.get("mode")
         if isinstance(mode, int) and not isinstance(mode, bool):
             try:
@@ -679,7 +682,8 @@ def restore_undo(
                 pass
         return None
     ref = Ref(**header["ref"])
-    store.put(ref, data)
+    with shown_openly((ref.name, data)):  # the page had these names
+        store.put(ref, data)
     mode = header.get("mode")
     physical = _physical(store, ref)
     if isinstance(mode, int) and not isinstance(mode, bool) and physical is not None:

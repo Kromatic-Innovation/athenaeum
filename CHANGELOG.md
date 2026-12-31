@@ -95,8 +95,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   checked against the privacy rules. A flagged value that neither the librarian, you nor
   `wiki/_pii-allowlist.yml` has cleared holds the whole page: nothing is taken out, the page
   keeps what it had, and the note, answer, merge or correction it came from is kept. Values
-  already in a page's text do not hold later changes to it, but they do hold a rename that
-  changes the file name, a split, or a merge into another page. **Before the first compile
+  already in a page's text do not hold later changes to it, but they do hold a split, or a
+  merge into another page. **Before the first compile
   after upgrading, run `athenaeum privacy settle --all --dry-run`**, which only counts, to
   see how many pages have such values; `athenaeum privacy settle --all` has the librarian
   decide about them, at one or two model calls a page. There is no setting that turns the

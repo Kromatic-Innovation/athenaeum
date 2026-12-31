@@ -82,6 +82,7 @@ from athenaeum.storage import (
     local,
     read_file,
     require_writable_paths,
+    shown_openly,
 )
 
 if TYPE_CHECKING:
@@ -469,7 +470,11 @@ def apply_rename(
     require_writable_paths(
         [new_page_path, preview.page_path], wiki_root.parent, op="entity rename"
     )
-    _write_renamed_page(preview, new_page_path)
+    # The same page under another file name shows nothing new.
+    with shown_openly(
+        (preview.page_path.name, read_file(preview.page_path) or b""), same_page=True
+    ):
+        _write_renamed_page(preview, new_page_path)
     if new_page_path != preview.page_path:
         from athenaeum.registry import prune_body_email_index
 

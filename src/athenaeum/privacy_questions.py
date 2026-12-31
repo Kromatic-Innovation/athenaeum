@@ -68,7 +68,7 @@ from athenaeum.decision_framing import (
     read_privacy_verdict,
 )
 from athenaeum.models import parse_frontmatter, resolve_page_type
-from athenaeum.page_names import was_shortened
+from athenaeum.page_names import may_be_shortened, was_shortened
 from athenaeum.privacy_decide import (
     NO_REPLY,
     Withheld,
@@ -287,7 +287,7 @@ class _Pointers:
         the file name too, so only few files are read."""
         found = []
         for location, name in self._names:
-            if re.search(r"(?:^|-)[0-9a-f]{8}(?:\.md)$", name.rpartition("/")[2]):
+            if may_be_shortened(name.rpartition("/")[2]):
                 read = self._read(location, name)
                 if read is not None and read[0].shortened and not read[0].retired:
                     found.append(read[0])

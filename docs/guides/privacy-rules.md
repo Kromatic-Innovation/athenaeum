@@ -348,8 +348,8 @@ value in it, the old name stays as an alias and in the heading; add `--drop-old-
 leave it out there and in the file name. The command then names the pages whose links still have it.
 
 Whoever writes a page, a value nobody cleared in a new name, `preferred_name`, summary
-(`description`), alias or file name holds it, as one in the text does. What a page had there
-before does not hold it.
+(`description`), alias or file name holds it, as one in the text does. What others can see on that page already
+does not hold it, nor what is on the pages a merge takes together or in the undo copy you restore.
 
 ### Frontmatter fields
 
@@ -427,11 +427,12 @@ it had, and what it was to be written from stays where it is.
 - When another page of the same note was refused for a different reason, the note is tried
   again as it would be without the held page.
 - An answer stays open, an approved merge is not done, and a correction keeps its batch.
-- A rename, a split or a merge stops before it changes a page.
+- A split or a merge stops before it changes a page.
 - An undo that would bring such a value back restores nothing.
 
-A value that is already in the text of a page does not hold a later change to that page. It does
-hold the page when its text would go to a new page, as in a rename that changes the file name.
+A value that is already in the text of a page does not hold a later change to that page, nor a
+rename that changes its file name. It does hold when the text would go to another page, as in a
+split or a merge.
 `athenaeum privacy settle <uid>` has the librarian decide about the values on a page that is
 already there, and `athenaeum privacy settle --all` about every page. Both ask the model, and
 **every flagged value that you have not cleared leaves the page**, with a question for you when

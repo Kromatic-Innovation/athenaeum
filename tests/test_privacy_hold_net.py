@@ -415,7 +415,7 @@ def test_a_name_that_is_there_holds_nothing(store: Store) -> None:
     store.facade.pages.put(name, f"{head}---\n\nNew.\n".encode())
     store.facade.pages.put(name, f"{head}status: active\n---\n\nNew.\n".encode())
     # The value is on the page already, so a spelling that keeps it adds nothing.
-    text = head.replace("Home of Ann", "Ann's home")
+    text = head.replace("Home of Ann", "The home of Ann")
     store.facade.pages.put(name, f"{text}---\n\nNew.\n".encode())
 
 

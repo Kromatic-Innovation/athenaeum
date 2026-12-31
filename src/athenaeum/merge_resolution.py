@@ -18,6 +18,7 @@ vector index in :mod:`athenaeum.search`, which the record module may not import.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import hashlib
@@ -984,7 +985,7 @@ def _with_public_name(
     return render_frontmatter({**meta, "name": before or public.name}) + body, True
 
 
-def _held_refusal(exc: storage.HeldPublicWrite | UndecidedText) -> dict:
+def _held_refusal(exc: storage.HeldPublicWrite | UndecidedText | str) -> dict:
     """The merged page has a value nobody cleared, so nothing was merged (athenaeum#4002)."""
     return {
         "ok": False,
@@ -1843,30 +1844,6 @@ def _apply_fold_into_existing(
     one_page = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
     storage.carry_clears(store, from_pages, one_page, location=location)
 
-    # Step 1 — write the merged (coordinate-widened) draft body to the
-    # canonical target.
-    # The write replaces only the version the aliases above were read from: a page
-    # edited since is not overwritten with a draft built on its older text. This
-    # is the first mutation of the fold, so refusing here changes nothing.
-    try:
-        step_one_version = write_text(
-            target_path,
-            effective_draft_body,
-            expect=ANY if prior_target_version is None else prior_target_version,
-        )
-    except storage.HeldPublicWrite as exc:
-        return _held_refusal(exc)
-    except ConflictError:
-        return {
-            "ok": False,
-            "error_code": "fold_target_changed",
-            "message": (
-                f"fold target {target_path} changed while the fold was being "
-                "prepared; nothing was written. Re-run the merge."
-            ),
-            "resolved_block": None,
-        }
-
     # Step 3 — alias map, deduped. The draft body just written in step 1 may
     # carry its OWN frontmatter (a merge draft can legitimately open with
     # one) — that becomes the base we add aliases: onto, with the prior
@@ -1932,6 +1909,39 @@ def _apply_fold_into_existing(
             return render_frontmatter(merged_meta) + current_body
         return current_text
 
+    # athenaeum#4000: the page as both steps leave it, asked about before the first of them.
+    with contextlib.suppress(UnreadableFrontmatterError):  # refused below
+        final = _with_aliases(effective_draft_body)
+        if store.would_hold(target_path, final.encode("utf-8")):
+            return _held_refusal(
+                "the merged page, or a name or alias of it, would get a value a privacy rule "
+                "flags and nobody has decided about"
+            )
+
+    # Step 1 — write the merged (coordinate-widened) draft body to the
+    # canonical target.
+    # The write replaces only the version the aliases above were read from: a page
+    # edited since is not overwritten with a draft built on its older text. This
+    # is the first mutation of the fold, so refusing here changes nothing.
+    try:
+        step_one_version = write_text(
+            target_path,
+            effective_draft_body,
+            expect=ANY if prior_target_version is None else prior_target_version,
+        )
+    except storage.HeldPublicWrite as exc:
+        return _held_refusal(exc)
+    except ConflictError:
+        return {
+            "ok": False,
+            "error_code": "fold_target_changed",
+            "message": (
+                f"fold target {target_path} changed while the fold was being "
+                "prepared; nothing was written. Re-run the merge."
+            ),
+            "resolved_block": None,
+        }
+
     try:
         target_text, target_version = read_text_versioned(target_path)
         if target_text is None:
@@ -1947,7 +1957,7 @@ def _apply_fold_into_existing(
                 return None if replanned == current_text else replanned
 
             write_or_replan(target_path, final_target_text, target_version, _replan_aliases)
-    except UnreadableFrontmatterError as exc:
+    except (UnreadableFrontmatterError, storage.HeldPublicWrite) as exc:
         # athenaeum#4151: the page as stored cannot take the aliases. Put the
         # canonical back, unless someone else has edited it since step 1. Compared by
         # the version step 1's write returned, never by a re-read of the page.
@@ -1961,7 +1971,11 @@ def _apply_fold_into_existing(
                 pass
         return {
             "ok": False,
-            "error_code": "fold_unreadable_frontmatter",
+            "error_code": (
+                "held_for_privacy"
+                if isinstance(exc, storage.HeldPublicWrite)
+                else "fold_unreadable_frontmatter"
+            ),
             "message": (
                 f"fold refused: {exc}. "
                 + (
@@ -2700,7 +2714,12 @@ def resolve_merge(
             # athenaeum#4361: the kept page takes on values that nobody has confirmed.
             if refusal := _hold_refusal(store, _fold_sources, target_path, target_pm):
                 return refusal
-            with storage.undo_operation():  # one undo copy per page the fold replaces
+            shown = [
+                (Path(p).name, storage.read_file(Path(p)) or b"")
+                for p in (target_path, *_fold_sources)
+            ]
+            # One undo copy per page the fold replaces.
+            with storage.undo_operation(), storage.shown_openly(*shown):
                 fold_result = _apply_fold_into_existing(
                     target_pm,
                     target_path=target_path,

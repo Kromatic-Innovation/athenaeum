@@ -288,6 +288,7 @@ owner_settings 1 settings
 page_decompose 6 routines
 page_description 6 routines
 page_merge 0 foundation
+page_names 6 routines
 page_recompile 6 routines
 page_recompile_apply 6 routines
 page_recompile_generic 6 routines

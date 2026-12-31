@@ -137,6 +137,7 @@ from athenaeum.storage import (
     dir_view,
     local,
     read_undo,
+    shown_openly,
 )
 from athenaeum.verdicts import (
     LedgerIndex,
@@ -512,7 +513,8 @@ def _release_canonical(
     if not still_folded and isinstance(undo_id, str) and untouched is not None:
         try:
             before = read_undo(undo_id, cache_dir=cache_dir)
-            view.pages.put(canonical_path.name, before, expect=untouched)
+            with shown_openly((canonical_path.name, before)):  # the page had these names
+                view.pages.put(canonical_path.name, before, expect=untouched)
             return "restored"
         except (UndoError, ConflictError, HeldPublicWrite):
             pass  # aged out, edited just now, or held: only the aliases come off

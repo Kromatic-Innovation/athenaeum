@@ -679,21 +679,16 @@ def test_a_bullet_attached_to_the_page_it_is_about(root: Path, cleared: bool) ->
 
 
 @DECIDED
-def test_reslug_with_undecided_value_leaves_the_old_page(root: Path, cleared: bool) -> None:
+def test_a_page_under_another_file_name_shows_nothing_new(root: Path, cleared: bool) -> None:
     old = root / "wiki" / "aaaa0001-old-name.md"
     old.write_text(page("aaaa0001", "company", "Old Name", LINE), encoding="utf-8")
     store = facade_for(root)
     if cleared:
         clear(store, "aaaa0001")
     preview = build_rename_preview(store, "aaaa0001", "New Name", reslug=True)
-    if cleared:
-        apply_rename(store, preview, by="test")
-        (new,) = (root / "wiki").glob("*new-name.md")
-        assert LINE in new.read_text("utf-8") and not old.exists()
-        return
-    with pytest.raises(HeldPublicWrite, match="athenaeum privacy settle aaaa0001"):
-        apply_rename(store, preview, by="test")
-    assert LINE in old.read_text("utf-8") and not list((root / "wiki").glob("*new-name.md"))
+    apply_rename(store, preview, by="test")
+    (new,) = (root / "wiki").glob("*new-name.md")
+    assert LINE in new.read_text("utf-8") and not old.exists()
 
 
 def _describe(root: Path, path: Path) -> None:
@@ -909,13 +904,51 @@ def test_a_correction_brings_no_value_into_a_name(root: Path, field: str) -> Non
         "source": "api:enrichment-vendor",
         "observed_at": "2027-08-06T05:58:40Z",
     }
-    with pytest.raises(HeldPublicWrite):
-        process_correction_record(
-            record,
-            _envelope(submitter="enrichment-service"),
-            index=wiki_index(root / "wiki", reader=facade_for(root).content_reader()),
-            store=facade_for(root),
-            registry_entities={},
-            config={"librarian": {"corrections": {"fields": allowed}}},
-        )
+    done = process_correction_record(
+        record,
+        _envelope(submitter="enrichment-service"),
+        index=wiki_index(root / "wiki", reader=facade_for(root).content_reader()),
+        store=facade_for(root),
+        registry_entities={},
+        config={"librarian": {"corrections": {"fields": allowed}}},
+    )
+    assert done.disposition == "held-for-privacy" and EMAIL not in done.reason
     assert EMAIL not in path.read_text(encoding="utf-8")
+
+
+def test_a_held_correction_does_not_stop_the_others(root: Path) -> None:
+    from athenaeum.corrections import process_batch_file
+    from tests.store_support import wiki_index
+    from tests.test_corrections import _envelope
+
+    path = root / "wiki" / "cccc0001-ann.md"
+    path.write_text(page("cccc0001", "person", "Ann Reed", "Plain."), encoding="utf-8")
+    writer = "enrichment-service"
+    given = {"description": f"Call {EMAIL}", "status": "active", "current_title": "Printer"}
+    records = [
+        {
+            "record": "correction",
+            "target": {"uid": "cccc0001"},
+            "op": "set",
+            "field": field,
+            "value": value,
+            "source": "api:enrichment-vendor",
+            "observed_at": "2027-08-06T05:58:40Z",
+        }
+        for field, value in given.items()
+    ]
+    batch = root / "raw" / writer / "b.jsonl"
+    batch.parent.mkdir(parents=True)
+    envelope = _envelope(submitter=writer)
+    batch.write_text("\n".join(map(json.dumps, [envelope, *records])) + "\n", encoding="utf-8")
+    fields = {f: {"shape": "scalar", "writers": [writer]} for f in given}
+    process_batch_file(
+        batch,
+        envelope,
+        writer,
+        index=wiki_index(root / "wiki", reader=facade_for(root).content_reader()),
+        store=facade_for(root),
+        config={"librarian": {"corrections": {"fields": fields}}},
+    )
+    text = path.read_text(encoding="utf-8")
+    assert "status: active" in text and "current_title: Printer" in text and EMAIL not in text

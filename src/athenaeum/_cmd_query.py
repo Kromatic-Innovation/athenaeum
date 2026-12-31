@@ -1115,6 +1115,8 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
         return 0
     except storage.HeldPublicWrite as exc:  # athenaeum#4002: the old page is as it was
         print(f"error: {exc}", file=sys.stderr)
+        if not args.drop_old_name:
+            print("--drop-old-name leaves the old name out of the page", file=sys.stderr)
         return 1
     finally:
         lock.release()
