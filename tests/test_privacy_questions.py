@@ -102,11 +102,11 @@ def answer(root: Path, question: PendingQuestion, verdict: str, **who: Any) -> A
     return done.outcome
 
 
-def ingest(root: Path) -> None:
-    """What the nightly run does with answer files and ticked boxes."""
+def ingest(root: Path, *, code: int = 0) -> None:
+    """What the nightly run does with answer files and ticked boxes. It ends with *code*."""
     from athenaeum.cli import main
 
-    assert main(["ingest-answers", "--path", str(root)]) in (0, 1)
+    assert main(["ingest-answers", "--path", str(root)]) == code
 
 
 @pytest.fixture(params=[MAPPED, UNMAPPED, HISTORY], ids=["mapped", "unmapped", "history"])
@@ -656,7 +656,7 @@ def test_what_an_answer_is_called_is_never_read_from_a_file(
     with opened(root) as store:
         (before,) = list_pending_decisions(store)
     path = root / "wiki" / PRESENTATIONS
-    assert not path.exists() or before["id"] not in path.read_text(encoding="utf-8")
+    assert not path.exists()  # nothing of it is stored
     _forge(root, how)
     with opened(root) as store:
         (after,) = list_pending_decisions(store)
@@ -729,13 +729,12 @@ def test_a_ticked_box_waits_for_the_run_that_reads_it(
     _edit_queue(root, old="- [ ] Is the value", new="- [x] Is the value")
     _edit_queue(root, old="**Fingerprint**:", new="private\n\n**Fingerprint**:")
     compile_store(root, Model({}), monkeypatch)
-    assert len(questions(root)) <= 1 and _open(root) == []
-    if questions(root):
-        from athenaeum.doctor import check_privacy_questions
+    assert len(questions(root)) == 1 and _open(root) == []
+    from athenaeum.doctor import check_privacy_questions
 
-        with opened(root) as store:
-            row = check_privacy_questions(load_config(root), store)
-        assert "1 with an answer in the queue file" in row.detail and row.status == "ok"
+    with opened(root) as store:
+        row = check_privacy_questions(load_config(root), store)
+    assert "1 with an answer in the queue file" in row.detail and row.status == "ok"
     ingest(root)
     compile_store(root, Model({}), monkeypatch)
     assert _open(root) == [] and _unasked(root) == 0 and EMAIL not in text_of(root, PAGE)
@@ -899,8 +898,9 @@ def test_an_answer_waits_while_the_private_place_cannot_be_read(
     (asked,) = questions(root)
     (root / "vault").rename(root.parent / "away")
     assert not answer(root, asked, "not private").applied and ledger_rows(root) == []
-    if (root / "vault").exists():
-        (root / "vault").rename(root.parent / "empty")
+    # Opening the store made an empty one.
+    assert not [p for p in (root / "vault").rglob("*.md")]
+    (root / "vault").rename(root.parent / "empty")
     (root.parent / "away").rename(root / "vault")
     with opened(root) as store:
         assert settle_question(store, load_config(root), asked, "not private")[0] == "applied"
@@ -1240,10 +1240,9 @@ def test_approve_writes_nothing_when_the_records_cannot_be_used(
     (root / "vault").rename(tmp_path / "away")
     assert not answer(root, asked, "approve").applied
     assert not (root / "privacy-rules").exists() and ledger_rows(root) == []
-    if (root / "vault").exists():
-        import shutil
-
-        shutil.rmtree(root / "vault")
+    # Opening the store made an empty one.
+    assert not [p for p in (root / "vault").rglob("*.md")]
+    (root / "vault").rename(tmp_path / "empty")
     (tmp_path / "away").rename(root / "vault")
     assert answer(root, asked, "approve").applied and (root / "privacy-rules").exists()
 
@@ -1490,7 +1489,7 @@ def test_an_answer_counts_only_for_the_page_the_question_named(
     page = COMPANY_UID if how == "moved" else UID
     assert {(r["page"], r["outcome"]) for r in ledger_rows(root)} == {(page, "clear")}
     with opened(root) as store:
-        assert {b.page for b in awaiting_put_back(store, load_config(root))} <= {page}
+        assert {b.page for b in awaiting_put_back(store, load_config(root))} == {page}
 
 
 def test_private_counts_wherever_the_value_is_now(

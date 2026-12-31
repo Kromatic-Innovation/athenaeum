@@ -610,7 +610,8 @@ def test_the_note_of_a_held_page_is_in_no_commit(
     note(root, 1, "Nothing about anybody.\n")  # so that the next run commits something
     if why != "a read failed":
         compile_store(root, model, monkeypatch, batch=batch)
-    assert _committed(root, PRIVATE_EMAIL) <= {"wiki/_pii-allowlist.yml"}
+    listed = set() if why == "nobody decided" else {"wiki/_pii-allowlist.yml"}
+    assert _committed(root, PRIVATE_EMAIL) == listed
 
 
 @TRANSPORTS
