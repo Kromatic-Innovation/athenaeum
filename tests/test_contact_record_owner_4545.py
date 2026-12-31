@@ -374,6 +374,70 @@ def test_a_rename_that_was_stopped_before_the_old_page_went_is_finished(
     assert records(root) == {"aaaa0005": ["jane.doe@acme.example.com"]}
 
 
+def _stopped(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], Path, Path]:
+    """A rename that was killed when the new page stood and the old one was not removed."""
+    from athenaeum import storage_migrate
+
+    argv = _named_by_address(root)
+
+    def end(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage_migrate, "erase_file", end)
+        with pytest.raises(KeyboardInterrupt):
+            main(argv)
+    return argv, root / "wiki" / "aaaa0005-jane-doe-at-acme.md", root / "wiki" / "jane-doe.md"
+
+
+@pytest.mark.parametrize("changed", ["old", "new"])
+def test_a_stopped_rename_leaves_both_pages_when_one_was_changed(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], changed: str
+) -> None:
+    argv, old, new = _stopped(root, monkeypatch)
+    page_changed = old if changed == "old" else new
+    page_changed.write_text(page_changed.read_text("utf-8") + "\nAdded later.\n", "utf-8")
+    before = old.read_bytes(), new.read_bytes()
+    capsys.readouterr()
+    assert main([*argv, "--list-deferred"]) == 1
+    assert (old.read_bytes(), new.read_bytes()) == before
+    assert f"{old.name}\tjane-doe.md has the same uid and other text" in capsys.readouterr().out
+    assert main(["storage", "migrate-pii", "--path", str(root), "--page", str(old),
+                 "--rename-only", "--apply"]) == 1  # fmt: skip
+    assert (old.read_bytes(), new.read_bytes()) == before
+
+
+def test_a_date_on_the_new_page_does_not_keep_a_stopped_rename_open(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argv, old, new = _stopped(root, monkeypatch)
+    text = new.read_text("utf-8").replace("type:", "updated: '2024-05-06'\ntype:")
+    new.write_text(text, "utf-8")
+    assert main(argv) == 0
+    assert not old.exists() and new.read_text("utf-8") == text
+
+
+def test_two_pages_of_one_uid_are_both_left(root: Path) -> None:
+    argv = _named_by_address(root)
+    old, new = root / "wiki" / "aaaa0005-jane-doe-at-acme.md", root / "wiki" / "jane-doe.md"
+    new.write_text(page("aaaa0005", "person", "Jane Doe", "Another page."), encoding="utf-8")
+    before = old.read_bytes(), new.read_bytes()
+    assert main(argv) == 1
+    assert (old.read_bytes(), new.read_bytes()) == before
+
+
+@pytest.mark.parametrize("more", [[], ["--rename-only"]], ids=["values", "rename"])
+@pytest.mark.parametrize("target", ["--page", "--all"])
+def test_a_page_that_is_not_text_is_named_and_the_command_fails(
+    root: Path, capsys: pytest.CaptureFixture[str], target: str, more: list[str]
+) -> None:
+    bad = root / "wiki" / "bad.md"
+    bad.write_bytes(b"\xff\xfe\x00")
+    aim = [target, str(bad)] if target == "--page" else [target]
+    assert main(["storage", "migrate-pii", "--path", str(root), *aim, *more, "--apply"]) == 1
+    assert "bad.md" in capsys.readouterr().err
+
+
 def test_a_rename_to_another_spelling_of_the_same_file_name_keeps_the_page(root: Path) -> None:
     """On a volume that folds case, `jane-doe.md` is the file `Jane-Doe.md`."""
     text = page("aaaa0005", "person", "jane.doe@acme.example.com", "Keep this.")
@@ -411,7 +475,9 @@ def test_migrate_pii_refuses_when_the_record_cannot_be_read(
     assert main(argv) != 0
     assert "cannot be read" in capsys.readouterr().err
     assert (there.read_text("utf-8"), path.read_text("utf-8")) == (text, before)
-    main(["storage", "migrate-pii", "--path", str(root), "--all", "--apply"])
+    assert main(["storage", "migrate-pii", "--path", str(root), "--all", "--apply"]) == 1
+    said = capsys.readouterr().out
+    assert "cannot be read; repair it" in said and "disagrees" not in said
     assert (there.read_text("utf-8"), path.read_text("utf-8")) == (text, before)
 
 

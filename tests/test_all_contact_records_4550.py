@@ -200,6 +200,10 @@ def test_a_file_that_is_not_text_does_not_stop_the_bounce_marks_of_others(root: 
     (root / "vault" / "a.md").write_bytes(b"\xff\xfe\x00")
     found = bounce_join.deliverability_for_page(root / "wiki" / PERSON_PAGE, root / "vault")
     assert [d.identifier for d in found] == ADDRESSES
+    for text in (f"uid: {PERSON_UID}", f"emails: {ADDRESSES[1]}"):  # one that may be hers does
+        (root / "vault" / "zz.md").write_bytes(f"---\n{text}\n---\n".encode("utf-16"))
+        with pytest.raises(UnicodeDecodeError):
+            bounce_join.deliverability_for_page(root / "wiki" / PERSON_PAGE, root / "vault")
 
 
 def test_two_addresses_that_bounced_before_anybody_had_them_stay_closed(root: Path) -> None:

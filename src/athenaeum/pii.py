@@ -2131,21 +2131,24 @@ class ExcludedRecordIndex:
             return []
         found = self.all_by_uid(wanted)
         found += [path for path in self.named_after(wanted) if path not in found]
-        if not self.named_after(""):
+        if not self.named_after("") and not self._unreadable:
             return found
         listed = [v for path in found for v in identifiers_on_record(read_bounce_record(path))]
         return found + [path for path in self.broken_about(wanted, listed) if path not in found]
 
     def broken_about(self, uid: str, identifiers: Iterable[str] = ()) -> list[Path]:
         """The records whose fields cannot be read and that have *uid*, as a word, or one of
-        *identifiers* anywhere in them, or are called after *uid*."""
+        *identifiers* anywhere in them, or are called after *uid*. Also those that are not text,
+        when the index passes over them: to read one raises, as nobody knows its marks."""
         wanted = {normalize_identifier(value) for value in identifiers} - {""}
         word = re.compile(rf"(?<![\w-]){re.escape(uid)}(?![\w-])") if uid else None
         found = []
-        for path in self.named_after(""):
+        for path in [*self.named_after(""), *self._unreadable]:
             text = self._broken_text.get(path)
             if text is None:
-                text = self._broken_text[path] = _read_page_text(path)
+                data = dir_view(path.parent).pages.read(path.name) or b""
+                text = data.decode("utf-8", "replace").replace("\0", "")
+                self._broken_text[path] = text
             if (word is not None and (word.search(text) or path.stem == uid)) or (
                 wanted and wanted & _values_in(text)
             ):
@@ -4923,11 +4926,12 @@ def person_records(
     record that cannot be read and may be theirs is among them. *index*:
     one already built over *contacts_root*; else the surface is scanned once.
 
-    Looked up as the owner, and each record is read to compare its uid. A reader that reads
-    under its own right takes :meth:`ExcludedRecordIndex.records_of`.
+    Looked up as the owner, and each record *index* names is read to compare its uid. A
+    reader that reads under its own right takes :meth:`ExcludedRecordIndex.records_of`.
     """
     with internal_listing():
-        index = ExcludedRecordIndex(contacts_root) if index is None else index
+        if index is None:
+            return ExcludedRecordIndex(contacts_root).records_of(uid)  # read just now
         return [
             path
             for path in index.records_of(uid)
