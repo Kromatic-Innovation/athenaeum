@@ -265,6 +265,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   bounce marks. When one of them cannot be read, the answer is that the person is not to be mailed,
   and why. `athenaeum doctor` names whose mark was not seen, in the row `do_not_email_marks`
   (athenaeum#4550).
+- A do-not-email mark stays when a contact record is folded into another one. Versions up to 0.39.1
+  carried over its addresses only, so after an approved merge of two people the one who stayed had
+  both addresses and no mark, when only the contact record had it. The end of an address that stands
+  at the top of a bounce record, private sections, fields of your own and text below the fields are
+  carried as well; what has no place goes below the fields, under a heading that says where it is
+  from. A merge is refused while a contact record that may be the absorbed person's cannot be read.
+  `athenaeum doctor` names the people whose mark an earlier fold lost, in the row
+  `do_not_email_marks`: look at them once after the update (athenaeum#4556).
 - A contact record is only ever the one of the person its `uid` names. A new record whose file name
   is taken by somebody else gets another name, where versions 0.22.43 to 0.39.1 wrote into that
   file and changed its `uid`. This holds for every command that makes a contact record. Two runs

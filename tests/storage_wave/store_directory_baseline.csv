@@ -76,6 +76,7 @@ compiled_exempt,_load,1
 compiled_exempt,compiled_exempt_path,1
 compiled_exempt,mark_exempt,1
 contact_record_fold,fold_contact_records_after_merge,1
+contact_record_fold,refuse_unreadable_contacts,1
 contact_record_fold,settle_removed_uid_records_after_removal,1
 contact_record_repair,_read_wiki_facts,1
 contact_surface_lint,run_contact_surface_lint,1

@@ -2685,28 +2685,57 @@ def check_contact_record_owner(config: dict, store: StorageFacade) -> CheckResul
 
 
 def check_do_not_email_marks(config: dict, store: StorageFacade) -> CheckResult:
-    """WARN when a do-not-email mark was not seen before athenaeum#4550. Read-only."""
-    from athenaeum.contact_record_check import marks_not_seen_before
+    """WARN when versions up to 0.39.1 did not see a do-not-email mark (athenaeum#4550) or lost
+    one when contact records were folded (athenaeum#4556). Read-only."""
+    from athenaeum.contact_record_check import check_marks
     from athenaeum.storage import StorageConfigError
+
+    def told(people: list[str]) -> str:
+        more = f"; and {len(people) - 20} more" if len(people) > 20 else ""
+        return f"{'; '.join(people[:20])}{more}"
 
     name = "do_not_email_marks"
     try:
-        people = marks_not_seen_before(store, config)
+        found = check_marks(store, config)
     except StorageConfigError as exc:
         return CheckResult(name, "skip", f"storage config invalid: {exc}")
     except (OSError, ValueError) as exc:
         return CheckResult(name, "warn", f"the records could not be read ({type(exc).__name__})")
-    if not people:
-        return CheckResult(name, "ok", "every do-not-email mark was seen by earlier versions too")
-    more = f"; and {len(people) - 20} more" if len(people) > 20 else ""
-    return CheckResult(
-        name,
-        "warn",
-        f"{len(people)} person(s) are not to be mailed, by a contact record versions up to 0.39.1 "
-        f"did not look at, or one that cannot be read: {'; '.join(people[:20])}{more}",
-        fix="check whether they were mailed; the next `athenaeum run` puts a mark on the page, "
-        "and a record that cannot be read has to be repaired",
-    )
+    unseen, lost = found.not_seen, found.lost
+    said, fixes = [], []
+    if unseen:
+        said.append(
+            f"{len(unseen)} person(s) are not to be mailed, by a contact record versions up to "
+            f"0.39.1 did not look at, or one that cannot be read: {told(unseen)}"
+        )
+        fixes.append(
+            "check whether they were mailed; the next `athenaeum run` puts a mark on the page, "
+            "and a record that cannot be read has to be repaired"
+        )
+    if lost:
+        said.append(
+            f"{len(lost)} person(s) have no do-not-email mark now, and a contact record that had "
+            f"one was folded into theirs: {told(lost)}"
+        )
+        fixes.append(
+            "if the mark still holds, write `do_not_email: true` on their page; the record that "
+            "had it is beside theirs, with `.retired` at the end of its name"
+        )
+    if found.unjudged:
+        said.append(
+            f"{found.unjudged} retired contact record(s) could not be judged: they do not say "
+            "whether they were marked, or into whose record they were folded"
+        )
+        fixes.append(
+            "open the files whose names end with `.retired` beside the contact records, and see "
+            "whether one of these has a `do_not_email` mark"
+        )
+    if found.unread:
+        said.append(f"{found.unread} contact record(s) cannot be read, so their marks are unknown")
+        fixes.append("repair the contact records that cannot be opened or are not text")
+    if not said:
+        return CheckResult(name, "ok", "no do-not-email mark was overlooked or lost in a fold")
+    return CheckResult(name, "warn", ". ".join(said), fix=". ".join(fixes))
 
 
 #: advice the rows that read history share: a branch can be there with no commit

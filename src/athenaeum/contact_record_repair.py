@@ -47,13 +47,13 @@ from athenaeum.contact_record_fold import (
     duplicate_needs_review,
     fold_absorbed_contact_records,
     fold_duplicate_record,
-    holds_nothing_more,
     merge_contact_values,
     merge_duplicate_record,
     missing_values,
     orphaned_fact_entries,
     preferred_record,
     prune_orphan_fact_entries,
+    says_nothing_more,
     settle_removed_uid_records,
     uid_prefixed,
 )
@@ -384,8 +384,9 @@ def _classify_duplicate(uid: str, paths: list[Path], plan: ContactRepairPlan) ->
     if keep.parent != copy.parent:
         plan.duplicate_other_shape += 1
         return
-    copy_meta, keep_meta = pii.read_bounce_record(copy), pii.read_bounce_record(keep)
-    if holds_nothing_more(copy_meta, keep_meta):
+    copy_meta, copy_body = pii.read_record(copy)
+    keep_meta, keep_body = pii.read_record(keep)
+    if says_nothing_more(copy_meta, copy_body, keep_meta, keep_body):
         plan.duplicate_retire.append((uid, copy, keep))
         return
     reason = duplicate_needs_review(copy_meta, keep_meta)
