@@ -50,7 +50,7 @@ def write_config(root: Path, *page_rules: Any) -> None:
 
 
 def nobody_asked(model: Model) -> bool:
-    return model.asked == model.checked == []
+    return model.asked == []
 
 
 @LIVE_AND_BATCH

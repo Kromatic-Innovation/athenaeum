@@ -4,7 +4,8 @@
 
 A privacy rule says what one kind of private information is and the one place it
 goes. When the librarian compiles a page, it looks at each value a rule's detectors
-flag and decides whether the rule describes it. `to.in` is not about matches: it
+flag. What the rule describes goes to its private place, and so does what nobody has decided
+about: **a model takes values off a page, and only you let one stay**. `to.in` is not about matches: it
 applies to the named frontmatter field of new notes. A rule with `select` is about
 [whole pages](#keep-whole-pages-in-a-private-store).
 
@@ -60,7 +61,7 @@ loading. So does any other file in that folder or in a folder inside it, such as
 
 A detector only flags. A company's general address on the company's page and a
 person's home address look the same to a pattern, so the librarian reads the rule's
-description and the page, and decides:
+description and the page. Each value ends as one of these:
 
 - **match**: the value is what the rule describes. It moves to the rule's private
   place, and a pointer stands where it stood:
@@ -68,10 +69,12 @@ description and the page, and decides:
   include_sensitive=true to resolve]`. `read_entity` with `include_sensitive=true`
   shows the value to a caller who may read that place. A caller who may not gets
   `[sensitive:contact-details — value withheld]`, the same text for every value.
-- **clear**: the page shows that the value is not what the rule describes. It stays on
-  the page.
-- **unsure**: everything else. The value leaves the page as a match does, with a pointer,
-  and stays private while nobody decides. See the next section.
+- **clear**: you said that it may stay, by an answer or an entry in
+  `wiki/_pii-allowlist.yml`. It stays on the page. So does an address that is the page's own
+  name.
+- **unsure**: everything else, also what the librarian finds harmless. The value leaves the
+  page as a match does, with a pointer, and you are asked. It stays private until you answer.
+  See [When nobody is sure](#when-nobody-is-sure).
 
 When two flagged values share text, for example a line about pay that ends inside an
 address, and one of them leaves the page, the other leaves with it, also when it was
@@ -156,39 +159,26 @@ are, and the `attribution` commands work on them as before.
 
 Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed
 hash of the value, never the value. It holds for that page only, and it goes along when
-the page is merged into another or split into sub-pages. The question comes back when you
-change the rule's description or detectors. A value listed in `wiki/_pii-allowlist.yml`
-is cleared on every page for as long as the entry is there, also when the librarian
-decided otherwise before. A pointer that is already on a page stays; the value is kept
-when a note brings it in again. If the file is damaged, no
-clear in it counts until it is repaired, so values are held back, not published.
+the page is merged into another or split into sub-pages. A value listed in
+`wiki/_pii-allowlist.yml` is cleared on every page for as long as the entry is there, also when
+the librarian called it private before. A pointer that is already on a page stays; the value is
+kept when a note brings it in again. Only a person's answer or entry makes such a row, apart
+from the page's own name. A row that says a model wrote it counts for nothing. If the file is
+damaged, no clear in it counts until it is repaired, so values are held back, not published.
 
 The librarian makes one model call for a compiled text that has flagged values without a
 decision, and none for any other. That is one call for a page.
 
-A value stays only when the page shows that it may. For each value the model would leave on
-the page it has to copy the words that show it, at most two pieces. athenaeum looks for them
-on the page: words that are not there, or that are only the value and the name of its field,
-count for nothing, and it takes at least three. One is enough in a label on the value's own line,
-as in `Switchboard: ...`, or in the header of its table column, unless it only names the kind of
-value, such as `Tel` or `Mobile`. Then one second call for the page, about all these values together, reads
-the rule, each value, the name of its field, the words with the sentences beside them, and what
-the page says around the value: the sentences beside it, the headings it is under, the line that
-introduces its list or table, and the names of the columns. It does not read the whole page. It
-is asked whether anything there says the value is private after
-all, and whether the words show that it is not. Only a yes with nothing against it leaves the
-value on the page. Any other answer makes it unsure, so you get a question. When the second
-call fails or a limit is reached before it, the value is private too and a later run asks again.
-
-All of this goes by what the page says. A page that plainly states something false, for example
-that somebody's home number is the general line of a company, cannot be found out this way. In
-a script without spaces between words, such as Chinese, each character counts as a word here, so
-less is enough for the check on the page.
+The librarian answers "private", or that it is not sure. When it finds that the page shows a
+value to be something else, such as the shop's telephone number, that counts as not sure too. It
+then says in a few words what it takes the value for and copies the words of the page that say
+so. You see both with the question. athenaeum checks only that these words are on the page. No
+setting lets a model decide that a value may stay: when that was tried, no question and no model
+was good enough at it (`tests/evals/README.md` has the results).
 
 When a merge raises a
 question for you instead, the question text goes through the same step, and so does the
-page text the model returned with it, each in the same way. A sentence that was
-clear and lost a private value inside it is asked about once more. One call covers at
+page text the model returned with it, each in the same way. One call covers at
 most 40 values, about 8,000 characters of values and about 12,000 characters of the
 page: its start and the text around each value. A value that does not fit is unsure this
 time. Each call counts against the run's spend limits. Set `models.privacy` to choose
@@ -201,10 +191,13 @@ but it is checked, as the next section says.
 
 ## When nobody is sure
 
-A value the model is unsure about is private from the same compile on. You get one question
-for it on each page, in the same queue as the others (`athenaeum decisions list`). It names
+A flagged value that nobody has decided about is private from the same compile on. When the
+librarian does not call it private, you get one question for it on each page, in the same queue as the others (`athenaeum decisions list`). It names
 the page, the rule and the kind of value, never the value; `read_entity` with
-`include_sensitive=true` shows that. The answers:
+`include_sensitive=true` shows that. `athenaeum decisions list --include-sensitive` shows the
+value too and, when the librarian took it for something harmless, what for: "A model's view, not
+checked: the page seems to say it is the shop's telephone number", with the words of the page.
+It is a hint and can be wrong. Who may not read the value sees neither. The answers:
 
 - `private`: the value stays off this page and nobody asks again, also when an allowlist entry
   covers it.
@@ -218,6 +211,24 @@ them, and `one by one` gives you a question for each. When more values leave the
 the question is open, the question says the new number. An answer you gave to the old number is
 then refused as `stale`, so `not private` never covers a value you were not told about.
 `athenaeum decisions list --include-sensitive` shows the values of every question.
+
+How many questions to expect: one for each flagged value that is not called private, on each page
+it is on, and never more than three for one rule on one page in one run. List what you know to
+be public, such as your own switchboard, in `wiki/_pii-allowlist.yml` first; it is not asked
+about.
+
+A value waits for you only while a question about it is open. When its question is gone, for
+example because you deleted it from the queue, the next run asks again. An answer stands for its
+value on its page: `private` is not asked about again. `athenaeum doctor` counts the values that
+wait without a question, in the row `privacy_questions`; after a run there are none. You are not
+asked about a page that is retired.
+
+The questions, their text included, are read from `wiki/_pending_questions.md`, which is synced
+with your store. So before `not private` or `approve` counts, athenaeum works out from its private
+records and your pages what the question has to say and compares every word. If anything differs,
+your answer is refused as `stale`, nothing is written down, and the question is put right; read it
+again. The values and the model's view beside a question come from the private records, not from
+that file.
 
 Without an answer the value stays private, for good. No model is asked about it any more.
 Only a person can answer: an agent, triage and a client over HTTP cannot.
@@ -347,7 +358,8 @@ A value that is already in the text of a page does not hold a later change to th
 It does hold the page when its text would go to a new page, as in a rename that changes the
 file name. `athenaeum privacy settle <uid>` has the librarian decide about the values on a
 page that is already there, and `athenaeum privacy settle --all` about every page. Both ask
-the model. A value it is not sure about leaves the page too, and you get the question. When it
+the model, and **every flagged value that you have not cleared leaves the page**, with a question
+for you when the model does not call it private. When it
 does not answer, the page is left as it is. With `--dry-run` they count the values and write nothing.
 
 A page you have had for a long time can be held in this way after an upgrade, because newer

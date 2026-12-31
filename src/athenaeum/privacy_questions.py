@@ -5,9 +5,11 @@
 each page where it stands (:meth:`athenaeum.storage.Card.status`). :func:`review` runs after
 the pages of a run are written:
 
-* no model has answered yet: a model is asked again, with the text the pointer stands for;
-* a model was not sure, or failed to answer often enough: the owner gets one question for the
-  value on that page, through :func:`athenaeum.answers.raise_pending_question`;
+* no model has answered yet: a model is asked again, with the text the pointer stands for.
+  It can say that the value is private, and nothing else that counts;
+* any other answer, or none often enough: the owner gets one question for the value on that
+  page, through :func:`athenaeum.answers.raise_pending_question`. What a model took the value
+  for is shown beside it to who may read it (:func:`values_asked_about`);
 * the page was merged into another, or split: the status goes to where the pointer is now.
 
 It works from the cards and the pointers alone, so a run that stopped in between is caught up
@@ -25,9 +27,10 @@ from __future__ import annotations
 import copy
 import functools
 import hashlib
+import itertools
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +42,7 @@ from athenaeum.answers import (
     FORMER_ID_RE,
     PendingQuestion,
     parse_pending_questions,
+    question_as_read,
     raise_pending_question,
     reword_open_question,
 )
@@ -63,7 +67,6 @@ from athenaeum.privacy_decide import (
     waiting_since_now,
 )
 from athenaeum.privacy_rules import (
-    CLEAR,
     MATCH,
     PageRules,
     PrivacyRuleError,
@@ -74,7 +77,6 @@ from athenaeum.privacy_rules import (
 )
 from athenaeum.storage import (
     ASKED,
-    BY_LIBRARIAN,
     BY_OPERATOR,
     OUTCOME_CLEAR,
     OUTCOME_REVOKED,
@@ -118,6 +120,7 @@ __all__ = [
     "open_counts",
     "review",
     "settled_before",
+    "unasked_count",
     "settle_question",
     "values_asked_about",
     "withdrawn_rightly",
@@ -245,16 +248,22 @@ class _Open:
     status: str
     value: str
 
-    def advance(self, status: str) -> None:
-        self.cards.advance(self.card.record_id, self.page.ref, status)
+    def advance(self, status: str, seems: str = "") -> None:
+        self.cards.advance(self.card.record_id, self.page.ref, status, seems)
 
 
 def _undecided(status: str) -> bool:
     return status in (STATE_UNSURE, STATE_SINGLE) or status.startswith((WAITING, ASKED))
 
 
-def _fingerprint(key: ValueKey, page: str, value: str) -> str:
-    return key.exact(f"question\0{page}\0{key.of(value)}")[:16]
+def _fingerprint(
+    key: ValueKey, about: str, before: Collection[str], is_open: Collection[str]
+) -> str:
+    """The fingerprint of the question *about* something: that of the open one, else one that
+    no question had *before*. A question that is asked again is another question, so an
+    answer to the first can never count for it."""
+    ever = (key.exact(f"question\0{about}\0{n}")[:16] for n in itertools.count())
+    return next(one for one in ever if one in is_open or one not in before)
 
 
 def _open_values(
@@ -330,15 +339,12 @@ def _asked(status: str) -> bool:
     return status.startswith(ASKED) or status == STATE_MATCHED
 
 
-def _ask_again(
-    store: StorageFacade, config: dict[str, Any] | None, key: ValueKey, found: Iterable[_Open]
-) -> None:
+def _ask_again(found: Iterable[_Open]) -> None:
     """Ask a model about the values none has answered about yet, page by page."""
     by_page: dict[str, list[_Open]] = {}
     for one in found:
         by_page.setdefault(one.page.ref, []).append(one)
-    revisions = {rule.name: rule_revision(rule) for rule in active_rules(config)}
-    for ref, ones in by_page.items():
+    for ones in by_page.values():
         page = ones[0].page
         in_front = "".join(
             f"\n\n{name}: {one.card.pointer}" for one in ones if (name := _field_of(one.card))
@@ -351,15 +357,11 @@ def _ask_again(
             answer = answers.get(one.card.record_id)
             if answer is None and missed == NO_REPLY:
                 continue
-            if answer == CLEAR:
-                rule = one.cards.rule
-                row = Clear(ref, rule, revisions[rule], key.of(one.value), by=BY_LIBRARIAN)
-                append_clears(store, [row])
-                one.advance(STATE_PUT_BACK)
-            elif answer == MATCH:
-                one.advance(STATE_MATCHED)
+            if answer is None:
+                one.advance(f"{WAITING}1")
             else:
-                one.advance(f"{WAITING}1" if answer is None else STATE_UNSURE)
+                status = STATE_MATCHED if answer.decision == MATCH else STATE_UNSURE
+                one.advance(status, answer.seems)
         if missed == NO_REPLY:
             return  # nobody can be asked now; the next run tries again
 
@@ -445,6 +447,13 @@ def _field_to_offer(one: _Open, offered: set[str], config: dict[str, Any] | None
     return name
 
 
+#: Where the value of a question is shown.
+_WHERE_TO_READ = (
+    "The list of open decisions with include_sensitive=true shows the value, and what a model "
+    "took it for if it said so."
+)
+
+
 def _single_words(
     ones: Sequence[_Open], field: str | None, key: ValueKey, config: dict[str, Any] | None
 ) -> tuple[str, str, str]:
@@ -462,7 +471,7 @@ def _single_words(
             f"{page}. (rule {one.cards.rule})",
             f"The librarian took the field `{field}` off the page {page} because it holds "
             f"something rule {one.cards.rule} may describe. A pointer stands in its place. "
-            f"Read the page with include_sensitive=true to see the value.{named}\n"
+            f"{_WHERE_TO_READ}{named}\n"
             f"Answer `approve`: a new privacy rule keeps `{field}` private when a note brings "
             f"it in, on every page type. Its file is `{_rule_file(field)}`. This value stays "
             "private.\n"
@@ -475,9 +484,9 @@ def _single_words(
     kind = f"rule {one.cards.rule}, {_field_words(one, config)}"
     return (
         f"Is the value kept off the page {page} private? ({kind})",
-        f"The librarian took a value off the page {page} because it may be private ({kind}), "
-        "and no model could tell for sure. A pointer stands in its place. Read the page with "
-        f"include_sensitive=true to see the value.{named}\n"
+        f"The librarian took a value off the page {page} because it may be private ({kind}). "
+        f"Only you can say that it is not. A pointer stands in its place. {_WHERE_TO_READ}"
+        f"{named}\n"
         "Answer `private`: the value stays off this page, and nobody asks again.\n"
         "Answer `not private`: the value may stand on this page. That is written down now; "
         "the value itself is not back on the page yet.\n"
@@ -516,28 +525,51 @@ def _raise_question(
     return _was_raised(raised)
 
 
-def _reword_single(
+def _words(
+    question: PendingQuestion, ones: Sequence[_Open], key: ValueKey, config: dict[str, Any] | None
+) -> tuple[str, str, str]:
+    """What *question* has to say when it is about *ones*, from the records and pages alone."""
+    if question.conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
+        asked, text, page = _group_words(ones, key, config)
+        return asked, text, f"withheld values, {page}"
+    offers = question.conflict_type == PRIVACY_RULE_CONFLICT_TYPE
+    return _single_words(ones, _field_of(ones[0].card) if offers else None, key, config)
+
+
+def _shows(
+    question: PendingQuestion, ones: Sequence[_Open], key: ValueKey, config: dict[str, Any] | None
+) -> bool:
+    """Whether *question* says word for word what it has to when it is about *ones*.
+
+    It is read from the queue file, which is synced: whoever can write there could have the
+    owner read one page and answer for another. Only its former ids may stand in it as well.
+    """
+    source = f"{_SOURCE}{re.escape(ones[0].cards.rule)}:[0-9a-f]+"
+    if question.conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
+        source += ":[0-9a-f]+"
+    elif question.conflict_type == PRIVACY_RULE_CONFLICT_TYPE:
+        source += f":{re.escape(_field_of(ones[0].card) or '')}"
+    if not re.fullmatch(source, question.source):
+        return False
+    description = _FORMER.sub("", question.description)
+    shown = (question.question, description, question.entity)
+    wanted = question_as_read(*_words(question, ones, key, config))
+    return all(a.split() == b.split() for a, b in zip(shown, wanted, strict=True))
+
+
+def _reword(
     store: StorageFacade,
     question: PendingQuestion,
     ones: Sequence[_Open],
     key: ValueKey,
     config: dict[str, Any] | None,
-) -> None:
-    """Make the open *question* about one value name the page the value is on now. An answer
-    to what it said before is stale then."""
-    offers = question.conflict_type == PRIVACY_RULE_CONFLICT_TYPE
-    field = question.source.split(":", 3)[3] if offers else None
-    asked, text, entity = _single_words(ones, field, key, config)
-    same = " ".join(asked.split()) == " ".join(question.question.split())
-    if same and _shows(question, ones, key):
-        return
-    _reword(store, question, asked, text, entity)
-
-
-def _reword(
-    store: StorageFacade, question: PendingQuestion, asked: str, text: str, entity: str
 ) -> bool:
-    """A new question line gives a new id; the text keeps the old ones for who still has one."""
+    """Make the open *question* say what it is about now: *ones*, each on its page. ``False``
+    when it is not open any more. An answer to what it said before is stale then."""
+    if _shows(question, ones, key, config):
+        return True
+    asked, text, entity = _words(question, ones, key, config)
+    # A new question line gives a new id; the text keeps the old ones for who still has one.
     before = FORMER_ID_RE.findall(question.description)
     if asked != question.question:
         before.append(question.id)
@@ -559,20 +591,14 @@ def _page_mark(key: ValueKey, page: str) -> str:
     return key.exact(f"page\0{page}")[:16]
 
 
-#: In the text of a question: which values it is about, and on which pages.
-_LIST = re.compile(r"\(list ([0-9a-f]{16})\)")
+#: The former ids in the text of a question.
+_FORMER = re.compile(rf"\s*{FORMER_ID_RE.pattern}")
 
 
 def _list_mark(key: ValueKey, ones: Iterable[_Open]) -> str:
     """Stands for exactly the values *ones*, each on its page."""
     listed = sorted({f"{one.card.record_id} {one.page.ref}" for one in ones})
     return key.exact("list\0" + "\0".join(listed))[:16]
-
-
-def _shows(question: PendingQuestion, ones: Iterable[_Open], key: ValueKey) -> bool:
-    """Whether *question* says of exactly the values *ones*, each on its page, what it asks."""
-    shown = _LIST.search(question.description)
-    return shown is not None and shown.group(1) == _list_mark(key, ones)
 
 
 def _group_words(
@@ -591,10 +617,11 @@ def _group_words(
     return (
         f"Are the values kept off the page {page} private? (rule {rule})",
         f"{len(ones)} values. The librarian took them off the page {page} because they may be "
-        f"private (rule {rule}), and no model could tell for sure. A pointer stands in the "
+        f"private (rule {rule}). Only you can say that they are not. A pointer stands in the "
         "place of each. When more values of this rule leave the page, this question is about "
         "them too, and their number here changes. The list of open decisions with "
-        f"include_sensitive=true shows the values, and so does the page.{named}\n"
+        "include_sensitive=true shows the values, and what a model took each for if it said "
+        f"so.{named}\n"
         "Answer `private`: all of them stay off this page, and nobody asks again.\n"
         f"Answer `not private`: these {len(ones)} may stand on this page. That is written "
         "down now; the values themselves are not back on the page yet.\n"
@@ -620,13 +647,17 @@ def _in_its_name(one: _Open) -> bool:
 
 
 def _raise_group(
-    store: StorageFacade, ones: list[_Open], key: ValueKey, config: dict[str, Any] | None
+    store: StorageFacade,
+    ones: list[_Open],
+    before: Collection[str],
+    key: ValueKey,
+    config: dict[str, Any] | None,
 ) -> str | None:
     """One question for all of *ones*, values of one rule on one page. Its fingerprint, or
     ``None`` when it could not be raised."""
     rule, ref = ones[0].cards.rule, ones[0].page.ref
     ids = "\0".join(sorted(one.card.record_id for one in ones))
-    fingerprint = key.exact(f"questions\0{ref}\0{rule}\0{ids}")[:16]
+    fingerprint = _fingerprint(key, f"{ref}\0{rule}\0{ids}", before, ())
     question, text, page = _group_words(ones, key, config)
     raised = raise_pending_question(
         _wiki(store) / _PENDING,
@@ -638,21 +669,6 @@ def _raise_group(
         conflict_type=PRIVACY_GROUP_CONFLICT_TYPE,
     )
     return fingerprint if _was_raised(raised) else None
-
-
-def _reword_group(
-    store: StorageFacade,
-    question: PendingQuestion,
-    ones: Sequence[_Open],
-    key: ValueKey,
-    config: dict[str, Any] | None,
-) -> bool:
-    """Make the open *question* say what it is about now: *ones*. ``False`` when it is not
-    open any more. An answer to what it said before is stale then."""
-    asked, text, page = _group_words(ones, key, config)
-    if question.question == asked and _shows(question, ones, key):
-        return True
-    return _reword(store, question, asked, text, f"withheld values, {page}")
 
 
 def asked_count(
@@ -728,7 +744,7 @@ def _review(store: StorageFacade, config: dict[str, Any] | None, key: ValueKey) 
         if one.status.startswith(WAITING) and (one.card.record_id, one.page.ref) not in fresh
     ]
     if waiting:
-        _ask_again(store, config, key, waiting)
+        _ask_again(waiting)
         found = list(_open_values(store, config, key, replaced))
     if replaced:
         # A question about several values goes on while it has one of them left.
@@ -756,20 +772,30 @@ def _open_now(store: StorageFacade, fingerprint: str) -> PendingQuestion | None:
 def _raise_due(
     store: StorageFacade, config: dict[str, Any] | None, key: ValueKey, found: Sequence[_Open]
 ) -> int:
-    """Raise the questions the owner is due for the values *found*; how many."""
+    """Raise the questions the owner is due for the values *found*; how many.
+
+    A value waits for the owner only while a question in the queue is about it. When its
+    question is gone, it is asked about again, unless the owner said that it is private here:
+    that stands.
+    """
     due: dict[tuple[str, str], list[_Open]] = {}
     before, offered = _raised_before(store)
+    clears = read_clears(store)
+    queue = _privacy_questions(store)
+    in_queue = {question.fingerprint for question in queue}
     for one in found:
-        if one.status.startswith(ASKED) and one.status.removeprefix(ASKED) not in before:
-            # Its question left the queue with a page that was private as a whole, and the
-            # pointer is on a page of the wiki again.
+        if one.status.startswith(ASKED) and one.status.removeprefix(ASKED) not in in_queue:
             one.cards.set_statuses(one.card.record_id, {one.page.ref: STATE_UNSURE})
             one.status = STATE_UNSURE
-        if one.status in (STATE_UNSURE, STATE_SINGLE):
+        if one.status not in (STATE_UNSURE, STATE_SINGLE) or one.page.retired:
+            continue
+        if clears.kept_private(one.page.ref, one.cards.rule, key.of(one.value)):
+            one.advance(STATE_MATCHED)
+        else:
             due.setdefault((one.cards.rule, one.page.ref), []).append(one)
     groups: dict[tuple[str, str], tuple[PendingQuestion, list[_Open]]] = {}
     cards_now = _with_open_ones(every_cards(store, config, key))
-    for question in _privacy_questions(store):
+    for question in queue:
         parts = question.source.split(":")
         if question.answered:
             continue
@@ -781,29 +807,35 @@ def _raise_due(
         if not _add_those_of_no_page(cards_now, asked, ones):
             continue
         if single:  # its page may have another name now, or be another page
-            _reword_single(store, question, ones, key, config)
+            _reword(store, question, ones, key, config)
             continue
         if ones:  # its page may have another name now
-            _reword_group(store, question, ones, key, config)
+            _reword(store, question, ones, key, config)
         if len(parts) == 4:
             groups[parts[1], parts[3]] = question, ones
     if not due:
         return 0
     raised = 0
+    is_open = {question.fingerprint for question in queue if not question.answered}
     for (rule, ref), ones in due.items():
+        # One question for every spelling of an address.
+        about = {
+            one.card.record_id: _fingerprint(key, f"{ref}\0{key.of(one.value)}", before, is_open)
+            for one in ones
+        }
         together = [one for one in ones if one.status == STATE_UNSURE]
-        values = {_fingerprint(key, ref, one.value) for one in together} - before
+        values = {about[one.card.record_id] for one in together} - is_open
         joined = None
         if together and (group := groups.get((rule, _page_mark(key, ref)))) is not None:
             # The question says so first: an answer to what it said before cannot cover them.
             current = _open_now(store, group[0].fingerprint)
-            if current is None or not _reword_group(
+            if current is None or not _reword(
                 store, current, [*group[1], *together], key, config
             ):
                 continue
             joined = current.fingerprint
         if joined is None and len(values) > _MOST_SINGLE:
-            joined = _raise_group(store, together, key, config)
+            joined = _raise_group(store, together, before, key, config)
             if joined is None:
                 continue
             raised += 1
@@ -812,17 +844,34 @@ def _raise_due(
                 one.advance(f"{ASKED}{joined}")
             ones = [one for one in ones if one.status == STATE_SINGLE]
         for one in ones:
-            fingerprint = _fingerprint(key, ref, one.value)
-            if fingerprint not in before:  # one question for every spelling of an address
-                same = [o for o in ones if _fingerprint(key, ref, o.value) == fingerprint]
+            fingerprint = about[one.card.record_id]
+            if fingerprint not in is_open:
+                same = [o for o in ones if about[o.card.record_id] == fingerprint]
                 if not _raise_question(store, same, fingerprint, offered, key, config):
                     continue
-                before.add(fingerprint)
+                is_open.add(fingerprint)
                 raised += 1
             one.advance(f"{ASKED}{fingerprint}")
     if raised:
         log.info("privacy: %d question(s) about withheld values raised", raised)
     return raised
+
+
+def unasked_count(store: StorageFacade, config: dict[str, Any] | None) -> int:
+    """How many values wait for the owner behind a pointer on a page while no question in the
+    queue is about them. Reads only. A run leaves none."""
+    pointers = _Pointers(store, config)
+    in_queue = {question.fingerprint for question in _privacy_questions(store)}
+    count = 0
+    for _, card in _every_card(store, config):
+        for ref, status in card.statuses.items():
+            if not _undecided(status) or status.startswith(WAITING):
+                continue
+            if status.startswith(ASKED) and status.removeprefix(ASKED) in in_queue:
+                continue
+            pages = pointers.carriers(card.record_id, [ref])
+            count += any(not page.retired for page in pages.values())
+    return count
 
 
 def _asked_now(store: StorageFacade, config: dict[str, Any] | None) -> set[str]:
@@ -853,9 +902,9 @@ def settle_question(
 
     ``applied``; ``held`` when it cannot be done now; ``refused`` when it is no answer, or
     *actor* may not give it; ``forbidden`` when this process may not use the private records;
-    ``stale`` when the question did not show every value ``not private`` would be about, or
-    named another page than the one a value is on now. All
-    but the first leave everything private and the question open.
+    ``stale`` when ``not private`` or ``approve`` answers a question that does not say, word
+    for word, what the records and pages make of it now. All but the first leave everything
+    private and the question open.
     Doing it twice is the same as once: the recorded decision is written first, then the
     cards, and a rule last, after everything it needs was checked. With *ask_now* the answer
     ``one by one`` raises the single questions here, and not in the next run.
@@ -886,7 +935,11 @@ def settle_question(
             if rule.why_not:
                 return "held", rule.why_not
         outcome, detail = _settle(
-            store, config, question, private=verdict != NOT_PRIVATE_VERDICT
+            store,
+            config,
+            question,
+            private=verdict != NOT_PRIVATE_VERDICT,
+            as_shown=verdict in (NOT_PRIVATE_VERDICT, RULE_VERDICT),
         )
         if outcome != "applied" or rule is None:
             return outcome, detail
@@ -933,8 +986,14 @@ def withdrawn_rightly(
 
 
 def _settle(
-    store: StorageFacade, config: dict[str, Any] | None, question: PendingQuestion, *, private: bool
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    question: PendingQuestion,
+    *,
+    private: bool,
+    as_shown: bool,
 ) -> tuple[str, str]:
+    """Record the answer. *as_shown*: only when the question says what it has to."""
     key = stored_key(store, config)
     if key is None:
         return "held", "the key of the value hashes is missing"
@@ -948,14 +1007,17 @@ def _settle(
         if _own_record(every, question):
             return "applied", "it was settled before"
         return "held", "the private record of the value cannot be read"
-    if not private and not _shows(question, found, key):
-        if question.conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
-            _reword_group(store, question, found, key, config)
-        else:
-            _reword_single(store, question, found, key, config)
+    if as_shown and not _shows(question, found, key, config):
+        _reword(store, question, found, key, config)
+        now = _open_now(store, question.fingerprint)
+        if now is None or not _shows(now, found, key, config):
+            return "stale", (
+                "the question was changed in the queue file and cannot be put right. Delete it "
+                "from wiki/_pending_questions.md; the next run asks again"
+            )
         return "stale", (
-            "the question was about other values or another page when it was shown; it is open "
-            "and up to date now, so read it again"
+            "the question did not say what it is about now, for example another page; it is "
+            "open and up to date now, so read it again"
         )
     rules = {rule.name: rule for rule in active_rules(config)}
     rows: dict[tuple[str, str, str], Clear] = {}
@@ -1153,24 +1215,27 @@ def values_asked_about(
     config: dict[str, Any] | None,
     fingerprint: str,
     allowed: Callable[[str], bool] | None = None,
-) -> list[str]:
-    """The values the question *fingerprint* is about, for an owner who asked to see them.
+) -> dict[str, str]:
+    """The values the question *fingerprint* is about, for an owner who asked to see them, each
+    with what a model took it for; empty when it said nothing that can be shown.
 
     Read as a reader of the page would (:class:`~athenaeum.storage.facade.VaultSpace`), so a
     caller who may not read a location gets nothing from it. *allowed* is one more check, by
     location.
     """
     asked = f"{ASKED}{fingerprint}"
-    found: dict[str, None] = {}
+    found: dict[str, str] = {}
     try:
         for cards, card in _every_card(store, config):
             if asked in card.statuses.values() and (allowed is None or allowed(cards.location)):
                 value = store.vault.read(cards.rule, card.record_id)
                 if value is not None:
-                    found[value] = None
+                    on = [page for page, status in card.statuses.items() if status == asked]
+                    views = [text for page, text in card.seems if page in on]
+                    found[value] = next(iter(views), found.get(value, ""))
     except AccessDenied:
-        return []  # this caller may not read the records at all
-    return list(found)
+        return {}  # this caller may not read the records at all
+    return found
 
 
 def open_counts(store: StorageFacade, config: dict[str, Any] | None) -> Mapping[str, int]:

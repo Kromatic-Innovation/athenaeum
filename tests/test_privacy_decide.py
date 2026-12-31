@@ -23,18 +23,27 @@ from athenaeum import (
 )
 from athenaeum.corrections import process_correction_record
 from athenaeum.models import EntityAction, TokenUsage, parse_frontmatter
-from athenaeum.pii_attribution import build_attribution_context, scrub_compiled_contact_tokens
+from athenaeum.pii_attribution import (
+    build_attribution_context,
+    scrub_compiled_contact_tokens,
+    value_key_for,
+)
 from athenaeum.pii_classification_decision import NOT_PII_CLASSES
 from athenaeum.pii_verdicts import record_not_pii
 from athenaeum.privacy_decide import (
-    PRIVACY_CONFIRM_SYSTEM,
     Settled,
     UndecidedText,
     deciding,
     settle_text,
 )
-from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE
-from athenaeum.storage import DiscardedPlacement, local
+from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE, default_rule
+from athenaeum.storage import (
+    Clear,
+    DiscardedPlacement,
+    append_clears,
+    local,
+    rule_revision,
+)
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE
 from athenaeum.storage.runlock import RunLock
@@ -44,8 +53,6 @@ from tests.privacy_support import (
     PERSON_PAGE,
     PERSON_UID,
     UNMAPPED,
-    checks,
-    confirmed,
     files_holding,
     flagged,
     ledger_rows,
@@ -84,18 +91,11 @@ class Client:
 
     def __init__(self, reply: Callable[[list[dict[str, Any]]], Any]) -> None:
         self.requests: list[dict[str, Any]] = []
-        #: The second looks at what was cleared, apart from the questions.
-        self.check_requests: list[dict[str, Any]] = []
-        self.confirm: Callable[[list[dict[str, Any]]], Any] = confirmed
         self._reply = reply
         self.messages = SimpleNamespace(create=self._create)
 
     def _create(self, **params: Any) -> Any:
         user = params["messages"][0]["content"]
-        if params["system"] == PRIVACY_CONFIRM_SYSTEM:
-            self.check_requests.append(params)
-            answer = self.confirm(checks(user))
-            return message(answer) if isinstance(answer, str) else answer
         self.requests.append(params)
         answer = with_reasons(self._reply(flagged(user)), user)
         return message(answer) if isinstance(answer, str) else answer
@@ -150,6 +150,13 @@ class Store:
             )
         assert out is not None
         return out
+
+    def let(self, *values: str, page: str = PERSON_UID) -> None:
+        """Write down that the owner said of *values* that they are not private on *page*."""
+        rule, context = default_rule(), self.context()
+        rev = rule_revision(rule)
+        keys = [value_key_for(context, value) for value in values]
+        append_clears(self.facade, [Clear(page, rule.name, rev, key, "operator") for key in keys])
 
     def company(self, text: str, client: Any = None, **kwargs: Any) -> Settled:
         return self.settle(
@@ -230,7 +237,7 @@ def test_what_cannot_be_asked_or_looked_up_is_undecided(
     if case == "no-client":
         client = None
     if case == "damaged-ledger":
-        store.settle(BODY, client)  # a clear is on record, and then a line is damaged
+        store.let(EMAIL)  # a clear is on record, and then a line is damaged
         (path,) = store.root.glob("wiki/_privacy_clears.jsonl")
         path.write_text(path.read_text(encoding="utf-8") + '{"v":1,"page"\n', encoding="utf-8")
     if case == "no-key":
@@ -275,9 +282,84 @@ def test_an_undecided_street_address_is_withheld_not_lost(store: Store, reply: s
 def test_a_value_no_model_answered_about_is_asked_again(store: Store) -> None:
     text = f"She lives at {STREET}."
     store.settle(text)
-    client = Client(decisions({STREET: CLEAR}))
+    client = Client(decisions({STREET: MATCH}))
     settled = store.settle(text, client)
-    assert len(client.requests) == 1 and settled.text == text
+    assert len(client.requests) == 1 and STREET not in settled.text
+    store.settle(text, client)
+    assert len(client.requests) == 1
+
+
+def _seems(store: Store, value: str) -> dict[str, str]:
+    """What the card of *value* says a model took it for, by page."""
+    (held,) = files_holding(store.root, value)
+    meta, _ = parse_frontmatter((store.root / held).read_text(encoding="utf-8"))
+    return dict(meta.get("seems") or {})
+
+
+def _said(value: str, **entry: Any) -> Client:
+    """A model that finds *value* harmless, with *entry* for what it says about it."""
+    return Client(
+        lambda items: json.dumps(
+            {
+                "decisions": [
+                    {"id": i["id"], "rule": i["rule"], "decision": CLEAR, **entry}
+                    if i["value"] == value
+                    else {"id": i["id"], "rule": i["rule"], "decision": UNSURE}
+                    for i in items
+                ]
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize("value", [EMAIL, STREET])
+def test_no_answer_of_a_model_lets_a_value_stay(store: Store, value: str) -> None:
+    """Whatever it says: the value leaves, nothing is written down as a clear, and what the
+    model took it for is on the private card only."""
+    text = f"The shop is at {value} for everybody."
+    settled = store.settle(text, _said(value, **{"as": "the shop's address", "because": text}))
+    assert value not in settled.text and settled.cleared == frozenset()
+    assert [o.decision for o in settled.outcomes] == [UNSURE]
+    assert ledger_rows(store.root) == []
+    assert _seems(store, value) == {PERSON_UID: f'the shop\'s address ("{text}")'}
+
+
+def test_an_answer_cannot_say_that_a_value_may_stay() -> None:
+    with pytest.raises(ValueError):
+        privacy_decide.Answer(CLEAR)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"as": "", "because": "The shop is at"},
+        {"as": "the shop's address", "because": ""},
+        {"as": "the shop's address", "because": "words that are not on the page"},
+        {"as": "the shop's address", "because": ["The shop is at"]},
+        {"as": "x" * 121, "because": "The shop is at"},
+        {"as": 7, "because": "The shop is at"},
+    ],
+    ids=["no-view", "no-words", "other-words", "a-list", "too-long", "a-number"],
+)
+def test_a_view_without_words_of_the_page_is_not_kept(store: Store, entry: dict[str, Any]) -> None:
+    store.settle(f"The shop is at {EMAIL} for everybody.", _said(EMAIL, **entry))
+    assert _seems(store, EMAIL) == {}
+
+
+def test_a_view_does_not_show_another_flagged_value(store: Store) -> None:
+    """Also not one that was decided about before, which the model is sent with the text."""
+    store.settle(f"Her number is {EMAIL_2}.", Client(decisions({EMAIL_2: MATCH})))
+    text = f"The shop is at {EMAIL}, she at {EMAIL_2.title()} or {STREET}."
+    given = {"as": f"the desk beside {STREET}", "because": text}
+    store.settle(text, _said(EMAIL, **given))
+    (view,) = _seems(store, EMAIL).values()
+    assert view == f'the desk beside [...] ("The shop is at {EMAIL}, she at [...] or [...].")'
+
+
+def test_a_view_is_one_line(store: Store) -> None:
+    text = f"The shop\nis at {EMAIL} for everybody."
+    store.settle(text, _said(EMAIL, **{"as": "the\nshop\x07", "because": "shop is\nat"}))
+    assert _seems(store, EMAIL) == {PERSON_UID: 'the shop ("shop is at")'}
 
 
 def test_a_failing_detector_stops_the_page(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,18 +398,18 @@ def test_one_call_covers_every_value_of_a_page(store: Store) -> None:
     client = Client(decisions({EMAIL: MATCH, GENERAL: CLEAR}))
     text = f"Write to {EMAIL} or {GENERAL}. Again: {GENERAL}."
     settled = store.settle(text, client)
-    assert len(client.requests) == 1
-    assert settled.text.count(GENERAL) == 2 and EMAIL not in settled.text
+    assert len(client.requests) == 1 and len(POINTER_RE.findall(settled.text)) == 3
+    assert GENERAL not in settled.text and EMAIL not in settled.text
 
 
 def test_a_value_the_model_cannot_be_shown_is_undecided(store: Store) -> None:
     many = " ".join(f"p{n}@example.com" + " x" * 500 for n in range(60))
-    client = Client(lambda items: decisions({i["value"]: CLEAR for i in items})(items))
+    client = Client(lambda items: decisions({i["value"]: MATCH for i in items})(items))
     settled = store.settle(many, client)
     shown = client.requests[0]["messages"][0]["content"]
     assert len(shown) < 40_000
-    assert {o.decision for o in settled.outcomes} == {CLEAR, UNSURE}
-    assert all(value in shown for value in settled.cleared)
+    assert {o.decision for o in settled.outcomes} == {MATCH, UNSURE}
+    assert sum(o.decision == MATCH for o in settled.outcomes) == len(flagged(shown))
 
 
 def test_only_values_with_their_surroundings_in_view_are_asked_about(store: Store) -> None:
@@ -344,7 +426,7 @@ def test_only_values_with_their_surroundings_in_view_are_asked_about(store: Stor
 def test_the_call_is_counted_under_its_own_knob(store: Store) -> None:
     usage = TokenUsage()
     store.settle(BODY, Client(decisions({EMAIL: CLEAR})), usage=usage)
-    assert usage.api_calls == 2  # the question, and the second look at the clear
+    assert usage.api_calls == 1
     assert set(usage.per_knob) == {"privacy"}
 
 
@@ -353,28 +435,29 @@ def test_the_call_is_counted_under_its_own_knob(store: Store) -> None:
 
 def test_ledger_never_contains_the_value(store: Store) -> None:
     value = "Ada.Quill@Home.Example.com"
-    store.settle(f"Write to {value} about it.", Client(decisions({value: CLEAR})))
+    _allow(store, value)
+    store.settle(f"Write to {value} about it.", Client(decisions({})))
     text = (store.root / "wiki" / "_privacy_clears.jsonl").read_text(encoding="utf-8")
     row = json.loads(text)
     for form in (value, value.lower(), pii.mask_contact_address(value), "Quill", "example"):
         assert form.lower() not in text.lower()
-    assert set(row) == {
-        "v", "page", "rule", "rev", "key", "outcome", "by", "model", "prompt", "at", "from",
-    }
+    assert set(row) == {"v", "page", "rule", "rev", "key", "outcome", "by", "at", "from"}
     assert row["key"] == pii_attribution.value_key_for(store.context(), value)
-    assert len(row["key"]) == len(row["rev"]) == len(row["prompt"]) == 64
+    assert len(row["key"]) == len(row["rev"]) == 64
 
 
 def test_a_clear_holds_for_its_page_only(store: Store) -> None:
-    store.company(f"Write to {GENERAL} about it.", Client(decisions({GENERAL: CLEAR})))
+    store.let(GENERAL, page=COMPANY_UID)
     client = Client(decisions({GENERAL: MATCH}))
     settled = store.settle(f"Write to {GENERAL} about it.", client)
     assert len(client.requests) == 1 and GENERAL not in settled.text
 
 
-def test_a_changed_description_asks_again(make: Callable[[dict[str, Any]], Store]) -> None:
+def test_what_the_owner_said_outlives_a_changed_description(
+    make: Callable[[dict[str, Any]], Store]
+) -> None:
     store = make(MAPPED)
-    store.settle(BODY, Client(decisions({EMAIL: CLEAR})))
+    store.let(EMAIL)
     rule = {
         "name": "contact-details",
         "description": "Any address at all.",
@@ -383,12 +466,24 @@ def test_a_changed_description_asks_again(make: Callable[[dict[str, Any]], Store
     }
     store.config = {**store.config, "privacy": {"rules": [rule]}}
     client = Client(decisions({EMAIL: MATCH}))
+    assert store.settle(BODY, client).text == BODY and client.requests == []
+
+
+def test_a_row_a_model_wrote_counts_for_nothing(store: Store) -> None:
+    """One from an earlier version, or one somebody added to a synced ledger."""
+    store.let(EMAIL)
+    path = store.root / "wiki" / "_privacy_clears.jsonl"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row |= {"by": "librarian", "model": "m", "prompt": "0" * 64}
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    client = Client(decisions({}))
     assert EMAIL not in store.settle(BODY, client).text
     assert len(client.requests) == 1
+    assert store.settle(BODY, ambient=False).cleared == frozenset()
 
 
 def test_a_recorded_clear_counts_outside_a_run(store: Store) -> None:
-    store.settle(BODY, Client(decisions({EMAIL: CLEAR})))
+    store.let(EMAIL)
     assert store.settle(BODY, ambient=False).cleared == {EMAIL}
     other = "Write to someone.else@example.com."
     assert _left(store.settle(other, ambient=False)) == (other, (), frozenset())
@@ -449,11 +544,12 @@ def test_the_index_of_the_cards_is_rebuilt(store: Store) -> None:
 
 def test_a_value_inside_a_longer_one_does_not_harm_it(store: Store) -> None:
     short, long = "ann@example.com", "joann@example.com"
-    client = Client(decisions({short: MATCH, long: CLEAR}))
+    store.let(long)
+    client = Client(decisions({short: MATCH}))
     text = f"{short} and the desk of the shop, {long}."
     settled = store.settle(text, client)
     assert settled.text.endswith(f"] and the desk of the shop, {long}.")
-    assert store.step(text, Client(decisions({long: CLEAR}))).endswith(f" of the shop, {long}.")
+    assert store.step(text, Client(decisions({}))).endswith(f" of the shop, {long}.")
 
 
 def test_a_page_named_by_the_address_keeps_it_without_a_question(store: Store) -> None:
@@ -468,7 +564,6 @@ def test_a_renamed_page_no_longer_keeps_the_address_it_was_named_by(store: Store
     store.settle(f"# {EMAIL}\n", client, name=EMAIL)
     settled = store.settle(BODY, client, name="Ada Quill")
     assert len(client.requests) == 1 and EMAIL not in settled.text
-    assert [r["outcome"] for r in ledger_rows(store.root)] == ["clear", "revoked"]
 
 
 # -- which rules act ------------------------------------------------------------------
@@ -499,11 +594,8 @@ def test_a_value_stays_only_when_every_rule_clears_it(
     }
     store = make({**MAPPED, "privacy": {"rules": [rule]}})
 
-    def reply(items: list[dict[str, Any]]) -> str:
-        words = {"contact-details": CLEAR, "client-contacts": MATCH}
-        return json.dumps({"decisions": [{**i, "decision": words[i["rule"]]} for i in items]})
-
-    client = Client(reply)
+    store.let(GENERAL, page=COMPANY_UID)  # under the shipped rule only
+    client = Client(decisions({GENERAL: MATCH}))
     settled = store.company(f"Write to {GENERAL} about it.", client)
     assert GENERAL not in settled.text and settled.cleared == frozenset()
     pointer = POINTER_RE.search(settled.text)
@@ -557,24 +649,18 @@ def _allow(store: Store, value: str) -> None:
     )
 
 
-@pytest.mark.parametrize("before", [MATCH, CLEAR, "stale", "taken-back"])
+@pytest.mark.parametrize("before", [MATCH, UNSURE])
 def test_the_allowlist_outranks_what_the_librarian_decided(store: Store, before: str) -> None:
-    client = Client(decisions({GENERAL: MATCH if before == MATCH else CLEAR}))
+    client = Client(decisions({GENERAL: before}))
     text = f"Write to {GENERAL} about it."
     store.company(text, client)
-    if before in ("stale", "taken-back"):
-        path = store.root / "wiki" / "_privacy_clears.jsonl"
-        row = json.loads(path.read_text(encoding="utf-8"))
-        row.update({"rev": "0" * 64} if before == "stale" else {"outcome": "revoked"})
-        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
     _allow(store, GENERAL)
     assert store.company(text, client).cleared == {GENERAL}
     assert len(client.requests) == 1
 
 
 def test_an_operator_who_took_a_clear_back_outranks_the_allowlist(store: Store) -> None:
-    client = Client(decisions({GENERAL: CLEAR}))
-    store.company(f"Write to {GENERAL} about it.", client)
+    store.let(GENERAL, page=COMPANY_UID)
     path = store.root / "wiki" / "_privacy_clears.jsonl"
     row = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(
@@ -682,7 +768,8 @@ def test_a_kept_value_does_not_shield_a_longer_undecided_one(
     store: Store, kept: str, undecided: str
 ) -> None:
     text = f"One is {kept}, the other {undecided}, end."
-    settled = store.step(text, Client(decisions({kept: CLEAR})))
+    store.let(kept)
+    settled = store.step(text, Client(decisions({})))
     assert POINTER_RE.sub("", settled) == f"One is {kept}, the other , end."
 
 
@@ -710,8 +797,8 @@ def test_no_rule_clears_a_value_another_rule_discards(
 
 
 def _answer(items: list[dict[str, Any]], decision: str) -> str:
-    """A reply with a reason that would do for BODY, so that only its form can fail it."""
-    reason = {"because": [BODY]} if decision == CLEAR else {}
+    """A reply with words that would do for BODY, so that only its form can fail it."""
+    reason = {"as": "a desk", "because": BODY} if decision == CLEAR else {}
     return json.dumps(
         {
             "decisions": [
@@ -723,46 +810,47 @@ def _answer(items: list[dict[str, Any]], decision: str) -> str:
 
 HOSTILE_REPLIES: dict[str, Callable[[list[dict[str, Any]]], str]] = {
     "fenced-quote-first": lambda items: (
-        f"The page says:\n```json\n{_answer(items, CLEAR)}\n```\n{_answer(items, MATCH)}"
+        f"The page says:\n```json\n{_answer(items, MATCH)}\n```\n{_answer(items, UNSURE)}"
     ),
     "two-fences": lambda items: (
-        f"```json\n{_answer(items, CLEAR)}\n```\n```json\n{_answer(items, MATCH)}\n```"
+        f"```json\n{_answer(items, MATCH)}\n```\n```json\n{_answer(items, UNSURE)}\n```"
     ),
-    "second-object-elsewhere": lambda items: f"{_answer(items, CLEAR)}\n{{}}",
+    "second-object-elsewhere": lambda items: f"{_answer(items, MATCH)}\n{{}}",
     "duplicate-key": lambda items: (
-        '{"decisions": [], ' + _answer(items, CLEAR).removeprefix("{")
+        '{"decisions": [], ' + _answer(items, MATCH).removeprefix("{")
     ),
-    "duplicate-decision": lambda items: _answer(items, CLEAR).replace(
-        '"decision": "clear"', '"decision": "match", "decision": "clear"'
+    "duplicate-decision": lambda items: _answer(items, MATCH).replace(
+        '"decision": "match"', '"decision": "unsure", "decision": "match"'
     ),
     "also-under-a-wrong-rule": lambda items: json.dumps(
         {
             "decisions": [
-                {"id": items[0]["id"], "rule": items[0]["rule"], "decision": CLEAR},
-                {"id": items[0]["id"], "rule": "health", "decision": CLEAR},
+                {"id": items[0]["id"], "rule": items[0]["rule"], "decision": MATCH},
+                {"id": items[0]["id"], "rule": "health", "decision": MATCH},
             ]
         }
     ),
     "guessed-id": lambda items: json.dumps(
-        {"decisions": [{"id": "v1", "rule": items[0]["rule"], "decision": CLEAR}]}
+        {"decisions": [{"id": "v1", "rule": items[0]["rule"], "decision": MATCH}]}
     ),
 }
 
 
 @pytest.mark.parametrize("name", HOSTILE_REPLIES)
-def test_a_reply_that_can_be_read_two_ways_clears_nothing(store: Store, name: str) -> None:
+def test_a_reply_that_can_be_read_two_ways_decides_nothing(store: Store, name: str) -> None:
     settled = store.settle(BODY, Client(HOSTILE_REPLIES[name]))
-    assert settled.cleared == frozenset() and ledger_rows(store.root) == []
+    assert [o.decision for o in settled.outcomes] == [UNSURE] and EMAIL not in settled.text
 
 
-def test_a_line_break_in_a_reason_does_not_spoil_the_reply(store: Store) -> None:
+def test_a_line_break_in_words_of_the_page_does_not_spoil_the_reply(store: Store) -> None:
     client = Client(lambda items: _answer(items, CLEAR).replace("about it", "about\n it"))
-    assert store.settle(BODY, client).cleared == {EMAIL}
+    store.settle(BODY, client)
+    assert _seems(store, EMAIL) == {PERSON_UID: f'a desk ("{BODY}")'}
 
 
 def test_one_answer_in_a_fence_is_read(store: Store) -> None:
-    client = Client(lambda items: f"Here:\n```json\n{_answer(items, CLEAR)}\n```\n")
-    assert store.settle(BODY, client).cleared == {EMAIL}
+    client = Client(lambda items: f"Here:\n```json\n{_answer(items, MATCH)}\n```\n")
+    assert [o.decision for o in store.settle(BODY, client).outcomes] == [MATCH]
 
 
 def test_the_ids_change_with_every_question(store: Store) -> None:
@@ -936,12 +1024,12 @@ def test_values_that_partly_overlap_leave_together(
 
 def test_a_number_beside_an_address_is_decided_on_its_own(store: Store) -> None:
     text = "Ring the desk on (555) 010-0177 12 Harbour Road, or (555-010-0177)."
-    client = Client(decisions({"(555) 010-0177": CLEAR, "12 Harbour Road": MATCH}))
+    client = Client(decisions({"12 Harbour Road": MATCH}))
     page = store.step(text, client)
     asked = [i["value"] for i in flagged(client.requests[0]["messages"][0]["content"])]
     assert asked == ["(555) 010-0177", "555-010-0177", "12 Harbour Road"]
     left = re.sub(r"\[sensitive:[^\]]*\]", "<>", page)
-    assert left == "Ring the desk on (555) 010-0177 <>, or (<>)."
+    assert left == "Ring the desk on <> <>, or (<>)."
 
 
 def test_an_undecided_address_around_a_withheld_value_can_be_read_back(
@@ -1109,35 +1197,19 @@ def test_a_sign_or_another_value_does_not_make_a_longer_number(
     assert re.sub(r"\[sensitive:[^\]]*\]", "<>", page) == want
 
 
-@pytest.mark.parametrize("cleared", ["whole", "rest"])
 def test_a_decision_counts_for_the_very_text_it_was_made_about(
-    make: Callable[[dict[str, Any]], Store], cleared: str
+    make: Callable[[dict[str, Any]], Store]
 ) -> None:
     """An address, and the same one after an email address took its postcode along."""
     routes = [{"page_type": "person", "fields": ["emails"], "to": []}]
     store = make({"storage": {**MAPPED["storage"], "routes": routes}})
-    client = Client(
-        lambda items: json.dumps(
-            {
-                "decisions": [
-                    {
-                        "id": i["id"],
-                        "rule": i["rule"],
-                        "decision": CLEAR if (i["value"] == STREET) == (cleared == "whole")
-                        else MATCH,
-                    }
-                    for i in items
-                ]
-            }
-        )
-    )
+    store.let(STREET)
+    client = Client(lambda items: decisions({i["value"]: MATCH for i in items})(items))
     text = f"One {STREET}. Two {STREET}x@yy.test. Three {STREET}."
     page = store.step(text, client)
-    assert page.count(STREET) == (2 if cleared == "whole" else 0)
-    assert page.count("[sensitive:") == (1 if cleared == "whole" else 2)
+    assert page.count(STREET) == 2 and page.count("[sensitive:") == 1
     asked = len(client.requests)
-    if cleared == "whole":  # what is left of the other is an address of its own now
-        assert store.step(page, client) == page and len(client.requests) == asked
+    assert store.step(page, client) == page and len(client.requests) == asked
 
 
 def test_a_place_that_lost_a_value_belongs_to_somebody(
@@ -1747,33 +1819,9 @@ def test_two_spellings_of_a_text_are_both_read_back(
 # -- who outranks whom -------------------------------------------------------------------
 
 
-def _ledger(store: Store, *changes: dict[str, Any]) -> None:
-    """Rewrite the one row of the ledger once for each of *changes*."""
-    path = store.root / "wiki" / "_privacy_clears.jsonl"
-    row = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
-    path.write_text("".join(json.dumps({**row, **c}) + "\n" for c in changes), encoding="utf-8")
-
-
-def test_the_allowlist_wins_over_a_match_although_the_page_has_its_own_clear(store: Store) -> None:
-    client = Client(decisions({GENERAL: CLEAR}))
-    text = f"Write to {GENERAL} about it."
-    store.company(text, client)
-    key = store.context().value_key_secret
-    assert key
-    client._reply = decisions({GENERAL: MATCH})
-    _ledger(store, {"rev": "0" * 64})
-    store.company(text, client)  # matched for this page
-    from athenaeum.privacy_rules import default_rule
-    from athenaeum.storage.clears import rule_revision
-
-    _ledger(store, {"rev": rule_revision(default_rule())})  # and a clear that counts
-    _allow(store, GENERAL)
-    assert store.company(text, client).cleared == {GENERAL}
-
-
 def test_a_card_of_pages_that_are_gone_does_not_undo_this_pages_clear(store: Store) -> None:
     text = f"Write to {GENERAL} about it."
-    store.company(text, Client(decisions({GENERAL: CLEAR})))
+    store.let(GENERAL, page=COMPANY_UID)
     store.settle(text, Client(decisions({GENERAL: MATCH})), page="cccc0003", name="Gone Page")
     client = Client(decisions({GENERAL: MATCH}))
     assert store.company(text, client).cleared == {GENERAL}
@@ -1787,7 +1835,7 @@ def test_a_clear_that_cannot_be_recorded_does_not_count(
         raise OSError("disk full")
 
     monkeypatch.setattr(privacy_decide, "append_clears", refuse)
-    settled = store.settle(BODY, Client(decisions({EMAIL: CLEAR})))
+    settled = store.settle(BODY, Client(decisions({})), name=EMAIL)
     assert settled.cleared == frozenset()
 
 

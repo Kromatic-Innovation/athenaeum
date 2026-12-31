@@ -816,11 +816,14 @@ def question_to_decision(
         "description": pq.description,
         "raised_by": pq.raised_by,
     }
-    if pq.previous_answer:
+    # The queue file is synced. Of a question about a withheld value only what an answer is
+    # checked against is shown, so nobody can add words the owner would go by.
+    checked = pq.conflict_type in PRIVACY_CONFLICT_TYPES
+    if pq.previous_answer and not checked:
         payload["previous_answer"] = pq.previous_answer
-    if with_proposal:
+    if with_proposal and not checked:
         payload["proposal"] = _extract_proposal_block(pq.raw_block)
-    subjects = _question_subjects(pq, resolver or SubjectResolver(None))
+    subjects = [] if checked else _question_subjects(pq, resolver or SubjectResolver(None))
     if subjects:
         payload["subjects"] = subjects
     return {
@@ -1774,7 +1777,8 @@ def _show_withheld_values(
     location: str | None = None,
     vault_read_allowed: Callable[[str], bool] | None,
 ) -> None:
-    """Add to each question about withheld values the values, as ``withheld_values``.
+    """Add to each question about withheld values the values, as ``withheld_values``, and what
+    a model took them for, by value, as ``model_views``.
 
     On the page being returned only, as :func:`_resolve_value_refs`: the queue never holds
     one (athenaeum#4000).
@@ -1794,9 +1798,15 @@ def _show_withheld_values(
     marks = {q.id: q.fingerprint for q in parse_pending_questions(pending)}
     for item in asked:
         mark = marks.get(str(item["id"]))
-        item["withheld_values"] = (
-            values_asked_about(store, config, mark, vault_read_allowed) if mark else []
-        )
+        values = values_asked_about(store, config, mark, vault_read_allowed) if mark else {}
+        item["withheld_values"] = list(values)
+        views = {
+            value: f"A model's view, not checked: the page seems to say it is {seems}"
+            for value, seems in values.items()
+            if seems
+        }
+        if views:
+            item["model_views"] = views
 
 
 def _shows_question_of(payload: Any, shows_rule: Callable[[str], bool]) -> bool:

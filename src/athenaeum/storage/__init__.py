@@ -30,7 +30,6 @@ __all__ = [
     # athenaeum#3999
     "ANY_PAGE",
     "BY_ALLOWLIST",
-    "BY_LIBRARIAN",
     "BY_NAME_FIELD",
     "BY_OPERATOR",
     "Cards",
@@ -610,7 +609,6 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         (
             "ANY_PAGE",
             "BY_ALLOWLIST",
-            "BY_LIBRARIAN",
             "BY_NAME_FIELD",
             "BY_OPERATOR",
             "Clear",

@@ -225,13 +225,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   ships, `contact-details`. A rule's `in:` already applies to the named frontmatter field
   of new notes. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3998).
-- `wiki/_privacy_clears.jsonl` records the values the librarian decided may stay on a
+- `wiki/_privacy_clears.jsonl` records the values you said may stay on a
   page, by a keyed hash and never the value. `athenaeum doctor` names the rules that do
   not act because a sensitivity class routes the same values (athenaeum#3999).
-- `athenaeum privacy settle` has the librarian decide about the flagged values on pages that
-  are already there, and `athenaeum privacy holds` lists the page writes that were held. The
-  run summary counts them and `athenaeum doctor` warns about recent ones. No value is ever
-  shown (athenaeum#4002).
+- `athenaeum privacy settle` takes the flagged values off pages that are already there, except
+  those you cleared, and asks you about each that the librarian does not call private.
+  `athenaeum privacy holds` lists the page writes that were held. The run summary counts them
+  and `athenaeum doctor` warns about recent ones. No value is ever shown (athenaeum#4002,
+  athenaeum#4000).
 - A note or memory held for privacy is tried again as soon as something that decides about it
   changes, such as the allowlist or a decision about its page. Until then no model is asked
   about it again. A hold for want of an answer, or because a detector failed or a recorded
@@ -240,12 +241,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The longest wait before a failed batch, or a file that waits after a failure that was not
   its own, is tried again is 20 hours instead of 24, so a nightly run that starts a little
   early does not skip it (athenaeum#4002).
-- A value the librarian is not sure about raises one question in the decision queue for each
+- **No model lets a flagged value stay on a page.** The librarian only takes values off. What it
+  does not call private is withheld too and raises one question in the decision queue for each
   page it was on, without the value in it. `private` keeps it off the page and is not asked
   again; `not private` is recorded, and the value may stand on that page (putting it back is
-  athenaeum#4001). Without an answer it stays private. While no model has answered, a model
-  is asked again on later runs and you are not; `athenaeum privacy holds` counts both. See
+  athenaeum#4001). Without an answer it stays private. When the librarian took the value for
+  something harmless, `athenaeum decisions list --include-sensitive` says what for, with the
+  words of the page, as a hint nobody checked. List what you know to be public in
+  `wiki/_pii-allowlist.yml`, and it is not asked about. See
   [When nobody is sure](docs/guides/privacy-rules.md#when-nobody-is-sure) (athenaeum#4000).
+- While no model has answered, a model is asked again on later runs and you are not;
+  `athenaeum privacy holds` counts both. A value whose question is gone from the queue is asked
+  about again, unless your answer stands. `athenaeum doctor` counts the values that wait without
+  a question, in the row `privacy_questions` (athenaeum#4000).
 - Frontmatter fields a note brings along are checked against the privacy rules too, each text
   and number in them on its own. One that is private, or not clear, leaves a pointer, and the
   rest of the field stays. When a setting names a private location for such values, the first
@@ -269,8 +277,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - When a run files contact values, a contact record that is not text is passed over with a
   warning instead of stopping the run. Reads that say whether somebody may be contacted
   still stop at such a file (athenaeum#3999).
-- Eval harness: a layer for privacy decisions that reports how often a private value is
-  wrongly cleared apart from everything else (athenaeum#3999).
+- Eval harness: layers for privacy decisions, with the public values that are hidden without a
+  question apart from everything else (athenaeum#3999, athenaeum#4000).
 
 ### Fixed
 

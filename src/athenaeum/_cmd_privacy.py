@@ -169,7 +169,10 @@ def _count(args: argparse.Namespace) -> int:
         print(
             "These pages stay as they are and can be edited. One is held only when its text "
             "would go to a new page, as in a rename, a split or a merge. Without --dry-run "
-            f"the model is asked about each page: at least {len(found)} question(s)."
+            f"the model is asked about each page, at least {len(found)} question(s) to it, and "
+            f"these {sum(by_rule.values())} value(s) leave their pages. You are asked about "
+            "each that the model does not call private; more than three of one rule on a page "
+            "are one question."
         )
     return 0
 

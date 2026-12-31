@@ -2490,6 +2490,26 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
     ]
 
 
+def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
+    """Whether every withheld value that waits for the owner has a question (athenaeum#4000)."""
+    from athenaeum.privacy_questions import unasked_count
+    from athenaeum.storage import READ_ERRORS, AccessDenied
+
+    try:
+        count = unasked_count(store, config)
+    except AccessDenied:
+        raise
+    except READ_ERRORS as exc:
+        why = f"the private records could not be read ({type(exc).__name__})"
+        return CheckResult("privacy_questions", "warn", why)
+    return CheckResult(
+        "privacy_questions",
+        "warn" if count else "ok",
+        f"{count} value(s) kept off a page wait for you without an open question",
+        fix="the next 'athenaeum run' asks about them" if count else "",
+    )
+
+
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     """One WARN row when a sensitivity class routes values on a pattern match alone.
 
@@ -3905,6 +3925,7 @@ def run_checks(
         *check_class_route_deprecation(config),
         *check_sleeping_privacy_rules(config),
         *check_privacy_holds(resolved_cache_dir),
+        _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),

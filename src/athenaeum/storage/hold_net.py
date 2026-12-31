@@ -2,8 +2,8 @@
 """The last check before a page others may read is written (athenaeum#4002).
 
 The detectors of the privacy rules run on the page's body. A value they flag may be
-written when the page there now already has it, when a person said it is not private, or
-when the librarian cleared it for this page (:mod:`athenaeum.storage.clears`). Anything
+written when the page there now already has it, when a person said it is not private
+(:mod:`athenaeum.storage.clears`), or when it is the name of the page. Anything
 else holds the write: :class:`HeldPublicWrite` is raised, the page stays as it was, and
 whoever wrote keeps its source. The check never changes a byte.
 
@@ -27,7 +27,6 @@ import json
 import logging
 import os
 import re
-import time
 from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -57,7 +56,6 @@ from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.files import wiki_class
 from athenaeum.storage.clears import (
     ANY_PAGE,
-    BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
     CLEARS_FILENAME,
@@ -71,11 +69,8 @@ from athenaeum.storage.clears import (
     rule_revision,
 )
 from athenaeum.storage.flagged import flagged_spans
-from athenaeum.storage.routing import available_adapters
-from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
+from athenaeum.storage.screen import ScreeningError
 from athenaeum.storage.value_key import ValueKey
-from athenaeum.storage.wiki_dir import dir_view, in_memory
-from athenaeum.storage.withheld import card_from, card_location
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
@@ -113,8 +108,6 @@ STORED_NOWHERE = "stored-nowhere"
 #: Said for a page whose name may have the value in it.
 UNNAMED_PAGE = "(a page whose name is not shown)"
 
-#: The index :mod:`athenaeum.storage.cards` keeps beside the cards of a rule.
-_CARD_INDEX = "_index.jsonl"
 _SAFE_REF = re.compile(r"(?:name:)?[A-Za-z0-9._-]{1,200}\Z")
 #: What reading the records of a decision may raise. A denied read is an ``OSError``.
 READ_ERRORS = (
@@ -342,8 +335,6 @@ def uncleared(
         counts[(STORED_NOWHERE, STORED_NOWHERE)] += len(dropped)
     if values and decided is None:
         held.append(Held(UNREADABLE, DECISIONS, 0))
-    elif decided is not None and decided.unreadable:
-        held.append(Held(UNREADABLE, DECISIONS, 0))
     held += [Held(rule, detector, count) for (rule, detector), count in sorted(counts.items())]
     shown = shown_page(ref, (s for v in values for s in v.spellings))
     state = None if decided is None or not held else decided.state_for(shown)
@@ -396,9 +387,6 @@ class _Decided:
         self._names = names
         self._key, self._clears, self._patterns = key, clears, allowed.patterns
         self._allowed, self._said = allowed, said
-        #: Whether a record could not be read after all, so that the value was held.
-        self.unreadable = False
-        self._cards: dict[tuple[str, str], _CardFolder] = {}
 
     @classmethod
     def load(
@@ -442,10 +430,7 @@ class _Decided:
         return cls(store, config, rules, ref, names, key, with_rows, allowed, clears)
 
     def state_for(self, shown: str) -> str | None:
-        """What was read about the page, hashed (:func:`decisions_state`); ``None`` when a
-        record could not be read."""
-        if self.unreadable:
-            return None
+        """What was read about the page, hashed (:func:`decisions_state`)."""
         return decisions_state(self._config, self._said, self._allowed, shown)
 
     def lets_stay(self, value: _Value) -> bool:
@@ -455,18 +440,15 @@ class _Decided:
         if own is not None and own.by == BY_OPERATOR and own.outcome == OUTCOME_REVOKED:
             return False
         rev = rule_revision(rule)
-        standing = self._clears.standing(*slot, rev)
-        if standing is not None and standing.by != BY_LIBRARIAN:
+        if self._clears.standing(*slot, rev) is not None:
             return True
         if any(allowlist_matches(s, self._patterns) for s in value.spellings):
             return True
-        if (
+        return (
             own is not None
             and (own.by, own.outcome, own.rev) == (BY_NAME_FIELD, OUTCOME_CLEAR, rev)
             and self._is_the_name(rule, value)
-        ):
-            return True
-        return standing is not None and not self._is_withheld(rule, value)
+        )
 
     def _is_the_name(self, rule: PrivacyRule, value: _Value) -> bool:
         """Whether the page still has *value* as its name, which is what the row rests on."""
@@ -476,130 +458,6 @@ class _Decided:
             if s.rule is not None
         }
         return _identity(value.spellings[0], value.detector) in named
-
-    def _is_withheld(self, rule: PrivacyRule, value: _Value) -> bool:
-        """Whether the librarian also matched *value* for this page, as after a merge.
-
-        The decision step then takes it off the page, so a clear does not let it back on.
-        """
-        try:
-            location = card_location(rule, rule.field_of(value.detector), self._config)
-            slot = (location, rule.name)
-            if slot not in self._cards:  # read once for all values of this write
-                root = available_adapters(self._config)[location].resolve_root(
-                    self._store.directory()
-                )
-                self._cards[slot] = _CardFolder(root, rule.name, self._key)
-            by = self._key.exact if value.exact else self._key.of
-            keys = {by(s) for s in value.spellings}
-            return self._cards[slot].holds(keys, self._ref)
-        except ConfigFileError:
-            raise
-        except READ_ERRORS as exc:
-            self.unreadable = True
-            log.warning(
-                "privacy: the withheld values of rule %s cannot be used: %s",
-                rule.name,
-                type(exc).__name__,
-            )
-            return True
-
-
-#: The cards of a folder that its index does not name, as :meth:`_CardFolder._unnamed` last
-#: read them, and what they were read under. Kept while the process runs.
-_UNNAMED: dict[str, tuple[tuple[Any, ...], dict[str, set[str]]]] = {}
-#: How long a folder must be unchanged before a reading of it is kept: two changes in one
-#: tick of a coarse clock look like one.
-_SETTLED_NS = 2_000_000_000
-
-
-class _CardFolder:
-    """The withheld values of one rule in one location, read once for one write.
-
-    The index file is read each time. Listing the folder for the cards it does not name
-    takes long when there are thousands, so that is done again only after the folder, the
-    index or the key has changed. Every way the store writes a card changes the folder.
-    """
-
-    def __init__(self, root: Path, rule: str, key: ValueKey) -> None:
-        self._files, self._rule, self._key = dir_view(root).files, rule, key
-        self._folder = f"{VAULT_RECORD_DIR}/{rule}/"
-        raw = self._files.read(f"{self._folder}{_CARD_INDEX}")
-        named, self._ids = _indexed(raw)
-        found = local.probe(root / self._folder)
-        stamp = (
-            found.mtime_ns,
-            found.ctime_ns,
-            found.ino,
-            hashlib.sha256(raw or b"").digest(),
-            key.exact(""),
-        )
-        slot = str(root / self._folder)
-        kept = _UNNAMED.get(slot)
-        if found.mtime_ns is None or in_memory(root):
-            self._unnamed_pages = self._unnamed(named)
-        elif kept is not None and kept[0] == stamp:
-            self._unnamed_pages = kept[1]
-        else:
-            settled = time.time_ns() - found.mtime_ns > _SETTLED_NS
-            self._unnamed_pages = self._unnamed(named)
-            if settled:
-                _UNNAMED[slot] = (stamp, self._unnamed_pages)
-
-    def _unnamed(self, named: set[str]) -> dict[str, set[str]]:
-        """The pages a value is to stay off, by its hash, of each card not in *named*."""
-        pages: dict[str, set[str]] = {}
-        for listed in self._files.list(self._folder, recursive=False, pattern="*.md"):
-            if listed.key.name.removeprefix(self._folder).removesuffix(".md") in named:
-                continue  # the index says what it holds
-            try:
-                text = (self._files.read(listed.key.name) or b"").decode("utf-8")
-                card = card_from(text, self._rule)
-            except ValueError:
-                continue  # as the writer of the cards passes it over
-            if card is None:
-                continue
-            if card.held_in is not None:
-                keys = {card.held_in.key}
-            else:
-                value = card.value
-                keys = set() if value is None else {self._key.of(value), self._key.exact(value)}
-            for one in keys:
-                pages.setdefault(one, set()).update(filter(card.private_on, card.pages))
-        return pages
-
-    def holds(self, keys: set[str], page: str) -> bool:
-        """Whether a value with one of *keys* is to stay off *page*: matched, or undecided.
-
-        Raises:
-            ValueError: a card the index names for it is missing or damaged, so nobody knows.
-        """
-        if any(page in self._unnamed_pages.get(key, ()) for key in keys):
-            return True
-        for record_id in {i for key in keys for i in self._ids.get(key, ())}:
-            raw = self._files.read(f"{self._folder}{record_id}.md")
-            card = None if raw is None else card_from(raw.decode("utf-8"), self._rule)
-            if card is None:
-                raise ValueError("a card the index names cannot be read")
-            if card.private_on(page):
-                return True
-        return False
-
-
-def _indexed(raw: bytes | None) -> tuple[set[str], dict[str, set[str]]]:
-    """The cards the index file names, and which of them it names for each hash.
-
-    None at all when a line is damaged: every card is then read.
-    """
-    try:
-        rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
-        ids: dict[str, set[str]] = {}
-        for row in rows:
-            ids.setdefault(str(row["key"]), set()).add(str(row["id"]))
-        return {i for named in ids.values() for i in named}, ids
-    except (ValueError, KeyError, TypeError, RecursionError):
-        return set(), {}
-
 
 # ---------------------------------------------------------------------------
 # The report
