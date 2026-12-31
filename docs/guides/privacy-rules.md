@@ -320,19 +320,36 @@ have the value.
 
 A page's name is its file name too, and it stands in the index and in links, where no pointer can.
 So a flagged value is cut out of a name before a page is made, whether the librarian names it, a
-note brings the name or you rename a page: "Home of Ann: +1 415 555 0134" becomes "Home of Ann".
-When less than two words are left, the page gets a name like "Unnamed company 3f9a2c41". The last
-part is made from the value with your store's key and does not tell it; notes that name the same
-thing the same way meet on one page. In the text and heading of the page the value leaves a
-pointer, and you get the usual question. A value that was only in the name is put at the end of the
-text for that.
+note or a merge you approve brings the name, a page is split, or you rename one. The page gets a
+shortened name with a mark: "Ann Reed +1 415 555 0134" becomes "Ann Reed (3f9a2c41)", and a name
+that was nothing but a number "Unnamed company (3f9a2c41)". The mark is made from the page's own
+id and tells nothing of the value. For a memory page, whose id is that of a group of notes, it is
+made with your store's key, and the names of the note files leave the headings of that page. In
+the text and the heading the value leaves a pointer, and you get the usual question. A value that
+was only in the name is put at the end of the text for that. File names in links are cleaned in
+the same way, unless they are those of a page you have.
 
-After `not private` the value is back in the text and the heading, not in the name. To have it in
-the name, list it in `wiki/_pii-allowlist.yml` and rename the page:
+A shortened name never leads to another page: two notes that name different people "Ann Reed" and
+a number get two pages, and so do two notes about the same one. No later note joins such a page by
+its name, unless it says the full new name. Merge duplicates as any others. Pages you have already
+keep the names they have, and notes that say such a name still reach them. So a page with an old
+name and one with a shortened name can stand side by side for the same thing.
 
-    athenaeum entity rename --uid <uid> --name "Home of Ann: +1 415 555 0134" --apply
+The question says when a name was shortened and what it is now. `athenaeum privacy holds` lists
+those pages, also when there is no question, and `athenaeum doctor` and the summary of a run count
+them. After `not private` the value is back in the text and the heading, not in the name. To have
+it in the name, or when something was cut that is no address or number ("24 Hour Street Fair"),
+list it in `wiki/_pii-allowlist.yml` and rename the page:
 
-Only the allowlist lets a value into a name. Pages you have already keep the names they have.
+    athenaeum entity rename --uid <uid> --name "24 Hour Street Fair" --reslug --apply
+
+Only the allowlist lets a value into a name. When you rename an old page away from a name with a
+value in it, the old name stays as an alias and in the heading; add `--drop-old-name --reslug` to
+leave it out there and in the file name. The command then names the pages whose links still have it.
+
+Whoever writes a page, a value nobody cleared in a new name, `preferred_name`, summary
+(`description`), alias or file name holds it, as one in the text does. What a page had there
+before does not hold it.
 
 ### Frontmatter fields
 
@@ -442,8 +459,7 @@ What is not checked:
 
 - The frontmatter, and the lists of questions and merges. Only the text under the
   frontmatter is.
-- File names. A page called `ann-example-com.md` is written, when its name is not one the rules
-  flag, or when it was made in another way than the ones [above](#names-of-pages).
+- File names a detector does not know as a value. A page called `ann-example-com.md` is written.
 - Pages set aside, such as the copies in `wiki/_type_rejected/`. Search does not show them.
 - Pages that arrive by git, through a pull or a sync.
 

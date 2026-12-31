@@ -90,7 +90,7 @@ def cmd_privacy(args: argparse.Namespace) -> int:
 
 
 def _cmd_holds(args: argparse.Namespace) -> int:
-    from athenaeum.privacy_questions import awaiting_put_back, open_counts
+    from athenaeum.privacy_questions import awaiting_put_back, open_counts, short_names
     from athenaeum.privacy_settle import grouped_holds
     from athenaeum.storage import facade_for, hold_rows, load_config
 
@@ -106,8 +106,15 @@ def _cmd_holds(args: argparse.Namespace) -> int:
         {"page": page, "rule": rule, "values": count, "pointer": pointer}
         for (page, rule, pointer), count in sorted(waiting.items())
     ]
+    shortened = short_names(store, config)
     if args.json:
-        report = {"holds": groups, "withheld": counts, "answers_waiting": answers}
+        names = [{"name": name, "uid": uid} for name, uid in shortened]
+        report = {
+            "holds": groups,
+            "withheld": counts,
+            "answers_waiting": answers,
+            "shortened_names": names,
+        }
         print(json.dumps(report, indent=2))
         return 0
     print(
@@ -122,6 +129,13 @@ def _cmd_holds(args: argparse.Namespace) -> int:
             else "the page is gone or has no pointer to it any more, so it stays in its record"
         )
         print(f"{one['page']}  rule={one['rule']} values={one['values']}: {why}")
+    if shortened:
+        print(
+            f"{len(shortened)} page(s) got a name without a value a privacy rule flags. To "
+            'change one: athenaeum entity rename --uid <uid> --name "..." --apply'
+        )
+        for name, uid in shortened:
+            print(f"  {name}  uid={uid or '(none)'}")
     if not groups:
         print("No page write was held.")
         return 0

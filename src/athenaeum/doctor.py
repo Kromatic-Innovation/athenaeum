@@ -2491,11 +2491,12 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
 
 def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
     """Whether every withheld value that waits for the owner has a question (athenaeum#4000)."""
-    from athenaeum.privacy_questions import unasked_count
+    from athenaeum.privacy_questions import short_names, unasked_count
     from athenaeum.storage import READ_ERRORS, AccessDenied
 
     try:
         count, unread = unasked_count(store, config)
+        shortened = len(short_names(store, config))
     except AccessDenied:
         raise
     except READ_ERRORS as exc:
@@ -2505,7 +2506,9 @@ def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
         "privacy_questions",
         "warn" if count else "ok",
         f"{count} value(s) kept off a page wait for you without an open question"
-        + (f"; {unread} with an answer in the queue file no run has read yet" if unread else ""),
+        + (f"; {unread} with an answer in the queue file no run has read yet" if unread else "")
+        + (f"; {shortened} page(s) got a shortened name" if shortened else "")
+        + (" (athenaeum privacy holds)" if shortened else ""),
         fix="the next 'athenaeum run' asks about them" if count else "",
     )
 

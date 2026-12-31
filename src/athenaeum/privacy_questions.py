@@ -68,6 +68,7 @@ from athenaeum.decision_framing import (
     read_privacy_verdict,
 )
 from athenaeum.models import parse_frontmatter, resolve_page_type
+from athenaeum.page_names import was_shortened
 from athenaeum.privacy_decide import (
     NO_REPLY,
     Withheld,
@@ -152,6 +153,8 @@ _FIELD_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _SHOWN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
 #: The fingerprint of a question.
 _MARK = re.compile(r"[0-9a-f]{16}")
+#: A uid that can stand in a command.
+_SHOWN_UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}")
 _HIDDEN_PAGE = "a page whose name is not shown"
 #: More undecided values of one rule than this on one page are one question.
 _MOST_SINGLE = 3
@@ -189,6 +192,10 @@ class _Page:
     retired: bool = False
     location: str = ""
     name: str = ""
+    #: Empty when the page has none.
+    uid: str = ""
+    #: Whether its name lost a value when it was made.
+    shortened: bool = False
 
 
 class _Pointers:
@@ -238,8 +245,11 @@ class _Pointers:
         ref = clear_page_ref(meta.get("uid"), stem)
         title = str(meta.get("name") or "")
         retired = str(meta.get("status") or "") == "retired"
+        uid = str(meta.get("uid") or "").strip()
+        shortened = was_shortened(title, uid or str(meta.get("cluster_id") or ""))
         page_type = resolve_page_type(meta) or None
-        return _Page(ref, title, page_type, body, retired, location, name), text
+        page = _Page(ref, title, page_type, body, retired, location, name, uid, shortened)
+        return page, text
 
     @functools.cached_property
     def _every_page(self) -> tuple[dict[str, dict[str, _Page]], dict[str, tuple[str, str]]]:
@@ -270,6 +280,17 @@ class _Pointers:
         if found is None and (at := self._every_page[1].get(ref)) is not None:
             read = self._read(*at)
             found = None if read is None else read[0]
+        return found
+
+    def with_short_names(self) -> list[_Page]:
+        """The pages that got a shortened name and still have it. The mark is at the end of
+        the file name too, so only few files are read."""
+        found = []
+        for location, name in self._names:
+            if re.search(r"(?:^|-)[0-9a-f]{8}(?:\.md)$", name.rpartition("/")[2]):
+                read = self._read(location, name)
+                if read is not None and read[0].shortened and not read[0].retired:
+                    found.append(read[0])
         return found
 
     def carriers(self, record_id: str, expected: Iterable[str]) -> dict[str, _Page]:
@@ -514,7 +535,7 @@ def _single_words(
     page = " and ".join(
         dict.fromkeys(sorted(_page_words(each.page, each.value, config) for each in ones))
     )
-    named = _named_too(ones, config)
+    named, short = _named_too(ones, config), _short_name_words(ones, config)
     listed = f" (list {_list_mark(key, ones)})"
     if field is not None:
         return (
@@ -522,7 +543,7 @@ def _single_words(
             f"{page}. (rule {one.cards.rule})",
             f"The librarian took the field `{field}` off the page {page} because it holds "
             f"something rule {one.cards.rule} may describe. A pointer stands in its place. "
-            f"{_WHERE_TO_READ}{named}\n"
+            f"{_WHERE_TO_READ}{named}{short}\n"
             f"Answer `approve`: a new privacy rule keeps `{field}` private when a note brings "
             f"it in, on every page type. Its file is `{_rule_file(field)}`. This value stays "
             "private.\n"
@@ -538,7 +559,7 @@ def _single_words(
         f"Is the value kept off the page {page} private? ({kind})",
         f"The librarian took a value off the page {page} because it may be private ({kind}). "
         f"Only you can say that it is not. A pointer stands in its place. {_WHERE_TO_READ}"
-        f"{named}\n"
+        f"{named}{short}\n"
         "Answer `private`: the value stays off this page, and nobody asks again.\n"
         "Answer `not private`: the value goes back where its pointer stands on this page.\n"
         f"{_ALLOWLIST}\n"
@@ -666,7 +687,7 @@ def _group_words(
     # The name of a page is shown when none of the values is in it.
     shown = [next(iter(n)) if len(n) == 1 else _HIDDEN_PAGE for n in names.values()]
     page = " and ".join(dict.fromkeys(sorted(shown)))
-    named = _named_too(ones, config)
+    named, short = _named_too(ones, config), _short_name_words(ones, config)
     return (
         f"Are the values kept off the page {page} private? (rule {rule})",
         f"{len(ones)} values. The librarian took them off the page {page} because they may be "
@@ -674,7 +695,7 @@ def _group_words(
         "place of each. When more values of this rule leave the page, this question is about "
         "them too, and their number here changes. The list of open decisions with "
         "include_sensitive=true shows the values, and what a model took each for if it said "
-        f"so.{named}\n"
+        f"so.{named}{short}\n"
         "Answer `private`: all of them stay off this page, and nobody asks again.\n"
         f"Answer `not private`: these {len(ones)} go back where their pointers stand on "
         "this page.\n"
@@ -932,6 +953,36 @@ def unasked_count(store: StorageFacade, config: dict[str, Any] | None) -> tuple[
     return count, unread
 
 
+def short_names(
+    store: StorageFacade, config: dict[str, Any] | None
+) -> list[tuple[str, str]]:
+    """``(name, uid)`` of each page whose name lost a flagged value when it was made and that
+    nobody has renamed since. The uid is empty when the page has none."""
+    return sorted((page.title, page.uid) for page in _Pointers(store, config).with_short_names())
+
+
+def rename_command(uid: str) -> str:
+    """How the owner gives the page *uid* another name."""
+    return f'`athenaeum entity rename --uid {uid} --name "..." --apply`'
+
+
+def _short_name_words(ones: Iterable[_Open], config: dict[str, Any] | None) -> str:
+    """What the question about *ones* says when the name of their page was shortened."""
+    pages = {one.page.ref: one for one in ones if one.page.shortened}
+    said = ""
+    for _, one in sorted(pages.items()):
+        page, title = one.page, " ".join(one.page.title.split())
+        if not _page_words(page, one.value, config).startswith(title):
+            continue  # somebody put a value into it since
+        how = f": {rename_command(page.uid)}" if _SHOWN_UID.fullmatch(page.uid) else ""
+        said += (
+            f' The name of the page was shortened to "{title}", because a '
+            f"privacy rule flagged a part of it. If that part belongs there, list it in "
+            f"wiki/_pii-allowlist.yml and rename the page{how}."
+        )
+    return said
+
+
 def _asked_now(store: StorageFacade, config: dict[str, Any] | None) -> set[str]:
     """The fingerprints of the questions some value waits for."""
     return {
@@ -1094,7 +1145,7 @@ def _settle(
     said = {(one.card.record_id, one.page.ref) for one in found}
     done = put_back(store, config, said, pointers)
     words = [WHAT_HAPPENED[outcome] for outcome in dict.fromkeys(done.values())]
-    return "applied", "; ".join(words or [WHAT_HAPPENED[BUSY]])
+    return "applied", "; ".join(words or [WHAT_HAPPENED[BUSY]]) + _name_stays(found)
 
 
 def _say(
@@ -1130,6 +1181,19 @@ def _say(
     for one in found:  # before anything is recorded: an answer is applied whole or not at all
         one.cards.check_writable(one.card.record_id)
     append_clears(store, rows.values())
+
+
+def _name_stays(ones: Iterable[_Open]) -> str:
+    """What to do about the name of a page when a value was let back on it."""
+    uids = sorted({one.page.uid for one in ones if one.page.shortened})
+    commands = " and ".join(rename_command(u) for u in uids if _SHOWN_UID.fullmatch(u))
+    if not uids:
+        return ""
+    how = f" with {commands}" if commands else ""
+    return (
+        ". The name of the page stays shortened: to have the value in it, list it in "
+        f"wiki/_pii-allowlist.yml and rename the page{how}"
+    )
 
 
 def _with_open_ones(every: Iterable[Cards]) -> list[tuple[Cards, Card]]:

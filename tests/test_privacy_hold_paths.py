@@ -887,3 +887,35 @@ def test_what_the_librarian_settled_is_never_held(
         assert (body == text) == (verdict == "allowed")
         store.pages.put("bbbb0001-moss.md", structured("bbbb0001", "Moss", body or "").encode())
     assert hold_rows() == []
+
+
+@pytest.mark.parametrize("field", ["name", "aliases", "preferred_name", "description"])
+def test_a_correction_brings_no_value_into_a_name(root: Path, field: str) -> None:
+    from athenaeum.corrections import process_correction_record
+    from tests.store_support import wiki_index
+    from tests.test_corrections import _envelope
+
+    handle = "linkedin:ann" if field == "name" else "Ann Reed"
+    path = root / "wiki" / "cccc0001-ann.md"
+    path.write_text(page("cccc0001", "person", handle, "Plain."), encoding="utf-8")
+    shape = "list" if field == "aliases" else "scalar"
+    allowed = {field: {"shape": shape, "writers": ["enrichment-service"]}}
+    record = {
+        "record": "correction",
+        "target": {"uid": "cccc0001"},
+        "op": "add" if shape == "list" else "set",
+        "field": field,
+        "value": f"Ann {EMAIL}",
+        "source": "api:enrichment-vendor",
+        "observed_at": "2027-08-06T05:58:40Z",
+    }
+    with pytest.raises(HeldPublicWrite):
+        process_correction_record(
+            record,
+            _envelope(submitter="enrichment-service"),
+            index=wiki_index(root / "wiki", reader=facade_for(root).content_reader()),
+            store=facade_for(root),
+            registry_entities={},
+            config={"librarian": {"corrections": {"fields": allowed}}},
+        )
+    assert EMAIL not in path.read_text(encoding="utf-8")

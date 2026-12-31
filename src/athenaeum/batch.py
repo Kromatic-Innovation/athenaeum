@@ -1034,6 +1034,7 @@ def _action_to_json(action: EntityAction) -> dict[str, Any]:
         # (tier-3 presence_only / verify note) across a spilled work document.
         "from_person_hint": action.from_person_hint,
         "cut_from_name": list(action.cut_from_name),
+        "new_uid": action.new_uid,
     }
 
 
@@ -1058,6 +1059,7 @@ def _action_from_json(raw: Any) -> EntityAction | None:
         # Absent on a work document written before athenaeum#2653: not a hint.
         from_person_hint=raw.get("from_person_hint") is True,
         cut_from_name=tuple(str(v) for v in cut) if isinstance(cut, list) else (),
+        new_uid=str(raw.get("new_uid") or ""),
     )
 
 
@@ -2264,6 +2266,7 @@ def process_batch_run(
                     access=c.access if c.is_new else "",
                     existing_uid=c.existing_uid,
                     cut_from_name=c.cut_from_name,
+                    new_uid=c.new_uid,
                     observations=c.observations
                     or note_start(st.raw.content, c.name, config),
                 )

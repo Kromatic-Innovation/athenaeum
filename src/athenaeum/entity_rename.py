@@ -53,6 +53,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -62,12 +63,14 @@ from athenaeum.clock import now_iso
 from athenaeum.entity_index_cache import entity_index_for_uid, locate_entity_page
 from athenaeum.models import (
     EntityIndex,
+    aliases_of,
     parse_frontmatter,
     render_frontmatter,
     resolve_page_type,
     slugify,
 )
-from athenaeum.privacy_decide import UndecidedText, public_name
+from athenaeum.page_names import PublicName, public_name
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.storage import (
     ANY,
     AccessDenied,
@@ -129,6 +132,11 @@ class RenamePreview:
     _source_version = None
     # How many flagged values were left out of the name that was asked for (athenaeum#4000).
     _cut = 0
+    # How many are in the old name, and whether that one is left out of the page.
+    _old_cut = 0
+    # The old name as the log may have it.
+    _old_shown = ""
+    _drop = False
 
 
 @dataclass
@@ -191,6 +199,7 @@ def build_rename_preview(
     *,
     reslug: bool = False,
     cache_dir: Path | None = None,
+    drop_old_name: bool = False,
 ) -> RenamePreview:
     """Compute what a rename of *uid* to *new_name* would do — pure, no writes.
 
@@ -247,20 +256,27 @@ def build_rename_preview(
             error=f"{page_path.name} has no parseable frontmatter",
         )
 
-    old_name, cut = str(meta.get("name", "") or "").strip(), 0
+    old_name = str(meta.get("name", "") or "").strip()
+    count, old = 0, PublicName(old_name)
     if old_name != new_name:  # a page keeps the name it has
-        try:
-            named = public_name(
-                new_name,
+
+        def named(name: str) -> PublicName:
+            return public_name(
+                name,
+                page_id=uid,
                 store=store,
                 config=load_config(store.directory()),
                 page_type=resolve_page_type(meta) or None,
             )
+
+        try:
+            public = named(new_name)
+            old = named(old_name)
         except UndecidedText as exc:
             return RenamePreview(
                 uid=uid, page_path=page_path, old_name=old_name, new_name=new_name, error=str(exc)
             )
-        new_name, cut = named.name, len(named.cut)
+        new_name, count = public.name, public.count
 
     if old_name == new_name:
         return RenamePreview(
@@ -271,7 +287,9 @@ def build_rename_preview(
             noop=True,
         )
 
-    aliases_to_add, rewritten_text = _rewrite_page(meta, body, old_name, new_name)
+    aliases_to_add, rewritten_text = _rewrite_page(
+        meta, body, old_name, new_name, drop=drop_old_name
+    )
 
     old_slug = slugify(page_path.stem)
     new_slug = old_slug
@@ -307,7 +325,8 @@ def build_rename_preview(
         aliases_to_add=aliases_to_add,
         rewritten_text=rewritten_text,
     )
-    preview._cut = cut
+    preview._cut, preview._old_cut, preview._drop = count, old.count, drop_old_name
+    preview._old_shown = old.name
     preview._source_version = None if page_meta is None else page_meta.version
     return preview
 
@@ -318,14 +337,23 @@ def _page_meta(path: Path) -> Any:
 
 
 def _rewrite_page(
-    meta: dict[str, Any], body: str, old_name: str, new_name: str
+    meta: dict[str, Any], body: str, old_name: str, new_name: str, *, drop: bool = False
 ) -> tuple[list[str], str]:
-    """``(aliases to add, rewritten page text)`` for renaming a page from *old_name*."""
+    """``(aliases to add, rewritten page text)`` for renaming a page from *old_name*.
+
+    With *drop* the old name does not become an alias, and leaves the aliases and headings.
+    """
     from athenaeum.merge_resolution import add_aliases_to_frontmatter
 
     new_meta = dict(meta)
     new_meta["name"] = new_name
-    aliases_to_add = [old_name] if old_name else []
+    aliases_to_add = [old_name] if old_name and not drop else []
+    if drop and old_name:
+        kept = [a for a in aliases_of(new_meta) if old_name.casefold() not in a.casefold()]
+        if kept or "aliases" in new_meta:
+            new_meta["aliases"] = kept
+        heading = re.compile(rf"^(#+[ \t].*?){re.escape(old_name)}", re.MULTILINE | re.IGNORECASE)
+        body = heading.sub(lambda m: f"{m[1]}{new_name}", body)
     new_meta = add_aliases_to_frontmatter(new_meta, aliases_to_add)
     return aliases_to_add, render_frontmatter(new_meta) + body
 
@@ -347,7 +375,9 @@ def _replan(preview: RenamePreview, path: Path) -> tuple[str, str | None] | None
     old_name = str(meta.get("name", "") or "").strip()
     if old_name == preview.new_name:
         return text, page_meta.version
-    preview.aliases_to_add, fresh = _rewrite_page(meta, body, old_name, preview.new_name)
+    preview.aliases_to_add, fresh = _rewrite_page(
+        meta, body, old_name, preview.new_name, drop=preview._drop
+    )
     preview.old_name = old_name
     return fresh, page_meta.version
 
@@ -459,14 +489,18 @@ def apply_rename(
             link_details=link_details,
         )
 
+    shown_slug = preview.old_slug
+    if preview._old_cut:  # the log is synced with the wiki
+        shown_slug = slugify(preview._old_shown)
+        link_details = [{**link, "from_slug": shown_slug} for link in link_details]
     provenance_written = record_rename_provenance(
         store,
         uid=preview.uid,
-        old_name=preview.old_name,
+        old_name=preview._old_shown if preview._old_cut else preview.old_name,
         new_name=preview.new_name,
         by=by,
         reason=reason,
-        old_slug=preview.old_slug if preview.reslug else None,
+        old_slug=shown_slug if preview.reslug else None,
         new_slug=preview.new_slug if preview.reslug else None,
         links_rewritten=link_details or None,
         provenance_path=provenance_path,
@@ -483,6 +517,20 @@ def apply_rename(
         link_details=link_details,
         provenance_written=provenance_written,
     )
+
+
+def pages_linking_to(store: StorageFacade, preview: RenamePreview) -> list[str]:
+    """The names of the pages with a ``[[link]]`` that still says the old name of *preview*."""
+    old = {slugify(preview.old_name), preview.old_slug} - {""}
+    found = []
+    pages = dir_view(preview.page_path.parent).pages
+    for listed in pages.list():
+        name = listed.key.name
+        text = (pages.read(name) or b"").decode("utf-8", errors="replace")
+        links = re.findall(r"\[\[([^\[\]]+)", text)
+        if any(slug in slugify(part) for link in links for part in link.split("|") for slug in old):
+            found.append(name)
+    return sorted(found)
 
 
 def record_rename_provenance(

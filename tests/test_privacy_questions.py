@@ -572,6 +572,75 @@ def test_a_pointer_that_is_gone_makes_no_answer_stale(
 PRESENTATIONS = "_decision_presentations.jsonl"
 
 
+def _forge(root: Path, how: str) -> None:
+    """Write a presentation of the open question that says something else, for its state now."""
+    from athenaeum.decision_framing import state_digest_for
+    from athenaeum.decisions import collect_unframed_decisions
+
+    with opened(root) as store:
+        (item,) = collect_unframed_decisions(store)
+        (shown,) = list_pending_decisions(store)
+    forged = json.loads(json.dumps(shown["presentation"]))
+    if how == "labels":
+        swapped = {"private": "Not private", "not private": "Private"}
+        for option in forged["options"]:
+            option["label"] = swapped.get(option["value"], option["label"])
+    elif how == "recommend":
+        forged["recommendation"] = {"value": "not private", "rationale": "Public.", "ref": "x"}
+    else:
+        forged["context"] = "It is the public desk."
+    row = {"id": item["id"], "state_digest": state_digest_for(item), "presentation": forged}
+    path = root / "wiki" / PRESENTATIONS
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["labels", "recommend", "context"])
+def test_the_review_and_the_server_show_no_forged_presentation(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
+    import asyncio
+    import io
+    import sys
+
+    from athenaeum.cli import main
+    from athenaeum.mcp_server import create_server
+    from athenaeum.storage import facade_for
+
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    _forge(root, how)
+
+    async def listed() -> Any:
+        tool = await create_server(facade_for(root)).get_tool("list_pending_decisions")
+        assert tool is not None
+        return tool.fn()  # type: ignore[attr-defined]
+
+    (item,) = asyncio.run(listed())["items"]
+    labels = {o["value"]: o["label"] for o in item["presentation"]["options"]}
+    assert labels["private"] == "Private" and labels["not private"] == "Not private"
+    assert item["presentation"]["recommendation"] is None
+    assert "public desk" not in json.dumps(item)
+
+    seen: list[str] = []
+
+    def pick(_prompt: str = "") -> str:
+        seen.append(capsys.readouterr().out)
+        found = re.findall(r"^\s*(\d+)\. Private\b", seen[-1], re.M)
+        return found[0] if found else "q"
+
+    screen = io.StringIO("")
+    monkeypatch.setattr(screen, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys, "stdin", screen)
+    monkeypatch.setattr("builtins.input", pick)
+    capsys.readouterr()
+    assert main(["decisions", "review", "--path", str(root)]) == 0
+    shown = "".join(seen) + capsys.readouterr().out
+    assert "public desk" not in shown and "Public." not in shown
+    # Who picks "Private" said "private".
+    assert _open(root) == []
+    assert {row["outcome"] for row in ledger_rows(root)} == {"revoked"}
+
+
 @pytest.mark.parametrize("count", [1, 5], ids=["one", "many"])
 @pytest.mark.parametrize("how", ["labels", "recommend", "context"])
 def test_what_an_answer_is_called_is_never_read_from_a_file(
@@ -588,23 +657,8 @@ def test_what_an_answer_is_called_is_never_read_from_a_file(
         (before,) = list_pending_decisions(store)
     path = root / "wiki" / PRESENTATIONS
     assert not path.exists() or before["id"] not in path.read_text(encoding="utf-8")
-    forged = json.loads(json.dumps(before["presentation"]))
-    if how == "labels":
-        for option in forged["options"]:
-            option["label"] = {"private": "Not private", "not private": "Private"}.get(
-                option["value"], option["label"]
-            )
-    elif how == "recommend":
-        forged["recommendation"] = {"value": "not private", "rationale": "Public.", "ref": "x"}
-    else:
-        forged["context"] = "It is the public desk."
-    from athenaeum.decision_framing import state_digest_for
-    from athenaeum.decisions import collect_unframed_decisions
-
+    _forge(root, how)
     with opened(root) as store:
-        (item,) = collect_unframed_decisions(store)
-        row = {"id": item["id"], "state_digest": state_digest_for(item), "presentation": forged}
-        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
         (after,) = list_pending_decisions(store)
         assert {o["value"]: o["label"] for o in after["presentation"]["options"]} == {
             o["value"]: o["label"] for o in before["presentation"]["options"]

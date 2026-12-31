@@ -36,7 +36,14 @@ from typing import Any, NamedTuple
 from athenaeum.clock import now_iso
 from athenaeum.config_core import ConfigFileError, StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
-from athenaeum.models import is_dot_page, is_surface_page, parse_frontmatter, resolve_page_type
+from athenaeum.models import (
+    aliases_of,
+    is_dot_page,
+    is_surface_page,
+    parse_frontmatter,
+    resolve_page_type,
+    slugify,
+)
 from athenaeum.privacy_rules import (
     SCRUBBED_DETECTORS,
     PrivacyRule,
@@ -246,15 +253,44 @@ def _parts(data: bytes) -> tuple[Mapping[str, Any], str] | None:
 
 
 def _public_values(
-    rules: Sequence[PrivacyRule], stored: bytes | None, config: dict[str, Any] | None
+    rules: Sequence[PrivacyRule],
+    stored: bytes | None,
+    names: Iterable[str],
+    config: dict[str, Any] | None,
 ) -> set[tuple[bool, str]]:
-    """The flagged values the page has now. Whole values: ``ann@..`` is not in ``joann@..``."""
+    """The flagged values the page has now, in its text and its *names*. Whole values:
+    ``ann@..`` is not in ``joann@..``."""
     parts = None if stored is None else _parts(stored)
     if parts is None:
         return set()
-    meta, body = parts
-    spans = flagged_spans(rules, body, None, config).spans
-    return {_identity(body[s.start : s.end], s.detector) for s in spans}
+    return {
+        _identity(text[s.start : s.end], s.detector)
+        for text in (parts[1], *names)
+        for s in flagged_spans(rules, text, None, config).spans
+    }
+
+
+#: The fields besides the aliases that others see a page by.
+_NAMES = ("name", "preferred_name", "description")
+
+
+def _names(meta: Mapping[str, Any]) -> tuple[str, ...]:
+    """What others see of a page without opening it: its names, its summary and its aliases."""
+    named = [str(meta.get(key) or "").strip() for key in _NAMES]
+    return tuple(filter(None, dict.fromkeys([*named, *aliases_of(meta)])))
+
+
+def _file_names(meta: Mapping[str, Any], stem: str) -> list[str]:
+    """The file name of a page, with dashes, as a detector knows a number, and in words with
+    capitals, as it knows a street.
+
+    Nothing when it is made from the name, which is looked at as it is: an entry of the
+    allowlist is written like that.
+    """
+    given = stem.removeprefix(f"{str(meta.get('uid') or '').strip()}-")
+    if given == slugify(str(meta.get("name") or "")):
+        return []
+    return [given, given.replace("-", " ").title()]
 
 
 def uncleared(
@@ -277,9 +313,14 @@ def uncleared(
         return Checked(UNNAMED_PAGE, unreadable)
     before = None if stored is None else _parts(stored)
     meta, body = parts
-    if before is not None and before[1] == body:
-        return Checked("", ())
+    same_body = before is not None and before[1] == body
     stem = PurePosixPath(name).name.removesuffix(".md")
+    had = () if before is None else _names(before[0])
+    new_names = [n for n in _names(meta) if n not in had]
+    if before is None:
+        new_names += _file_names(meta, stem)
+    if same_body and not new_names:
+        return Checked("", ())
     uid = str(meta.get("uid") or "").strip()
     # A uid of that form is the name of another page's clears.
     ref = clear_page_ref("" if uid.startswith("name:") else uid, stem)
@@ -289,31 +330,34 @@ def uncleared(
             if routed
             else tuple(rule for rule in active_rules(config) if rule.detectors)
         )
-        flags = flagged_spans(rules, body, resolve_page_type(dict(meta)) or None, config)
-        public = _public_values(rules, stored, config) if flags.spans else set()
+        page_type = resolve_page_type(dict(meta)) or None
+        # Each text for itself. A name is looked at only when this write brings it.
+        texts = [] if same_body else [body]
+        texts += new_names
+        looked = [(t, flagged_spans(rules, t, page_type, config)) for t in texts]
+        found = [(t[s.start : s.end], s) for t, flags in looked for s in flags.spans]
+        public = _public_values(rules, stored, had, config) if found else set()
     except ConfigFileError:
         raise  # no decision about this page: nothing can be written
     except READ_ERRORS:
         return Checked(shown_page(ref, ()), unreadable)
     held: list[Held] = []
-    if flags.failed:
+    if any(flags.failed for _, flags in looked):
         held.append(Held(UNREADABLE, UNREADABLE))
     spellings: dict[tuple[str, str, tuple[bool, str]], list[str]] = {}
-    for span in flags.spans:
-        text = body[span.start : span.end]
+    for text, span in found:
         same = _identity(text, span.detector)
         if span.rule is not None and span.dropped is None and same not in public:
             spellings.setdefault((span.rule, span.detector, same), []).append(text)
     values = [
-        _Value(rule, detector, tuple(dict.fromkeys(texts)))
-        for (rule, detector, _), texts in spellings.items()
+        _Value(rule, detector, tuple(dict.fromkeys(spelled)))
+        for (rule, detector, _), spelled in spellings.items()
     ]
     # A setting stores these nowhere, so no clear lets them stay, of whichever rule.
     dropped = {
         same
-        for s in flags.spans
-        if s.dropped is not None
-        and (same := _identity(body[s.start : s.end], s.detector)) not in public
+        for text, s in found
+        if s.dropped is not None and (same := _identity(text, s.detector)) not in public
     }
     decided = _Decided.load(store, config, rules, ref) if values or dropped else None
     open_values = [

@@ -385,6 +385,48 @@ def test_a_page_named_by_an_address_is_held_like_any_other(store: Store) -> None
         store.put(f"Write to {EMAIL}.", name=EMAIL)
 
 
+@pytest.mark.parametrize("field", ["name", "preferred_name", "description", "aliases", "file"])
+def test_a_name_with_a_value_nobody_cleared_holds_the_page(store: Store, field: str) -> None:
+    """The last net under every writer of names: a new page, or a name that is new on it."""
+    phone = "+1 415 555 0134"
+
+    def written(uid: str, more: str, file: str = "") -> None:
+        text = f"---\nuid: {uid}\ntype: company\n{more}\n---\n\nPlain.\n"
+        store.facade.pages.put(file or f"{uid}-fern.md", text.encode("utf-8"))
+
+    file = "cccc0003-home-of-ann-1-415-555-0134.md" if field == "file" else ""
+    said = {"aliases": f"name: Fern\naliases: ['Ann {phone}']", "file": "name: Fern"}.get(
+        field, f"{field}: 'Ann {phone}'"
+    )
+    with pytest.raises(HeldPublicWrite) as caught:
+        written("cccc0003", said, file)
+    assert phone not in str(caught.value) and "0134" not in str(caught.value)
+    if not file:
+        written("cccc0003", "name: Fern Press")
+        with pytest.raises(HeldPublicWrite):
+            written("cccc0003", said)
+
+
+def test_a_name_that_is_there_holds_nothing(store: Store) -> None:
+    name = "bbbb0007-home-of-ann-1-415-555-0134.md"
+    head = "---\nuid: bbbb0007\ntype: company\nname: 'Home of Ann +1 415 555 0134'\n"
+    path = store.root / "wiki" / name
+    path.write_text(f"{head}---\n\nOld.\n", encoding="utf-8")
+    store.facade.pages.put(name, f"{head}---\n\nNew.\n".encode())
+    store.facade.pages.put(name, f"{head}status: active\n---\n\nNew.\n".encode())
+    # The value is on the page already, so a spelling that keeps it adds nothing.
+    text = head.replace("Home of Ann", "Ann's home")
+    store.facade.pages.put(name, f"{text}---\n\nNew.\n".encode())
+
+
+def test_an_allowed_value_in_a_name_passes(store: Store) -> None:
+    from tests.privacy_support import allow
+
+    allow(store.root, "+1 415 555 0134")
+    text = "---\nuid: cccc0004\ntype: company\nname: Desk +1 415 555 0134\n---\n\nPlain.\n"
+    store.facade.pages.put("cccc0004-desk-1-415-555-0134.md", text.encode("utf-8"))
+
+
 def test_raw_cannot_set_pii_true_to_pass(store: Store) -> None:
     text = store.text(BODY).replace("type: company\n", "type: company\npii: true\n")
     for _ in range(2):

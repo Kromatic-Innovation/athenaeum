@@ -2173,6 +2173,8 @@ class ClassifiedEntity:
     category: str | None = None
     #: Values that were cut from :attr:`name`, because nobody has cleared them (athenaeum#4000).
     cut_from_name: tuple[str, ...] = ()
+    #: The uid the page gets, when its name has a mark that is made from it.
+    new_uid: str = ""
     #: The classifier's confidence in :attr:`category`: ``"high"``, ``"low"``
     #: or ``None`` (not emitted). Anything but ``"high"`` is *unsure*.
     category_confidence: str | None = None
@@ -2200,6 +2202,8 @@ class EntityAction:
     unwritten_why: str = ""
     #: See :attr:`ClassifiedEntity.cut_from_name`.
     cut_from_name: tuple[str, ...] = ()
+    #: The uid the page gets, when its name has a mark that is made from it.
+    new_uid: str = ""
 
 
 @dataclass

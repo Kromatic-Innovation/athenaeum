@@ -47,6 +47,7 @@ from __future__ import annotations
 import bisect
 import copy
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -173,10 +174,18 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.page_names import (
+    name_mark,
+    public_line,
+    public_name,
+    repeatable_id,
+    was_shortened,
+    with_cut_values,
+)
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
-from athenaeum.privacy_decide import public_line, public_name, settle_text, with_cut_values
+from athenaeum.privacy_decide import settle_text
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
     UNTRUSTED_DATA_CLAUSE,
@@ -1900,6 +1909,8 @@ def _apply_similarity_resolution(
     candidates = [
         SubjectPage(uid=uid, name=page_name, type=entity_type, path=path)
         for uid, page_name, path in index.pages_of_type(entity_type)
+        # Nor does another name lead to a page with a shortened one (athenaeum#4000).
+        if not was_shortened(page_name, uid)
     ]
     if not candidates:
         return
@@ -2066,11 +2077,7 @@ def validate_create_name(
             )
         hit = index.lookup(name)
         if hit is not None:
-            if (
-                hit.type is not None
-                and entity_type
-                and hit.type.strip().lower() != entity_type.strip().lower()
-            ):
+            if not _same_type(hit.type, entity_type):
                 pass  # different type: legitimate name reuse, not a collision.
             else:
                 raise CreateNameCollisionError(
@@ -2240,28 +2247,61 @@ class CreateNameGateOutcome:
 
 
 def _with_public_name(
-    c: ClassifiedEntity, index: "EntityIndex | None", config: dict[str, Any] | None
+    c: ClassifiedEntity,
+    index: "EntityIndex | None",
+    config: dict[str, Any] | None,
+    raw_ref: str,
+    position: int,
 ) -> ClassifiedEntity:
-    """*c* without the flagged values nobody cleared in its name (athenaeum#4000).
+    """*c*, the subject at *position* in the note *raw_ref*, without the flagged values nobody
+    cleared in its name (athenaeum#4000).
 
     Not when a page has that very name: that one keeps it, and the note is for it. What was
     cut is said in the observations, so that the page still gets it, behind a pointer.
+
+    The new page gets its uid here, because the mark in the name is made from it. It is the
+    same when the note is tried again. So the page a try before has written is found by it, and
+    becomes the target of an update, as it would with a name that was not shortened.
     """
-    if index is None or index.store is None or index.lookup(c.name) is not None:
+    if index is None or index.store is None:
         return c
+    hit = index.lookup(c.name)
+    if hit is not None and _same_type(hit.type, c.entity_type):
+        return c
+    page_type = c.entity_type or None
     named = public_name(
         c.name,
+        page_id="",
         store=index.store,
         config=config,
-        page_type=c.entity_type or None,
+        page_type=page_type,
         location=index.location,
     )
-    if not named.cut:
+    if not named.count:
         return c
     observations = c.observations
     if observations.strip():
-        observations = with_cut_values(observations, named.cut)
-    return replace(c, name=named.name, observations=observations, cut_from_name=named.cut)
+        observations = with_cut_values(
+            observations, named.cut, config=config, page_type=page_type
+        )
+    for n in itertools.count():
+        uid = repeatable_id(index.store, config, raw_ref, position, n)
+        name = f"{named.left} ({name_mark(uid)})"
+        c = replace(c, name=name, observations=observations, cut_from_name=named.cut)
+        if index.get_by_uid(uid) is None:
+            return replace(c, new_uid=uid)
+        there = index.lookup(name)
+        if there is not None and there.uid == uid:
+            return replace(c, is_new=False, existing_uid=uid)
+        # The note has another subject at this place now.
+    raise AssertionError("unreachable")
+
+
+def _same_type(of_page: str | None, wanted: str | None) -> bool:
+    """Whether a page of that type is the one meant, and not another with the same name."""
+    if of_page is None or not wanted:
+        return True
+    return of_page.strip().lower() == wanted.strip().lower()
 
 
 def gate_create_name_classifications(
@@ -2419,7 +2459,7 @@ def gate_create_name_classifications(
     escalations: list[EscalationItem] = []
     disambiguated: list[str] = []
     folded: list[str] = []
-    for c in classified:
+    for position, c in enumerate(classified):
         if not c.is_new:
             # Issue athenaeum#3538: matching an existing page by a generic
             # heading name would keep a grab-bag page accreting; drop it.
@@ -2435,12 +2475,16 @@ def gate_create_name_classifications(
                 continue
             kept.append(c)
             continue
-        c = _with_public_name(c, index, config)
+        c = _with_public_name(c, index, config, raw_ref, position)
+        if not c.is_new:
+            kept.append(c)
+            continue
         try:
             validate_create_name(
                 c.name,
                 config,
-                index=index,
+                # What is left of a shortened name leads to no page: it may be another thing.
+                index=None if c.new_uid else index,
                 entity_type=c.entity_type,
                 client=client,
                 usage=usage,
@@ -2579,7 +2623,9 @@ def gate_create_name_classifications(
                     config,
                 )
             )
-            if tier1_matched_entities and variant_candidate_builder is not None
+            if tier1_matched_entities
+            and variant_candidate_builder is not None
+            and not c.new_uid
             else []
         )
         if not variant_candidates:
@@ -5283,7 +5329,7 @@ def tier3_entity_from_text(
         description = derive_description_from_body(body)
 
     return WikiEntity(
-        uid=generate_uid(),
+        uid=action.new_uid or generate_uid(),
         type=action.entity_type,
         name=action.name,
         aliases=[],
@@ -5659,17 +5705,22 @@ def tier3_entity_from_response(
         )
     entity = tier3_entity_from_text(action, text, usage=usage, config=config)
     cut = action.cut_from_name
-    if not cut and attribution_context is not None and attribution_context.store is not None:
+    if (
+        not action.new_uid
+        and attribution_context is not None
+        and attribution_context.store is not None
+    ):
         # A batch an older version sent off still has the name as it was.
         named = public_name(
             entity.name,
+            page_id=entity.uid,
             store=attribution_context.store,
             config=attribution_context.config,
             page_type=entity.type or None,
             location=attribution_context.location,
         )
         entity.name, cut = named.name, named.cut
-    entity.body = with_cut_values(entity.body, cut)
+    entity.body = with_cut_values(entity.body, cut, config=config, page_type=entity.type or None)
     if _not_for_the_wiki(entity, config, attribution_context):
         return entity
     scrubbed_body = _scrub_prose_compile_body(

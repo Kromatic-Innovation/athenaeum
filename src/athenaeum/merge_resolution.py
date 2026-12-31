@@ -81,10 +81,12 @@ from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
     render_frontmatter,
+    resolve_page_type,
     slugify,
     stamp_tombstone,
     tombstone_target,
 )
+from athenaeum.page_names import public_name
 from athenaeum.page_relations import RelationError, set_relation
 from athenaeum.pending_merges import (
     CHECKBOX_RE,
@@ -111,6 +113,7 @@ from athenaeum.pending_merges import (
     write_or_replan,
     write_text,
 )
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.sidecar_blocks import (
     escape_block_text,
 )
@@ -949,7 +952,39 @@ def _hold_refusal(
     }
 
 
-def _held_refusal(exc: storage.HeldPublicWrite) -> dict:
+def _with_public_name(
+    draft: str,
+    before: str,
+    *,
+    page_id: str,
+    store: storage.StorageFacade,
+    location: str | None,
+) -> tuple[str, bool]:
+    """The merged *draft* without a flagged value in its name, and whether one was cut
+    (athenaeum#4000): the owner approved a merge, not what is in the name. A page that is there
+    keeps the name it had *before*.
+
+    Raises:
+        UndecidedText: a privacy detector failed.
+    """
+    meta, body = parse_frontmatter(draft)
+    name = str(meta.get("name") or "").strip() if isinstance(meta, dict) else ""
+    if not name or name == before:
+        return draft, False
+    public = public_name(
+        name,
+        page_id=str(meta.get("uid") or "").strip() or page_id,
+        store=store,
+        config=storage.store_config(store),
+        page_type=resolve_page_type(meta) or None,
+        location=location,
+    )
+    if not public.count:
+        return draft, False
+    return render_frontmatter({**meta, "name": before or public.name}) + body, True
+
+
+def _held_refusal(exc: storage.HeldPublicWrite | UndecidedText) -> dict:
     """The merged page has a value nobody cleared, so nothing was merged (athenaeum#4002)."""
     return {
         "ok": False,
@@ -1396,6 +1431,16 @@ def _apply_fold_into_existing(
     # pre-athenaeum#2069 narrowing refusal below, unchanged.
     is_name_collision_fold = pm.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX)
     widen_path_eligible = human_approved or is_name_collision_fold
+    try:
+        draft_text, _ = _with_public_name(
+            draft_text,
+            str(prior_meta.get("name") or "").strip(),
+            page_id=target_path.stem,
+            store=store,
+            location=location,
+        )
+    except UndecidedText as exc:
+        return _held_refusal(exc)
     draft_meta, draft_body_text = parse_frontmatter(draft_text)
     if not isinstance(draft_meta, dict):
         draft_meta = {}
@@ -2766,7 +2811,6 @@ def resolve_merge(
                     and absorbed_uid != canonical_uid_for_contacts
                 ):
                     contact_fold_pairs.append((absorbed_uid, canonical_uid_for_contacts))
-                    from athenaeum.models import resolve_page_type
 
                     contact_fold_types[absorbed_uid] = resolve_page_type(folded_meta or {})
             fold_ledger_extra = {
@@ -2809,11 +2853,35 @@ def resolve_merge(
                 return refusal
             if refusal := _private_page_refusal(store, target_pm, location):
                 return refusal
+            draft_meta, _ = parse_frontmatter(target_pm.draft_merged_body)
+            page_id = str((draft_meta or {}).get("uid") or "").strip() or target_pm.id
+            try:
+                of_page = public_name(
+                    target_pm.merge_target_name,
+                    page_id=page_id,
+                    store=store,
+                    config=storage.store_config(store),
+                    page_type=resolve_page_type(draft_meta or {}) or None,
+                    location=location,
+                )
+                draft, cut = _with_public_name(
+                    target_pm.draft_merged_body,
+                    "",
+                    page_id=page_id,
+                    store=store,
+                    location=location,
+                )
+            except UndecidedText as exc:
+                return _held_refusal(exc)
+            if of_page.count:
+                target_path = root / f"{slugify(of_page.name)}.md"
+            if of_page.count or cut:
+                extra_response = {"name_shortened": target_path.stem}
             _refs, _target = _carry_to_merged_page(
                 store, _sources, target_path, target_pm, location=location
             )
             try:
-                write_text(target_path, target_pm.draft_merged_body, expect=None)
+                write_text(target_path, draft, expect=None)
             except storage.HeldPublicWrite as exc:
                 return _held_refusal(exc)
             except ConflictError:
@@ -2828,7 +2896,7 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
-            storage.carry_put_back(store, _refs, _target, target_pm.draft_merged_body)
+            storage.carry_put_back(store, _refs, _target, draft)
 
         record_merge_provenance(
             root,

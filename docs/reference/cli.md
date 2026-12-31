@@ -1150,6 +1150,7 @@ Rename a wiki page by uid: sets name:, records the previous name in aliases: (de
 | `--backend` | — | fts5, vector | Override the recall index backend for the post-apply rebuild (default: read from athenaeum.yaml). --apply only. |
 | `--by` | — | — | Who is authorizing the rename, recorded in the provenance record. Default: the OS user running this command (getpass.getuser). |
 | `--cache-dir` | — | — | Cache directory, used both for the single-uid resolution fast path and the recall-index rebuild after --apply (default: ~/.cache/athenaeum). |
+| `--drop-old-name` | off (flag absent) | — | Do not keep the old name as an alias, and put the new one in its place in the headings. For a page named after a private address or number; use it with --reslug, because the file name has it too. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--name` | — | — | The new name: value. Equal to the page's CURRENT name is a no-op (idempotent rename). |
 | `--path` | — | — | Knowledge directory (default: ~/knowledge) |
