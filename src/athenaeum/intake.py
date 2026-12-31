@@ -102,8 +102,9 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
+from athenaeum.page_names import public_links, public_name, with_cut_values, without_slugs
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry, PersonRegistryEntry
-from athenaeum.privacy_decide import public_name, settle_note, with_cut_values
+from athenaeum.privacy_decide import settle_note
 from athenaeum.recovery_yield import evaluate as evaluate_recovery_yield
 from athenaeum.recovery_yield import resolve_threshold as resolve_recovery_yield_threshold
 from athenaeum.recovery_yield import write_state as write_recovery_yield_state
@@ -1935,18 +1936,35 @@ def tier0_passthrough(
     if private is not None:
         target_root, target_registry = private.root, None
     else:
-        named = [name, str(meta.get("preferred_name") or "")]
-        for field, given in zip(("name", "preferred_name"), named, strict=True):
-            public = public_name(
-                given,
+        config = storage.store_config(store)
+        cut: list[str] = []
+        for field in ("name", "preferred_name"):
+            named = public_name(
+                str(meta.get(field) or "").strip(),
+                page_id=uid,
                 store=store,
-                config=storage.store_config(store),
+                config=config,
                 page_type=etype,
                 location=location,
             )
-            if public.cut:
-                meta[field] = public.name
-                body = with_cut_values(body, public.cut)
+            if named.count:
+                meta[field] = named.name
+                cut += named.cut
+
+        def is_page(target: str) -> bool:
+            return (
+                index.lookup(target) is not None
+                or storage.dir_view(wiki_dir).files.meta(f"{target}.md") is not None
+            )
+
+        for field, value in list(meta.items()):
+            if field not in ("uid", "type", "name", "preferred_name"):
+                meta[field], linked = public_links(
+                    value, cut, store=store, config=config, is_page=is_page, location=location
+                )
+                cut += linked
+        body = re.sub(r"\[\[[^\[\]]+", lambda link: without_slugs(link[0], cut), body)
+        body = with_cut_values(body, cut, config=config, page_type=etype)
         name = str(meta["name"]).strip()
 
     # athenaeum#3316: `intake_format` is the engine's own key; drop exactly it.

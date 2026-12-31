@@ -374,6 +374,19 @@ def test_a_view_shows_no_part_of_another_value(store: Store, words: str, view: s
     assert {PERSON_UID: view} in seen
 
 
+def test_a_view_does_not_show_what_only_a_field_says_is_private() -> None:
+    from athenaeum.privacy_decide import Flagged, _Others, parse_decision
+
+    text = f"The shop is at {EMAIL}, she wears the blue badge."
+    own = Flagged("v1", EMAIL, "contact-details", "email", ((15, 15 + len(EMAIL)),))
+    entry = {"id": "v1", "rule": "contact-details", "decision": CLEAR, "because": text}
+    reply = json.dumps({"decisions": [entry]})
+    others = _Others(values=(EMAIL, "blue  badge"))
+    assert parse_decision(reply, [own], text, others)["v1"].seems == text.replace(
+        "blue badge", "[...]"
+    )
+
+
 def test_a_view_is_one_line(store: Store) -> None:
     text = f"The shop\nis at {EMAIL} for everybody."
     store.settle(text, _said(EMAIL, because="shop is\nat\x07"))

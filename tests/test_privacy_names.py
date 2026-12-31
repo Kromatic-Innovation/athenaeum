@@ -7,16 +7,17 @@ Every person, organisation, address and number here is invented.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from athenaeum.answers import PendingQuestion, parse_pending_questions
-from athenaeum.privacy_decide import UndecidedText, public_name, with_cut_values
+from athenaeum.page_names import name_mark, public_name, was_shortened, with_cut_values
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import load_config
-from athenaeum.storage.markers import POINTER_RE
 from tests.privacy_support import (
     MAPPED,
     UNMAPPED,
@@ -34,6 +35,7 @@ from tests.test_privacy_questions import TRANSPORTS, answer
 
 PHONE = "+1 415 555 0134"
 STREET = "12 Harbour Road, Springfield, IL 62704"
+OTHER = "+1 212 555 0155"
 EMAIL = "desk@mossreed.example.com"
 UID = "bbbb0001"
 VALUES = pytest.mark.parametrize("value", [PHONE, STREET], ids=["phone", "street"])
@@ -94,7 +96,9 @@ def test_a_new_page_is_not_named_after_a_value(
     (made,) = pages(root)
     text = made.read_text(encoding="utf-8")
     assert public(root, value) == set() and ledger_rows(root) == []
-    assert ("name: Home of Ann\n" in text) if lead else ("name: Unnamed company " in text)
+    uid = made.name.split("-")[0]
+    name = f"{'Home of Ann' if lead else 'Unnamed company'} ({name_mark(uid)})"
+    assert f"name: {name}\n" in text and made.name.endswith(f"-{name_mark(uid)}.md")
     assert "# Home of Ann: [sensitive:" in text if lead else "# [sensitive:" in text
     (asked,) = questions(root)
     # Only its text gets the value back.
@@ -103,25 +107,76 @@ def test_a_new_page_is_not_named_after_a_value(
 
 
 @TRANSPORTS
-@pytest.mark.parametrize("lead", ["", "Home of Ann: "], ids=["bare", "with-words"])
-def test_two_notes_about_one_thing_meet_on_one_page(
-    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, lead: str
+@pytest.mark.parametrize("together", [False, True], ids=["two-runs", "one-run"])
+@pytest.mark.parametrize(
+    "names",
+    [
+        (f"Ann Reed {PHONE}", f"Ann Reed {OTHER}"),
+        (f"Office at {STREET} in Oslo", "Office at 40 Oak Road in Oslo"),
+        (f"Phone number: {PHONE}", f"Phone number: {OTHER}"),
+        (PHONE, OTHER),
+        (PHONE, PHONE),  # nobody can check a guess
+        (f"Ann Reed {PHONE}", "Ann Reed"),
+        ("Ann Reed", f"Ann Reed {PHONE}"),
+    ],
+    ids=["same-words", "street", "generic", "bare", "equal", "then-plain", "plain-first"],
+)
+def test_two_things_never_meet_because_of_the_cut(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: bool,
+    names: tuple[str, str],
+    together: bool,
 ) -> None:
-    model = Naming(lead + PHONE, f"Ann answers {PHONE}.")
-    for number in range(3):
-        note(root, number, f"Ann told us, {number}.\n")
+    class Two(Naming):
+        def respond(self, params: dict[str, Any]) -> str:
+            said = params["messages"][0]["content"]
+            if "told us the second" in said or "Fact number 1" in said:
+                self.name, self.body = names[1], "Fact number 1."
+            else:
+                self.name, self.body = names[0], "Fact number 0."
+            return super().respond(params)
+
+    model = Two("", "")
+    note(root, 0, "Ann told us the first.\n")
+    if not together:
         compile_store(root, model, monkeypatch, batch=batch)
-        assert len(pages(root)) == 1
-    assert public(root, PHONE) == set()
+    note(root, 1, "Ann told us the second.\n")
+    compile_store(root, model, monkeypatch, batch=batch)
+    texts = [p.read_text(encoding="utf-8") for p in pages(root)]
+    assert len(texts) == 2, [p.name for p in pages(root)]
+    assert not any("number 0" in t and "number 1" in t for t in texts)
+    marks = {t.partition("name: ")[2].partition("\n")[0] for t in texts}
+    assert len(marks) == 2
 
 
-def test_two_things_do_not_meet_on_a_neutral_name(
+def test_the_model_cannot_join_another_name_to_a_shortened_one(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for number, value in enumerate([PHONE, "+1 212 555 0155"]):
-        note(root, number, f"A number, {number}.\n")
-        compile_store(root, Naming(f"Phone: {value}", f"Somebody answers {value}."), monkeypatch)
+    from athenaeum import tiers
+    from athenaeum.entity_resolution import Match
+
+    note(root, 0, "Ann told us.\n")
+    compile_store(root, Naming(f"Ann Reed {PHONE}", "A chef in Oslo."), monkeypatch)
+    monkeypatch.setattr(
+        tiers, "resolve_same_subject", lambda name, found, **kw: Match(found[0].uid, 1.0, "x")
+    )
+    note(root, 1, "Another told us.\n")
+    compile_store(root, Naming("Ann Reed", "A judge in Lima."), monkeypatch)
     assert len(pages(root)) == 2
+
+
+@TRANSPORTS
+def test_a_note_with_the_full_new_name_reaches_its_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    note(root, 0, "Ann told us.\n")
+    compile_store(root, Naming(f"Ann Reed {PHONE}", "A chef."), monkeypatch, batch=batch)
+    (made,) = pages(root)
+    name = made.read_text(encoding="utf-8").partition("name: ")[2].partition("\n")[0]
+    note(root, 1, f"{name} is on holiday.\n")
+    compile_store(root, Naming(name, "On holiday."), monkeypatch, batch=batch)
+    assert pages(root) == [made]
 
 
 @TRANSPORTS
@@ -139,7 +194,7 @@ def test_a_value_that_was_only_in_the_name_is_kept_and_asked_about(
     note(root, 0, "Ann told us.\n")
     compile_store(root, model, monkeypatch, batch=batch)
     (made,) = pages(root)
-    assert "Its name had this in it: [sensitive:" in made.read_text(encoding="utf-8")
+    assert "Taken out of its name or a link: [sensitive:" in made.read_text(encoding="utf-8")
     assert len(questions(root)) == 1 and len(files_holding(root, PHONE)) == 1
 
 
@@ -181,8 +236,8 @@ def test_a_note_taken_in_as_it_is_loses_the_value_in_its_name(
     note(root, 0, text)
     assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
     (made,) = pages(root)
-    assert made.name == f"{UID}-home-of-ann.md" and public(root, value) == set()
-    assert "name: Home of Ann\n" in made.read_text(encoding="utf-8")
+    assert made.name == f"{UID}-home-of-ann-{name_mark(UID)}.md" and public(root, value) == set()
+    assert f"name: Home of Ann ({name_mark(UID)})\n" in made.read_text(encoding="utf-8")
     # The same note again changes nothing.
     note(root, 1, text)
     compile_store(root, Model({}), monkeypatch, batch=batch)
@@ -199,20 +254,212 @@ def test_the_summary_of_a_page_has_no_value_nobody_cleared(
     assert STREET not in text and "description: Its owner lives" in text
 
 
-def test_a_rename_does_not_bring_a_value_into_a_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _rename(root: Path, capsys: pytest.CaptureFixture[str], name: str, *more: str) -> str:
     from athenaeum.cli import main
 
-    root = seed(tmp_path / "k", MAPPED, pages={f"{UID}-ann.md": page(UID, "person", "Ann Reed")})
-    command = ["entity", "rename", "--uid", UID, "--path", str(root)]
-    command += ["--name", f"Ann Reed {PHONE}, printer"]
-    if main([*command, "--apply", "--reslug"]) != 0:
+    command = ["entity", "rename", "--uid", UID, "--path", str(root), "--name", name, "--apply"]
+    if main([*command, *more]) != 0:
         pytest.fail(capsys.readouterr().err)
-    out = capsys.readouterr().out
+    return capsys.readouterr().out
+
+
+def test_a_rename_does_not_bring_a_value_into_a_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = seed(tmp_path / "k", MAPPED, pages={f"{UID}-ann.md": page(UID, "person", "Ann Reed")})
+    out = _rename(root, capsys, f"Ann Reed {PHONE}, printer", "--reslug")
     assert "1 value(s)" in out and "allowlist" in out
     assert public(root, PHONE) == set()
-    assert any("name: Ann Reed, printer" in p.read_text(encoding="utf-8") for p in pages(root))
+    assert any("name: Ann Reed, printer (" in p.read_text(encoding="utf-8") for p in pages(root))
+
+
+@pytest.mark.parametrize("drop", [False, True])
+def test_a_rename_away_from_a_value_says_what_stays(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], drop: bool
+) -> None:
+    old = page(UID, "company", f"Home of Ann {PHONE}")
+    root = seed(tmp_path / "k", UNMAPPED, pages={f"{UID}-home-of-ann-1-415-555-0134.md": old})
+    more = ["--drop-old-name", "--reslug"] if drop else []
+    out = _rename(root, capsys, "Ann House", *more)
+    assert ("--drop-old-name --reslug" in out) != drop
+    (made,) = pages(root)
+    text = made.read_text(encoding="utf-8")
+    assert (PHONE in text) != drop and ("0134" in made.name) != drop
+    assert ("# Ann House" in text) == drop
+
+
+@pytest.mark.parametrize("kind", ["create-merged", "fold-into-existing"])
+def test_an_approved_merge_brings_no_value_into_a_name(root: Path, kind: str) -> None:
+    from tests.test_privacy_hold_paths import _approve
+
+    wiki, given = root / "wiki", f"Home of Ann {PHONE}"
+    names = {"aaaa0001-topic.md": "Topic", "aaaa0002-topic-variant.md": "Topic Variant"}
+    for file, name in names.items():
+        (wiki / file).write_text(page(file[:8], "concept", name), encoding="utf-8")
+    draft = page("aaaa0001", "concept", given, "Plain.").replace(f"# {given}\n\n", "")
+    target = "Topic" if kind.startswith("fold") else given
+    done = _approve(root, kind, [wiki / n for n in reversed(names)], target, draft)
+    assert done["ok"], done
+    assert public(root, PHONE) <= {"wiki/_pending_merges.md"}
+    shown = [p.read_text(encoding="utf-8") for p in pages(root)]
+    if kind.startswith("fold"):
+        assert any("name: Topic\n" in t and "Plain." in t for t in shown)
+    else:
+        assert any(f"name: Home of Ann ({name_mark('aaaa0001')})" in t for t in shown)
+        assert done["name_shortened"].endswith(name_mark("aaaa0001"))
+
+
+@pytest.mark.parametrize("where", ["child", "standalone"])
+def test_a_split_brings_no_value_into_a_name(
+    root: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """The name of the new page comes from the model that planned the split."""
+    from athenaeum import page_recompile_apply
+    from athenaeum.page_recompile_apply import write_apply
+    from athenaeum.storage import facade_for
+    from tests.test_page_recompile_undo import _BODY, _record_plan, _unit_ids, _write_page
+
+    wiki, ids = root / "wiki", _unit_ids(_BODY)
+    _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+    _record_plan(
+        wiki,
+        uid="page0001",
+        body=_BODY,
+        assignments=[
+            {"unit": ids[0], "disposition": "parent"},
+            {"unit": ids[1], "disposition": f"{where}:g1"},
+            {"unit": ids[2], "disposition": "parent"},
+        ],
+        groups=[{"key": "g1", "name": f"Desk {PHONE}", "description": "It", "confidence": 0.9}],
+    )
+    # As if the owner had approved it.
+    monkeypatch.setattr(
+        page_recompile_apply, "_cross_page_approval_refusal", lambda *args, **kwargs: None
+    )
+    done = write_apply(facade_for(root), uid="page0001", client=None, config=None)
+    assert done.ok, done
+    (made,) = [p for p in pages(root) if p.name != "page0001.md"]
+    uid = made.name.split("-")[0]
+    lead = "Acme (Desk" if where == "child" else "Desk"
+    assert f"name: {lead} ({name_mark(uid)})" in made.read_text(encoding="utf-8")
+    assert not [f for f in public(root, PHONE) if not f.startswith("wiki/_")]
+
+
+def _memories(tmp_path: Path, file: str, name: str, body: str = "Print by hand.") -> Path:
+    from tests.test_librarian_auto_memory import _write_am
+
+    config = {**UNMAPPED, "recall": {"extra_intake_roots": ["raw/auto-memory"]}}
+    root = seed(tmp_path / "k", config, pages={})
+    scope = root / "raw" / "auto-memory" / "-home-code"
+    _write_am(scope, file, name=name, session="s-1", turn=1, body=body)
+    return root
+
+
+@pytest.mark.parametrize("file", ["feedback_ann_415-555-0134.md", "feedback_ann_4155550134.md"])
+def test_a_memory_page_is_not_named_after_a_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file: str
+) -> None:
+    root = _memories(tmp_path, file, f"Ann {PHONE}")
+    for _ in range(2):
+        compile_store(root, Model({}), monkeypatch, retire=False)
+    (made,) = (root / "wiki").glob("auto-*.md")
+    meta = made.read_text(encoding="utf-8").split("sources:")[0]
+    assert "0134" not in made.name and PHONE not in meta and "415" not in made.name
+    assert re.search(r"-[0-9a-f]{8}\.md$", made.name)
+    # The raw file goes one day, so the value is in the private records.
+    assert [f for f in files_holding(root, PHONE) if f.split("/")[0] not in ("raw", "wiki")]
+
+
+def test_a_memory_page_that_exists_keeps_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _memories(tmp_path, "feedback_ann_4155550134.md", "ann")
+    old = root / "wiki" / "auto-4155550134-ann.md"
+    old.write_text("---\nname: 4155550134-ann\ntype: auto-memory\n---\n\nOld.\n", "utf-8")
+    compile_store(root, Model({}), monkeypatch, retire=False)
+    assert list((root / "wiki").glob("auto-*.md")) == [old]
+    assert "by hand" in old.read_text(encoding="utf-8")
+
+
+def test_a_memory_whose_name_cannot_be_checked_is_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import merge
+
+    def fails(*_args: Any, **_kwargs: Any) -> Any:
+        raise UndecidedText("no")
+
+    root = _memories(tmp_path, "feedback_ann_4155550134.md", "ann")
+    monkeypatch.setattr(merge, "public_name", fails)
+    compile_store(root, Model({}), monkeypatch, retire=False)
+    assert not list((root / "wiki").glob("auto-*.md"))
+    monkeypatch.undo()
+    compile_store(root, Model({}), monkeypatch, retire=False)
+    assert len(list((root / "wiki").glob("auto-*.md"))) == 1
+
+
+def test_a_link_brings_no_value_in(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = root / "wiki" / "cccc0001-press-1-212-555-0155.md"
+    old.write_text(page("cccc0001", "company", "Press"), encoding="utf-8")
+    links = [
+        "[[home-of-ann-1-415-555-0134]]",
+        "[[moss-303-555-0142]]",
+        "[[cccc0001-press-1-212-555-0155]]",
+        "[[fern-press]]",
+    ]
+    head = f"uid: {UID}\ntype: company\nname: 'Home of Ann: {PHONE}'\nrelated: {json.dumps(links)}"
+    note(root, 0, f"---\n{head}\n---\n\n# Home\n\nSee {links[0]}.\n")
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    (made,) = [p for p in pages(root) if p != old]
+    text = made.read_text(encoding="utf-8")
+    assert "0134" not in text and "0142" not in text
+    assert links[2] in text and links[3] in text and "[[home-of-ann]]" in text
+    # What was in a link of another page is not lost.
+    assert len(files_holding(root, "303 555 0142")) == 1
+
+
+def test_the_owner_is_told_that_a_name_was_shortened(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.cli import main
+    from athenaeum.doctor import check_privacy_questions
+
+    note(root, 0, "Told.\n")
+    compile_store(root, Naming("24 Hour Street Fair", "A yearly fair."), monkeypatch)
+    (made,) = pages(root)
+    uid = made.name.split("-")[0]
+    name, how = f"Fair ({name_mark(uid)})", f"entity rename --uid {uid}"
+    (asked,) = questions(root)
+    assert f'shortened to "{name}"' in asked.description and how in asked.description
+    done = answer(root, asked, "not private")
+    assert done.applied and how in done.message
+    with opened(root) as store:
+        assert "1 page(s) got a shortened name" in check_privacy_questions(
+            load_config(root), store
+        ).detail
+    capsys.readouterr()
+    main(["privacy", "holds", "--path", str(root)])
+    assert f"{name}  uid={uid}" in capsys.readouterr().out
+    # Renamed by hand, with the value on the allowlist: nobody is told any more.
+    allow(root, "24 Hour Street")
+    main(["entity", "rename", "--uid", uid, "--path", str(root), "--name", "24 Hour Street Fair",
+          "--apply"])  # fmt: skip
+    capsys.readouterr()
+    main(["privacy", "holds", "--path", str(root)])
+    assert name not in capsys.readouterr().out
+    assert "name: 24 Hour Street Fair" in made.read_text(encoding="utf-8")
+
+
+def test_the_run_summary_counts_shortened_names(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum.page_names import shortened_names
+
+    note(root, 0, "Told.\n")
+    compile_store(root, Naming("24 Hour Street Fair", "A fair."), monkeypatch)
+    assert shortened_names() == 1
+    compile_store(root, Naming("Fern", "A press."), monkeypatch)
+    assert shortened_names() == 0
 
 
 @pytest.mark.parametrize(
@@ -223,28 +470,30 @@ def test_a_rename_does_not_bring_a_value_into_a_name(
         (f"{PHONE} - Ann Reed", "Ann Reed"),
         (f"Ann Reed at {STREET}", "Ann Reed"),
         (f"Ann Reed, {EMAIL}, printer", "Ann Reed, printer"),
-        ("Ann Reed", "Ann Reed"),
+        (f"Office at {STREET} in Oslo", "Office in Oslo"),
+        ("5 Points Way of Working", "Working"),
+        (PHONE, "Unnamed person"),
+        (f"at {PHONE}", "Unnamed person"),
+        ("Ann Reed", ""),
     ],
 )
 def test_what_is_left_of_a_name(root: Path, name: str, left: str) -> None:
     with opened(root) as store:
-        named = public_name(name, store=store, config=load_config(root), page_type="person")
-    assert named.name == left and bool(named.cut) == (name != left)
+        named = public_name(
+            name, page_id=UID, store=store, config=load_config(root), page_type="person"
+        )
+    assert named.name == (f"{left} ({name_mark(UID)})" if left else name)
+    assert bool(named.count) == bool(left) == was_shortened(named.name, UID)
 
 
-@pytest.mark.parametrize("lead", ["", "Address: "])
-def test_a_neutral_name_is_the_same_each_time_and_does_not_tell_the_value(
-    root: Path, lead: str
-) -> None:
-    def named(value: str) -> str:
-        with opened(root) as store:
-            config = load_config(root)
-            return public_name(lead + value, store=store, config=config, page_type="company").name
+def test_a_mark_comes_from_the_page_and_never_looks_like_a_number(root: Path) -> None:
+    from athenaeum.privacy_decide import awake_rules, flagged_spans
 
-    first = named(PHONE)
-    assert first == named(PHONE) == named("+1 (415) 555-0134") != named(STREET)
-    assert first.startswith("Address " if lead else "Unnamed company ")
-    assert "555" not in first or len(first.split()[-1]) == 8
+    config = load_config(root)
+    marks = [name_mark(f"{n:016x}") for n in range(3000)]
+    assert len(set(marks)) == len(marks)
+    for mark in marks[:300]:
+        assert not flagged_spans(awake_rules(config), f"Ann 415 ({mark})", None, config).spans
 
 
 def test_a_failing_detector_gives_no_name(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,10 +506,37 @@ def test_a_failing_detector_gives_no_name(root: Path, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(type(recognizer), "detect", broken)
     with opened(root) as store, pytest.raises(UndecidedText):
-        public_name("Ann Reed", store=store, config=load_config(root), page_type="person")
+        public_name(
+            "Ann Reed", page_id=UID, store=store, config=load_config(root), page_type="person"
+        )
 
 
-def test_cut_values_are_added_only_when_the_text_has_them_not() -> None:
-    assert with_cut_values(f"Call {PHONE}.\n", (PHONE,)) == f"Call {PHONE}.\n"
-    assert with_cut_values("Call her.\n", (PHONE, "")).count(PHONE) == 1
-    assert not POINTER_RE.search(with_cut_values("Call her.\n", (PHONE,)))
+def test_cut_values_are_added_only_when_the_text_has_them_not(root: Path) -> None:
+    def added(body: str, *cut: str) -> str:
+        return with_cut_values(body, cut, config=load_config(root), page_type=None)
+
+    assert added(f"Call {PHONE}.\n", PHONE) == f"Call {PHONE}.\n"
+    assert added("Call her.\n", PHONE).count(PHONE) == 1
+    # A part of a longer value is another value.
+    longer = f"1{STREET}"
+    assert added(f"At {longer}.\n", STREET) != f"At {longer}.\n"
+
+
+def test_a_part_of_a_cleared_value_does_not_stay_in_the_summary(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allow(root, f"1{STREET}")
+    model = Naming("Pine Press", f"The shop is at 1{STREET}.")
+    respond = model.respond
+
+    def with_summary(params: dict[str, Any]) -> str:
+        said = respond(params)
+        return f"Description: Its owner lives at {STREET}.\n\n{said}" if said[:2] == "# " else said
+
+    model.client = type(model.client)(with_summary)
+    note(root, 0, "Pine told us.\n")
+    compile_store(root, model, monkeypatch)
+    (made,) = pages(root)
+    text = made.read_text(encoding="utf-8")
+    assert "description: Its owner lives" in text and f"1{STREET}" in text
+    assert STREET not in text.replace(f"1{STREET}", "")

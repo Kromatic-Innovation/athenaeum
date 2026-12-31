@@ -10,7 +10,7 @@ addresses, phone numbers and street addresses in what athenaeum writes on a page
 | | Up to 0.39.1 | From 0.40 |
 | --- | --- | --- |
 | Email address or phone number on a page the librarian writes | Cut out with nothing in its place, also a shop's own number, and kept in a private suspect file (`athenaeum attribution`) | Moved to a private record, with a pointer where it stood |
-| One of them in the name of a new page | Stayed in the name, the file name and the index | Cut out of the name; in the text a pointer |
+| One of them in the name of a new page | Stayed in the name, the file name and the index | Cut out of the name, which gets a mark, "Ann Reed (3f9a2c41)"; in the text a pointer |
 | The same in a note that is taken in as it is | Stayed on the page | Moved in the same way |
 | Street address | Stayed on the page | Moved in the same way |
 | A value listed in `wiki/_pii-allowlist.yml` | Cut out by the librarian as well | Stays on the page |

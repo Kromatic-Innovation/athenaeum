@@ -162,6 +162,7 @@ from athenaeum.models import (
     tombstone_target,
     validity_bound_str,
 )
+from athenaeum.page_names import public_name
 from athenaeum.precedence import source_rank
 from athenaeum.provenance import parse_source
 from athenaeum.registry import (
@@ -2517,6 +2518,13 @@ def _process_correction_record(
             source=stored_source,
             today=today,
         )
+        created_meta["name"] = public_name(
+            str(created_meta["name"]),
+            page_id=created_meta["uid"],
+            store=store,
+            config=config,
+            page_type=resolution.entity_type,
+        ).name
         try:
             validate_wiki_meta(
                 created_meta, declared_types=valid_types, off_page=off_page_fields(config)

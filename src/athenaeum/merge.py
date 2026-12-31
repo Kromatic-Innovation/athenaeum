@@ -129,16 +129,15 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
+from athenaeum.page_names import PublicName, name_mark, public_name, with_cut_values
 from athenaeum.pii_attribution import AttributionContext, build_attribution_context
 from athenaeum.privacy_decide import (
-    PublicName,
     UndecidedText,
     held_memory,
-    public_name,
     remember_held,
     settle_parts,
     starting,
-    with_cut_values,
+    undecided,
 )
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.run_settings import resolve_heartbeat_interval
@@ -302,6 +301,8 @@ class MergedWikiEntry:
     resolved_members: list[AutoMemoryFile] = field(default_factory=list)
     #: The names of members that are not shown, because a flagged value is in them.
     hidden_names: frozenset[str] = frozenset()
+    #: Whether a detector failed on its names, so that it cannot be written now.
+    names_unread: bool = False
 
     @property
     def filename(self) -> str:
@@ -403,6 +404,42 @@ def _slug_tokens_from_filename(filename: str) -> list[str]:
         stem = stem[:-3]
     # Split on non-alnum so ``project_foo_bar`` → foo, bar.
     return [t for t in _TOKEN_RE.findall(stem) if t not in _SLUG_BORING_TOKENS]
+
+
+def _make_names_public(
+    entry: MergedWikiEntry,
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    named: bool,
+) -> None:
+    """Take the flagged values nobody cleared out of the names *entry* shows (athenaeum#4000):
+    the names of its members, and, unless it is *named* already, its own, which is made of
+    the names of their files. Its id is that of its cluster."""
+
+    def public(name: str) -> PublicName:
+        return public_name(
+            name,
+            page_id=entry.cluster_id,
+            store=store,
+            config=config,
+            page_type="auto-memory",
+        )
+
+    names = {name: public(name) for name in entry.member_names}
+    entry.hidden_names = frozenset(name for name, clean in names.items() if clean.count)
+    cut = [value for clean in names.values() for value in clean.cut]
+    if not named:
+        files = {path: public(Path(path).stem.replace("_", " ")) for path in entry.member_paths}
+        if any(clean.count for clean in files.values()):
+            cut += [value for clean in files.values() for value in clean.cut]
+            left = [f"{clean.left}.md" if clean.count else path for path, clean in files.items()]
+            slug = public(derive_topic_slug(left, entry.cluster_id)).left
+            entry.topic_slug = slugify(f"{slug} {name_mark(entry.cluster_id)}")
+        elif (own := public(entry.topic_slug)).count:
+            cut += own.cut
+            entry.topic_slug = slugify(own.name)
+    entry.body = with_cut_values(entry.body, cut, config=config, page_type="auto-memory")
 
 
 def derive_topic_slug(
@@ -1680,21 +1717,18 @@ def merge_clusters_to_wiki(
             kept.append(entry)
         entries = kept
 
+    pages_now = dir_view(out_wiki_root if out_wiki_root is not None else knowledge_path / "wiki")
     for entry in entries:
-        # The name of a memory's page has no value nobody cleared either (athenaeum#4000).
-        def public(name: str, entry: MergedWikiEntry = entry) -> PublicName:
-            return public_name(
-                name, store=store, config=resolved_config, page_type="auto-memory"
-            )
-
+        # A page that exists keeps its name, a new one gets one without a flagged value.
         try:
-            named = public(entry.topic_slug)
-            if named.cut:
-                entry.topic_slug = slugify(named.name)
-                entry.body = with_cut_values(entry.body, named.cut)
-            entry.hidden_names = frozenset(n for n in entry.member_names if public(n).cut)
+            _make_names_public(
+                entry,
+                store,
+                resolved_config,
+                named=pages_now.files.meta(entry.filename) is not None,
+            )
         except UndecidedText:
-            pass  # the same detector holds the page when it is written
+            entry.names_unread = True
 
     # Topic-slug collisions: if two clusters derive the same slug, suffix
     # each after the first with a short cluster_id tail so filenames stay
@@ -1764,6 +1798,8 @@ def merge_clusters_to_wiki(
             try:
                 if out_wiki_root is None:
                     settle_entry(entry, store, attribution)
+                if entry.names_unread:
+                    raise undecided("a privacy detector failed on a name, so it was not written")
                 text = render_merged_entry(entry)
                 page_path = _route_merged_entry_write(
                     entry,

@@ -202,6 +202,13 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "change.",
     )
     rename_parser.add_argument(
+        "--drop-old-name",
+        action="store_true",
+        help="Do not keep the old name as an alias, and put the new one in its place in the "
+        "headings. For a page named after a private address or number; use it with --reslug, "
+        "because the file name has it too.",
+    )
+    rename_parser.add_argument(
         "--apply",
         action="store_true",
         help="Write the rename. Without this flag the command is a dry-run "
@@ -1042,6 +1049,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
         args.name,
         reslug=args.reslug,
         cache_dir=cache_dir,
+        drop_old_name=args.drop_old_name,
     )
     if preview.error is not None:
         print(f"  ERR {preview.error}", file=sys.stderr)
@@ -1060,7 +1068,16 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
             f"  note:   {preview._cut} value(s) a privacy rule flags were left out of the name. "
             "List a public one in wiki/_pii-allowlist.yml first."
         )
-    print(f"  alias:  {preview.old_name!r} will be added to aliases: (deduplicated)")
+    if args.drop_old_name:
+        print("  alias:  none; the old name leaves the aliases and the headings")
+    else:
+        print(f"  alias:  {preview.old_name!r} will be added to aliases: (deduplicated)")
+    if preview._old_cut and not (args.drop_old_name and args.reslug):
+        print(
+            f"  note:   the old name has {preview._old_cut} value(s) a privacy rule flags. It "
+            "stays as an alias, in the heading and in the file name. Add --drop-old-name "
+            "--reslug to leave it out of all of them."
+        )
     if preview.reslug and preview.new_slug != preview.old_slug and preview.new_page_path:
         print(
             f"  reslug: {preview.page_path.name} -> {preview.new_page_path.name} "

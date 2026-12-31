@@ -251,9 +251,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `wiki/_pii-allowlist.yml`, and it is not asked about. See
   [When nobody is sure](docs/guides/privacy-rules.md#when-nobody-is-sure) (athenaeum#4000).
 - A flagged value nobody has cleared is also cut out of the name of a new or renamed page, and so
-  out of its file name and the index; only an entry in `wiki/_pii-allowlist.yml` lets it stay
-  there. The summary line of a page and the names of memory pages are treated the same way. Pages
-  that exist keep their names. See
+  out of its file name, the index and links; only an entry in `wiki/_pii-allowlist.yml` lets it
+  stay there. The page is called "Ann Reed (3f9a2c41)", with a mark made from its own id, and no
+  other note joins it by the shortened name, so there can be a duplicate to merge. Pages that exist
+  keep their names. `athenaeum privacy holds` lists shortened names, and
+  `athenaeum entity rename --drop-old-name` leaves the old name out of the aliases and headings. See
   [Names of pages](docs/guides/privacy-rules.md#names-of-pages) (athenaeum#4000).
 - While no model has answered, a model is asked again on later runs and you are not;
   `athenaeum privacy holds` counts both. A value whose question is gone from the queue is asked

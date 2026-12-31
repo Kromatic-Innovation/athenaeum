@@ -249,6 +249,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
+from athenaeum.page_names import reset_shortened_names, shortened_names
 from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import (
@@ -3161,6 +3162,14 @@ class RunContext:
                 self.run_profile.append(("discard", 0.0, {"reason": "completed", **_discards}))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: discard counters skipped: %s", exc)
+        # athenaeum#4000: pages that got a shortened name.
+        try:
+            if _shortened := shortened_names():
+                self.run_profile.append(
+                    ("shortened-names", 0.0, {"reason": "completed", "names": _shortened})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: shortened names skipped: %s", exc)
         # athenaeum#4002: page writes held because of a value nobody cleared.
         try:
             _held_pages = hold_counts()
@@ -11749,6 +11758,7 @@ def _run_pipeline(
     reset_t1_census()
     # athenaeum#3168: the per-rule discard counters are run-scoped, same reasoning.
     reset_discard_counts()
+    reset_shortened_names()
     hold_counts(reset=True)
     reset_blank_identity_pages()
     reset_vault_page_counts()

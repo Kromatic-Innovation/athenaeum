@@ -89,22 +89,33 @@ def cmd_privacy(args: argparse.Namespace) -> int:
 
 
 def _cmd_holds(args: argparse.Namespace) -> int:
-    from athenaeum.privacy_questions import open_counts
+    from athenaeum.privacy_questions import open_counts, short_names
     from athenaeum.privacy_settle import grouped_holds
     from athenaeum.storage import facade_for, hold_rows, load_config
 
     groups = grouped_holds(hold_rows(args.cache_dir))
     root = _resolve_knowledge_root(args)
     config = load_config(root)
-    counts = open_counts(facade_for(root, config), config)
+    store = facade_for(root, config)
+    counts = open_counts(store, config)
+    shortened = short_names(store, config)
     if args.json:
-        print(json.dumps({"holds": groups, "withheld": counts}, indent=2))
+        names = [{"name": name, "uid": uid} for name, uid in shortened]
+        report = {"holds": groups, "withheld": counts, "shortened_names": names}
+        print(json.dumps(report, indent=2))
         return 0
     print(
         f"Withheld values nobody has decided about: {counts['waiting']} wait for a model's "
         f"answer, {counts['asked']} for yours (athenaeum decisions list). "
         f"{counts['put_back']} may go back on their page."
     )
+    if shortened:
+        print(
+            f"{len(shortened)} page(s) got a name without a value a privacy rule flags. To "
+            'change one: athenaeum entity rename --uid <uid> --name "..." --apply'
+        )
+        for name, uid in shortened:
+            print(f"  {name}  uid={uid or '(none)'}")
     if not groups:
         print("No page write was held.")
         return 0
