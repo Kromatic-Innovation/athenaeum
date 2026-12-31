@@ -99,6 +99,7 @@ from athenaeum.sensitivity_lint import (
 )
 from athenaeum.storage import facade_for, load_config, local, redact_file
 from athenaeum.storage_migrate import (
+    UNREADABLE_RECORD,
     NameEmailRenameReport,
     PiiMigrationPlan,
     bulk_rename_name_email_pages,
@@ -966,6 +967,14 @@ def _print_excluded_record_conflicts(plan: PiiMigrationPlan, *, refusing: bool) 
     before it could otherwise be mistaken for a clean merge.
     """
     fields = ", ".join(c.field for c in plan.excluded_record_conflicts)
+    if fields == UNREADABLE_RECORD:
+        verb = "refusing to --apply" if refusing else "[DRY RUN] --apply would refuse"
+        print(
+            f"error: {verb}: the contact record at {plan.excluded_page_path} cannot be read; "
+            "repair it, then re-run.",
+            file=sys.stderr,
+        )
+        return
     if refusing:
         print(
             f"error: refusing to --apply: the excluded contact record at "
@@ -1123,8 +1132,8 @@ def _run_rename_slice(
     if report.residual:
         print(
             f"NOTE: {report.residual} page(s) have an ambiguous local-part "
-            "(role address, +tag, initial-blob, or numeric/opaque) and were "
-            "left unrenamed — manual naming required, per issue athenaeum#505's "
+            "(role address, +tag, initial-blob, or numeric/opaque), or the name of another "
+            "page, and were left unrenamed — manual naming required, per issue athenaeum#505's "
             "fallback (never guess)."
         )
         if getattr(args, "list_deferred", False):
@@ -1133,6 +1142,13 @@ def _run_rename_slice(
                 print(f"  {page_path.name}\t{reason}")
     if not args.apply and report.renamed:
         print("re-run with --apply to write the renames.")
+    if report.two_pages:
+        print(
+            f"NOTE: {len(report.two_pages)} page(s) were left, because the page of the new name "
+            "has the same uid and other text. --list-deferred names them."
+        )
+    for unread in report.unread:
+        print(f"error: {unread} cannot be read; it was not renamed.", file=sys.stderr)
     if report.held:
         print(
             f"NOTE: {len(report.held)} page(s) were not renamed, because their text has a value "
@@ -1277,14 +1293,15 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     # athenaeum#745: the rename slice, scoped to this one page. Runs BEFORE the body
     # migration because a rename moves the file — planning a migration against a
     # path the rename is about to invalidate would be reading a stale target.
-    renamed_this_run = rename_held = False
+    renamed_this_run = rename_held = two_pages = False
     if getattr(args, "rename_name_email", False):
         rename_report = _run_rename_slice(args, store, config, [page_path])
         if getattr(args, "rename_only", False):
             if args.apply and rename_report.renamed:
                 _post_apply_index_step(args, store, config)
-            return 1 if rename_report.held else 0
+            return 1 if rename_report.unfinished else 0
         rename_held = bool(rename_report.held)
+        two_pages = bool(rename_report.two_pages)
         if args.apply and rename_report.renamed:
             # The page MOVED. Retarget the body migration at its new path
             # rather than skipping it: --rename-name-email without
@@ -1304,13 +1321,17 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
         if args.apply
         else None
     )
-    plan = plan_pii_migration(
-        page_path,
-        config,
-        store,
-        allowlist=allowlist,
-        attribution_context=attribution_context,
-    )
+    try:
+        plan = plan_pii_migration(
+            page_path,
+            config,
+            store,
+            allowlist=allowlist,
+            attribution_context=attribution_context,
+        )
+    except UnicodeDecodeError:
+        print(f"error: {page_path}, or its contact record, is not UTF-8 text.", file=sys.stderr)
+        return 1
 
     if plan.skipped_allowlisted:
         _print_skipped_allowlisted(plan.skipped_allowlisted)
@@ -1323,7 +1344,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
             # The rename still wrote; its index step is owed regardless of
             # whether the body pass found anything.
             _post_apply_index_step(args, store, config)
-        return 0
+        return 1 if two_pages else 0
 
     # athenaeum#1108: a record already at plan.excluded_page_path means this run
     # MERGES rather than creates — label the preview/summary accordingly so
@@ -1357,7 +1378,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     if rename_held:  # by a value that the body migration has now taken off (athenaeum#4002)
         rename_held = bool(_run_rename_slice(args, store, config, [page_path]).held)
     _post_apply_index_step(args, store, config)
-    return 1 if rename_held else 0
+    return 1 if rename_held or two_pages else 0
 
 
 def _resolve_bulk_pages(args: argparse.Namespace, store: StorageFacade) -> list[Path]:
@@ -1431,7 +1452,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         report = _run_rename_slice(args, store, config, pages)
         if args.apply and report.renamed:
             _post_apply_index_step(args, store, config)
-        return 1 if report.held else 0
+        return 1 if report.unfinished else 0
 
     total = len(pages)
     selector = args.glob if args.glob is not None else "--all (entity pages)"
@@ -1456,7 +1477,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     total_emails = 0
     total_phones = 0
     name_pii_excluded = 0
-    conflicted = 0
+    conflicted = unread = 0
     conflicted_pages: list[tuple[Path, tuple]] = []
     skipped_allowlisted_pages: list[tuple[Path, tuple[PiiAllowlistEntry, ...]]] = []
     # athenaeum#1276: every value this run moves off-corpus, accumulated so the
@@ -1474,6 +1495,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
             )
         except (OSError, UnicodeDecodeError) as exc:
             print(f"[migrate-pii] skip {page_path}: {exc}", file=sys.stderr)
+            unread += 1
             continue
         if plan.skipped_allowlisted:
             skipped_allowlisted_pages.append((page_path, plan.skipped_allowlisted))
@@ -1533,13 +1555,15 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         # revisits pages still carrying contact data).
         print(
             f"NOTE: {conflicted} page(s) already have an excluded contact "
-            "record that disagrees with this run on a scalar identity field "
-            "(uid/name/contact_of) and were NOT migrated — resolve by hand, "
+            "record this run cannot add to, and were NOT migrated — resolve by hand, "
             "then re-run:"
         )
         for page_path, conflicts in conflicted_pages:
             fields = ", ".join(c.field for c in conflicts)
-            print(f"  {page_path.name}: conflicting field(s): {fields}")
+            why = f"conflicting field(s): {fields}"
+            if fields == UNREADABLE_RECORD:
+                why = "it cannot be read; repair it"
+            print(f"  {page_path.name}: {why}")
 
     if skipped_allowlisted_pages:
         # issue athenaeum#1275, AC2: never a silent skip. Printed unconditionally in
@@ -1565,7 +1589,8 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         print("re-run with --apply to write the changes.")
     if args.apply and (affected or (rename_report and rename_report.renamed)):
         _post_apply_index_step(args, store, config)
-    return 1 if conflicted or (rename_report and rename_report.held) else 0
+    unfinished = rename_report is not None and rename_report.unfinished
+    return 1 if conflicted or unread or unfinished else 0
 
 
 def _annotate_p_yes(

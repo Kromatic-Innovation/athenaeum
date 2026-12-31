@@ -711,7 +711,9 @@ def _plan_canonical_fold(
     canonical_path = preferred_record(index.all_by_uid(canonical_uid), canonical_uid)
     version: str | None = None
     if canonical_path is None:
-        canonical_path = pii.default_uid_record_path(root, canonical_uid)
+        canonical_path = pii.free_record_path(
+            pii.default_uid_record_path(root, canonical_uid), canonical_uid, damaged=True
+        )
         # A record minted by a writer that raced us is the canonical now.
         if local.probe(canonical_path).exists:
             text, version = _read_record(root_view, canonical_path)
@@ -745,8 +747,11 @@ def _plan_canonical_fold(
         target_uid=canonical_uid,
         target_name=canonical_name if isinstance(canonical_name, str) else None,
     )
-    if minted:
+    # A record found by its file name `<uid>.md` can be without a uid (athenaeum#4545).
+    unnamed = not str(canonical_meta.get("uid") or "").strip()
+    if unnamed:
         merged["uid"] = canonical_uid
+    if minted:
         merged[contact_patterns.PII_FLAG] = True
     return _CanonicalPlan(
         path=canonical_path,
@@ -758,7 +763,7 @@ def _plan_canonical_fold(
         facts=facts,
         verdicts=list(verdicts),
         minted=minted,
-        changed=bool(added or facts),
+        changed=bool(added or facts) or (unnamed and not minted),
     )
 
 
