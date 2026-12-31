@@ -162,6 +162,10 @@ def _classified_values(
 INLINE_REDACTION_MARKER = "[contact redacted → excluded surface]"
 
 
+#: The ``field`` of the conflict with a record whose fields cannot be read.
+UNREADABLE_RECORD = "all fields"
+
+
 @dataclass(frozen=True)
 class ExcludedRecordConflict:
     """One identity field where a re-migration disagrees with the record on disk.
@@ -777,7 +781,7 @@ def plan_pii_migration(
         merged_record, conflicts = _merge_excluded_record(existing_meta, new_record)
         if not existing_meta and existing_text.strip():
             # Nobody knows whose it is, and no undo copy is kept of it (athenaeum#4545).
-            conflicts = [ExcludedRecordConflict("all fields", "cannot be read", "a new record")]
+            conflicts = [ExcludedRecordConflict(UNREADABLE_RECORD, None, None)]
         excluded_record_conflicts = tuple(conflicts)
         kept_body = existing_body.lstrip("\n") or _excluded_record_body(meta)
         excluded_page_text = render_frontmatter(merged_record) + "\n" + kept_body
@@ -874,6 +878,8 @@ class NameEmailRenamePlan:
     #: Human-readable reason the page was deferred (e.g. "role address",
     #: "numeric/opaque local-part"). ``""`` when confident.
     deferred_reason: str = ""
+    #: The page of the new name has the same ``uid`` and other text, so both pages stay.
+    two_pages: bool = False
 
 
 def _name_email_deferred_reason(email: str) -> str:
@@ -901,6 +907,14 @@ def _is_page_of(data: bytes, uid: object) -> bool:
     meta, _ = parse_frontmatter(data.decode("utf-8", "replace"))
     there = str(meta.get("uid") or "").strip() if isinstance(meta, dict) else ""
     return there != "" and there == str(uid or "").strip()
+
+
+def _same_but_for_the_date(data: bytes, text: str) -> bool:
+    """Whether *data* is the page *text*, whatever day stands in its ``updated``."""
+    pages = [parse_frontmatter(t) for t in (data.decode("utf-8", "replace"), text)]
+    (one, one_body), (two, two_body) = pages
+    without = [{k: v for k, v in meta.items() if k != "updated"} for meta in (one, two)]
+    return without[0] == without[1] and one_body.strip() == two_body.strip()
 
 
 def plan_name_email_rename(
@@ -1003,6 +1017,19 @@ def plan_name_email_rename(
     new_meta = add_aliases_to_frontmatter(new_meta, [old_slug, local_part])
 
     rewritten_page_text = render_frontmatter(new_meta) + "\n" + body
+    if there_now is not None:
+        # Finished only when the new page is what this rename wrote and nobody has changed
+        # either page since: no undo copy is kept of the one that would go.
+        if not _same_but_for_the_date(there_now, rewritten_page_text):
+            return NameEmailRenamePlan(
+                page_path=page_path,
+                email=email,
+                confident=False,
+                deferred_reason=f"{new_filename} has the same uid and other text; both pages "
+                "stay. Bring them together by hand",
+                two_pages=True,
+            )
+        rewritten_page_text = there_now.decode("utf-8")
 
     excluded_root = record_destination(store, config, page_type=PII_ENTITY_CLASS).root
     excluded_page_path = excluded_root / new_filename
@@ -1055,6 +1082,15 @@ class NameEmailRenameReport:
     #: Pages left as they are, because the text would take a value nobody cleared to a new
     #: file name (athenaeum#4002).
     held: list[Path] = dataclass_field(default_factory=list)
+    #: Pages left beside a page of the new name with the same ``uid`` and other text, and
+    #: pages that could not be read (athenaeum#4545).
+    two_pages: list[Path] = dataclass_field(default_factory=list)
+    unread: list[Path] = dataclass_field(default_factory=list)
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether a page was not dealt with that the owner has to look at."""
+        return bool(self.held or self.two_pages or self.unread)
 
     def __post_init__(self) -> None:
         if self.renames is None:
@@ -1167,11 +1203,14 @@ def bulk_rename_name_email_pages(
                     display_name_override=display_name_override,
                 )
             except (OSError, UnicodeDecodeError):
+                report.unread.append(page_path)
                 continue
             if not plan.email:
                 continue  # not a name-is-an-email page at all
             if not plan.confident:
                 report.residual += 1
+                if plan.two_pages:
+                    report.two_pages.append(page_path)
                 report.deferred.append((page_path, plan.deferred_reason))
                 continue
             if (
