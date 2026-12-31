@@ -170,17 +170,19 @@ such a row. A row that says a model wrote it counts for nothing. If the file is 
 in it counts until it is repaired, so values are held back, not published.
 
 The allowlist is a YAML list. Each entry names one `value`, written as it stands in your notes,
-or one `pattern`, a regular expression that must match a whole value. `reason` is for you and can
-be left out:
+or one `pattern`, a regular expression that must match a whole value, and a `reason`, which every
+entry needs:
 
 ```yaml
 - value: hello@example.com
   reason: our public desk
 - value: "+1 415 555 0100"
+  reason: the switchboard
 - pattern: "[^@]+@example\\.invalid"
+  reason: addresses of the test domain
 ```
 
-The file is a list, and every entry needs a `reason`. An entry that cannot be used clears
+An entry that cannot be used clears
 nothing. `athenaeum doctor` gives its line number, and so does a run that has a flagged value to
 compare with it; neither shows a value.
 

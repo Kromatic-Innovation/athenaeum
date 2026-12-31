@@ -10,6 +10,7 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -27,7 +28,7 @@ from athenaeum.sensitivity import available_classes
 from athenaeum.storage.markers import placeholder_spans
 from athenaeum.storage.withheld import discard_setting
 
-__all__ = ["Flags", "Span", "flagged_spans"]
+__all__ = ["Flags", "Span", "flagged_spans", "page_links"]
 
 #: What the scrubber looks for, whatever the rules in effect are.
 _SCRUBBED = replace(default_rule(), detectors=tuple(sorted(SCRUBBED_DETECTORS)))
@@ -150,3 +151,21 @@ def flagged_spans(
         [(a, b) for a, b, name in placeholders if name in known],
         failed,
     )
+
+
+#: The target of a ``[[link]]``, or of a markdown link to a page.
+_LINK_TARGET = re.compile(r"\[\[([^\[\]|#\n]+)|\]\(([^()\s#]+)\.md(?=[)#\s])")
+
+
+def page_links(store: Any, text: str, *, location: str | None = None) -> list[tuple[int, int]]:
+    """Where *text* names a page of *store* that is there, inside a link. Its name is public
+    already, so what a rule flags there is left as it is."""
+    out: list[tuple[int, int]] = []
+    for found in _LINK_TARGET.finditer(text):
+        group = 1 if found[1] is not None else 2
+        name = found[group].strip()
+        if "/" in name or name.startswith("."):
+            continue
+        if store.pages.meta(f"{name}.md", location=location) is not None:
+            out.append(found.span(group))
+    return out

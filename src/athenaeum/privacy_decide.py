@@ -102,6 +102,7 @@ from athenaeum.storage import (
     note_discard,
     open_value_key,
     own_field,
+    page_links,
     placement_for,
     read_clears,
     recent_holds,
@@ -1052,8 +1053,6 @@ def _open_page(
         try:
             clears = read_clears(context.store, location=context.location)
             allowed = allowed_values(context.store, location=context.location)
-            if allowed.unusable:
-                log.warning("privacy: %d allowlist entries cannot be used", allowed.unusable)
             patterns = list(allowed.patterns)
             clears = reconcile_allowlist(
                 context.store,
@@ -1408,24 +1407,6 @@ def _rewritten(
     return "".join(out), tuple(sorted(moved))
 
 
-#: The target of a ``[[link]]``, or of a markdown link to a page.
-_LINK_TARGET = re.compile(r"\[\[([^\[\]|#\n]+)|\]\(([^()\s#]+)\.md(?=[)#\s])")
-
-
-def _page_links(text: str, context: AttributionContext) -> list[tuple[int, int]]:
-    """Where *text* names a page that is there, inside a link."""
-    assert context.store is not None
-    out: list[tuple[int, int]] = []
-    for found in _LINK_TARGET.finditer(text):
-        group = 1 if found[1] is not None else 2
-        name = found[group].strip()
-        if "/" in name or name.startswith("."):
-            continue
-        if context.store.pages.meta(f"{name}.md", location=context.location) is not None:
-            out.append(found.span(group))
-    return out
-
-
 def settle_text(
     text: str,
     *,
@@ -1458,7 +1439,7 @@ def settle_text(
         return Settled(text)
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
-    linked = _page_links(text, context)
+    linked = page_links(context.store, text, location=context.location)
     reading = _Reading(rules, text, page_type, context.config, fields, linked)
     items = reading.items
     if reading.failed:

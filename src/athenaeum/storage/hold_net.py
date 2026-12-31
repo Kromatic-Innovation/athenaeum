@@ -76,7 +76,7 @@ from athenaeum.storage.clears import (
     read_clears,
     rule_revision,
 )
-from athenaeum.storage.flagged import flagged_spans
+from athenaeum.storage.flagged import flagged_spans, page_links
 from athenaeum.storage.screen import ScreeningError
 from athenaeum.storage.value_key import ValueKey
 
@@ -381,7 +381,13 @@ def uncleared(
         )
         page_type = resolve_page_type(dict(meta)) or None
         looked = [] if same_body else [(body, flagged_spans(rules, body, page_type, config))]
-        found = [(t[s.start : s.end], s) for t, flags in looked for s in flags.spans]
+        linked = page_links(store, body) if any(f.spans for _, f in looked) else []
+        found = [
+            (t[s.start : s.end], s)
+            for t, flags in looked
+            for s in flags.spans
+            if not any(a <= s.start and s.end <= b for a, b in linked)
+        ]
         if found:
             public = _public_values(rules, stored, config)
             found = [(t, s) for t, s in found if _identity(t, s.detector) not in public]

@@ -94,6 +94,7 @@ __all__ = [
     "allowlist_matches",
     "allowlist_reason",
     "flagged_spans",
+    "page_links",
     "hold_counts",
     "hold_rows",
     "parse_allowlist",
@@ -726,7 +727,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     ),
     "HeldMemory": ("athenaeum.storage.held_memory", ""),
     **dict.fromkeys(
-        ("Flags", "Span", "flagged_spans"),
+        ("Flags", "Span", "flagged_spans", "page_links"),
         ("athenaeum.storage.flagged", ""),
     ),
     # Where the attribution files are kept, and moving old ones there.

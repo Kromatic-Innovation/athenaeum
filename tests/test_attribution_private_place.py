@@ -1054,3 +1054,14 @@ def test_doctor_says_nothing_of_a_git_it_cannot_use_that_is_not_athenaeums(
     )
     row = _row(_knowledge(tmp_path / "kb", config))
     assert "git could not read" not in row.detail
+
+
+def test_the_index_of_a_folder_of_cards_is_not_counted_as_a_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.attribution_files import _cards
+
+    monkeypatch.setattr(keep_local, "held_paths", lambda _repo, listed: list(listed))
+    card = f"excluded/sensitivity/pii/{'a' * 32}.md"
+
+    assert _cards(tmp_path, [card, "excluded/sensitivity/pii/_index.jsonl"]) == [card]

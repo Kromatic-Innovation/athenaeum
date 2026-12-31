@@ -888,3 +888,42 @@ def test_a_uid_that_is_flagged_names_no_file(
     note(root, 1, page(json.dumps(uid), "company", "Moss", "Ordinary."))
     compile_store(root, Model({}), monkeypatch)
     assert pages(root) == [made]
+
+
+@TRANSPORTS
+def test_a_command_stays_on_the_page_it_is_written_on(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    said = "Run ssh deploy@host.example.com and clone git@host.example.com:team/x.git"
+    note(root, 0, "Pine told us.\n")
+
+    compile_store(root, Naming("Pine Press", said), monkeypatch, batch=batch)
+
+    (made,) = pages(root)
+    assert said in made.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("prose", ["", f" Call {PHONE} today."], ids=["link", "and-prose"])
+@pytest.mark.parametrize("new", [True, False], ids=["new-page", "merge"])
+def test_a_link_a_model_writes_to_a_page_you_have_stays(
+    root: Path, monkeypatch: pytest.MonkeyPatch, new: bool, prose: str
+) -> None:
+    other = "aaaa0003-call-1-415-555-0134"  # the number of PHONE, as a file name writes it
+    wiki = root / "wiki"
+    (wiki / f"{other}.md").write_text(page("aaaa0003", "company", "Calling Desk"), encoding="utf-8")
+    body = f"See [[{other}]] and [the desk]({other}.md).{prose}"
+    if new:
+        note(root, 0, "Pine told us.\n")
+        model: Model = Naming("Pine Press", body)
+    else:
+        pine = wiki / f"{UID}-pine-press.md"
+        pine.write_text(page(UID, "company", "Pine Press"), encoding="utf-8")
+        note(root, 0, "Pine Press moved.\n")
+        model = Model({}, merge={"# Pine Press": body})
+
+    assert compile_store(root, model, monkeypatch) == 0
+
+    (made,) = [p for p in pages(root) if not p.name.startswith("aaaa0003")]
+    text = made.read_text(encoding="utf-8")
+    assert f"[[{other}]]" in text and f"]({other}.md)" in text
+    assert not prose or f"Call {PHONE}" not in text

@@ -472,5 +472,5 @@ def test_a_mixed_note_that_comes_to_nothing_has_one_row_on_both(tmp_path, monkey
         raw.write_text(PERSONAL + "---\ntags: [active]\n---\nSomething about the weather.\n")
         _drop_after_a_long_batch(root, monkeypatch, batch=batch, slow="never-slow")
         assert not raw.exists()
-        rows.append([(r.stage, r.reason) for r in iter_drops(facade_for(root))])
+        rows.append([(r.stage, r.reason, r.excerpt) for r in iter_drops(facade_for(root))])
     assert rows[0] == rows[1] and len(rows[0]) == 1
