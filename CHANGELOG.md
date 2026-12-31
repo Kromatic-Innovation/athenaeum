@@ -261,6 +261,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The latest date among the memories of the winning bucket now counts, and a
   `valid_until` you write or remove on a compiled page stays until a memory new to the
   page lasts longer.
+- A note with only text between two `---` lines at its start (a sentence, a list, a
+  number) is compiled again instead of stopping the run. The text stays in the note's
+  body, and no `originSessionId` is written into it (athenaeum#4543).
+- A date or number YAML cannot build (`due: 2026-13-45`) stays text instead of stopping
+  the run. The source label of a dropped file is written where it can be read
+  (athenaeum#4543).
 - A recompile whose shared page goes to a private store plans no link to it and says so in
   its result (`shared-page-not-linked`), where it reported `attach-refused` after a plan
   that looked fine (athenaeum#4535).

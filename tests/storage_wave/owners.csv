@@ -519,6 +519,7 @@ wa2-models,tests/test_freetext_writeback.py
 wa2-models,tests/test_frontmatter_depth.py
 wa2-models,tests/test_frontmatter_edit.py
 wb04-pending-merges,tests/test_frontmatter_one_definition_4151.py
+wa2-models,tests/test_frontmatter_text_block.py
 wb16-search-index,tests/test_fts5_schema_version.py
 wb05-mcp-memory,tests/test_gate_store_is_the_root_3919.py
 wb27-cli-ledgers,tests/test_generated_docs_parity.py

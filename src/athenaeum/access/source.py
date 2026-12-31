@@ -71,7 +71,13 @@ import yaml
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.signing import sign_record
 from athenaeum.access.vocab import AsserterKind, Authorship
-from athenaeum.models import _FM_RE, asserter_identity_key, parse_frontmatter, render_frontmatter
+from athenaeum.models import (
+    _FM_RE,
+    asserter_identity_key,
+    non_mapping_block_body,
+    parse_frontmatter,
+    render_frontmatter,
+)
 from athenaeum.provenance import declared_claims
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import DEFAULT_ADAPTER_NAME
@@ -251,7 +257,8 @@ def _insert_markdown(text: str, label: dict[str, Any]) -> str:
         {LABEL_KEY: label}, default_flow_style=False, sort_keys=False, allow_unicode=True
     ).rstrip("\n")
     match = _FM_RE.match(text)
-    if match is None:
+    # A block that is no set of fields cannot take a key: the label goes above it.
+    if match is None or non_mapping_block_body(text) is not None:
         return f"---\n{block}\n---\n\n{text}"
     newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
     end = match.end(1)

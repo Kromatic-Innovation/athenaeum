@@ -40,7 +40,7 @@ from typing import Any, Iterable
 
 from athenaeum import storage
 from athenaeum.clock import now_epoch
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import non_mapping_block_body, parse_frontmatter
 from athenaeum.request_context import current_caller
 from athenaeum.storage import AccessDenied, BackendKeyError, dir_view, local
 
@@ -256,10 +256,12 @@ def _page_front_matter(text: str) -> tuple[dict[str, Any] | None, str]:
     impossible date, nesting too deep), is one page to skip, never a failed build.
     """
     try:
-        meta, body = parse_frontmatter(text)
+        rest = non_mapping_block_body(text)
+        if rest is not None:
+            return None, rest
+        return parse_frontmatter(text)
     except Exception:  # noqa: BLE001 - one page's text, whatever it raises
         return None, ""
-    return (meta, body) if isinstance(meta, dict) else (None, body)
 
 
 def _warn_unusable(count: int) -> None:
