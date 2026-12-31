@@ -188,7 +188,8 @@ def _cmd_holds(args: argparse.Namespace) -> int:
 
 def _nameless(store: StorageFacade) -> dict[str, str]:
     """:func:`athenaeum.privacy_settle.nameless_pages`; empty for a caller who may not list
-    the pages, for whom no page is named by its file of them."""
+    the pages. :func:`athenaeum.privacy_settle.called` then calls every page without a uid
+    by :data:`athenaeum.privacy_settle.NAMELESS_GONE`, never by its file name."""
     from athenaeum.privacy_settle import nameless_pages
     from athenaeum.storage import AccessDenied
 
