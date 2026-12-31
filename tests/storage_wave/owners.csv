@@ -735,7 +735,7 @@ wb07-decisions-verdicts,tests/test_precedence.py
 wb07-decisions-verdicts,tests/test_preload_4410.py
 wl1-wl3-librarian,tests/test_pricing_config.py
 wb29-uncovered-modules,tests/test_prior_rulings_2077.py
-wx-shared,tests/test_privacy_040_together.py
+wa2-models,tests/test_privacy_040_together.py
 wx-shared,tests/test_privacy_attribution_outcome.py
 wb04-pending-merges,tests/test_privacy_clears_carry.py
 wb03-pii-attribution,tests/test_privacy_decide.py

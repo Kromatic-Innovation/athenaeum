@@ -10,10 +10,22 @@ from typing import Any
 import pytest
 
 from athenaeum import storage
-from athenaeum.name_mentions import PersonNames
+from athenaeum.models import parse_frontmatter
 from athenaeum.storage import cards as storage_cards
 from athenaeum.storage.withheld import card_from
+from tests.privacy_support import (
+    COMPANY_PAGE,
+    COMPANY_UID,
+    MAPPED,
+    compile_store,
+    note,
+    page,
+    seed,
+    text_of,
+)
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
+from tests.test_privacy_questions import EMAIL as HELD
+from tests.test_privacy_questions import TRANSPORTS, answer, merged, questions
 from tests.test_stricter_note import (
     BOTH,
     CONFIG,
@@ -98,7 +110,61 @@ def test_a_card_gains_a_page_over_the_version_that_was_read(
     assert sorted(card.pages) == ["zq000001", "zq000002", "zq000004"]
 
 
-def test_a_shortened_name_is_not_another_persons_longer_name() -> None:
-    names = PersonNames([("alex", "a"), ("alex (0a1b2c3d)", "b")])
+LABELLED = {**MAPPED, "privacy": {"labels": CONFIG["privacy"]["labels"]}}
 
-    assert names.standalone("Alex rang on Monday.", "alex", "a")[:2] == (1, 1)
+
+def _company(access: str = "") -> str:
+    return page(COMPANY_UID, "company", "Larkspur Press").replace("---\n\n#", f"{access}---\n\n#")
+
+
+@TRANSPORTS
+def test_a_value_put_back_on_a_confidential_page_leaves_its_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    pages = {COMPANY_PAGE: _company("access: confidential\n")}
+    root = seed(tmp_path / "k", LABELLED, pages=pages)
+    note(root, 0, "---\naccess: confidential\n---\n\nLarkspur Press moved.\n")
+    compile_store(root, merged(HELD, "Larkspur Press"), monkeypatch, batch=batch)
+    assert HELD not in text_of(root, COMPANY_PAGE)
+    (asked,) = questions(root)
+
+    assert answer(root, asked, "not private").applied
+
+    after = text_of(root, COMPANY_PAGE)
+    assert HELD in after and parse_frontmatter(after)[0]["access"] == "confidential"
+
+
+@TRANSPORTS
+def test_putting_a_value_back_leaves_the_pointer_to_a_stricter_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", LABELLED, pages={COMPANY_PAGE: _company()})
+    note(root, 0, "---\naccess: confidential\n---\n\nLarkspur Press is for sale.\n")
+    note(root, 1, "Larkspur Press moved.\n")
+    compile_store(root, merged(HELD, "Larkspur Press"), monkeypatch, batch=batch)
+    withheld = text_of(root, COMPANY_PAGE)
+    pointer = withheld[withheld.index("[sensitive:stricter-note") :].splitlines()[0]
+    (asked,) = questions(root)
+
+    assert answer(root, asked, "not private").applied
+
+    after = text_of(root, COMPANY_PAGE)
+    assert HELD in after and pointer in after
+
+
+@TRANSPORTS
+def test_a_note_about_somebody_else_leaves_a_shortened_first_name_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", MAPPED, pages={})
+    note(root, 0, page("bbbb0001", "person", "Ada ada@home.example.com", "Joined in May."))
+    model = merged("", "Ada")
+    compile_store(root, model, monkeypatch, batch=batch)
+    (shortened,) = (root / "wiki").glob("bbbb0001*.md")
+    before = shortened.read_text()
+    assert str(parse_frontmatter(before)[0]["name"]).startswith("Ada (")
+
+    note(root, 1, "Ada Lovelace gave the opening talk.\n")
+    compile_store(root, model, monkeypatch, batch=batch)
+
+    assert shortened.read_text() == before

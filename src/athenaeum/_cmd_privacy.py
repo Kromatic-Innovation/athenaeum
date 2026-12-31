@@ -130,8 +130,8 @@ def _cmd_holds(args: argparse.Namespace) -> int:
     config = load_config(root)
     store = facade_for(root, config)
     counts = open_counts(store, config)
-    groups = [{**g, "page": _called(g["page"], _nameless(store))} for g in groups]
     labels = _nameless(store)
+    groups = [{**g, "page": _called(g["page"], labels)} for g in groups]
     waiting = Counter(
         (_called(one.page, labels, one.shown), one.rule, one.pointer)
         for one in awaiting_put_back(store, config)
