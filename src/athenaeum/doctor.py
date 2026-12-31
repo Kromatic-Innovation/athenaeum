@@ -2645,6 +2645,45 @@ def check_undeclared_vault_data(
     )
 
 
+def check_contact_record_owner(config: dict, store: StorageFacade) -> CheckResult:
+    """WARN when a contact record carries the ``uid`` of another person (athenaeum#4545).
+
+    Names pages, never an address. Read-only.
+    """
+    from athenaeum.contact_record_check import check_contact_record_owners
+    from athenaeum.storage import StorageConfigError
+
+    name = "contact_record_owner"
+    try:
+        found = check_contact_record_owners(store, config)
+    except StorageConfigError as exc:
+        return CheckResult(name, "skip", f"storage config invalid: {exc}")
+    except AccessDenied:
+        raise  # run_checks reports a refusal
+    except (OSError, ValueError, BackendKeyError, local.LocalRefusal) as exc:
+        return CheckResult(name, "skip", f"the pages could not be read ({type(exc).__name__})")
+    counted = f"{found.records} contact record(s) checked"
+    if found.other_name:
+        counted += (
+            f"; {found.other_name} have a name that is on no page, as after a page was renamed"
+        )
+    if found.unread:
+        counted += f"; {found.unread} could not be read"
+    if not found.taken_over:
+        return CheckResult(name, "ok", f"no contact record has another person's uid; {counted}")
+    named = [f"{first}: now under {now}" for first, now in found.taken_over[:20]]
+    if (more := len(found.taken_over) - len(named)) > 0:
+        named.append(f"and {more} more")
+    pairs = "; ".join(named)
+    return CheckResult(
+        name,
+        "warn",
+        f"{len(found.taken_over)} person(s) may have lost their contact record to somebody "
+        f"else: {pairs}; {counted}",
+        fix="see 'A contact record under the wrong person' in docs/guides/troubleshooting.md",
+    )
+
+
 #: advice the rows that read history share: a branch can be there with no commit
 _UNBORN_ADVICE = (
     "; where the current branch has no commit but others do, restore it or commit on it"
@@ -3925,6 +3964,9 @@ def run_checks(
         *check_privacy_holds(resolved_cache_dir),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
+        _refusable(
+            "contact_record_owner", lambda: check_contact_record_owner(config, store)
+        ),
         _refusable("storage_history", lambda: check_storage_history(config, store)),
         _refusable("intake_roots", lambda: check_intake_roots(config, store, resolved_cache_dir)),
         _refusable("multi_target_divergence", lambda: check_multi_target_divergence(config, store)),

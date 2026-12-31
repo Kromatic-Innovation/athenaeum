@@ -711,7 +711,9 @@ def _plan_canonical_fold(
     canonical_path = preferred_record(index.all_by_uid(canonical_uid), canonical_uid)
     version: str | None = None
     if canonical_path is None:
-        canonical_path = pii.default_uid_record_path(root, canonical_uid)
+        canonical_path = pii.free_record_path(
+            pii.default_uid_record_path(root, canonical_uid), canonical_uid
+        )
         # A record minted by a writer that raced us is the canonical now.
         if local.probe(canonical_path).exists:
             text, version = _read_record(root_view, canonical_path)

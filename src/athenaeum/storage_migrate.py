@@ -93,6 +93,7 @@ from athenaeum.pii import (
     PiiAllowlistEntry,
     allowlist_reason,
     coerce_pii_allowlist,
+    free_record_path,
     is_pii_class_excluded,
     is_service_address,
     name_field_pii_values,
@@ -965,6 +966,15 @@ def plan_name_email_rename(
     new_slug = slugify(display_name)
     new_filename = f"{new_slug}.md"
     new_page_path = page_path.with_name(new_filename)
+    if new_page_path != page_path and read_file(new_page_path) is not None:
+        # The rename would replace that page, and no undo copy is kept of it.
+        return NameEmailRenamePlan(
+            page_path=page_path,
+            email=email,
+            confident=False,
+            deferred_reason=f"there is a page {new_filename} already; merge the two, or give "
+            "another name",
+        )
 
     old_slug = slugify(page_path.stem)
     local_part = email.split("@", 1)[0]
@@ -981,9 +991,19 @@ def plan_name_email_rename(
 
     excluded_root = record_destination(store, config, page_type=PII_ENTITY_CLASS).root
     excluded_page_path = excluded_root / new_filename
-    excluded_page_text = _render_excluded_record(
-        {"uid": meta.get("uid"), "name": display_name}, [email], []
-    )
+    entity = {"uid": meta.get("uid"), "name": display_name}
+    excluded_page_text = _render_excluded_record(entity, [email], [])
+    if is_pii_class_excluded(config):
+        # One of that name can be somebody else's; one of this person is added to.
+        excluded_page_path = free_record_path(excluded_page_path, str(meta.get("uid") or ""))
+        existing = read_file(excluded_page_path)
+        if existing is not None:
+            there, there_body = parse_frontmatter(existing.decode("utf-8"))
+            merged, _kept = _merge_excluded_record(
+                there if isinstance(there, dict) else {},
+                _build_excluded_record(entity, [email], []),
+            )
+            excluded_page_text = render_frontmatter(merged) + "\n" + there_body
 
     return NameEmailRenamePlan(
         page_path=page_path,

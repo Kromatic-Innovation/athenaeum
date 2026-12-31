@@ -174,6 +174,7 @@ import functools
 import hashlib
 import json
 import logging
+import random
 import re
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -181,7 +182,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
@@ -261,10 +262,46 @@ def _read_page_text(path: Path) -> str:
     return _as_text(data)
 
 
-def _write_page_text(path: Path, text: str) -> None:
-    """Replace a page atomically; the parent directory is created."""
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _write_page_text(
+    path: Path, text: str, *, expect: str | None | object = storage.ANY
+) -> None:
+    """Replace a page atomically; the parent directory is created. *expect* is the version
+    it has to have still, ``None`` when there may be none (:class:`~.storage.ConflictError`)."""
     path = Path(path)
-    dir_view(path.parent).pages.put(path.name, text.encode("utf-8"))
+    dir_view(path.parent).pages.put(path.name, text.encode("utf-8"), expect=expect)
+
+
+def _version_of(path: Path) -> str | None:
+    """The version of the page at *path*; ``None`` when there is none. Read it before the text,
+    so that a write that expects it never replaces something newer."""
+    found = dir_view(Path(path).parent).pages.meta(Path(path).name)
+    return None if found is None else found.version
+
+
+#: How often a contact record is read again because another process wrote it meanwhile.
+_RECORD_TRIES = 20
+
+
+def _again_when_changed(write: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Do *write*, which reads a contact record and writes it, again from what is there now
+    when another process was faster (athenaeum#4545)."""
+
+    @functools.wraps(write)
+    def again(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        for n in range(_RECORD_TRIES):
+            try:
+                return write(*args, **kwargs)
+            except storage.ConflictError:
+                if n == _RECORD_TRIES - 1:
+                    raise
+                time.sleep(random.uniform(0, 0.005 * (n + 1)))
+        raise AssertionError("unreachable")
+
+    return again
 
 
 def _read_file_text(path: Path) -> str:
@@ -1606,6 +1643,36 @@ def default_bounce_record_path(contacts_root: Path, identifier: str) -> Path:
     the surface knows whose address it is.
     """
     return Path(contacts_root) / f"contact-{slugify(identifier)}.md"
+
+
+def free_record_path(preferred: Path, uid: str | None, identifier: str | None = None) -> Path:
+    """*preferred*, or the first name after it (``<name>-2.md``) that is not somebody else's.
+
+    A file name says nothing about whose record it is (athenaeum#4545): two addresses can give
+    one name, and a record keeps its name when its address is replaced. Only the ``uid`` in it
+    counts. A record that names nobody can be used when *identifier*, if one is given, is the
+    address it is about. One that cannot be read is answered as it is: no caller writes to it.
+    """
+    wanted, n = _normalize_frontmatter_uid(uid), 1
+    path = preferred
+    while _present(path) and not _is_record_for(path, wanted, identifier):
+        n += 1
+        path = preferred.with_name(f"{preferred.stem}-{n}{preferred.suffix}")
+    return path
+
+
+def _is_record_for(path: Path, uid: str, identifier: str | None) -> bool:
+    try:
+        meta, _ = parse_frontmatter(_read_page_text(path))
+    except UnicodeDecodeError:
+        return True
+    meta = meta if isinstance(meta, dict) else {}
+    there = _normalize_frontmatter_uid(meta.get("uid"))
+    if there or identifier is None:
+        return there in ("", uid)
+    about = [*identifiers_on_record(meta), str(meta.get("identifier") or "")]
+    named = {normalize_identifier(value) for value in about} - {""}
+    return not named or normalize_identifier(identifier) in named
 
 
 #: List-valued frontmatter fields on a contacts-surface record that hold the
@@ -2981,6 +3048,7 @@ def _merge_contact_classification(
     return merged
 
 
+@_again_when_changed
 def classify_contact_value(
     contacts_root: Path,
     identifier: str,
@@ -3030,6 +3098,7 @@ def classify_contact_value(
     record_path = resolve_contact_record(contacts_root, identifier, index=index)
     if record_path is None:
         return None
+    version = _version_of(record_path)
     existing_text = _read_page_text(record_path)
     existing_meta, existing_body = parse_frontmatter(existing_text)
     merged = _merge_contact_classification(
@@ -3041,7 +3110,7 @@ def classify_contact_value(
     )
     new_text = render_frontmatter(merged) + "\n" + existing_body
     if new_text != existing_text:
-        _write_page_text(record_path, new_text)
+        _write_page_text(record_path, new_text, expect=version)
     return record_path
 
 
@@ -3213,6 +3282,7 @@ def _minted_contact_record_body(*, usage_class: str, field: str) -> str:
     )
 
 
+@_again_when_changed
 def _ensure_field_lists_identifier(
     record_path: Path, identifier: str, *, field: str
 ) -> None:
@@ -3241,6 +3311,7 @@ def _ensure_field_lists_identifier(
     Writes only when the rendered bytes change, so a repeat call is a no-op
     (and leaves ``st_mtime_ns`` alone).
     """
+    version = _version_of(record_path)
     text = _read_page_text(record_path)
     meta, body = parse_frontmatter(text)
     merged: dict[str, Any] = dict(meta) if isinstance(meta, dict) else {}
@@ -3252,9 +3323,10 @@ def _ensure_field_lists_identifier(
     merged[field] = [*values, identifier]
     new_text = render_frontmatter(merged) + "\n" + body
     if new_text != text:
-        _write_page_text(record_path, new_text)
+        _write_page_text(record_path, new_text, expect=version)
 
 
+@_again_when_changed
 def record_contact_value(
     contacts_root: "storage.Destination | Path",
     identifier: str,
@@ -3286,7 +3358,9 @@ def record_contact_value(
     :data:`OBSERVED_CONTACT_OTHER_ENTITY` (some record listing the value
     carries a DIFFERENT uid) and
     :data:`OBSERVED_CONTACT_RECORD_WITHOUT_UID` (a record lists it but names
-    no entity at all). See :func:`record_observed_contact_value` for why the
+    no entity at all). A record whose file only has the name a new one would get
+    is left alone too, and the new one gets another name
+    (:func:`free_record_path`). See :func:`record_observed_contact_value` for why the
     second declines too. This holds for every *field*: an ``alt_emails``
     placement of a value another uid already holds returns
     ``other-entity`` without writing, exactly as an ``emails`` one does.
@@ -3355,6 +3429,10 @@ def record_contact_value(
 
     wanted_uid = str(uid).strip()
     records = resolve_contact_records(contacts_root, identifier, index=index, filing=True)
+    preferred = default_bounce_record_path(contacts_root, identifier)
+    if not records and index is not None and _present(preferred):
+        # Another process may have made it since the index was built.
+        records = resolve_contact_records(contacts_root, identifier, filing=True)
 
     if records:
         found_uids: list[str] = []
@@ -3401,11 +3479,11 @@ def record_contact_value(
     # agreeing. See the `field` arg above for why a non-`emails` field targets
     # the uid's own record instead.
     if field == "emails":
-        target = default_bounce_record_path(contacts_root, identifier)
+        target = free_record_path(preferred, wanted_uid, identifier)
     else:
         target = resolve_contact_record_for_uid(
             contacts_root, wanted_uid, filing=True
-        ) or default_uid_record_path(contacts_root, wanted_uid)
+        ) or free_record_path(default_uid_record_path(contacts_root, wanted_uid), wanted_uid)
     if unreadable := _unreadable_records(contacts_root, index):
         if target in unreadable:
             log.warning(
@@ -3419,9 +3497,12 @@ def record_contact_value(
                 len(unreadable),
                 ", ".join(path.name for path in unreadable),
             )
+    version = _version_of(target)
+    if version is not None and not _is_record_for(target, wanted_uid, identifier):
+        raise storage.ConflictError(f"{target.name} is another person's by now")
     existing_meta = read_bounce_record(target)
     existing_body = ""
-    if _present(target):
+    if version is not None:
         _, existing_body = parse_frontmatter(_read_page_text(target))
 
     minted = dict(existing_meta)
@@ -3447,7 +3528,7 @@ def record_contact_value(
     new_text = render_frontmatter(merged) + "\n" + body
     if _present(target) and _read_page_text(target) == new_text:
         return ObservedContactWrite(outcome=OBSERVED_CONTACT_MINTED, path=target)
-    _write_page_text(target, new_text)
+    _write_page_text(target, new_text, expect=version)
     if index is not None:
         # Register AFTER the write so the re-read sees the minted
         # frontmatter — mirrors `mark_bounced`'s own ordering and reason.
@@ -3697,6 +3778,7 @@ def _attribution_provenance(
     return source
 
 
+@_again_when_changed
 def _stamp_placement_provenance(
     record_path: Path,
     value: str,
@@ -3715,6 +3797,7 @@ def _stamp_placement_provenance(
     only when the rendered bytes change, which is what keeps a repeat
     placement byte-identical.
     """
+    version = _version_of(record_path)
     text = _read_page_text(record_path)
     meta, body = parse_frontmatter(text)
     merged = _merge_field_source_entry(
@@ -3730,7 +3813,7 @@ def _stamp_placement_provenance(
         )
     new_text = render_frontmatter(merged) + "\n" + body
     if new_text != text:
-        _write_page_text(record_path, new_text)
+        _write_page_text(record_path, new_text, expect=version)
 
 
 def _is_phone_value(value: str) -> bool:
@@ -4143,6 +4226,7 @@ def _merge_identifier_validity(
     return merged
 
 
+@_again_when_changed
 def mark_bounced(
     contacts_root: "storage.Destination | Path",
     identifier: str,
@@ -4207,14 +4291,18 @@ def mark_bounced(
             before: a fresh scan per call, and no staleness surface at all.
     """
     contacts_root = _placement_root(contacts_root)
-    target = record_path
+    target = record_path or resolve_contact_record(contacts_root, identifier, index=index)
+    listed = target is not None  # else the file name is all that leads to it
     if target is None:
-        target = resolve_contact_record(contacts_root, identifier, index=index) or (
-            default_bounce_record_path(contacts_root, identifier)
+        target = free_record_path(
+            default_bounce_record_path(contacts_root, identifier), None, identifier
         )
+    version = _version_of(target)
+    if version is not None and not listed and not _is_record_for(target, "", identifier):
+        raise storage.ConflictError(f"{target.name} is another person's by now")
     existing_meta = read_bounce_record(target)
     existing_body = ""
-    if _present(target):
+    if version is not None:
         _, existing_body = parse_frontmatter(_read_page_text(target))
 
     if identifiers_on_record(existing_meta):
@@ -4244,7 +4332,7 @@ def mark_bounced(
         "bounce, issue athenaeum#765). A historical identifier: present, not "
         "deleted.\n"
     )
-    _write_page_text(target, render_frontmatter(merged_meta) + "\n" + body)
+    _write_page_text(target, render_frontmatter(merged_meta) + "\n" + body, expect=version)
     if index is not None:
         # Register AFTER the write, so the re-read sees the merged frontmatter
         # — this is both the mint case (a record the index had never seen) and
@@ -5512,7 +5600,8 @@ def read_surface_record(
       ``{uid}.md``, so the next write upgrades it; the legacy file is left
       untouched; or
     - the deterministic ``{uid}.md`` path with empty ``meta``/``body`` when
-      neither exists (the mint case).
+      neither exists (the mint case); another name when a record of somebody
+      else has that one (:func:`free_record_path`).
 
     *index* (athenaeum#3995) is an already-built :class:`ExcludedRecordIndex` over
     *surface_root*, so a caller reading many records pays the surface scan once
@@ -5528,7 +5617,7 @@ def read_surface_record(
         meta, body = parse_frontmatter(_read_page_text(existing_path))
         return existing_path, (meta if isinstance(meta, dict) else {}), body
 
-    canonical_path = surface_root / f"{uid}.md"
+    canonical_path = free_record_path(surface_root / f"{uid}.md", uid)
     legacy_path = surface_root / f"{uid}.json"
     if _present(legacy_path):
         try:
@@ -6657,6 +6746,7 @@ __all__ = [
     "fold_observations",
     "resolve_identifier",
     "default_bounce_record_path",
+    "free_record_path",
     "read_bounce_record",
     "is_bounced",
     "mark_bounced",

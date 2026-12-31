@@ -250,6 +250,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A contact record is only ever the one of the person its `uid` names. A new record whose file name
+  is taken by somebody else gets another name, where versions 0.22.43 to 0.39.1 wrote into that
+  file and changed its `uid`. This holds for every command that makes a contact record, also when
+  two run at the same moment. `athenaeum storage migrate-pii --rename-name-email` no longer
+  replaces a page or a contact record of somebody with the new name. `athenaeum doctor` names the
+  people whose contact record may be under somebody else, in the row `contact_record_owner`. See
+  [A contact record under the wrong
+  person](docs/guides/troubleshooting.md#a-contact-record-under-the-wrong-person) (athenaeum#4545).
 - Counts by day were off by one for some hours of each day, west of UTC in the evening
   and east of it in the morning: `athenaeum status` (nights since page-recompile
   progress, plans applied in the last 7 days), the age of a waiting decision, and the

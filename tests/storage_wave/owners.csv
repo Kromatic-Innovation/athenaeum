@@ -372,6 +372,7 @@ wb02-pii,tests/test_contact_classification.py
 wb02-pii,tests/test_contact_collision_logging.py
 wb17-recall-surfaces,tests/test_contact_index_cache.py
 wb11-fold-repair,tests/test_contact_record_fold.py
+wa2-models,tests/test_contact_record_owner_4545.py
 wb21-storage-ops,tests/test_contact_surface_lint.py
 wb08-corrections,tests/test_contact_sync_ruleset.py
 wa2-models,tests/test_contact_value_placement.py
