@@ -127,7 +127,8 @@ def _restored(text: str, card: Card, value: str) -> str | None:
 def _is_there(text: str, card: Card, value: str) -> bool:
     """Whether *text*, a page without the pointer, has the value: somebody wrote it there.
 
-    Only the whole value counts: ``ann@..`` is not in ``joann@..``, nor in ``ann@...au``.
+    Only the whole value counts: ``ann@..`` is not in ``joann@..``, nor in
+    a longer one that starts with it.
     """
     if own_field(card.rule_field) is None:
         whole = rf"(?<![\w.+%@-]){re.escape(value)}(?![\w@]|[.-]\w)"

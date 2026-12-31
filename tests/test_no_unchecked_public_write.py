@@ -120,7 +120,7 @@ def test_every_backend_write_is_checked_or_listed() -> None:
             continue  # the backends themselves, and their test suite
         for function, calls in _writes(path).items():
             key = (rel, function)
-            if key == ("storage/undo.py", "restore_undo"):
+            if key == ("storage/undo.py", "_write_back"):
                 continue  # ``store`` there is the open store, which checks
             seen.add(key)
             if key in CHECKED:
