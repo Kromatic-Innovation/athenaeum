@@ -90,7 +90,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -109,7 +109,8 @@ log = logging.getLogger(__name__)
 #: Bump when the on-disk shape changes, so an old cache is discarded instead
 #: of being read under new rules. 2: a valueless ``uid`` is kept as absent.
 #: 3: each record keeps whether it holds a do-not-email mark.
-CACHE_FORMAT = 3
+#: 4: one without a uid keeps whom it may be about.
+CACHE_FORMAT = 4
 
 #: Subdirectory of the athenaeum cache dir that holds the cache files.
 CACHE_SUBDIR = "contact-index"
@@ -137,6 +138,8 @@ class _CachedRecord:
     identifier_hmacs: tuple[str, ...] | None
     #: Whether the record holds a do-not-email mark (athenaeum#4229).
     do_not_email: bool = False
+    #: Whom a record without a uid may be about (:func:`athenaeum.pii.named_for`).
+    named: str | None = None
 
 
 @dataclass(frozen=True)
@@ -292,9 +295,11 @@ def _read_cache(
             found.append(str(raw["key_fingerprint"]))
         records: dict[str, tuple[_Stamp, _CachedRecord]] = {}
         for rel, entry in raw["records"].items():
-            stamp_raw, uid_raw, hmacs_raw, marked_raw = entry
+            stamp_raw, uid_raw, hmacs_raw, marked_raw, named_raw = entry
             if not isinstance(marked_raw, bool):
                 raise ValueError("bad mark")
+            if not isinstance(named_raw, str) or bool(named_raw) == bool(uid_raw):
+                raise ValueError("bad name")
             if not isinstance(rel, str):
                 raise ValueError("bad key")
             stamp = tuple(int(v) for v in stamp_raw)
@@ -315,6 +320,7 @@ def _read_cache(
                     uid_raw or None,
                     None if hmacs_raw is None else tuple(hmacs_raw),
                     marked_raw,
+                    named_raw or None,
                 ),
             )
         return records
@@ -343,6 +349,7 @@ def _write_cache(
                 rec.uid or "",
                 None if rec.identifier_hmacs is None else list(rec.identifier_hmacs),
                 rec.do_not_email,
+                rec.named or "",
             ]
             for rel, (stamp, rec) in records.items()
         },
@@ -381,7 +388,7 @@ def _build_record(fpath: Path, key: bytes | None) -> _CachedRecord:
         seen.add(normalized)
         digests.append(erasure_content_hash(normalized, key=key or b""))
     marked = pii.do_not_email_state(meta).marked
-    return _CachedRecord(uid=uid, identifier_hmacs=tuple(digests), do_not_email=marked)
+    return _CachedRecord(uid, tuple(digests), marked, pii.named_for(fpath, meta))
 
 
 class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
@@ -410,8 +417,11 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
         by_uid: dict[str, list[Path]],
         by_digest: dict[str, list[Path]],
         erasure_key: bytes | None,
+        named: dict[Path, str] | None = None,
     ) -> None:
         super().__init__(contacts_root)
+        for path, whom in (named or {}).items():
+            self._name(path, whom)
         self._loaded = True  # the cache already did the scan.
         self._cached_by_uid = by_uid
         self._cached_digest = by_digest
@@ -534,6 +544,7 @@ def _load_for_uids(
     fresh: dict[str, tuple[_Stamp, _CachedRecord]] = {}
     by_uid: dict[str, list[Path]] = {}
     marked: list[tuple[str, Path]] = []
+    named: dict[Path, str] = {}
     reparsed = 0
     for fpath, rel, stamp in present:
         prior = old.get(rel)
@@ -553,17 +564,21 @@ def _load_for_uids(
             digests = prior[1].identifier_hmacs
         else:
             digests = None
-        fresh[rel] = (stamp, _CachedRecord(uid, digests, record.do_not_email))
+        fresh[rel] = (stamp, replace(record, identifier_hmacs=digests))
+        if record.named is not None:
+            named[fpath] = record.named
         if uid:
             by_uid.setdefault(uid, []).append(fpath)
             if record.do_not_email:
                 marked.append((uid, fpath))
+        elif record.named is not None and record.do_not_email:
+            marked.append((record.named, fpath))
     wrote = False
     if not unreadable and (
         cached is None or ((changed or removed) and (not failed or found == [""]))
     ):
         wrote = _write_cache(cache_dir, contacts_root, found[0] if keyed else "", fresh)
-    index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None)
+    index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None, named)
     return index, LoadStats(
         records=len(fresh),
         reparsed=reparsed,
@@ -630,6 +645,7 @@ def load_with_stats(
     by_uid: dict[str, list[Path]] = {}
     by_digest: dict[str, list[Path]] = {}
     marked: list[tuple[str, Path]] = []
+    named: dict[Path, str] = {}
     reparsed = 0
     once = {} if once is None else once  # the records to re-parse are one scan of the surface
     for fpath, rel, stamp in _examined(contacts_root, skipped):
@@ -648,6 +664,10 @@ def load_with_stats(
             by_uid.setdefault(record.uid, []).append(fpath)
             if record.do_not_email:
                 marked.append((record.uid, fpath))
+        elif record.named is not None:
+            named[fpath] = record.named
+            if record.do_not_email:
+                marked.append((record.named, fpath))
         for digest in record.identifier_hmacs or ():
             by_digest.setdefault(digest, []).append(fpath)
 
@@ -660,7 +680,7 @@ def load_with_stats(
     address_collisions = sum(1 for paths in by_digest.values() if len(paths) > 1)
     pii._log_collision_summary(uid_collisions, address_collisions)
 
-    index = CachedExcludedRecordIndex(contacts_root, by_uid, by_digest, key)
+    index = CachedExcludedRecordIndex(contacts_root, by_uid, by_digest, key, named)
     return index, LoadStats(
         records=len(fresh),
         reparsed=reparsed,
@@ -713,7 +733,9 @@ class PersistedUidIndex(pii.ExcludedRecordIndex):
         found, _ = load_with_stats(
             self.contacts_root, self._cache_dir, uid_only=True, ask_key=False
         )
-        self._by_uid = {uid: [path] for uid, path in found.uid_map().items()}
+        self._by_uid = {uid: found.all_by_uid(uid) for uid in found.uids()}
+        for path, whom in found._named.items():
+            self._name(path, whom)
         self._loaded = True
 
     def all_by_identifier(self, identifier: str) -> list[Path]:

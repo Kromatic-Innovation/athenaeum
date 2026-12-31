@@ -1570,22 +1570,16 @@ def _excluded_block_for_hit(
         )
         indexes[surface_class] = index
 
-    record_path = index.by_uid(uid)
-    if record_path is None:
-        return ""
-
-    record_meta = pii.read_bounce_record(record_path)
-    if (
-        isinstance(index, PersistedUidIndex)
-        and str(record_meta.get("uid") or "").strip() != uid
-    ):
+    records = pii.person_records(index.contacts_root, uid, index=index)
+    if not records and isinstance(index, PersistedUidIndex) and index.all_by_uid(uid):
         # athenaeum#4295: the index is a cache. A record that no longer carries the uid
         # sends the join to the records themselves, for the rest of this call.
         index = indexes[surface_class] = pii.ExcludedRecordIndex(index.contacts_root)
-        record_path = index.by_uid(uid)
-        if record_path is None:
-            return ""
-        record_meta = pii.read_bounce_record(record_path)
+        records = pii.person_records(index.contacts_root, uid, index=index)
+    if not records:
+        return ""
+
+    record_meta = pii.read_person_records(records)
     fields, redactions, classifications = pii.assemble_excluded_read(
         page_path,
         fm,

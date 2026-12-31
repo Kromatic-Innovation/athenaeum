@@ -178,7 +178,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date, datetime
@@ -1985,6 +1985,9 @@ class ExcludedRecordIndex:
         # athenaeum#3995: which keys each path is listed under, so a rewrite can
         # drop the keys it removed without walking every key.
         self._keys_of: dict[Path, set[tuple[bool, str]]] = {}
+        # athenaeum#4550: whom each record without a uid of its own may be about.
+        self._named: dict[Path, str] = {}
+        self._by_name: dict[str, list[Path]] = {}
         self._unreadable: list[Path] = []
         self._loaded = False
 
@@ -2005,7 +2008,10 @@ class ExcludedRecordIndex:
         except BaseException:
             # A part of a surface is no answer: the next lookup scans, and fails, again.
             self._loaded = False
-            for found in (self._by_uid, self._by_identifier, self._keys_of, self._unreadable):
+            for found in (
+                self._by_uid, self._by_identifier, self._keys_of, self._unreadable, self._named,
+                self._by_name,
+            ):  # fmt: skip
                 found.clear()
             raise
 
@@ -2034,6 +2040,7 @@ class ExcludedRecordIndex:
         if meta is None:
             self._unreadable.append(path)
             return
+        self._name(path, named_for(path, meta))
         for by_uid, key in self._record_keys(meta):
             self._append(self._by_uid if by_uid else self._by_identifier, key, path)
             self._keys_of.setdefault(path, set()).add((by_uid, key))
@@ -2149,6 +2156,19 @@ class ExcludedRecordIndex:
         self._ensure_loaded()
         return [p for p in self._by_uid.get(wanted, ()) if _present(p)]
 
+    def named_after(self, uid: str) -> list[Path]:
+        """The records without a readable uid that :func:`named_for` says are *uid*'s."""
+        self._ensure_loaded()
+        return [path for path in self._by_name.get(uid, ()) if _present(path)]
+
+    def _name(self, path: Path, named: str | None) -> None:
+        before = self._named.pop(path, None)
+        if before is not None:
+            self._by_name[before].remove(path)
+        if named is not None:
+            self._named[path] = named
+            self._by_name.setdefault(named, []).append(path)
+
     def uids(self) -> list[str]:
         """Every uid on the surface, in first-seen scan order."""
         self._ensure_loaded()
@@ -2194,6 +2214,7 @@ class ExcludedRecordIndex:
         self._ensure_loaded()
         target = Path(path)
         self._keys_of.pop(target, None)
+        self._name(target, None)
         for mapping in (self._by_uid, self._by_identifier):
             for key in list(mapping):
                 if target in mapping[key]:
@@ -4873,6 +4894,120 @@ def _indexed_record_for_uid(index: ExcludedRecordIndex, uid: str) -> Path | None
     return matches[0]
 
 
+#: The line that names the person in a record whose fields do not parse.
+_UID_LINE = re.compile(r"""^uid:[ \t]*["']?([^\s"'#]+)""", re.MULTILINE)
+
+
+def named_for(path: Path, meta: Mapping[str, Any]) -> str | None:
+    """Whom the record at *path* is about when *meta*, its fields, has no uid; else ``None``.
+
+    The uid that stands in it when its fields do not parse, or else the name of the file:
+    ``<uid>.md`` is the person's.
+    """
+    if _normalize_frontmatter_uid(meta.get("uid")):
+        return None
+    said = None if meta else _UID_LINE.search(_read_page_text(path)[:4000])
+    return path.stem if said is None else said[1]
+
+
+def person_records(
+    contacts_root: Path, uid: str, *, index: "ExcludedRecordIndex | None" = None
+) -> list[Path]:
+    """EVERY contact record of the person *uid*, in scan order (athenaeum#4550).
+
+    One person can have several, and any of them can say that they are not to be mailed. A
+    record that cannot be read and may be theirs is among them (:func:`named_for`). *index*:
+    one already built over *contacts_root*; else the surface is scanned once.
+    """
+    wanted = _normalize_frontmatter_uid(uid)
+    if not wanted:
+        return []
+    with internal_listing():
+        index = ExcludedRecordIndex(contacts_root) if index is None else index
+        found = [
+            path
+            for path in index.all_by_uid(wanted)
+            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
+        ]
+        return found + [path for path in index.named_after(wanted) if path not in found]
+
+
+def read_person_records(paths: Iterable[Path]) -> dict[str, Any]:
+    """What the contact records *paths* of one person say, as one record. For reading only.
+
+    The first one that says something counts, except that a do-not-email mark on any of them
+    counts, a closed address is closed, and lists are joined. When one cannot be read, nobody
+    knows what it says about mail, so the person is not to be mailed.
+    """
+    joined: dict[str, Any] = {}
+    for path in paths:
+        meta = read_bounce_record(path)
+        if not meta and _present(path):
+            why = f"the contact record {path.name} of this person cannot be read; repair it"
+            meta = {DO_NOT_EMAIL_FIELD: {"value": True, "source": "athenaeum", "reason": why}}
+        joined = _with_record(joined, meta) if joined else dict(meta)
+    return joined
+
+
+#: What a record says of each of its addresses, as a list of entries with an ``identifier``.
+_ENTRIES_PER_ADDRESS = (
+    IDENTIFIER_VALIDITY_FIELD,
+    CONTACT_CLASSIFICATION_FIELD,
+    IDENTIFIER_RELATION_FIELD,
+)
+
+
+def _with_record(joined: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    """*joined* with what *meta*, another record of the same person, says."""
+    out = dict(joined)
+    own = own_record_fields(joined) | own_record_fields(meta)
+    for name, value in meta.items():
+        there = out.get(name)
+        if name == DO_NOT_EMAIL_FIELD:
+            if not _do_not_email_from_record_meta(out).marked:
+                out[name] = value
+        elif there is None:
+            out[name] = value
+        elif value is None or value == there:
+            continue
+        elif name in _ENTRIES_PER_ADDRESS:
+            entries = [*(there if isinstance(there, list) else [there]), *_listed(value)]
+            out[name] = sorted(entries, key=lambda entry: _reads_first(name, entry))
+        elif isinstance(there, Mapping) and isinstance(value, Mapping):
+            out[name] = _with_keys(there, value)
+        elif isinstance(there, list) or isinstance(value, list) or name not in own:
+            known = {normalize_identifier(str(item)) for item in _listed(there)}
+            out[name] = _listed(there) + [
+                item for item in _listed(value) if normalize_identifier(str(item)) not in known
+            ]
+    return out
+
+
+def _listed(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list) else [value]
+
+
+def _with_keys(there: Mapping[Any, Any], more: Mapping[Any, Any]) -> dict[Any, Any]:
+    """*there* and the keys only *more* has, also one level down, as in the sections."""
+    out = {**more, **there}
+    for key in there.keys() & more.keys():
+        if isinstance(there[key], Mapping) and isinstance(more[key], Mapping):
+            out[key] = {**more[key], **there[key]}
+    return out
+
+
+def _reads_first(name: str, entry: Any) -> int:
+    """A reader takes the first entry about an address: a closed one, or the class that counts
+    for more, has to come first."""
+    if not isinstance(entry, dict):
+        return 0
+    if name == IDENTIFIER_VALIDITY_FIELD:
+        return 0 if valid_until_expired(entry, None) else 1
+    if name == CONTACT_CLASSIFICATION_FIELD:
+        return _classification_rank(str(entry.get("usage_class", "") or ""))
+    return 0
+
+
 def build_contact_record_uid_index(contacts_root: Path) -> dict[str, Path]:
     """Map every ``uid`` on the contacts surface to its record, in ONE scan.
 
@@ -5270,7 +5405,7 @@ def _entity_read_from_indexes(
     uid: str,
     *,
     entity_index: EntityIndex,
-    contact_records: Mapping[str, Path],
+    contact_records: Sequence[Path],
     include_excluded: bool,
     wanted_classes: frozenset[str] | None,
     surface_class: str,
@@ -5298,7 +5433,7 @@ def _entity_read_from_indexes(
     return _joined_read(
         uid,
         page_path,
-        contact_records.get(str(uid).strip()) if str(uid).strip() else None,
+        contact_records,
         include_excluded=include_excluded,
         wanted_classes=wanted_classes,
         surface_class=surface_class,
@@ -5309,25 +5444,25 @@ def _entity_read_from_indexes(
 def _joined_read(
     uid: str,
     page_path: Path,
-    record_path: Path | None,
+    records: Sequence[Path],
     *,
     include_excluded: bool,
     wanted_classes: frozenset[str] | None,
     surface_class: str,
     config: dict[str, Any] | None,
 ) -> EntityRead:
-    """The read of the page at *page_path* joined to the contact record at *record_path*."""
+    """The read of the page at *page_path* joined to all contact *records* of its person."""
     frontmatter, body = parse_frontmatter(_read_page_text(page_path))
-    if record_path is None:
+    if not records:
         record_meta: dict[str, Any] = {}
     elif include_excluded:
-        record_meta = read_bounce_record(record_path)
+        record_meta = read_person_records(records)
     else:
         # athenaeum#3486 disposition: a withheld read still needs the record's field
         # names for its redaction markers and its do-not-email state, and no value
         # leaves (``include_excluded`` is False here); read it as the owner.
         with internal_listing():
-            record_meta = read_bounce_record(record_path)
+            record_meta = read_person_records(records)
 
     fields, redactions, classifications = assemble_excluded_read(
         page_path,
@@ -5350,7 +5485,7 @@ def _joined_read(
         contact=fields,
         redactions=redactions,
         contact_included=include_excluded,
-        contact_record_path=record_path,
+        contact_record_path=records[0] if records else None,
         classifications=classifications,
         validity=assemble_excluded_validity(record_meta, fields),
         sections=sections,
@@ -6096,15 +6231,15 @@ def read_entity(
             reader=reader,
             every_page=not is_excluded(surface_class, config),
         )
-    record_path = None
+    records: list[Path] = []
     stale = False
     others: list[Path] = []
     if excluded_index is not None:
         # athenaeum#4229: the index is a cache; the record it names is read again and
         # its uid compared, and a candidate that carries another uid sends the read
         # to the records themselves.
-        record_path = _indexed_record_for_uid(excluded_index, uid)
-        if record_path is None and _normalize_frontmatter_uid(uid):
+        records = person_records(excluded_index.contacts_root, uid, index=excluded_index)
+        if not records and _normalize_frontmatter_uid(uid):
             with internal_listing():  # whether the index named any record at all
                 stale = bool(excluded_index.all_by_uid(_normalize_frontmatter_uid(uid)))
     if (excluded_index is None or stale) and not contacts_withheld:
@@ -6118,7 +6253,7 @@ def read_entity(
         from athenaeum.storage import is_excluded
 
         if is_excluded(surface_class, config):
-            record_path = resolve_contact_record_for_uid(contacts_root, uid)
+            records = person_records(contacts_root, uid)
         else:
             # The records are the pages themselves, so the one that could be this
             # uid's is the page already found: reading the rest of the wiki to
@@ -6127,7 +6262,7 @@ def read_entity(
                 p for p in entity_index.pages_by_uid(uid) if contacts_root in p.parents
             ]
             if pages:
-                record_path, others = pages[0], pages[1:]
+                records, others = pages[:1], pages[1:]
             if others:
                 log.warning(
                     "uid %r resolves to %d contact records; annotating the first "
@@ -6137,11 +6272,10 @@ def read_entity(
                     len(pages),
                     pages[0].name,
                 )
-    contact_records = {} if record_path is None else {str(uid).strip(): record_path}
     read = _entity_read_from_indexes(
         uid,
         entity_index=entity_index,
-        contact_records=contact_records,
+        contact_records=records,
         include_excluded=include_excluded,
         wanted_classes=frozenset(usage_classes) if usage_classes is not None else None,
         surface_class=surface_class,
@@ -6154,7 +6288,7 @@ def read_entity(
             page_included,
             config,
             find_vault_record,
-            record_path=record_path,
+            records=records,
             surface_class=surface_class,
             wanted_classes=frozenset(usage_classes) if usage_classes is not None else None,
         )
@@ -6264,7 +6398,7 @@ def _vault_page_read(
     config: dict[str, Any] | None,
     find_record: RecordFinder | None = None,
     *,
-    record_path: Path | None = None,
+    records: Sequence[Path] = (),
     surface_class: str = "",
     wanted_classes: frozenset[str] | None = None,
 ) -> EntityRead | None:
@@ -6288,16 +6422,16 @@ def _vault_page_read(
         return None
     by_rule = page_path.parent.name == storage.WHOLE_PAGES_DIR
     if not by_rule:
-        record_path = None
+        records = ()
     if include_excluded:
         storage.require_declared_for_sensitive_read(config)
-    if record_path is not None and include_excluded:
+    if records and include_excluded:
         vault = storage.vault_of_page(store, config, page_path)
         return _joined_read(
             uid,
             page_path,
-            record_path,
-            include_excluded=vault == storage.vault_of_page(store, config, record_path),
+            records,
+            include_excluded=vault == storage.vault_of_page(store, config, records[0]),
             wanted_classes=wanted_classes,
             surface_class=surface_class,
             config=config,
@@ -6307,7 +6441,7 @@ def _vault_page_read(
         if by_rule:
             with internal_listing():  # only whether a mark is there leaves
                 marked = do_not_email_state(
-                    read_bounce_record(record_path) if record_path is not None else None,
+                    read_person_records(records),
                     parse_frontmatter(_read_page_text(page_path))[0],
                 ).marked
         return EntityRead(
@@ -6645,8 +6779,10 @@ def _facts_for_identifier(
         # is NOT "no marks against them".
         return IdentifierFacts(identifier=identifier, known=False)
     record_path = matches[0]
-    meta = read_bounce_record(record_path)
-    uid = str(meta.get("uid", "")).strip() or None
+    uid = str(read_bounce_record(record_path).get("uid", "")).strip() or None
+    # An address can be on several records, and its person can have others without it.
+    own = person_records(index.contacts_root, uid, index=index) if uid is not None else []
+    meta = read_person_records([*matches, *(path for path in own if path not in matches)])
     page_frontmatter: dict[str, Any] | None = None
     if uid is not None and locate is not None:
         page_path = locate(uid)
@@ -6713,9 +6849,9 @@ def read_entities(
         require_declared_for_sensitive_read(config)
     wanted_classes = frozenset(usage_classes) if usage_classes is not None else None
     entity_index: EntityIndex | None = None
-    contact_records: Mapping[str, Path] = {}
+    index: ExcludedRecordIndex | None = None
     for uid in uids:
-        if entity_index is None:
+        if entity_index is None or index is None:
             # Built on the FIRST uid, not at call time: a caller whose
             # candidate list came back empty (a quiet week for the weekly
             # enrichment job) then pays nothing at all rather than a full
@@ -6723,7 +6859,7 @@ def read_entities(
             entity_index = load_entity_index(
                 store, reader=reader
             )
-            contact_records = build_contact_record_uid_index(
+            index = ExcludedRecordIndex(
                 storage.records_root_for_read(store, config, surface_class=surface_class)
             )
         yield (
@@ -6731,7 +6867,7 @@ def read_entities(
             _entity_read_from_indexes(
                 uid,
                 entity_index=entity_index,
-                contact_records=contact_records,
+                contact_records=person_records(index.contacts_root, uid, index=index),
                 include_excluded=include_excluded,
                 wanted_classes=wanted_classes,
                 surface_class=surface_class,
@@ -6805,6 +6941,8 @@ __all__ = [
     "excluded_surface_root",
     "assemble_excluded_read",
     "resolve_contact_record_for_uid",
+    "person_records",
+    "read_person_records",
     "build_contact_record_uid_index",
     "RedactionMarker",
     "EntityRead",

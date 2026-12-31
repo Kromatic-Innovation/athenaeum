@@ -29,7 +29,7 @@ from athenaeum.storage import (
     record_destination,
 )
 
-__all__ = ["ContactRecordReport", "check_contact_record_owners"]
+__all__ = ["ContactRecordReport", "check_contact_record_owners", "marks_not_seen_before"]
 
 _LABEL_END = " — contact record"
 
@@ -98,6 +98,25 @@ def check_contact_record_owners(
     shown = {uid: _shown(index, uid) for pair in found for uid in pair}
     pairs = tuple(sorted((shown[first], shown[now]) for first, now in found))
     return ContactRecordReport(len(records), pairs, other_name, unread)
+
+
+def marks_not_seen_before(store: StorageFacade, config: dict[str, Any] | None) -> list[str]:
+    """The people whose do-not-email mark versions up to 0.39.1 did not see, by their pages
+    (athenaeum#4550): it is on another contact record than the first, and not on the page."""
+    root = record_destination(store, config, page_type=pii.PII_ENTITY_CLASS).root
+    pages = load_entity_index(store, reader=store.content_reader())
+    index, found = pii.ExcludedRecordIndex(root), []
+    for uid in [*index.uids(), *(uid for uid, _, _ in pages.uid_pages())]:
+        records = pii.person_records(root, uid, index=index)
+        if uid in found or not records or pages.get_by_uid(uid) is None:
+            continue
+        first = pii.read_bounce_record(records[0])
+        before = first if first.get("uid") else None
+        if pii.do_not_email_state(before, _meta(pages, uid)).marked:
+            continue
+        if pii.do_not_email_state(pii.read_person_records(records)).marked:
+            found.append(uid)
+    return sorted(_shown(pages, uid) for uid in found)
 
 
 def _stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:
