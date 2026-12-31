@@ -1020,3 +1020,70 @@ def test_an_opt_out_note_reaches_the_page_made_for_its_flagged_uid(
     assert pages(root) == [made]
     assert "do_not_email: true" in made.read_text(encoding="utf-8")
     assert "ann@" not in made.read_text(encoding="utf-8")
+
+
+SAID_UID = "ann@moss.example.com"
+
+
+def _made_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, page_type: str, batch: bool = False
+) -> Path:
+    note(root, 0, page(json.dumps(SAID_UID), page_type, "Moss Works", "First."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    (made,) = pages(root)
+    return made
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("page_type", ["person", "company"])
+def test_an_opt_out_statement_with_a_flagged_uid_marks_its_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, page_type: str, batch: bool
+) -> None:
+    made = _made_page(root, monkeypatch, page_type, batch)
+    note(root, 1, page(json.dumps(SAID_UID), page_type, "Moss Works", "desk@moss.example.com asked to opt out."))
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    assert pages(root) == [made]
+    assert "do_not_email: true" in made.read_text(encoding="utf-8")
+
+
+@TRANSPORTS
+def test_a_flagged_uid_whose_page_went_private_starts_no_public_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    from tests.test_page_rules import LABEL_RULE, config, move
+
+    root = seed(tmp_path / "vault-kb", config(LABEL_RULE), pages={})
+    made = _made_page(root, monkeypatch, "person", batch)
+    text = made.read_text(encoding="utf-8")
+    made.write_text(text.replace("type: person\n", "type: person\naccess: personal\n"), "utf-8")
+    move(root)
+    assert pages(root) == []
+    note(root, 1, page(json.dumps(SAID_UID), "person", "Moss Works", "zzlater."))
+
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+
+    assert pages(root) == []
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("fault", ["detector", "key"])
+def test_a_note_whose_page_cannot_be_looked_for_is_kept(
+    root: Path, monkeypatch: pytest.MonkeyPatch, fault: str, batch: bool
+) -> None:
+    from athenaeum import page_names
+
+    made = _made_page(root, monkeypatch, "company", batch)
+    before = made.read_bytes()
+    note(root, 1, page(json.dumps(SAID_UID), "company", "Moss Works", "Second."))
+
+    def refuses(*_args: Any, **_kwargs: Any) -> Any:
+        raise UndecidedText("no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(page_names, "repeatable_id" if fault == "key" else "flagged_spans", refuses)
+        compile_store(root, Model({}), patch, batch=batch)
+
+    assert pages(root) == [made] and made.read_bytes() == before
+    assert len(list((root / "raw").rglob("*.md"))) == 1

@@ -490,12 +490,17 @@ def kept_for_private_store(
     if meta:
         uid = page_uid(
             uid,
-            lambda wanted: index.get_by_uid(wanted) is not None,
+            lambda wanted: (
+                index.get_by_uid(wanted) is not None
+                or storage.private_page_with(store, config, wanted) is not None
+            ),
             store=store,
             config=config,
             page_type=str(meta.get("type") or "") or None,
             location=location,
         )
+        if uid:
+            meta["uid"] = uid
     if not uid or index.get_by_uid(uid) is not None:
         return None
     try:

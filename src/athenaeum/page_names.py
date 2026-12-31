@@ -171,7 +171,10 @@ def page_uid(
     if not uid or re.fullmatch(r"[0-9]+", uid) or has_page(uid):
         return uid
     config = config if config is not None else root_config(store)
-    if not flagged_spans(awake_rules(config), uid, page_type, config).spans:
+    found = flagged_spans(awake_rules(config), uid, page_type, config)
+    if found.failed:
+        raise undecided("a privacy detector failed, so the note's page was not looked for")
+    if not found.spans:
         return uid
     made = repeatable_id(store, config, "uid", uid)
     return made if has_page(made) else uid
