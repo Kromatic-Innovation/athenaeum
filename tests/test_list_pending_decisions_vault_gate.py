@@ -174,7 +174,11 @@ class TestListPendingDecisionsPerVault:
     ) -> None:
         without = _decisions(served, ALICE)
         assert VALUE not in json.dumps(without)
-        assert _decisions(served, BOB, include_sensitive=True) == without
+        refused = _decisions(served, BOB, include_sensitive=True)
+        for listing in (without, refused):  # nothing is stored, so each is framed as it is asked
+            for item in listing["items"]:
+                item["presentation"]["framed_by"].pop("framed_at")
+        assert refused == without
 
     def test_a_reply_does_not_change_with_the_clock(
         self, served: _Served, monkeypatch: pytest.MonkeyPatch

@@ -195,6 +195,7 @@ decision_answers 7 orchestration
 decision_budget 4 records
 decision_digest 7 orchestration
 decision_framing 6 routines
+decision_ids 7 orchestration
 decision_notify 7 orchestration
 decision_presentations 4 records
 decision_provider 3 provider
@@ -211,7 +212,7 @@ do_not_email_divergence 7 orchestration
 doctor 7 orchestration
 drain 7 orchestration
 drain_advisor 6 routines
-drops 4 records
+drops 6 routines
 drops_migrate 6 routines
 embedding 3 provider
 entity_index_cache 4 records
@@ -222,7 +223,7 @@ enumeration 5 recall
 env_flags 0 foundation
 ephemeral 0 foundation
 erasure 4 records
-field_constraints 4 records
+field_constraints 6 routines
 filing_checks 6 routines
 fingerprint 4 records
 fold_bodies 4 records
@@ -256,7 +257,7 @@ ledger_records 4 records
 librarian 7 orchestration
 live_session_guard 4 records
 llm_schemas 0 foundation
-logconf 0 foundation
+logconf 2 policy
 mcp_auth 8 surfaces
 mcp_server 8 surfaces
 measurement_docs 4 records
@@ -280,6 +281,7 @@ name_mentions 2 policy
 name_structure 6 routines
 never_ingest 2 policy
 note_corrections 6 routines
+note_rights 4 records
 off_corpus 3 storage
 ordinary_night_table 7 orchestration
 outbound_pii 2 policy
@@ -336,7 +338,11 @@ push_state 4 records
 push_used_scoring 7 orchestration
 quarantine 4 records
 query_topics 5 recall
+questions_aside 6 routines
 queue_access 4 records
+queue_ids 6 routines
+queue_privacy 6 routines
+queue_scrub 7 orchestration
 queue_text 4 records
 queue_tombstones 6 routines
 quiesce 1 settings
@@ -410,6 +416,7 @@ serve_settings 1 settings
 session_recovery 0 foundation
 shadow_linkage 7 orchestration
 shadow_parity 7 orchestration
+shown_text 4 records
 sidecar_blocks 0 foundation
 signal_mining 6 routines
 spend 3 provider
@@ -430,6 +437,7 @@ storage.cards 3 storage
 storage.clears 3 storage
 storage.config_file 3 storage
 storage.conformance 3 storage
+storage.declared_type 3 storage
 storage.facade 3 storage
 storage.filestore 3 storage
 storage.flagged 3 storage
@@ -452,6 +460,7 @@ storage.raw_hold 3 storage
 storage.registry 3 storage
 storage.restore_value 3 storage
 storage.routing 3 storage
+storage.rule_files 3 storage
 storage.runlock 3 storage
 storage.scan 3 storage
 storage.screen 3 storage
@@ -475,9 +484,10 @@ store_decisions 4 records
 store_ids 0 foundation
 store_intake 4 records
 store_intake_dispatch 6 routines
-store_links 4 records
+store_links 6 routines
 store_reviews 4 records
 store_rights 3 access
+strict_notes 6 routines
 stricter_note 6 routines
 structured_upsert 6 routines
 stuck_ledger 4 records
@@ -530,7 +540,7 @@ viewer_corpus 5 recall
 viewer_static 0 foundation
 wiki_dedupe 6 routines
 wiki_index 6 routines
-wiki_write_guard 4 records
+wiki_write_guard 6 routines
 witness_anchor 6 routines
 witness_attestation 4 records
 witness_readout 7 orchestration

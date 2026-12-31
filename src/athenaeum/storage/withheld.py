@@ -40,6 +40,7 @@ from athenaeum.storage.routing import (
     route_for_sensitivity_class,
     same_folder,
     settings_over,
+    types_off_the_index,
 )
 from athenaeum.storage.screen import vault_read_targets
 from athenaeum.storage.value_key import check_of
@@ -358,14 +359,21 @@ def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
 
     *name* is a sensitivity class or a privacy rule; a class comes first. The cards of a
     rule can be in one place for each of its fields. Notes kept off a looser page are in
-    the location ``privacy.labels.private_part`` names.
+    the location ``privacy.labels.private_part`` names, or in the private location that whole
+    pages of the note's type go to (athenaeum#3174).
     """
     if name == STRICTER_NOTE:
         try:
             labels = labels_of(config)
+            by_type = types_off_the_index(config).values()
+            adapters = available_adapters(config)
         except StorageConfigError:
             return ()
-        return () if labels is None else (labels.store,)
+        kept_in = {} if labels is None else {labels.store: None}
+        for place in by_type:
+            if (at := adapters.get(place)) and at.sensitive and not at.corpus_policy.in_corpus:
+                kept_in[place] = None
+        return tuple(kept_in)
     rule = rule_named(name, config)
     if rule is None or kept_by_class(name, config):
         return vault_read_targets(name, config)

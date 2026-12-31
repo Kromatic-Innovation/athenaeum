@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The last check before a page others may read is written (athenaeum#4002).
 
-The detectors of the privacy rules run on the page's body. A value they flag may be
+The detectors of the privacy rules run on the page's body, on its ``name``,
+``preferred_name``, ``description`` and aliases, and on its file name. A value they flag may be
 written when the page there now already has it, when a person said it is not private
 (:mod:`athenaeum.storage.clears`), or when it is the name of the page. Anything
 else holds the write: :class:`HeldPublicWrite` is raised, the page stays as it was, and
@@ -11,7 +12,7 @@ What cannot be read holds too: a page that is not text, a detector that fails, a
 ledger, a key or a rule that cannot be used. An ``athenaeum.yaml`` that cannot be used is
 no hold: it stops the write by itself, with its own error.
 
-Only the body is looked at. Frontmatter fields are placed by the placement table.
+The other frontmatter fields are not looked at; the placement table places them.
 
 Each hold is one row per rule and detector in the machine-local ledger ``privacy_holds``
 and one log line. Neither has the value.
@@ -41,6 +42,7 @@ from athenaeum.config_core import ConfigFileError, StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import (
     aliases_of,
+    frontmatter_start,
     is_dot_page,
     is_surface_page,
     parse_frontmatter,
@@ -251,11 +253,14 @@ def _identity(text: str, detector: str) -> tuple[bool, str]:
 
 
 def _parts(data: bytes) -> tuple[Mapping[str, Any], str] | None:
-    """The frontmatter and body of a page. What is not a mapping counts as body."""
+    """The frontmatter and body of a page. What is not a mapping counts as body, and so does a
+    block with something before it, which no writer here makes: it is all checked."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
+    if frontmatter_start(text):
+        return {}, text
     meta, body = parse_frontmatter(text)
     return (meta, body) if isinstance(meta, dict) else ({}, text)
 

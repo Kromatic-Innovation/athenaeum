@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.field_constraints import (
@@ -33,6 +34,7 @@ from athenaeum.field_constraints import (
     load_field_constraints,
 )
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
+from athenaeum.storage.screen import REVEALED_MARK
 from tests.store_support import wiki_index
 
 # ---------------------------------------------------------------------------
@@ -386,16 +388,20 @@ class TestGuardEntityFieldConstraintsPopulatedSchema:
         )
         assert admitted is False
         assert len(violations) == 1
-        # AC7: never silently repaired -- the FULL rendered content is
-        # parked byte-for-byte, not a stripped/edited version.
+        # AC7: never silently repaired -- the FULL rendered content is parked. A private
+        # value in it is behind a pointer, because the folder is committed.
         parked = wiki_root / FIELD_CONSTRAINT_REJECTED_DIR_NAME / "acme.md"
-        assert parked.read_text(encoding="utf-8") == rendered
+        text = parked.read_text(encoding="utf-8")
+        assert "bob@example.com" not in text
+        shown = _store(tmp_path).vault.resolve(text).replace(REVEALED_MARK, "")
+        assert yaml.safe_load(shown.split("---\n")[1]) == meta
+        assert text.endswith("---\n\nBody.\n")
         # And the original target path was never written.
         assert not (wiki_root / "acme.md").exists()
         records = _read_ledger(wiki_root)
         assert len(records) == 1
         assert records[0]["field"] == "emails"
-        assert records[0]["value"] == "bob@example.com"
+        assert records[0]["value"].startswith("[sensitive:contact-details:")
         assert records[0]["source"] == "test"
 
     def test_clean_write_admitted(self, tmp_path: Path) -> None:
@@ -549,7 +555,7 @@ class TestWritePathIntegrationPopulatedSchema:
         assert result.created == []
         assert not (wiki_root / entity.filename).exists()
         parked = wiki_root / FIELD_CONSTRAINT_REJECTED_DIR_NAME / entity.filename
-        assert "bob@example.com" in parked.read_text(encoding="utf-8")
+        assert "Contact Bob at [sensitive:contact-details:" in parked.read_text(encoding="utf-8")
         records = _read_ledger(wiki_root)
         assert len(records) == 1
         assert records[0]["source"] == "tier3-create"

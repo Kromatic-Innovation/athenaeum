@@ -50,7 +50,7 @@ and says the built-ins "wrap ``find_inline_emails``/``find_inline_phones``" —
 but those functions return ``list[str]``, deduped and order-preserving, with
 no offsets, so a wrapper over them can never populate ``span`` and collapses
 repeated occurrences of one value into a single match. This module picks
-**option (a)**: the built-ins iterate :func:`athenaeum.contact_patterns.iter_email_spans` /
+**option (a)**: the built-ins iterate :func:`athenaeum.contact_patterns.iter_joined_email_spans` /
 :func:`athenaeum.contact_patterns.iter_phone_spans` (which applies the phone
 false-positive suppression and is shared with
 :func:`athenaeum.pii.find_inline_phones`) directly, yielding a real
@@ -82,11 +82,20 @@ caller, never loaded from disk by this module.
 from __future__ import annotations
 
 import re
+import sys
+from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from athenaeum.contact_patterns import iter_email_spans, iter_phone_spans
+from athenaeum.contact_patterns import (
+    BETWEEN_VALUES_RE,
+    STREET_TYPES,
+    cut_text,
+    iter_joined_email_spans,
+    iter_phone_spans,
+    join_spans,
+)
 from athenaeum.screening import _ACCESS_RANK
 from athenaeum.storage_settings import (
     CONTACT_DETAILS_CLASS,
@@ -210,7 +219,7 @@ def available_recognizers(config: dict[str, Any] | None) -> dict[str, Sensitivit
 class _EmailRecognizer:
     """Built-in ``email`` recogniser.
 
-    Reads :func:`athenaeum.contact_patterns.iter_email_spans` rather than calling
+    Reads :func:`athenaeum.contact_patterns.iter_joined_email_spans` rather than calling
     :func:`athenaeum.contact_patterns.find_inline_emails` (see this module's docstring for
     why — the span decision) — the same detector, so "what an
     email looks like" still has exactly one definition. Scans ``text`` only;
@@ -228,7 +237,7 @@ class _EmailRecognizer:
             SensitivityMatch(
                 recognizer=self.name, value=source[start:end], span=(start, end)
             )
-            for start, end in iter_email_spans(source)
+            for start, end in iter_joined_email_spans(source)
         ]
 
 
@@ -268,23 +277,7 @@ class _PhoneRecognizer:
 #: regex engine's own alternation backtracking pick the exact-word match
 #: regardless of list order (``St`` cannot falsely consume the first two
 #: letters of ``Street`` and stop there).
-_STREET_TYPES: tuple[str, ...] = (
-    "Street", "St",
-    "Avenue", "Ave",
-    "Boulevard", "Blvd",
-    "Drive", "Dr",
-    "Lane", "Ln",
-    "Road", "Rd",
-    "Court", "Ct",
-    "Place", "Pl",
-    "Way",
-    "Terrace", "Ter",
-    "Circle", "Cir",
-    "Parkway", "Pkwy",
-    "Square", "Sq",
-    "Trail", "Trl",
-    "Highway", "Hwy",
-)
+_STREET_TYPES = STREET_TYPES
 
 #: Unit designators for the optional "with a unit designator" in-scope form
 #: (issue athenaeum#991). A bare ``#`` (no keyword) is also accepted — see
@@ -417,11 +410,74 @@ class _StreetAddressRecognizer:
     ) -> list[SensitivityMatch]:
         source = text or ""
         return [
-            SensitivityMatch(
-                recognizer=self.name, value=m.group(0), span=(m.start(), m.end())
-            )
-            for m in _STREET_ADDRESS_RE.finditer(source)
+            SensitivityMatch(recognizer=self.name, value=source[start:end], span=(start, end))
+            for start, end in _street_spans(source)
         ]
+
+
+#: A street number written straight after a letter: ``Apt 4B12 Maple Street``.
+_GLUED_NUMBER_RE = re.compile(r"(?<=[A-Za-z_])(?<![A-Za-z_]\d)\d{1,6}(?=[^\S\r\n])")
+_STREET_TYPE_END_RE = re.compile(
+    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_STREET_TYPES, key=len, reverse=True))})"
+)
+
+
+#: What every match of :data:`_STREET_ADDRESS_RE` holds, with or without a mark beside it.
+_STREET_CORE_RE = re.compile(
+    rf"\d\s+(?:{_TITLE_WORD}\s+){{1,4}}(?:{'|'.join(sorted(_STREET_TYPES, key=len, reverse=True))})"
+)
+
+
+def _next_of(places: list[int], position: int) -> int:
+    """The first of the sorted *places* at or after *position*, or far past any text."""
+    index = bisect_left(places, position)
+    return places[index] if index < len(places) else sys.maxsize
+
+
+def _street_spans(source: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of every street address in *source*.
+
+    Read twice, like a phone number (:func:`athenaeum.contact_patterns.iter_phone_spans`):
+    the second time with a mark where a value written against another one starts.
+    """
+    if _STREET_CORE_RE.search(source) is None:  # nothing here can be an address
+        return []
+    found = [m.span() for m in _STREET_ADDRESS_RE.finditer(source)]
+    emails = list(iter_joined_email_spans(source))
+    values = [*iter_phone_spans(source), *emails]
+    glued = {
+        m.start()
+        for m in _GLUED_NUMBER_RE.finditer(source)
+        if _STREET_ADDRESS_RE.match(source, m.start())
+    }
+    cuts = set(glued)
+    # A street type with another value close behind it ends there.
+    starts = sorted({*glued, *(start for start, _end in [*values, *found])})
+    ats = sorted(source.find("@", start, end) for start, end in emails)
+    for m in _STREET_TYPE_END_RE.finditer(source):
+        end = m.end()
+        # An abbreviation with more letters after it is the start of a longer word.
+        if source[end : end + 1].isalpha() and len(m[0]) < 4:
+            if not BETWEEN_VALUES_RE.fullmatch(source, end, _next_of(starts, end)):
+                continue
+        start = _next_of(starts, end)
+        at = _next_of(ats, end)
+        if (start - end <= 8 and BETWEEN_VALUES_RE.fullmatch(source, end, start)) or (
+            at - end <= 64 and " " not in source[end:at]
+        ):
+            cuts.add(end)
+    # Two readings: where an address is written straight after a street type, its own
+    # start would split the type from the street.
+    for places in (cuts, cuts | {edge for span in values for edge in span}):
+        ordered = sorted(c for c in places if 0 < c < len(source))
+        if not ordered:
+            continue
+        marked, back = cut_text(source, ordered)
+        found = join_spans(
+            found,
+            [(back(m.start()), back(m.end())) for m in _STREET_ADDRESS_RE.finditer(marked)],
+        )
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -467,7 +523,7 @@ def phone_matches(text: str) -> list[SensitivityMatch]:
 def remove_matches(text: str, matches: list[SensitivityMatch]) -> str:
     """*text* with every span in *matches* cut out (athenaeum#3525).
 
-    Overlapping or span-less matches are skipped rather than cut twice. The
+    Where matches overlap, all of both is cut; span-less matches are skipped. The
     surrounding text is left as is: a caller that wants whitespace collapsed
     does that itself.
     """
@@ -476,6 +532,7 @@ def remove_matches(text: str, matches: list[SensitivityMatch]) -> str:
     spans = sorted(m.span for m in matches if m.span is not None)
     for start, end in spans:
         if start < position:
+            position = max(position, end)  # what two matches share goes with both
             continue
         pieces.append(text[position:start])
         position = end

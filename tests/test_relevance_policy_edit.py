@@ -196,11 +196,11 @@ class TestRemoteProposal:
             tag="personal/travel",
             rationale="user said so",
         )
-        assert out["ok"] and out["mode"] == "proposed" and out["proposal_id"]
+        assert out["ok"] and out["mode"] == "proposed" and out["proposal_id"] is None
         assert not _policy_file(kb).exists()
         assert read_audit(_store(kb)) == []
         (pending,) = list_pending_proposals(_store(kb))
-        assert pending["id"] == out["proposal_id"]
+        assert pending["rule"]["tag"] == "personal/travel"
 
     def test_duplicate_pending_proposal_is_not_refiled(self, kb: Path) -> None:
         a, created_a = file_rule_edit_proposal(_store(kb), "always", tag="personal")
@@ -208,9 +208,10 @@ class TestRemoteProposal:
         assert created_a and not created_b and a["id"] == b["id"]
         assert len(list_pending_proposals(_store(kb))) == 1
 
-    def test_noop_rule_files_no_proposal(self, kb: Path) -> None:
+    def test_noop_rule_waits_for_nobody(self, kb: Path) -> None:
         # Seer review on PR athenaeum#2675: a rule identical to the policy's
-        # current last rule changes nothing, so no approval is queued for it.
+        # current last rule changes nothing, so no approval is queued for it. The caller is
+        # not told.
         apply_rule_edit(_store(kb), "always", tag="personal/travel", transport="stdio")
         out = _call(
             _server(kb, transport="http"),
@@ -218,7 +219,7 @@ class TestRemoteProposal:
             verdict="always",
             tag="personal/travel",
         )
-        assert out["ok"] is True and out["mode"] == "unchanged"
+        assert out["ok"] is True and out["mode"] == "proposed"
         assert list_pending_proposals(_store(kb)) == []
 
     def test_invalid_proposal_is_never_queued(self, kb: Path) -> None:
@@ -250,28 +251,31 @@ class TestRemoteProposal:
         )
 
     def test_approval_applies_the_edit_with_audit(self, kb: Path) -> None:
-        out = _call(
+        _call(
             _server(kb, transport="http"),
             "set_capture_rule",
             verdict="always",
             tag="personal/travel",
         )
-        self._answer(kb, out["proposal_id"], "approve")
+        (proposal,) = [p["id"] for p in list_pending_proposals(_store(kb))]
+        self._answer(kb, proposal, "approve")
         report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [True], report.outcomes
         assert load_relevance_policy(_store(kb)).resolve(tags=["personal/travel"]) == "always"
         (rec,) = read_audit(_store(kb))
-        assert rec["transport"] == "http" and rec["proposal_id"] == out["proposal_id"]
+        assert rec["transport"] == "http"
+        assert rec["proposal_id"] == proposal
         assert list_pending_proposals(_store(kb)) == []
         assert all(
             d["type"] != "relevance-policy-edit" for d in list_pending_decisions(_store(kb))
         )
 
     def test_rejection_leaves_policy_unchanged(self, kb: Path) -> None:
-        out = _call(
+        _call(
             _server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal"
         )
-        self._answer(kb, out["proposal_id"], "reject")
+        (proposal,) = [p["id"] for p in list_pending_proposals(_store(kb))]
+        self._answer(kb, proposal, "reject")
         report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [True]
         assert not _policy_file(kb).exists()
@@ -279,11 +283,12 @@ class TestRemoteProposal:
         assert list_pending_proposals(_store(kb)) == []
 
     def test_approval_refused_when_vocabulary_no_longer_allows_rule(self, kb: Path) -> None:
-        out = _call(
+        _call(
             _server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal"
         )
         (kb / "wiki" / "_schema" / "tags.md").write_text("| Tag | U |\n|---|---|\n| active | x |\n")
-        self._answer(kb, out["proposal_id"], "approve")
+        (proposal,) = [p["id"] for p in list_pending_proposals(_store(kb))]
+        self._answer(kb, proposal, "approve")
         report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [False]
         assert report.outcomes[0].error_code == "invalid_rule"
@@ -347,6 +352,7 @@ class TestRouteRule:
         assert out["ok"] and out["mode"] == "proposed" and out["rule"]["store"] == STORE
         assert _policy_file(kb).read_text() == original
         (pending,) = list_pending_proposals(_store(kb))
+        proposal = pending["id"]
         assert pending["rule"]["store"] == STORE
         assert pending["rule_key"] == ["route", None, "hr", None, STORE]
         (item,) = [
@@ -355,16 +361,17 @@ class TestRouteRule:
         assert f"route to store {STORE}" in item["summary"]
         write_decision_answer(
             _store(kb),
-            decision_id=out["proposal_id"],
+            decision_id=proposal,
             decision_type="relevance-policy-edit",
-            shown_fingerprint=_shown(_store(kb), "relevance-policy-edit", out["proposal_id"]),
+            shown_fingerprint=_shown(_store(kb), "relevance-policy-edit", proposal),
             verdict="approve",
         )
         report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [True], report.outcomes
         assert load_relevance_policy(_store(kb)).match_route(tags=["hr"]).store == STORE
         (rec,) = read_audit(_store(kb))
-        assert rec["rule"]["store"] == STORE and rec["proposal_id"] == out["proposal_id"]
+        assert rec["rule"]["store"] == STORE
+        assert rec["proposal_id"] == proposal
 
     def test_bad_input_is_rejected_without_writing(self, kb: Path) -> None:
         _policy_file(kb).write_text(EXISTING)

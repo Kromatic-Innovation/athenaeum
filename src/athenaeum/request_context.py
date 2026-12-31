@@ -84,6 +84,9 @@ class RequestContext:
     request_id: str | None = None
     act_authorship: str | None = None
     channel: str | None = None
+    #: The privacy rules whose values this caller may read, where a server says so for the
+    #: note it writes (:mod:`athenaeum.note_rights`).
+    may_read: tuple[str, ...] | None = None
 
     @classmethod
     def system(cls, name: str) -> RequestContext:

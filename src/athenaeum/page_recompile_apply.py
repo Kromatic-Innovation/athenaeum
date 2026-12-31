@@ -195,7 +195,10 @@ from athenaeum.models import (
 from athenaeum.page_labels import Labels, labels_of, may_join
 from athenaeum.page_names import public_name
 from athenaeum.page_recompile import (
+    PRIVATE_PLACE_HINT,
+    PRIVATE_PLACE_REASON,
     SegmentResult,
+    belongs_in_a_private_place,
     check_conservation,
     check_marker_resolution,
     decode_page_text,
@@ -1238,6 +1241,8 @@ class ComputedApply:
     #: What the plan asks for and this apply will leave out, said before anything is
     #: written. Unlike :attr:`issues` it refuses nothing.
     notes: tuple[PlanIssue, ...] = ()
+    #: Ids of the new sub-pages and shared pages that went to a private place.
+    unlisted_uids: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -1309,6 +1314,7 @@ def compute_apply(
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     issues: list[PlanIssue] = []
     notes: list[PlanIssue] = []
+    private_shared: list[str] = []
 
     def _public(name: str, uid: str) -> str:
         """*name* as the new page *uid* may have it (athenaeum#4000); empty when a detector
@@ -1490,6 +1496,10 @@ def compute_apply(
             issues.append(PlanIssue("duplicate-text-mismatch", unit_id))
     if issues:
         return ComputedApply(issues=tuple(issues))
+
+    # A plan made before the page's type or rule was private is not applied either.
+    if belongs_in_a_private_place(store, config, page_meta, location=location):
+        return ComputedApply(issues=(PlanIssue(PRIVATE_PLACE_REASON, PRIVATE_PLACE_HINT),))
 
     # AC7: merge-section validation.
     original_definitions = parse_footnote_definitions(page_body)
@@ -2070,6 +2080,7 @@ def compute_apply(
             # A relation is read and written in the wiki and on the indexed surfaces
             # only, so a page routed to a private store gets no link (athenaeum#4535).
             if not _holds_relations(standalone_root):
+                private_shared.append(entity.uid)
                 notes.append(
                     PlanIssue(
                         "shared-page-not-linked",
@@ -2145,7 +2156,18 @@ def compute_apply(
     # once, last, with its final body" contract this module (and the
     # retired reactive split, tiers.py:_perform_oversize_page_split,
     # before it) relies on.
-    new_children = [ChildRef(uid=sp.uid, via="split") for sp in sub_pages]
+    # A sub-page written to a private store is not named on this page: no row, no link,
+    # no description. It keeps its own `parent:`.
+    listed = [sp for sp in sub_pages if _holds_relations(sp.path.parent)]
+    notes.extend(
+        PlanIssue(
+            "sub-page-not-listed",
+            f"{sp.uid} goes to a private store, so its parent does not list it",
+        )
+        for sp in sub_pages
+        if sp not in listed
+    )
+    new_children = [ChildRef(uid=sp.uid, via="split") for sp in listed]
     all_children = list(existing_relations.children) + new_children
     all_children.sort(key=lambda c: c.uid)
     other_rows = [row for row in _related_rows(page_meta) if not _is_child_relation_row(row)]
@@ -2229,6 +2251,7 @@ def compute_apply(
     return ComputedApply(
         issues=(),
         notes=tuple(notes),
+        unlisted_uids=(*(sp.uid for sp in sub_pages if sp not in listed), *private_shared),
         parent_path=page_path,
         # RAW bytes, not `render_frontmatter(page_meta) + "\n" + page_body`
         # (issue athenaeum#2541) -- see ComputedApply.parent_pre_text.
@@ -2427,6 +2450,7 @@ def _build_ledger_record(
         "id": plan_id,
         "ts": now_iso(),
         "uid": uid,
+        "unlisted_uids": list(computed.unlisted_uids),
         "created_uids": [sp.uid for sp in computed.sub_pages]
         + [sp.uid for sp in computed.standalone_pages],
         "pages": pages,

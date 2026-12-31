@@ -15,6 +15,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ import yaml
 from athenaeum import pii, storage
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.storage import load_config
+from athenaeum.stuck_ledger import start_private_list
 from tests.test_access_serve_policy import PRINCIPALS
 from tests.test_mcp_oauth_resource_server import ISSUER
 from tests.test_page_rules import (
@@ -221,8 +223,9 @@ def _raw(root: Path, files: dict[str, str]) -> None:
 
 
 @pytest.mark.parametrize("backend", ["keyword", "fts5"])
+@pytest.mark.parametrize("by", ["rule", "route"])
 def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issuer: Any, backend: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issuer: Any, backend: str, by: str
 ) -> None:
     """To anybody else every reply is the one of a store without the file."""
     replies: dict[str, dict[str, list[str]]] = {}
@@ -231,6 +234,10 @@ def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
         root = _served(tmp_path / name, "others-named")
         cfg = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
         cfg["search_backend"] = backend
+        if by == "route":  # the type alone keeps them in the private location (athenaeum#3174)
+            del cfg["privacy"]
+            cfg["storage"]["routes"] = [{"page_type": "secretkind", "to": ["private"]}]
+            files = {n: m.replace("access: personal", "type: secretkind") for n, m in files.items()}
         cfg["access"]["grants"].append({"to": "person:other", "rights": ["read"], "on": "own"})
         (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
         reader = {"rights": ["read"], "members": [{"iss": ISSUER, "sub": OTHER_SUBJECT}]}
@@ -238,6 +245,8 @@ def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
         (root / "private" / "_store").mkdir()
         (root / "private" / "_store" / "access.yaml").write_text(yaml.safe_dump(declared), "utf-8")
         _raw(root, files)
+        # As after a run: the machine has its list of notes about private pages.
+        start_private_list(SimpleNamespace(directory=lambda *_a, root=root, **_k: root / "wiki"))
         if backend != "keyword":
             # In a process of its own: a store opened here would be asked for its rights too.
             command = [sys.executable, "-m", "athenaeum.cli", "reindex", "--path", str(root)]
@@ -278,8 +287,9 @@ def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
         # Of a value nobody here may read, a file that is shown has the fixed marker only
         # (athenaeum#4510).
         assert "[sensitive:contact-details — value withheld]" in shut
-        assert not [name for name in PICKED if _mark(name) not in open_]
-        assert '"Wanda Waiting"' in open_
+        if by == "rule":  # recall shows nobody a file that says it is of a routed type
+            assert not [name for name in PICKED if _mark(name) not in open_]
+            assert '"Wanda Waiting"' in open_
 
 
 def _raw_questions() -> Iterator[tuple[str, dict[str, Any]]]:
@@ -370,3 +380,144 @@ def test_a_file_in_place_of_the_folder_of_whole_pages_is_no_page(root: Path, cac
     (root / MOVED).write_text("no folder\n", encoding="utf-8")
     with opened(root) as store:
         assert pii.vault_page_path(store, load_config(root), "cccc0012") is None
+
+
+def _plain_server(root: Path, *, over_http: bool, sensitive_reads: bool) -> Any:
+    from athenaeum import access
+    from athenaeum.mcp_server import create_server
+    from athenaeum.remote_policy import build_remote_policy
+
+    settings, cache = load_config(root), root.parent / "cache"
+    options: dict[str, Any] = {}
+    if over_http:
+        policy = build_remote_policy(profile="remote", sensitive_reads=sensitive_reads)
+        options = {"transport": "http", "remote_policy": policy}
+    with access.authorizing():
+        store = storage.open_facade(  # as `athenaeum serve` opens it
+            settings, root, cache_dir=cache, vault_read_allowed=lambda caller, vault: True
+        )
+        return create_server(store, cache_dir=cache, config=settings, **options)
+
+
+def _said(server: Any, tool: str, **arguments: Any) -> str:
+    try:
+        reply = asyncio.run(server.call_tool(tool, arguments))
+    except Exception as exc:  # noqa: BLE001 - the words of a refusal are a reply too
+        return f"{type(exc).__name__}: {exc}"
+    return json.dumps(reply.structured_content)
+
+
+@pytest.mark.parametrize("route", ["rule", "page-type"])
+def test_a_store_without_a_policy_gives_a_remote_caller_one_answer(
+    root: Path, cache: Path, route: str
+) -> None:
+    kind = "person"
+    if route == "rule":
+        (root / MOVED).mkdir(parents=True)
+        (root / "wiki" / PERSON_PAGE).rename(root / MOVED / PERSON_PAGE)
+    else:
+        kind = "reference"
+        (root / "wiki" / PERSON_PAGE).unlink()
+        cfg = config(routes=[{"page_type": kind, "to": ["vault"]}])
+        (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        (root / "vault").mkdir()
+        text = f"---\nuid: {PERSON_UID}\ntype: {kind}\nname: Ada\n---\n\n{MARKER}\n"
+        (root / "vault" / PERSON_PAGE).write_text(text, encoding="utf-8")
+    other = "eeee0009"
+    for sensitive_reads in (False, True):
+        remote = _plain_server(root, over_http=True, sensitive_reads=sensitive_reads)
+        for flag in (False, True):
+            asked = {"entity_class": kind, "include_sensitive": flag}
+            there = _said(remote, "read_entity", uid=PERSON_UID, **asked)
+            none = _said(remote, "read_entity", uid=other, **asked)
+            assert "not found" in none and str(root) not in there + none
+            if sensitive_reads:  # this one may read it, and asks for it or not
+                assert ("withheld" in there) is not flag and (MARKER in there) is flag
+            else:
+                assert there.replace(PERSON_UID, other) == none
+    local = _plain_server(root, over_http=False, sensitive_reads=True)
+    shut = _said(local, "read_entity", uid=PERSON_UID, entity_class=kind)
+    assert "withheld" in shut and MARKER not in shut
+
+
+def test_no_reply_to_a_remote_caller_names_a_folder_of_the_server(root: Path, cache: Path) -> None:
+    from athenaeum.answers import raise_pending_question
+
+    outside = root.parent / "elsewhere"
+    queue = root / "wiki" / "_pending_questions.md"
+    with opened(root) as store:
+        write_pending_merge(
+            root / "wiki" / "_pending_merges.md", store=store, merge_target_name="Ada",
+            sources=[str(root / "wiki" / PERSON_PAGE), str(outside / "b.md")],
+            rationale="alike", draft_merged_body="Ada", confidence=0.9,
+        )  # fmt: skip
+    raise_pending_question(queue, "Which?", "One or two.", source=str(outside / "a.md"))
+    remote = _plain_server(root, over_http=True, sensitive_reads=True)
+    tools = sorted(tool.name for tool in asyncio.run(remote.list_tools()))
+    given: dict[str, list[dict[str, Any]]] = {
+        "read_entity": [
+            {"uid": uid, "entity_class": kind, "include_sensitive": flag}
+            for uid in (PERSON_UID, "bbbb0002", "none")
+            for kind in ("person", "company", "nothing")
+            for flag in (False, True)
+        ],
+        "recall": [{"query": "Ada Quill", "include_sensitive": flag} for flag in (False, True)],
+        "enumerate_entities": [{"entity_type": "person"}, {"entity_type": "nothing"}],
+        "remember": [{"content": "Ada Quill likes marmalade."}, {"content": ""}],
+        "raise_decision": [{"question": "Right?", "context": "Ada"}],
+        "set_capture_rule": [{"verdict": "never", "type": "person"}, {"verdict": "x"}],
+    }
+    for tool in tools:
+        for arguments in given.get(tool, [{}]):
+            said = _said(remote, tool, **arguments)
+            assert str(root.parent) not in said, (tool, arguments, said)
+
+
+@pytest.mark.parametrize("subject", [ALLOWED_SUBJECT, OTHER_SUBJECT])
+def test_who_may_read_contact_details_is_told_of_a_note_that_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issuer: Any, subject: str
+) -> None:
+    """The question about an address nobody looked up, for a caller with a grant and without."""
+    from athenaeum.tiers import address_question
+    from tests.privacy_support import MAPPED, seed
+    from tests.test_queue_privacy import _escalate
+
+    root = seed_two_vaults(tmp_path / "knowledge")
+    cfg = _config()
+    # Contact details are in ``vault_a`` alone.
+    cfg["storage"]["routes"] = [r for r in cfg["storage"]["routes"] if r["to"] == ["vault_a"]]
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    known = json.loads(json.dumps(PRINCIPALS))
+    known["people"].append(
+        {"id": "other", "label": "Other", "identities": [{"iss": ISSUER, "sub": OTHER_SUBJECT}]}
+    )
+    (root / "principals.yaml").write_text(yaml.safe_dump(known), encoding="utf-8")
+    reader = {"rights": ["read"], "members": [{"iss": ISSUER, "sub": ALLOWED_SUBJECT}]}
+    store = {"version": 1, "store_id": "st_q7m2xk4vwz5d", "roles": {"reader": reader}}
+    declared = root / "vault_a" / "_store" / "access.yaml"
+    declared.write_text(yaml.safe_dump(store), encoding="utf-8")
+    mail = "zelda.m@home.example.com"
+    asked = address_question(
+        mail, "not-looked-up", "sessions/a.md", f"Do not email {mail}.", opt_out=True
+    )
+    compiled = seed(tmp_path / "compiled", MAPPED)
+    _escalate(compiled, asked)
+    shutil.copy(compiled / "wiki" / "_pending_questions.md", root / "wiki")
+
+    def calls(server: Any) -> list[Any]:
+        app = server.http_app(path="/mcp")
+
+        async def go() -> list[Any]:
+            async with app.router.lifespan_context(app):
+                async with _mcp_client(app, issuer.mint(sub=subject)) as client:
+                    tools = ("list_pending_questions", "list_pending_decisions", "queue_digest")
+                    return [json.loads(_text(await client.call_tool(tool, {}))) for tool in tools]
+
+        return asyncio.run(go())
+
+    questions, decisions, digest = _serve_and_call(
+        monkeypatch, root, calls, "--transport", "http", jwks_http_client=issuer.http_client()
+    )
+    told = 1 if subject == ALLOWED_SUBJECT else 0
+    assert [questions["total"], decisions["total"], digest["pending_total"]] == [told] * 3
+    assert mail not in json.dumps([questions, decisions, digest])

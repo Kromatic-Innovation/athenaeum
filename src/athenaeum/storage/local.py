@@ -745,7 +745,6 @@ WITNESS_HOOK_STEPS: tuple[str, ...] = (
     "session-anchor",
 )
 _STATE_KINDS: tuple[tuple[str, str], ...] = (
-    ("pending_batches", "pending_batches.json"),
     ("decision_notify_state", "decision-notify-state.json"),
     ("zero_yield_state", "zero_yield_state.json"),
     ("recovery_yield_state", "recovery_yield_state.json"),
@@ -766,6 +765,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     # Wiki-dedup comparisons that gave no verdict, one record per pair (athenaeum#4226).
     ("failed_comparisons", "failed-comparisons.json"),
 )
+# Private: the requests of a batch that is under way hold the text of its notes (athenaeum#3174).
+register_kind("pending_batches", private=True, relpath="pending_batches.json", apis=("state",))
 # Counts from the last walk of the wiki pages, one small file per knowledge root
 # (athenaeum#4255): no page name, so nothing to erase with a page.
 register_kind("status_corpus", private=True, relpath="status-corpus-{key}.json", apis=("state",))
@@ -1487,7 +1488,8 @@ def _write_atomic(
 
     *guard* is required: it names the kind for the store-location check made on the
     very directory the write then uses. Only a store-resident kind (:data:`_STORE_RESIDENT`)
-    passes ``None``. With *exclusive* the file is created only if the name is free
+    and the store's settings record pass ``None``.
+    With *exclusive* the file is created only if the name is free
     (hard-linked into place) and :class:`VersionConflict` is raised when it is not."""
     parent_fd = _open_parent(path)
     try:
@@ -3380,7 +3382,8 @@ SETTINGS_RECORD_RELPATH = "wiki/_store/settings-seen"
 _SETTINGS_RECORD_TEXT = (
     "This store has had settings of its own in athenaeum.yaml.\n"
     "While this file is here, an empty or missing athenaeum.yaml stops every write, and so\n"
-    "does an empty one of the sections named below.\n"
+    "does an empty one of the sections named below. A word with `rule:` names a rule that\n"
+    "had a file of its own in privacy-rules/.\n"
 )
 _SETTINGS_RECORD_SECTIONS = "sections:"
 
@@ -3395,7 +3398,9 @@ def history_stamp(root: Path | str) -> tuple[int, int] | None:
 
 
 #: Every section that can mark a store: what a record whose names cannot be read stands for.
-_ALL_MARKING_SECTIONS = frozenset({"storage", "privacy", "access"})
+_ALL_MARKING_SECTIONS = frozenset({"storage", "privacy", "privacy.rules", "access"})
+#: Before the name of a privacy rule that had a file of its own.
+SETTINGS_RECORD_RULE = "rule:"
 
 
 def settings_record(root: Path | str) -> frozenset[str] | None:
@@ -3422,7 +3427,11 @@ def _recorded_sections(text: str) -> frozenset[str]:
     for line in text.splitlines():
         if line.startswith(_SETTINGS_RECORD_SECTIONS):
             found.update(line[len(_SETTINGS_RECORD_SECTIONS) :].split())
-    return frozenset(found) & _ALL_MARKING_SECTIONS
+    return frozenset(
+        name
+        for name in found
+        if name in _ALL_MARKING_SECTIONS or name.startswith(SETTINGS_RECORD_RULE)
+    )
 
 
 def _settings_record_bytes(sections: frozenset[str]) -> bytes:
@@ -3463,12 +3472,8 @@ def write_settings_record(root: Path | str, sections: frozenset[str]) -> None:
     if known is not None and sections <= known:
         return
     path.parent.mkdir(exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o644)
-    try:
-        os.write(fd, _settings_record_bytes((known or frozenset()) | sections))
-    finally:
-        os.close(fd)
+    data = _settings_record_bytes((known or frozenset()) | sections)
+    _write_atomic(path, data, private=False, guard=None)
 
 
 def is_config_marker(root: Path | str) -> bool:

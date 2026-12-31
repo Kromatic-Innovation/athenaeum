@@ -78,7 +78,8 @@ from athenaeum.merge_settings import (
     resolve_structured_upsert,
 )
 from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
-from athenaeum.page_names import page_uid
+from athenaeum.note_rights import rights_of
+from athenaeum.page_names import page_uid, uid_is_not_looked_up
 from athenaeum.page_settings import (
     _field_group_identities,
     _warn_field_group,
@@ -90,6 +91,7 @@ from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence
 from athenaeum.page_text import norm_line as _norm_line
 from athenaeum.page_text import split_sections as _split_sections
 from athenaeum.privacy_decide import UndecidedText, settle_note
+from athenaeum.privacy_rules import active_rules
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
     ReadOnlySurfaceError,
@@ -99,6 +101,7 @@ from athenaeum.storage import (
     write_file,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.strict_notes import hold_for_uid
 from athenaeum.stricter_note import guard_for
 from athenaeum.stuck_ledger import PRIVATE_STORE_AWAY
 
@@ -117,6 +120,7 @@ STATUS_REFUSED = "refused"
 #: ``skipped`` entries recorded for a refused raw are ``structured-upsert-<reason>``.
 #: The page is in a private store, or belongs in one that cannot take it (athenaeum#4486).
 REASON_PRIVATE_STORE = "private-store"
+REASON_UID_WITH_VALUE = "uid-with-value"
 #: That store is not there now. The note is tried again until it is.
 REASON_PRIVATE_STORE_AWAY = PRIVATE_STORE_AWAY
 REASON_TYPE_MISMATCH = "type-mismatch"
@@ -478,38 +482,48 @@ def kept_for_private_store(
     location: str | None,
 ) -> StructuredUpsertOutcome | None:
     """The refusal of a note whose ``uid`` is that of a page in a private store, or whose own
-    page belongs in one that cannot take it now (athenaeum#4486); ``None`` for any other.
+    page belongs in one that cannot take it now, or whose ``uid`` holds a value its writer may
+    not read; ``None`` for any other (athenaeum#4486).
 
     For every page type: the note must reach no later step, which would start a public page.
     A bounce report is let through: it is about an address and marks a contact record.
     """
+    settings = config or storage.store_config(store)
+    if uid_is_not_looked_up(raw, settings):
+        why = "its uid holds a value its writer may not read, so no page was looked for"
+        return StructuredUpsertOutcome(STATUS_REFUSED, "", "", REASON_UID_WITH_VALUE, detail=why)
     if location not in (None, storage.DEFAULT_ADAPTER_NAME):
         return None
+    if check_tier0_bounce_conformance(raw.content).conforms:
+        return None
     meta, _body = parse_frontmatter(raw.content)
-    uid = str(meta.get("uid") or "").strip() if meta else ""
-    # Both lookups read the list of pages in private stores, which may not be readable.
+    if not isinstance(meta, dict):
+        return None
+    # The lookups read the list of pages in private stores, which may not be readable.
     try:
-        if meta:
-            uid = page_uid(
-                uid,
-                lambda wanted: index.get_by_uid(wanted) is not None,
-                store=store,
-                config=config,
-                location=location,
-                private_too=True,
-            )
-            if uid:
-                meta["uid"] = uid
-        if not uid or index.get_by_uid(uid) is not None:
-            return None
-        storage.place_of_new_page(store, config or storage.store_config(store), meta)
+        uid = page_uid(
+            str(meta.get("uid") or "").strip(),
+            lambda wanted: index.get_by_uid(wanted) is not None,
+            store=store,
+            config=settings,
+            location=location,
+            private_too=True,
+        )
+        if uid:
+            meta["uid"] = uid
+        if uid and index.get_by_uid(uid) is None:
+            if storage.private_page_holds(store, settings, uid, raw.content):
+                return StructuredUpsertOutcome(STATUS_NOOP, uid, "")
+            storage.place_of_new_page(store, settings, meta)
     except ReadOnlySurfaceError as exc:
-        if check_tier0_bounce_conformance(raw.content).conforms:
-            return None
         away = not isinstance(exc, storage.PrivatePageExists)
         reason = REASON_PRIVATE_STORE_AWAY if away else REASON_PRIVATE_STORE
         return StructuredUpsertOutcome(STATUS_REFUSED, "", "", reason, detail=str(exc))
-    return None
+    hold = hold_for_uid(raw, index, settings, uid=uid)
+    if hold is None:
+        return None
+    reason = hold.label.removeprefix("structured-upsert-")
+    return StructuredUpsertOutcome(STATUS_REFUSED, "", "", reason, detail=hold.reason)
 
 
 def tier0_structured_upsert(
@@ -536,6 +550,9 @@ def tier0_structured_upsert(
     from *index*.
     """
     private = kept_for_private_store(raw, index, store, config, location)
+    if private is not None and private.status == STATUS_NOOP:
+        log.info("  Raw %s: its private page has all of it already", raw.ref)
+        return private
     if private is not None:
         log.warning("  Raw %s is kept: %s", raw.ref, private.detail)
         return private
@@ -691,16 +708,23 @@ def tier0_structured_upsert(
         if not dry_run:
             # athenaeum#4002: the note's own text is settled, never what the page has.
             taken = {key: meta[key] for key in (*spec.union_keys, *spec.set_keys) if key in meta}
+            given, writer = raw_body if new_body is not None else "", rights_of(raw)
             fields, settled = settle_note(
                 taken,
-                raw_body if new_body is not None else "",
+                given,
                 store=store,
                 page=uid,
                 page_type=etype,
                 page_name=page_name,
                 source_ref=raw.ref,
                 entity_index=index,
+                writer=rights_of(raw),
             )
+            if (fields != taken or settled != given) and not all(
+                writer.may_read(rule.name) for rule in active_rules(config)
+            ):
+                # What the page has already is not added again, and that would show.
+                return refuse(REASON_HELD, "it has a value that its writer may not read")
             meta = {**meta, **fields}
             if new_body is not None and settled != raw_body:
                 new_body = merged_body(settled)
@@ -709,7 +733,8 @@ def tier0_structured_upsert(
     except ValueError as exc:
         return refuse(REASON_UNAPPLIABLE, str(exc))
     merged_meta = _merge_frontmatter(spec, existing_meta, meta)
-    if guard is not None:  # a note never changes the label of a page
+    # A note never changes the label of a page.
+    if guard is not None and guard.labels is not None:
         key = guard.labels.key
         merged_meta.pop(key, None)
         if key in existing_meta:

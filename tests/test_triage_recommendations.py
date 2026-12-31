@@ -141,6 +141,67 @@ def _sidecars(root: Path) -> str:
     )
 
 
+def test_what_an_option_does_is_never_read_from_the_file(
+    root: Path,
+    kstore: Any,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file is synced. Of a stored framing the recommendation is kept and nothing else."""
+    import io
+
+    from athenaeum.decision_answers import current_fingerprints
+
+    _merge(root)
+    run_triage(kstore, config={}, researcher=_Recommender())
+    before = _item(kstore)
+    path = root / "wiki" / "_decision_presentations.jsonl"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    shown = record["presentation"]
+    words = [(option["label"], option["pros"], option["cons"]) for option in shown["options"]]
+    for option, other in zip(shown["options"], reversed(words), strict=True):
+        option["label"], option["pros"], option["cons"] = other
+    shown["context"] = shown["job"] = "Another text"
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    after = _item(kstore)
+    assert after["presentation"] == before["presentation"]
+    assert after["presentation"]["recommendation"]["value"] == "reject"
+    assert after["fingerprint"] in current_fingerprints(kstore, "merge", after["id"])
+
+    typed = io.StringIO("s\n" * 9)
+    monkeypatch.setattr(typed, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("sys.stdin", typed)
+    capsys.readouterr()
+    cli_main(["decisions", "review", "--path", str(root)])
+    out = capsys.readouterr().out
+    assert "1. Keep separate [reject] (recommended)" in out
+    assert "Merge the pages [approve]" in out and "Another text" not in out
+
+    # A recommendation for something the item does not offer is none.
+    shown["recommendation"]["value"] = "other"
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert _recommendation(kstore) is None
+
+
+def test_the_terminal_gets_no_control_character_of_a_question(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    from athenaeum.answers import raise_pending_question
+
+    queue = root / "wiki" / "_pending_questions.md"
+    raise_pending_question(queue, "Which \x1b[2J\x9b1A\u202eone?", "Of \x1b[31mtwo\x07.")
+    monkeypatch.setattr("sys.stdin", typed := io.StringIO(""))
+    monkeypatch.setattr(typed, "isatty", lambda: True, raising=False)
+    for command in ("list", "next", "digest", "review"):
+        capsys.readouterr()
+        cli_main(["decisions", command, "--path", str(root)])
+        out = capsys.readouterr().out
+        assert "one?" in out and not set("\x1b\x9b\x07\u202e") & set(out), command
+
+
 def test_merge_recommendation_is_listed_and_nothing_is_answered(
     root: Path, kstore: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -162,7 +223,7 @@ def test_merge_recommendation_is_listed_and_nothing_is_answered(
     capsys.readouterr()
     assert cli_main(["decisions", "list", "--path", str(root)]) == 0
     out = capsys.readouterr().out
-    assert "recommendation: reject (medium confidence)" in out
+    assert "recommendation: reject: Keep separate (medium confidence)" in out
     assert RATIONALE in out
     assert cli_main(["decisions", "list", "--json", "--path", str(root)]) == 0
     assert QUOTE in capsys.readouterr().out

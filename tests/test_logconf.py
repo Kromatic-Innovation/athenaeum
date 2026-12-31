@@ -71,3 +71,97 @@ def test_configure_logging_default_is_noop_when_root_has_handlers() -> None:
         assert root.handlers == [sentinel]
     finally:
         root.handlers[:] = saved
+
+
+def test_a_log_line_holds_no_whole_address_or_number() -> None:
+    import io
+
+    root = logging.getLogger()
+    saved, saved_level, out = root.handlers[:], root.level, io.StringIO()
+    address, phone = "cara.moss@fernhill.example.org", "+44 20 7946 0958"
+    try:
+        logconf.configure_logging(force=True)
+        root.handlers[0].setStream(out)  # type: ignore[attr-defined]
+        log = logging.getLogger("athenaeum.demo")
+        log.info("page %r of %s, batch 20261231T044311Z-9b634a87", f"Bo ({address})", phone)
+        try:
+            raise ValueError(f"no page for {address}")
+        except ValueError:
+            log.exception("failed")
+    finally:
+        root.handlers[:] = saved
+        root.setLevel(saved_level)
+    text = out.getvalue()
+    assert address not in text and "7946" not in text
+    assert "page 'Bo (c***@fernhill.example.org)' of ***58, batch 20261231T044311Z-9b634a87" in text
+    assert "ValueError: no page for c***@fernhill.example.org" in text
+
+
+def test_the_ledger_of_stuck_files_holds_no_whole_address() -> None:
+    from athenaeum.stuck_ledger import error_detail
+
+    detail = error_detail(ValueError("the name 'Bo cara.moss@fernhill.example.org' is taken"))
+    assert "fernhill" not in detail and "sensitive:contact-details" in detail
+
+
+def test_a_library_logs_with_our_formatter() -> None:
+    import subprocess
+    import sys
+
+    code = """
+import fastmcp, logging
+from athenaeum.logconf import configure_logging, through_the_root
+configure_logging(force=True)
+through_the_root("fastmcp")
+log = logging.getLogger("fastmcp.server.server")
+try:
+    raise ValueError("no page cara.moss@fernhill.example.org")
+except ValueError:
+    log.exception("Error calling tool 'x' for cara.moss@fernhill.example.org")
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stderr.count("c***@fernhill.example.org") >= 2 and "ValueError" in done.stderr
+    assert "cara.moss" not in done.stderr + done.stdout
+
+
+def test_the_web_server_logs_with_our_formatter() -> None:
+    """Also the traceback of an error while it handles a request, as ``athenaeum serve`` runs it."""
+    import subprocess
+    import sys
+
+    code = """
+import socket, threading, time, urllib.error, urllib.request
+import uvicorn
+from athenaeum.logconf import configure_logging
+configure_logging(force=True)
+async def app(scope, receive, send):
+    raise ValueError("no page cara.moss@fernhill.example.org")
+sock = socket.socket(); sock.bind(("127.0.0.1", 0))
+server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_config=None))
+thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
+thread.start()
+while not server.started:
+    time.sleep(0.01)
+url = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp/cara.moss@fernhill.example.org"
+try:
+    urllib.request.urlopen(url, timeout=20)
+except urllib.error.HTTPError:
+    pass
+server.should_exit = True
+thread.join()
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert "Exception in ASGI application" in done.stderr and "ValueError" in done.stderr
+    assert "/mcp/c***%40fernhill.example.org" in done.stderr  # the line for the request
+    assert "cara.moss" not in done.stderr + done.stdout
+
+
+def test_a_long_line_is_masked_fast() -> None:
+    import time
+
+    from athenaeum.logconf import masked
+
+    begun = time.monotonic()
+    for text in ("a" * 40_000 + "%4", "a%2B" * 10_000, "a%40" * 10_000):
+        assert masked(text) == text
+    assert time.monotonic() - begun < 5

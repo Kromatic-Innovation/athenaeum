@@ -120,7 +120,15 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from athenaeum import storage
-from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
+from athenaeum.answers import (
+    PendingQuestion,
+    asked_together,
+    different_notes,
+    engine_text,
+    held_reason,
+    parse_pending_questions,
+    question_for_all,
+)
 from athenaeum.answers_closed import read_closed_answers
 from athenaeum.auto_apply_proposals import list_pending_auto_apply_threshold_proposals
 from athenaeum.calibration import (
@@ -142,6 +150,7 @@ from athenaeum.decision_framing import (
     shown_presentation,
     state_digest_for,
     template_presentation,
+    with_fixed_wording,
 )
 from athenaeum.decision_presentations import (
     load_presentations,
@@ -152,6 +161,7 @@ from athenaeum.dimension_proposals import list_pending_dimension_proposals
 from athenaeum.gone_merges import SHORT, GoneMerges
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
+from athenaeum.note_rights import NOT_LOOKED_UP
 from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
@@ -234,7 +244,7 @@ _DECISIONS_MAX_ITEM_CONTEXT_TOKENS_DEFAULT = 1500
 
 
 #: What a text is to the caller a listing is built for: set for a remote one, so that a text
-#: is changed before it is cut (:func:`athenaeum.storage.pointer_view`).
+#: is masked before it is cut (:func:`athenaeum.queue_privacy.remote_view`).
 _shown_as: ContextVar[Callable[[Any], Any] | None] = ContextVar("shown_as", default=None)
 
 
@@ -865,7 +875,7 @@ def _question_subjects(pq: PendingQuestion, resolver: SubjectResolver) -> list[d
         slug_subject = resolver.slug(pq.entity)
         if slug_subject["resolved"]:
             subjects.append(slug_subject)
-    ref = _PROPOSAL_REF_RE.search(pq.description or "")
+    ref = _PROPOSAL_REF_RE.search(engine_text(pq))
     if ref:
         known = {s["path"] for s in subjects}
         for src in resolver.proposal_sources(ref.group("id")):
@@ -1631,6 +1641,7 @@ def _list_pending_decisions_unresolved(
     view: QueueView | None = None,
     shown_as: Callable[[Any], Any] | None = None,
     shows_rule: Callable[[str], bool] | None = None,
+    left_out: Callable[[dict], bool] | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
     if store is None:
@@ -1645,6 +1656,7 @@ def _list_pending_decisions_unresolved(
         view=view,
         shown_as=shown_as,
         shows_rule=shows_rule,
+        left_out=left_out,
     )
     narrowed = view is not None and not view.reads_everything
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
@@ -1729,6 +1741,28 @@ def _replace_in_strings(node: object, views: dict[str, str], prefix: str = "vaul
     return node
 
 
+def _as_shown(
+    views: dict[str, str], shown_as: Callable[[Any], Any] | None
+) -> dict[str, str]:
+    """The texts of *views* as the caller is shown a text of the queue."""
+    return views if shown_as is None else {ref: shown_as(text) for ref, text in views.items()}
+
+
+def _is_question(item: dict) -> bool:
+    return item.get("type") in ("question", "coordinate", "confirmation") and isinstance(
+        item.get("payload"), dict
+    )
+
+
+def _text_left_out(path: Path) -> dict[str, dict[str, str]]:
+    """By question id, the text of the questions in *path* that a listing does not carry."""
+    out: dict[str, dict[str, str]] = {}
+    for pq in parse_pending_questions(path):
+        texts = {"observation": pq.observation, "conflicting_claims": pq.conflicting_claims}
+        out[pq.id] = {name: text for name, text in texts.items() if text}
+    return out
+
+
 def _resolve_value_refs(
     items: list[dict],
     store: storage.StorageFacade,
@@ -1738,24 +1772,60 @@ def _resolve_value_refs(
     vault_read_allowed: Callable[[str], bool] | None = None,
     shown_as: Callable[[Any], Any] | None = None,
 ) -> None:
-    """Replace a field-correction reference in each item, in place (athenaeum#3180).
+    """Replace a field-correction reference in each item, in place (athenaeum#3180), and
+    each pointer to a withheld value the caller may read (:mod:`athenaeum.queue_privacy`).
 
     Done on the page being returned, after the store and the framing, so the
     stored queue and presentations only ever hold the reference. The per-vault
     check (athenaeum#3220) is therefore asked only about values on that page.
 
-    With *shown_as*, for a remote caller, it is applied first.
+    With *shown_as*, for a remote caller, it is applied first and no pointer is replaced.
     """
     from athenaeum.corrections import description_value_views
+    from athenaeum.queue_privacy import address_owner, resolve_pointers
+    from athenaeum.shown_text import ID_WITHHELD
     from athenaeum.storage import load_config
     from athenaeum.stricter_note import card_views, note_names, question_card
 
-    knowledge_root = store.directory("wiki", location=location).parent
+    wiki_root = store.directory("wiki", location=location)
     # The values are read through *store*: the store is the knowledge root, for its
     # default wiki and for a surface's wiki alike (athenaeum#3919).
     config = None
     if shown_as is not None:
         items[:] = shown_as(items)  # quotes of pages were added since
+    shown = include_sensitive and shown_as is None
+    # The listing leaves out the note and the claims of a question. Who asks for the
+    # values gets them; for another local caller what is withheld in them is counted.
+    left_out = (
+        _text_left_out(wiki_root / "_pending_questions.md")
+        if shown_as is None and any(_is_question(item) for item in items)
+        else {}
+    )
+    for position, item in enumerate(items):
+        texts = left_out.get(str(item.get("id")), {}) if _is_question(item) else {}
+        if shown and texts:
+            item = {**item, "payload": {**item["payload"], **texts}}
+        items[position] = resolve_pointers(
+            item,
+            store,
+            include_sensitive=shown,
+            not_shown="" if shown else "\n".join(texts.values()),
+            vault_read_allowed=vault_read_allowed,
+        )
+        if shown_as is None and _is_question(item):
+            question = str(item["payload"].get("question") or "")
+            whose = address_owner(question, store, location=location)
+            if whose:
+                items[position]["address_belongs_to"] = whose
+    stored = (
+        {
+            shown_as({"id": pq.id})["id"]: pq.description
+            for pq in parse_pending_questions(wiki_root / "_pending_questions.md")
+            if "vault:" in pq.description
+        }
+        if shown_as is not None
+        else {}
+    )
     for position, item in enumerate(items):
         payload = item.get("payload")
         description = payload.get("description") if isinstance(payload, dict) else None
@@ -1765,7 +1835,7 @@ def _resolve_value_refs(
             config = config or storage.root_config(store)
             card = question_card(source, store, config, vault_read_allowed=vault_read_allowed)
             if card:
-                replaced = _replace_in_strings(item, card, "")
+                replaced = _replace_in_strings(item, _as_shown(card, shown_as), "")
                 assert isinstance(replaced, dict)
                 item = items[position] = replaced
                 payload = item.get("payload")
@@ -1781,18 +1851,20 @@ def _resolve_value_refs(
                 payload = item.get("payload")
         if include_sensitive and isinstance(description, str):
             # athenaeum#4490: the card of a stricter note has the question's details.
-            config = config or load_config(knowledge_root)
-            shown = card_views(
+            config = config or load_config(wiki_root.parent)
+            cards = card_views(
                 description, store, config, vault_read_allowed=vault_read_allowed
             )
-            if shown:
-                replaced = _replace_in_strings(item, shown, "")
+            if cards:
+                replaced = _replace_in_strings(item, _as_shown(cards, shown_as), "")
                 assert isinstance(replaced, dict)
                 item = items[position] = replaced
         if not isinstance(description, str) or "vault:" not in description:
             continue
         if config is None:
-            config = load_config(knowledge_root)
+            config = load_config(wiki_root.parent)
+        if shown_as is not None:  # the reference is no word of a text a remote caller gets
+            description = stored.get(str(item.get("id")), "")
         views = description_value_views(
             description,
             store,
@@ -1800,6 +1872,8 @@ def _resolve_value_refs(
             include_sensitive=include_sensitive,
             vault_read_allowed=vault_read_allowed,
         )
+        if views and shown_as is not None:
+            views = {ID_WITHHELD: text for text in views.values()}
         if views:
             replaced = _replace_in_strings(item, views)
             assert isinstance(replaced, dict)
@@ -1864,15 +1938,23 @@ def collect_unframed_decisions(
     view: QueueView | None = None,
     shown_as: Callable[[Any], Any] | None = None,
     shows_rule: Callable[[str], bool] | None = None,
+    left_out: Callable[[dict], bool] | None = None,
+    each_rule: bool = False,
     read_only: bool = False,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
-    *shown_as* is for a remote caller, applied before a text is cut or counted
-    (:func:`athenaeum.storage.pointer_view`). Nothing is written then, nor with *read_only*:
-    the stored queue is everybody's. *shows_rule* leaves out each question about a value a
-    privacy rule withheld that it answers false for: that there is a question, or how many
-    values it is about, tells whether two values are equal (athenaeum#4000).
+    *shown_as* is applied to every item for a remote caller, before a text is cut and before
+    anything is counted or hashed (:func:`athenaeum.queue_privacy.remote_view`). Nothing is
+    written then, nor with *read_only*: the stored queue is everybody's. *each_rule* lists
+    every proposal for one capture rule, not the first alone, and every question of several
+    that ask the same (:func:`athenaeum.answers.asked_together`).
+
+    *left_out* says which stored items the caller is not told of
+    (:func:`athenaeum.queue_access.NotToldRemotely`). They are in no count and no order.
+    *shows_rule* leaves out each question about a value a privacy rule withheld that it
+    answers false for: that there is a question, or how many values it is about, tells
+    whether two values are equal (athenaeum#4000).
 
     The assembly half of :func:`list_pending_decisions`, split out (issue
     athenaeum#2529) so the digest can count and rank the queue without
@@ -1904,13 +1986,16 @@ def collect_unframed_decisions(
                 hide_gone=hide_gone,
                 view=view,
                 shown_as=shown_as,
+                left_out=left_out,
+                each_rule=each_rule,
             )
         finally:
             _shown_as.reset(token)
         if shows_rule is not None:
             built = [d for d in built if _shows_question_of(d.get("payload"), shows_rule)]
         shown: list[dict] = shown_as(built)
-        return shown
+        # In the order of what is shown, not of the stored ids they were built in.
+        return sorted(shown, key=lambda d: (str(d.get("id") or ""), str(d.get("summary"))))
     narrowed = view is not None and not view.reads_everything
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
@@ -1948,6 +2033,8 @@ def collect_unframed_decisions(
     )
     if view is not None and (narrowed or not view.reads_notes):
         migrated = [r for r in migrated if view.shows(r["item"])]
+    if left_out is not None:
+        migrated = [r for r in migrated if not left_out(r["item"])]
 
     # athenaeum#4154: an item whose every pair names a page that is no longer
     # live is never listed, whether or not a sweep has archived it yet.
@@ -2050,7 +2137,9 @@ def collect_unframed_decisions(
     # owner-only and answerable (approve applies the edit, audited).
     decisions += [
         relevance_policy_edit_to_decision(rec)
-        for rec in list_pending_relevance_policy_edits(store, location=location)
+        for rec in list_pending_relevance_policy_edits(
+            store, location=location, each=each_rule
+        )
     ]
     # Issue athenaeum#2197: schema-amendment proposals -- a declared
     # single-valued field group that kept receiving a second, different
@@ -2085,7 +2174,10 @@ def collect_unframed_decisions(
         decisions = [d for d in decisions if view.shows(d)]
     if view is None or view.owner:
         decisions += _store_decisions(store)
+    if left_out is not None:
+        decisions = [d for d in decisions if not left_out(d)]
     decisions = _list_held_fold_once(decisions)
+    decisions = _asked_once(decisions, wiki_root / "_pending_questions.md", each=each_rule)
     if include_held:
         return decisions
     return [d for d in decisions if d.get("state") != STATE_HELD]
@@ -2108,7 +2200,44 @@ def stored_framing(
     """
     if _always_framed_here(item):
         return None
-    return stored_presentation(stored, item.get("id"), state_digest_for(item))
+    return with_fixed_wording(
+        item, stored_presentation(stored, item.get("id"), state_digest_for(item))
+    )
+
+
+def _asked_once(decisions: list[dict], pending_path: Path, *, each: bool) -> list[dict]:
+    """*decisions* with one item for the questions that ask the same.
+
+    Its payload names all of them and holds each different note, so its fingerprint is
+    another one when a note joins. With *each* the others stay too, with the same payload.
+    """
+    questions = [d for d in decisions if _is_question(d)]
+    if not any(NOT_LOOKED_UP in str(d["payload"].get("question")) for d in questions):
+        return decisions
+    listed = {d.get("id") for d in questions}
+    together = asked_together(
+        pq for pq in parse_pending_questions(pending_path) if pq.id in listed
+    )
+    out = []
+    for item in decisions:
+        group = together.get(str(item.get("id")), []) if _is_question(item) else []
+        if len(group) > 1:
+            if group[0].id != item["id"] and not each:
+                continue
+            notes: dict[str, Any] = {
+                "asked_together": [pq.id for pq in group],
+                "notes": different_notes(group),
+            }
+            question = question_for_all(group)
+            if question != group[0].question and item["id"] == group[0].id:
+                notes["question"] = question
+                added = question.removeprefix(group[0].question)
+                item = {**item, "summary": f"{item['summary']}{added}"}
+            item = {
+                **item, "asked_by_notes": len(group), "payload": {**item["payload"], **notes}
+            }
+        out.append(item)
+    return out
 
 
 def presentations_shown(
@@ -2120,7 +2249,7 @@ def presentations_shown(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
 ) -> dict[str, dict[str, Any]]:
-    """Stored presentations by shown id; *shown_as* is applied before a text is cut or counted.
+    """By the id a remote caller is shown, the stored presentation of each item.
 
     *stored* is :func:`load_presentations`. An entry holds for the item as it is stored, so
     the queue is built once more to compare it, and nothing is written.
@@ -2204,6 +2333,7 @@ def list_pending_decisions_page(
     shows_rule: Callable[[str], bool] | None = None,
     location: str | None = None,
     view: QueueView | None = None,
+    left_out: Callable[[dict], bool] | None = None,
 ) -> dict:
     """Bounded, self-describing page of :func:`list_pending_decisions`.
 
@@ -2240,8 +2370,8 @@ def list_pending_decisions_page(
     actually receives.
 
     *view* is the caller the page is for, *shown_as* what an item is to a remote one, and
-    *shows_rule* which questions about withheld values that one is shown: see
-    :func:`collect_unframed_decisions`.
+    *left_out* what such a one is not told of, and *shows_rule* which questions about withheld
+    values one is shown: see :func:`collect_unframed_decisions`.
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
@@ -2259,6 +2389,7 @@ def list_pending_decisions_page(
         view=view,
         shown_as=shown_as,
         shows_rule=shows_rule,
+        left_out=left_out,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
     envelope["held"] = sum(d.get("state") == STATE_HELD for d in all_decisions)
@@ -2272,7 +2403,7 @@ def list_pending_decisions_page(
         vault_read_allowed=vault_read_allowed,
         shown_as=shown_as,
     )
-    if include_sensitive:
+    if include_sensitive and shown_as is None:
         _show_withheld_values(
             envelope["items"], store, location=location, vault_read_allowed=vault_read_allowed
         )

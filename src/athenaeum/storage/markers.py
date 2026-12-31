@@ -43,6 +43,7 @@ __all__ = [
     "pointers_in",
     "record_id_for",
     "render_vault_record",
+    "value_mark_pattern",
     "withheld_marker",
 ]
 
@@ -76,6 +77,18 @@ RECORD_ID_NAMESPACE = uuid.UUID("6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a")
 #: record id are captured; everything after the id up to ``]`` is prose. It holds no ``[``,
 #: so text that only starts like a pointer does not swallow a real one inside it.
 POINTER_RE = re.compile(rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):([0-9a-f]{{32}}) [^\[\]]*\]")
+
+
+#: What stands for a private value in a text, in any letter case (some texts are folded):
+#: with an id for a pointer, without one for a value that has none.
+_VALUE_MARK_RE = re.compile(
+    rf"\[{POINTER_PREFIX}:([\w-]+)(?::([0-9a-f]{{32}}))?[^\[\]]*\]", re.IGNORECASE
+)
+
+
+def value_mark_pattern() -> re.Pattern[str]:
+    """:data:`_VALUE_MARK_RE`: a pointer, or the marker for a value that has none."""
+    return _VALUE_MARK_RE
 
 
 def pointer_pattern() -> re.Pattern[str]:

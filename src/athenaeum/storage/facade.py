@@ -116,8 +116,8 @@ from athenaeum.storage.routing import (
     warn_class_routes,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
+from athenaeum.storage.wiki_dir import DirView, dir_view, in_memory, scan_memo
 from athenaeum.storage.wiki_dir import _Memory as _MemoryEngine
-from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_memo
 
 __all__ = [
     "AccessDenied",
@@ -1928,6 +1928,23 @@ def refused_locations(
     return frozenset(name for name in names if store.read_refusal(name) is not None)
 
 
+def is_refused_location(store: StorageFacade, location: str) -> bool:
+    """Whether the ambient caller may not read *location*. One this store does not know, for
+    it was opened with other settings, is not refused; a server's store knows all of its own.
+    A refusal is logged as a denied read. A yes is not logged: nothing has been read yet.
+    """
+    if location not in store._locations or not store.would_refuse_read(location):
+        return False
+    return store.read_refusal(location) is not None
+
+
+def side_view(
+    store: StorageFacade, side: Literal["wiki", "raw"], *, location: str | None = None
+) -> DirView:
+    """The files of the ``wiki`` or ``raw`` side of *store* (at *location*), by name."""
+    return dir_view(store.directory(side, location=location))
+
+
 def page_file_names(store: StorageFacade, location: str) -> list[str]:
     """The names of the page files in *location*, below its page folder; ``[]`` for none."""
     view = dir_view(store.directory("wiki", location=location))
@@ -2975,9 +2992,12 @@ class StorageFacade:
 
     def _note_page_write(self, namespace: str, name: str) -> None:
         """After a page was written: record that the store has settings (athenaeum#4552).
-        Made with a page, so it is committed with that page."""
+        Made with a page, so it is committed with that page. In a store that keeps no history,
+        which has no other trace of them, the first note in ``raw/`` makes the record too."""
         hidden = any(part.startswith(("_", ".")) for part in name.split("/"))
-        if namespace == "pages" and name.endswith(".md") and not hidden:
+        if hidden or not name.endswith(".md") or namespace not in ("pages", "raw"):
+            return
+        if namespace == "pages" or not self.has_history(DEFAULT_ADAPTER_NAME):
             note_settings(self._knowledge_root)
 
     def _require_usable_settings(self) -> None:
@@ -3005,6 +3025,20 @@ class StorageFacade:
         except AccessDenied as exc:
             return exc.reason or "not-permitted"
         return None
+
+    def would_refuse_read(self, location: str) -> bool:
+        """Whether the ambient caller would be refused a read of *location*.
+
+        Only for leaving something out of an answer: nothing in *location* is read, so the
+        store writes no row of its access audit. A policy still notes in the access decision
+        log that it was asked. Whoever reads there asks :meth:`read_refusal` or is asked by
+        the read.
+        """
+        caller = self._caller()
+        return (
+            location not in self._locations
+            or not self._authorizer.check(caller, "read", location).allowed
+        )
 
     def _view_gate(self, op: str, location: str) -> RequestContext:
         """The check and the audit for a directory view call (athenaeum#3517).
@@ -3901,11 +3935,8 @@ class StorageFacade:
             except UnicodeDecodeError:
                 report.failed.append(item)
                 continue
-            from athenaeum.models import parse_frontmatter
-
-            said = parse_frontmatter(text)[0]
-            if _screen.needs_processing(
-                said, screening.whole, screening.labels, stricter=held_back(self._config, text)
+            if held_back(self._config, text) or _screen.needs_processing(
+                text, item, screening.whole, screening.labels
             ):
                 report.needs_processing.append(item)
                 continue
@@ -4084,18 +4115,15 @@ class StorageFacade:
             raise _screen.HeldFileError(
                 f"raw:{name} is held in quarantine: no principal is mapped to it"
             )
-        from athenaeum.models import parse_frontmatter
-
         screening = self._screening
         if screening.max_bytes and len(data) > screening.max_bytes:
             raise ScreeningError(f"raw:{name} is over the size limit; it stays unadopted")
         try:
             text = data.decode("utf-8")
-            meta = parse_frontmatter(text)[0]
         except UnicodeDecodeError as exc:
             raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
-        if _screen.needs_processing(
-            meta, screening.whole, screening.labels, stricter=held_back(self._config, text)
+        if held_back(self._config, text) or _screen.needs_processing(
+            text, name, screening.whole, screening.labels
         ):
             raise ScreeningError(
                 f"raw:{name} cannot be screened without being processed; it stays unadopted"

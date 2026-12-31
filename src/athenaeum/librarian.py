@@ -295,6 +295,7 @@ from athenaeum.run_bookkeeping import (
     handle_bound_violation,
     hold_out_privacy,
     hold_out_unworkable_raw,
+    keep_private_list,
     load_never_ingest_holdouts,
     load_quarantine_candidates,
     load_stuck_ledger,
@@ -313,10 +314,10 @@ from athenaeum.run_bookkeeping import (
     record_unplaced,
     rekey_content_records,
     set_aside_at_once,
-    store_was_away,
     stuck_backoff_window_open,
     stuck_content_hash,
     surface_newly_stuck,
+    waiting_label,
     wiki_res_or_none,
     write_never_ingest_holdouts,
     write_quarantine_candidates,
@@ -426,6 +427,7 @@ from athenaeum.stricter_note import (
     note_done,
     note_fits_unlabelled,
 )
+from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import kept_for_private_store
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.tier0_marks import tier0_marks
@@ -8091,6 +8093,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 r, index, _batch_wiki.store, ctx.config, _batch_wiki.location
                             )
                         )
+                        and kept.status == STRUCTURED_UPSERT_REFUSED
                     } | outcome.kept_notes
                     # athenaeum#4490: one record for a note; the one for a private store
                     # goes first.
@@ -8117,7 +8120,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     record_kept_notes(ctx, _kept_notes)
                     for _raw in ctx.raw_files:
-                        if _raw.ref not in _unfinished and _raw.ref not in _kept_notes:
+                        if _raw.ref not in _unfinished.union(_kept_notes, outcome.retained_refs):
                             raw_screening.mark_processed(
                                 run_knowledge_store(ctx), ctx.config, _raw.path
                             )
@@ -9017,7 +9020,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 _crossed = record_stuck_failure(
                                     stuck_ledger,
                                     raw,
-                                    error=store_was_away(result)
+                                    error=waiting_label(result)
                                     or (
                                         result.skipped[-1]
                                         if result.skipped
@@ -9030,7 +9033,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                         bool(result.created or result.updated),
                                     ),
                                     now=ctx.now,
-                                    wait=store_was_away(result) is not None,
+                                    wait=waiting_label(result) is not None,
                                 )
                                 if _crossed is not None:
                                     surface_newly_stuck(ctx, raw, _crossed)
@@ -9534,6 +9537,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # run_profile dict) so the finalize phase's zero-progress-refusal
         # predicate can read it without re-deriving the same classification.
         ctx.entity_exit_reason = _entity_exit_reason
+        if _entity_exit_reason in ("completed", "all-slots-skipped"):
+            with _writes_after_machine_stop(ctx, "the list of notes about private pages"):
+                keep_private_list(ctx)
         # Issue athenaeum#1295: the processing-stall signal, computed now that
         # the per-file loop above has finished and `ctx.processed_by_source`
         # is final for this run. `pending_by_source` (before the window was
@@ -11043,6 +11049,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             flag_bytes=_pf_bytes,
             threshold_chars=_threshold_chars,
             ceiling_chars=_ceiling_chars,
+            config=ctx.config,
         )
         _pages_flag = _page_walk.pages_flag
         ctx.page_recompile_backlog = build_page_recompile_backlog(

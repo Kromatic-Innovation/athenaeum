@@ -290,6 +290,35 @@ def test_the_owner_lists_every_item(queue: Store) -> None:
         queue.call(MAIN_READER, "queue_digest")
 
 
+def test_an_id_of_every_sort_shown_over_the_network_is_found_again(queue: Store) -> None:
+    from athenaeum.decision_ids import stored_id
+    from athenaeum.page_recompile_plan import PAGE_RECOMPILE_LEDGER_FILENAME
+    from athenaeum.queue_ids import make_key
+
+    with acting_as(access.context.cli()):
+        make_key(queue.store, queue.config)
+        rows = {
+            "_pending_retractions.jsonl": {"merge_id": "0a" * 6, "retracted_ref": "n/a.md"},
+            "_quarantine.jsonl": {"kind": "quarantine", "ref": "n/b.md", "bound": "size"},
+            "_rule_proposals.jsonl": {"kind": "proposal", "source": "feed"},
+            "_dimension_proposals.jsonl": {"kind": "proposal", "name": "season"},
+            "_auto_apply_proposals.jsonl": {"kind": "proposal", "action": "merge"},
+            "_policy_pack_edit_proposals.jsonl": {"kind": "proposal", "pack_name": "p"},
+            "_schema_amendment_proposals.jsonl": {"kind": "proposal", "page_type": "person"},
+            "_relevance_policy_edit_proposals.jsonl": {"kind": "proposal", "rule": {}},
+            PAGE_RECOMPILE_LEDGER_FILENAME: {"kind": "queued", "uid": "aaaa0001"},
+        }
+        for number, (name, row) in enumerate(rows.items()):
+            row = {"id": f"{number:016x}", "created_at": "2024-04-10T00:00:00Z", **row}
+            (queue.wiki / name).write_text(json.dumps(row) + "\n", encoding="utf-8")
+        here = {i["id"]: i["type"] for i in list_pending_decisions(queue.store)}
+    shown = queue.ask(OWNER, "list_pending_decisions")["items"]
+    with acting_as(access.context.cli()):
+        found = {stored_id(queue.store, queue.config, i["id"]): i["type"] for i in shown}
+    assert found == here and len(set(here.values())) > 10
+    assert not set(here) & {i["id"] for i in shown}
+
+
 def test_a_listing_for_one_reader_leaves_the_stored_queue_as_it_was(
     tmp_path: Path, issuer: _FakeIssuer
 ) -> None:

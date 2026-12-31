@@ -70,13 +70,14 @@ module hides that trade-off behind a confident-sounding rule name — see
 ``docs/guides/field-constraints.md`` for the same caveat spelled out for
 the operator.
 
-Layering: L2. Imports only :mod:`athenaeum.models` (frontmatter
+Layering: tier 6 (routines). Imports :mod:`athenaeum.queue_privacy` (what a parked
+page may hold), :mod:`athenaeum.models` (frontmatter
 primitives — the same table-row scanning convention
 :func:`~athenaeum.storage.load_schema_list` uses), :mod:`athenaeum.storage.filestore`,
 and :mod:`athenaeum.storage.filestore` (the shared durable-ledger primitives every
 other write-boundary guard in this layer already uses, e.g.
-:mod:`athenaeum.wiki_write_guard`). Imports nothing from L3+
-(:mod:`athenaeum.tiers`, :mod:`athenaeum.librarian`), so either may import
+:mod:`athenaeum.wiki_write_guard`). Imports neither
+:mod:`athenaeum.tiers` nor :mod:`athenaeum.librarian`, so either may import
 this module at write time without an import cycle.
 """
 
@@ -92,6 +93,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter, resolve_page_type
+from athenaeum.queue_privacy import QueuePrivacy
 from athenaeum.storage import local
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -447,8 +449,14 @@ def guard_entity_field_constraints(
     files = storage.dir_view(wiki_path).files
     # athenaeum#4490: for a stricter note no copy is parked and each record names its
     # ref, not the page, its file or the value; the caller keeps the raw file.
+    withheld = QueuePrivacy(store, None, location=location)
+
+    def shown(value: Any) -> Any:
+        return withheld.text(value) if isinstance(value, str) else value
+
     if private_ref is None:
-        files.put(f"{FIELD_CONSTRAINT_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
+        parked = withheld.note(rendered)
+        files.put(f"{FIELD_CONSTRAINT_REJECTED_DIR_NAME}/{filename}", parked.encode("utf-8"))
 
     for v in violations:
         record = {
@@ -457,9 +465,9 @@ def guard_entity_field_constraints(
             "type": v.entity_type,
             "field": v.field,
             "rule": v.rule,
-            "value": v.value if private_ref is None else "(withheld)",
+            "value": shown(v.value) if private_ref is None else "(withheld)",
             "uid": v.uid,
-            "name": v.name if private_ref is None else private_ref,
+            "name": shown(v.name) if private_ref is None else private_ref,
             "source": source,
         }
         files.append(

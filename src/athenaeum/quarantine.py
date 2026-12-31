@@ -477,6 +477,7 @@ def quarantine_file(
     quarantine_key = f"{QUARANTINE_DIR_NAME}/{original_relpath}"
 
     created_at = now_iso()
+    config = storage.store_config(wiki_store)  # an error message can quote the note
     record = {
         "v": QUARANTINE_LEDGER_VERSION,
         "kind": QUARANTINE_KIND,
@@ -485,13 +486,18 @@ def quarantine_file(
         "ref": raw.ref,
         "source": raw.source,
         "bound": bound,
-        "detail": detail,
+        "detail": storage.without_values(detail, config),
         "violations": violations,
         "original_path": original_relpath,
         "quarantine_path": quarantine_key,
     }
     if attempts:
-        record["attempts"] = list(attempts)
+        record["attempts"] = [
+            {**a, "detail": storage.without_values(str(a["detail"]), config)}
+            if a.get("detail")
+            else a
+            for a in attempts
+        ]
     ledger_key = _ledger_key(res.wiki, ledger_path)
     ops.append_ledger(
         ledger_key,

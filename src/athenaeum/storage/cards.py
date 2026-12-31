@@ -163,6 +163,10 @@ class Cards:
         self._folder = f"{VAULT_RECORD_DIR}/{rule.name}"
         self._ids: dict[str, str] | None = None
         self._marked = False
+        #: Whether new cards are listed in the index file together, by :meth:`flush`. One
+        #: that is not listed yet is found by :meth:`_index` of a later run.
+        self.list_later = False
+        self._unlisted: list[tuple[str, str]] = []
 
     def key_of(self, value: str, *, exact: bool) -> str:
         """The hash *value* is found by. *exact*: only the same text is the same value."""
@@ -306,11 +310,19 @@ class Cards:
         made = _put_for(made, page, state, seems)
         self._write(made, value)
         if self._key.stored:
-            self._write_index([(key, made.record_id)])
+            self._unlisted.append((key, made.record_id))
+            if not self.list_later:
+                self.flush()
         self._index()[key] = made.record_id
         if self._value_at(made, value) not in (value, None):
             return self._written_so(value, page, rule_field, state, seems)
         return made
+
+    def flush(self) -> None:
+        """List the new cards that are not in the index file yet."""
+        if self._unlisted:
+            self._write_index(self._unlisted)
+            self._unlisted = []
 
     def __iter__(self) -> Iterator[Card]:
         """Every card there is that can be read."""

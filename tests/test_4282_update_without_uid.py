@@ -226,7 +226,7 @@ def test_a_name_shared_with_a_page_without_a_uid_is_escalated(
     assert "Answering this question writes nothing to a page" in _questions(root)
 
 
-def test_a_page_gone_between_two_merges_of_one_batch_escalates_the_second(
+def test_a_page_gone_between_two_merges_of_one_batch_keeps_the_second_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _seed_root(
@@ -255,7 +255,41 @@ def test_a_page_gone_between_two_merges_of_one_batch_escalates_the_second(
     assert _run(root, monkeypatch, True) == 0
     assert page.exists()
 
-    assert "the later one" in _questions(root)
+    # The note is the one copy, and it is not in the committed queue.
+    assert "the later one" not in _questions(root)
+    (left,) = (root / "raw" / "sessions").glob("*.md")
+    assert "the later one" in left.read_text()
+
+
+def test_a_page_gone_before_a_held_batch_is_collected_keeps_the_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader: Any
+) -> None:
+    _patch_uids(monkeypatch)
+    text = "Acme Corp shipped a WidgetZ gadget. Write to zoe@home.example.com.\n"
+    root = _seed_root(
+        tmp_path, "k", ["Standalone fact about WidgetAlpha gadget.\n", text], with_acme=True
+    )
+    clock = _Clock(monkeypatch)
+    client = _FakeClient(_scripted_responder, allow_sync=False)
+    clock.slow(monkeypatch, "remove_file", 100.0)
+    result = _apply(root, client, TokenUsage(), content_reader, deadline=time.monotonic() + 50)
+    assert len(result.in_flight_refs) == 1
+    (page,) = (root / "wiki").glob("*acme-corp.md")
+    page.unlink()
+
+    _collect(root, client, TokenUsage(), content_reader)
+
+    assert _questions(root) == ""
+    (left,) = (root / "raw" / "sessions").glob("*.md")
+    assert left.read_text() == text
+    holders = [
+        p for p in root.rglob("*")
+        if p.is_file() and ".git" not in p.parts and b"zoe@home" in p.read_bytes()
+    ]  # fmt: skip
+    assert holders == [left]
+    # Its lease is over: the next run reads the note again.
+    after = _apply(root, client, TokenUsage(), content_reader, deadline=None)
+    assert not after.in_flight_refs and not list((root / "raw" / "sessions").glob("*.md"))
 
 
 def test_a_damaged_held_batch_entry_keeps_the_raw_file(
@@ -285,3 +319,50 @@ def test_a_damaged_held_batch_entry_keeps_the_raw_file(
     _collect(root, client, TokenUsage(), content_reader)
 
     assert sorted((root / "raw" / "sessions").glob("*.md")) == left
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["same-run", "collected"])
+def test_a_note_about_two_pages_reaches_each_once_when_one_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader: Any, held: bool
+) -> None:
+    _patch_uids(monkeypatch)
+    texts = ["Acme Corp and Zenith Widget both shipped.\n"]
+    if held:
+        texts.insert(0, "Standalone fact about WidgetAlpha gadget.\n")
+    else:  # merges of one page by two notes are made one after the other, at the end
+        texts.append("Acme Corp and Zenith Widget shipped again.\n")
+    root = _seed_root(tmp_path, "k", texts, with_acme=True)
+    (acme,) = (root / "wiki").glob("*acme-corp.md")
+    zenith = _page(root / "wiki", "zenith", "company", "uid: zen00001\n")
+    kept = zenith.read_bytes()
+    clock = _Clock(monkeypatch)
+
+    def respond(params: dict[str, Any]) -> str:
+        user = params["messages"][0]["content"]
+        if "## Existing page content" in user:
+            if not held and zenith.exists():
+                zenith.unlink()
+            return json.dumps({"ops": [{"op": "append_section", "text": "Merged once."}]})
+        return _scripted_responder(params) if "WidgetAlpha" in user else "[]"
+
+    client = _FakeClient(respond)
+    if held:
+        with monkeypatch.context() as slow:
+            clock.slow(slow, "remove_file", 100.0)
+            deadline = time.monotonic() + 50
+            result = _apply(root, client, TokenUsage(), content_reader, deadline=deadline)
+        assert len(result.in_flight_refs) == 1
+        zenith.unlink()
+        _collect(root, client, TokenUsage(), content_reader)
+    else:
+        _apply(root, client, TokenUsage(), content_reader, deadline=None)
+    assert "Merged once." not in acme.read_text()
+    assert len(list((root / "raw" / "sessions").glob("*.md"))) == (1 if held else 2)
+
+    zenith.write_bytes(kept)
+    held = True  # the page stays from now on
+    _apply(root, client, TokenUsage(), content_reader, deadline=None)
+    notes = 1 if len(texts) == 2 and "WidgetAlpha" in texts[0] else 2
+    for page in (acme, zenith):
+        assert page.read_text().count("Merged once.") == notes
+    assert not list((root / "raw" / "sessions").glob("*.md"))

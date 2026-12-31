@@ -84,7 +84,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -107,7 +107,12 @@ from athenaeum.decision_framing import (
     shape_errors_only,
     validate_answer,
 )
+from athenaeum.decision_ids import stored_id
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.note_rights import where_the_rest_is
+from athenaeum.page_labels import QUESTION_PREFIX
+from athenaeum.queue_privacy import QueuePrivacy
+from athenaeum.request_context import internal_listing
 from athenaeum.storage import local
 from athenaeum.stricter_note import label_rule, takes_unlabelled
 
@@ -671,7 +676,7 @@ def settled_verdicts(store: StorageFacade, decision_id: str) -> list[str]:
     """What the answer files say that triage settled *decision_id* with."""
     said = []
     for name in answer_file_names(store, decision_id):
-        answer = _load_decision_answer(_answers_dir_of(store) / name)
+        answer = _load_decision_answer(_answers_dir_of(store) / name, store)
         if answer is not None and is_settled_answer(answer):
             said.append(answer.verdict)
     return said
@@ -685,7 +690,7 @@ def other_answer_on_disk(store: StorageFacade, decision_id: str) -> bool:
     """
     for path in _answer_md_files(store) if _answers_present(store) else []:
         try:
-            answer = _load_decision_answer(path)
+            answer = _load_decision_answer(path, store)
         except MalformedDecisionAnswer:
             answer = None
         if answer is None:
@@ -1091,6 +1096,7 @@ def write_decision_answer(
         channel=channel,
         evidence=evidence,
     )
+    decision_id = stored_id(store, config, decision_id, location=location)
     raw_dir = store.directory("raw")
     if decision_type == "audit":
         _refuse_triage_verdict(store, decision_id, verdict, location=location)
@@ -1291,9 +1297,15 @@ class LiveQueue:
 
     @functools.cached_property
     def _remote(self) -> Callable[[Any], Any]:
-        from athenaeum.storage import pointer_view
+        from athenaeum.queue_privacy import remote_view
 
-        return pointer_view(lambda _name: False)
+        view = remote_view(self._store, self._config, location=self._location)
+
+        def shown(node: Any) -> Any:
+            with internal_listing():  # gives markers only, whoever answers
+                return view(node)
+
+        return shown
 
     def _view(
         self, with_proposal: bool, remote: bool = False
@@ -1314,6 +1326,7 @@ class LiveQueue:
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(self._config),
                 include_held=True,
                 hide_gone=False,  # athenaeum#4393: an answer finds its item
+                each_rule=True,  # a remote caller was shown each of them
                 shown_as=self._remote if remote else None,
             )
             view: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1323,8 +1336,8 @@ class LiveQueue:
                 # A held fold's merge proposal is still open; a held question is not.
                 if item.get("state") == STATE_HELD and item.get("type") != "merge":
                     continue
-                if applier is not None and isinstance(item_id, str):
-                    view[(applier, item_id)] = item
+                if applier is not None and (isinstance(item_id, str) or remote):
+                    view[(applier, str(item_id))] = item
             self._views[with_proposal, remote] = view
         return self._views[with_proposal, remote]
 
@@ -1336,7 +1349,10 @@ class LiveQueue:
         serves (athenaeum#4242): rebuilding it per answer read every merge's
         pages again each time.
         """
-        return self._view(False).get((decision_type, decision_id))
+        return self._view(False).get((decision_type, self._stored(decision_id)))
+
+    def _stored(self, decision_id: str) -> str:
+        return stored_id(self._store, self._config, decision_id, location=self._location)
 
     def fingerprints(
         self, decision_type: str, decision_id: str, *, stop_at: str | None = None
@@ -1361,13 +1377,17 @@ class LiveQueue:
             state_digest_for,
             template_presentation,
         )
-        from athenaeum.decision_presentations import load_presentations
+        from athenaeum.decision_presentations import (
+            load_presentations,
+        )
         from athenaeum.decisions import stored_framing
 
         if self._stale:
             self._views.clear()
+            self.__dict__.pop("_remote", None)
             self._stale = False
         stored = load_presentations(self._store, location=self._location)
+        decision_id = self._stored(decision_id)
         found: set[str] = set()
         # As it is, and as a remote caller was shown it.
         for remote, with_proposal in itertools.product((False, True), (False, True)):
@@ -1376,7 +1396,8 @@ class LiveQueue:
                 continue
             presentation = stored_framing(stored, item)
             if remote:
-                item = self._view(with_proposal, remote).get((decision_type, decision_id))
+                shown_id = self._remote({"id": decision_id})["id"]
+                item = self._view(with_proposal, remote).get((decision_type, str(shown_id)))
                 if item is None:
                     continue
                 presentation = shown_presentation(presentation, item, self._remote)
@@ -1590,7 +1611,7 @@ def answer_file_names(store: StorageFacade, decision_id: str) -> list[str]:
     names = []
     for path in _answer_md_files(store) if _answers_present(store) else []:
         try:
-            answer = _load_decision_answer(path)
+            answer = _load_decision_answer(path, store)
         except MalformedDecisionAnswer:
             continue
         if answer is not None and answer.decision_id == decision_id:
@@ -1688,7 +1709,7 @@ def scan_unapplied_answers(
     out: list[UnappliedAnswerRecord] = []
     for path in _answer_md_files(store):
         try:
-            answer = _load_decision_answer(path)
+            answer = _load_decision_answer(path, store)
         except MalformedDecisionAnswer as exc:
             if skipped is not None:
                 skipped.append(str(exc))
@@ -1750,7 +1771,7 @@ def scan_overlapping_merge_proposals(
     out: list[UnappliedAnswerRecord] = []
     for path in _answer_md_files(store):
         try:
-            answer = _load_decision_answer(path)
+            answer = _load_decision_answer(path, store)
         except MalformedDecisionAnswer:
             continue
         if answer is None or answer.decision_type != "merge":
@@ -1818,13 +1839,19 @@ def check_pending_conflicts(
 # ---------------------------------------------------------------------------
 
 
-def _load_decision_answer(path: Path) -> DecisionAnswer | None:
+def _load_decision_answer(
+    path: Path, store: StorageFacade | None = None
+) -> DecisionAnswer | None:
     """:func:`_read_decision_answer`, with every fault in the file's own
     content raised as :class:`MalformedDecisionAnswer` (athenaeum#4044): one bad
-    file is reported and the rest of the pass goes on.
+    file is reported and the rest of the pass goes on. With *store*, an id a remote caller
+    was shown is read as the stored one (:mod:`athenaeum.queue_ids`).
     """
     try:
-        return _read_decision_answer(path)
+        answer = _read_decision_answer(path)
+        if answer is None or store is None:
+            return answer
+        return replace(answer, decision_id=stored_id(store, None, answer.decision_id))
     except MalformedDecisionAnswer:
         raise
     except (TypeError, ValueError, AttributeError, KeyError) as exc:
@@ -2085,8 +2112,13 @@ def _apply_question_answer(
         answer.verdict,
         agent=_agent_of(answer),
         unidentified=_unidentified(answer),
+        # The preflight has compared it with the item as it is now.
+        for_all_shown=bool(answer.shown_fingerprint),
     )
     if result["ok"]:
+        rest = result["not_taken_up"]
+        archive = pending_path.with_name("_pending_questions_archive.md")
+        on_a_card = matched_pq is not None and matched_pq.source.startswith(QUESTION_PREFIX)
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -2095,8 +2127,11 @@ def _apply_question_answer(
             pending_write=True,
             error_code=None,
             message=(
-                "question marked answered; `ingest-answers` writes it to pages, "
+                "question marked answered; this writes nothing to a page, read the card of the note"
+                if on_a_card
+                else "question marked answered; `ingest-answers` writes it to pages, "
                 "or holds it for a correction"
+                f"{'; ' + where_the_rest_is(archive, rest) if rest else ''}"
             ),
         )
     return DecisionAnswerOutcome(
@@ -2198,9 +2233,7 @@ def _closed_by_a_run(pending_path: Path, decision_id: str) -> bool:
     )
 
 
-def _attach_short_name_observation(
-    page_path: Path, *, observation: str, decision_id: str
-) -> None:
+def _attach_short_name_observation(page_path: Path, *, observation: str) -> None:
     """Append *observation* to *page_path*'s body as a dated, attributed note.
 
     Issue athenaeum#2526 AC2: the parked observation a ``short_name_escalated``
@@ -2221,7 +2254,7 @@ def _attach_short_name_observation(
     today = date.today().isoformat()
     note = (
         f"\n\n- {today}: parked observation attached (short-name collision "
-        f"resolution, decision {decision_id}, issue athenaeum#2526):\n\n"
+        "resolution, issue athenaeum#2526):\n\n"
         f"{observation.strip()}\n"
     )
     for _attempt in range(_RMW_ATTEMPTS):
@@ -2347,9 +2380,13 @@ def _apply_short_name_escalated_answer(
 
     observation = pq.recovered_observation
     if observation:
-        _attach_short_name_observation(
-            page_path, observation=observation, decision_id=answer.decision_id
+        meta, _ = parse_frontmatter(_read_versioned(page_path)[0])
+        observation = QueuePrivacy(store, None).text(
+            observation,
+            page=str(meta.get("uid") or ""),
+            page_type=str(meta.get("type") or "") or None,
         )
+        _attach_short_name_observation(page_path, observation=observation)
 
     note = f"attached to page uid={target_uid}"
     if new_name:
@@ -5008,7 +5045,7 @@ def apply_decision_answer_file(
     by construction the newest for its decision.
     """
     try:
-        answer = _load_decision_answer(path)
+        answer = _load_decision_answer(path, store)
     except MalformedDecisionAnswer as exc:
         return DecisionAnswerOutcome(
             path=path,
@@ -5031,7 +5068,7 @@ def apply_decision_answer_file(
     if answer.decision_type == "question" and not _from_a_person(answer):
         for other in _answer_md_files(store):
             try:
-                others.append((other, _load_decision_answer(other)))
+                others.append((other, _load_decision_answer(other, store)))
             except MalformedDecisionAnswer:
                 continue
         others.sort(key=lambda entry: _answer_order_key(*entry))
@@ -5216,7 +5253,7 @@ def write_and_apply_decision_answer(
 
     lock: "RunLock | None" = None
     try:
-        answer = _load_decision_answer(path)
+        answer = _load_decision_answer(path, store)
         if answer is not None and answer_needs_run_lock(answer, config):
             lock = _acquire_answer_run_lock(store, wait, config, location=location)
             if lock is None:
@@ -5502,7 +5539,7 @@ def apply_decision_answers(
     loaded: list[tuple[Path, DecisionAnswer | None, MalformedDecisionAnswer | None]] = []
     for path in _answer_md_files(store):
         try:
-            parsed = _load_decision_answer(path)
+            parsed = _load_decision_answer(path, store)
         except MalformedDecisionAnswer as exc:
             loaded.append((path, None, exc))
             continue

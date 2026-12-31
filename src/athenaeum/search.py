@@ -57,6 +57,7 @@ backend reads two.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import heapq
 import importlib.util
@@ -94,6 +95,7 @@ from athenaeum.hook_status import (
 )
 from athenaeum.models import (
     audience_index_string,
+    frontmatter_start,
     is_surface_page,
     parse_access,
     parse_deprecated,
@@ -104,9 +106,11 @@ from athenaeum.models import (
     valid_until_expired,
     validity_bound_str,
 )
+from athenaeum.privacy_rules import awake_rules
 from athenaeum.recall_overflow import name_key
 from athenaeum.recall_settings import RECALL_HYBRID_K_DEFAULT
 from athenaeum.request_context import current_caller
+from athenaeum.shown_text import searched_marks, searched_text
 from athenaeum.storage import (
     ANY,
     BackendKeyError,
@@ -272,6 +276,7 @@ class SearchBackend(Protocol):
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
         readable: Callable[[str], bool] | None = None,
+        as_shown: bool = False,
     ) -> list[tuple[str, str, float]]:
         """Search the index.
 
@@ -441,6 +446,7 @@ def _extract_frontmatter_fields(text: str) -> tuple[str, str, str, str]:
     which a YAML load would flatten to ``a b``.
     """
     name, tags, aliases, description = "", "", "", ""
+    text = text[frontmatter_start(text) :]
     if not text.startswith("---"):
         return name, tags, aliases, description
     end = text.find("---", 4)
@@ -617,25 +623,36 @@ _MANIFEST_REHASH_KEY = "last_full_rehash_at"
 # 4: the recorded date is empty for a ``bucket: daily`` page (:func:`_index_until`).
 # A version 3 record holds one, which would drop the page once when it passes.
 #
-# 5: the hash of a page with a pointer to a withheld value says how the page is indexed
-# (:func:`_index_hash`). The one re-hash this forces finds those pages changed, and only them.
-_STORE_STATS_SCHEMA_VERSION = 5
+# 6: the hash of a page with a pointer to a withheld value, or an id of the engine, in it
+# says how the page is indexed (:func:`_index_hash`). The one re-hash this forces finds
+# those pages changed, and only them.
+_STORE_STATS_SCHEMA_VERSION = 6
 
 #: A page's text as the search engines take it: one fixed marker for each pointer to a
 #: withheld value. An engine that held the id in a pointer would find, rank or place a page
-#: by it, and one value has one pointer on every page (athenaeum#4510).
+#: by it, and one value has one pointer on every page (athenaeum#4510). What a remote
+#: caller searches, and what is embedded, has the ids left out too (:func:`searched_text`).
 _indexed_text = storage.pointer_view(lambda _rule: False)
 
 
-def _index_hash(data: bytes, text: str) -> str:
+def _uncompiled_text(text: str, config: dict[str, Any] | None) -> str:
+    """The text of a raw-intake note as a remote caller searches it, and as it is embedded:
+    without the values a privacy rule flags too (:func:`~athenaeum.shown_text.uncompiled_view`)."""
+    return searched_text(storage.without_values(text, config))
+
+
+def _index_hash(data: bytes, text: str, *, rules: bytes = b"") -> str:
     """The hash an index records for a page: of its bytes, and of its form when indexed.
 
-    A page without a pointer keeps the plain hash of its bytes, so an index made before
-    pointers were left out stays good for it.
+    A page without a pointer or an id keeps the plain hash of its bytes, so an index made
+    before they were left out stays good for it. *rules* stands for the privacy rules
+    in effect, for a raw-intake note: how it is indexed depends on them.
     """
     digest = hashlib.sha256(data)
-    if _indexed_text(text) != text:
-        digest.update(b"\0indexed without pointer ids")
+    if rules:
+        digest.update(b"\0uncompiled\0" + rules)
+    if searched_text(text) != text:
+        digest.update(b"\0indexed as shown")
     return digest.hexdigest()
 
 
@@ -1039,6 +1056,8 @@ def _scan_indexed_records(
         roots[surface] = spec.root
         indexed_surfaces.append((surface, spec.prefix, bool(getattr(spec, "intake", False))))
     store = ScanStore(wiki_dir, roots)
+    intake = {surface for surface, _name, is_intake in indexed_surfaces if is_intake}
+    rules = repr(awake_rules(config)).encode("utf-8") if intake else b""
 
     # Issue athenaeum#2648: a raw-intake note whose declared type/tags resolve to
     # a relevance-policy ``never`` (and that lacks the explicit-remember marker)
@@ -1085,7 +1104,7 @@ def _scan_indexed_records(
         if data is None:  # pragma: no cover - defensive: vanished between list and read
             return None
         text = data.decode("utf-8", errors="replace")
-        content_hash = _index_hash(data, text)
+        content_hash = _index_hash(data, text, rules=rules if key.surface in intake else b"")
         meta, _ = parse_frontmatter(text)
         # Every reason a page stays out of the index and the manifest lives in
         # ONE helper, so enumeration (issue athenaeum#3321) can tell which pages
@@ -1784,11 +1803,18 @@ def _fts5_row_tokens(size: bytes) -> int:
     return total
 
 
+def _schema_of(conn: sqlite3.Connection, table: str) -> str:
+    """``temp`` when *table* was made for this connection, else ``main``."""
+    found = conn.execute("SELECT 1 FROM temp.sqlite_master WHERE name = ?", (table,)).fetchone()
+    return "main" if found is None else "temp"
+
+
 def _fts5_phrase_hits(
     conn: sqlite3.Connection,
     phrases: Sequence[str],
     weights: Mapping[str, float],
     rows: Container[int],
+    table: str = "wiki",
 ) -> Iterator[dict[int, float]]:
     """For each of *phrases*, the *rows* that hold it, with its count in each.
 
@@ -1800,7 +1826,10 @@ def _fts5_phrase_hits(
     )
     conn.executemany("INSERT INTO temp.asked(rowid, phrase) VALUES (?, ?)", enumerate(phrases))
     conn.execute("CREATE VIRTUAL TABLE temp.asked_words USING fts5vocab(temp, asked, instance)")
-    conn.execute("CREATE VIRTUAL TABLE temp.wiki_words USING fts5vocab(main, wiki, instance)")
+    conn.execute(
+        f"CREATE VIRTUAL TABLE temp.wiki_words USING "
+        f"fts5vocab({_schema_of(conn, table)}, {table}, instance)"
+    )
     words: list[list[str]] = [[] for _ in phrases]
     for place, word in conn.execute("SELECT doc, term FROM temp.asked_words ORDER BY doc, offset"):
         words[place].append(word)
@@ -1862,7 +1891,12 @@ class FTS5Backend:
     #
     # Version 7 (athenaeum#2990) adds the ``surface`` column so one surface's
     # rows can be listed and removed without touching another's.
-    _SCHEMA_VERSION = 7
+    #
+    # Version 8 adds the table ``wiki_shown``: each row of ``wiki`` as a remote caller is
+    # shown it (:mod:`athenaeum.shown_text`). A search for such a caller looks at no other.
+    _SCHEMA_VERSION = 8
+    _VERSION_WITHOUT_SHOWN = 7
+    _SHOWN = "wiki_shown"
 
     #: Cap on how much of a page's body is indexed (characters), mirroring
     #: ``VectorBackend._DOC_LIMIT``'s precedent for bounding a per-page
@@ -1925,6 +1959,40 @@ class FTS5Backend:
         f"type UNINDEXED, surface UNINDEXED, {_TOKENIZE_SQL})"
     )
     _INSERT_SQL = "INSERT INTO wiki VALUES (?,?,?,?,?,?,?,?,?)"
+    #: The same columns; a row has the ``rowid`` it has in ``wiki``.
+    _CREATE_SHOWN_SQL = _CREATE_SQL.replace("EXISTS wiki USING", "EXISTS wiki_shown USING")
+    _INSERT_SHOWN_SQL = (
+        "INSERT INTO wiki_shown(rowid, filename, name, tags, aliases, description, body, "
+        "audience, type, surface) VALUES (?,?,?,?,?,?,?,?,?,?)"
+    )
+
+    def _insert(
+        self,
+        conn: sqlite3.Connection,
+        records: Iterable[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]],
+        config: dict[str, Any] | None,
+        intake: set[str],
+    ) -> int:
+        """Insert each of the scanned *records*; return how many there were. *intake* has the
+        name prefixes of the raw-intake folders. A note there whose file name or uid cannot be told
+        (:func:`~athenaeum.storage.tellable_name`) has no row in :attr:`_SHOWN`."""
+        count = 0
+        tellable = storage.tellable_name(config)
+        for name, path, _h, text, meta, _s in records:
+            row = self._row_for(name, path, text, meta, config=config)
+            rowid = conn.execute(self._INSERT_SQL, row).lastrowid
+            shown = row
+            uncompiled = _under_prefixes(name, intake)
+            count += 1
+            if uncompiled and not (tellable(name) and tellable(str(meta.get("uid") or ""))):
+                continue
+            if uncompiled or searched_text(text) != text:
+                view: Callable[[str], str] = searched_text
+                if uncompiled:
+                    view = functools.partial(_uncompiled_text, config=config)
+                shown = self._row_for(name, path, text, meta, config=config, view=view)
+            conn.execute(self._INSERT_SHOWN_SQL, (rowid, *shown))
+        return count
 
     def incremental_reuse_blocker(
         self, cache_dir: Path, stored: dict[str, Any] | None
@@ -1991,8 +2059,9 @@ class FTS5Backend:
         meta: dict[str, Any],
         *,
         config: dict[str, Any] | None = None,
+        view: Callable[[str], str] = str,
     ) -> tuple[str, str, str, str, str, str, str, str, str]:
-        """Build the FTS5 row tuple for one page."""
+        """Build the FTS5 row tuple for one page, each text as *view* gives it."""
         text = _indexed_text(text)  # before a field is read or cut
         name, tags, aliases, description = _extract_frontmatter_fields(text)
         if not name:
@@ -2009,7 +2078,7 @@ class FTS5Backend:
         # second frontmatter-boundary scanner. Truncated to ``_BODY_LIMIT``
         # so one oversized page can't blow up the index footprint.
         _fm, body = parse_frontmatter(text)
-        body = body[: FTS5Backend._BODY_LIMIT]
+        body = view(body)[: FTS5Backend._BODY_LIMIT]
         # Issue athenaeum#312: store each page's effective audience (delimited,
         # anchored) so Layer B can filter inside the query.
         audience = audience_index_string(meta)
@@ -2028,10 +2097,10 @@ class FTS5Backend:
         # itself, so nothing resolves or stores a tier any more.
         return (
             indexed_name,
-            name,
-            tags,
-            aliases,
-            description,
+            view(name),
+            view(tags),
+            view(aliases),
+            view(description),
             body,
             audience,
             page_type,
@@ -2076,6 +2145,8 @@ class FTS5Backend:
                         removed = conn.execute(
                             "DELETE FROM wiki WHERE surface = ?", (surface,)
                         ).rowcount
+                        if conn.execute("PRAGMA table_info(wiki_shown)").fetchall():
+                            conn.execute("DELETE FROM wiki_shown WHERE surface = ?", (surface,))
                     else:
                         # A pre-surface (v6) index not yet rebuilt: same derivation
                         # the build uses, applied to the filename column.
@@ -2103,11 +2174,16 @@ class FTS5Backend:
             if _index_present(cache_dir):
                 conn = _index_conn(cache_dir, read_only=False)
                 try:
-                    for name in names:
-                        removed += conn.execute(
-                            "DELETE FROM wiki WHERE filename = ?", (name,)
-                        ).rowcount
-                    conn.execute("INSERT INTO wiki(wiki) VALUES('optimize')")
+                    # An index one version older has no second table.
+                    second = conn.execute("PRAGMA table_info(wiki_shown)").fetchall()
+                    tables = ("wiki", "wiki_shown") if second else ("wiki",)
+                    for table in tables:
+                        for name in names:
+                            gone = conn.execute(
+                                f"DELETE FROM {table} WHERE filename = ?", (name,)
+                            ).rowcount
+                            removed += gone if table == "wiki" else 0
+                        conn.execute(f"INSERT INTO {table}({table}) VALUES('optimize')")
                     conn.commit()
                     conn.execute("VACUUM")
                 finally:
@@ -2309,14 +2385,11 @@ class FTS5Backend:
             _manifest_state(manifest_path).delete()
             with local.sqlite_replace("wiki_index", cache_dir=cache_dir) as conn:
                 conn.execute(self._CREATE_SQL)
+                conn.execute(self._CREATE_SHOWN_SQL)
                 self._stamp_schema_version(conn)  # issue athenaeum#530 (M7)
                 conn.execute(f"CREATE TABLE {_SOURCE_TABLE} ({_SOURCE_KEY} TEXT)")
                 conn.execute(f"INSERT INTO {_SOURCE_TABLE} VALUES (?)", (source,))
-                rows = [
-                    self._row_for(name, path, text, meta, config=config)
-                    for name, path, _h, text, meta, _s in current
-                ]
-                conn.executemany(self._INSERT_SQL, rows)
+                inserted = self._insert(conn, current, config, _intake_prefixes(indexed_roots))
             _write_manifest(
                 manifest_path,
                 current_hashes,
@@ -2324,7 +2397,7 @@ class FTS5Backend:
                 stats=current_stats,
                 last_full_rehash_at=rehash_at,
             )
-            return len(rows)
+            return inserted
 
         # Incremental path — diff and apply only the delta.
         stored_hashes = _manifest_hashes(stored)
@@ -2336,26 +2409,25 @@ class FTS5Backend:
         conn = _index_conn(cache_dir, read_only=False)
         try:
             conn.execute(self._CREATE_SQL)  # defensive: table may predate a wipe
+            conn.execute(self._CREATE_SHOWN_SQL)
             self._stamp_schema_version(conn)  # issue athenaeum#530 (M7): keep the stamp current
             # Judged by the rows, not by the manifest: a build killed before it wrote
             # its manifest leaves rows no manifest names, and a page that is gone or
             # private by now must not stay in the index.
             reindex = set(added) | set(changed)
-            conn.executemany(
-                "DELETE FROM wiki WHERE rowid = ?",
-                [
-                    (rowid,)
-                    for rowid, name in conn.execute("SELECT rowid, filename FROM wiki")
-                    if name in reindex or name not in current_hashes
-                ],
+            gone = [
+                (rowid,)
+                for rowid, name in conn.execute("SELECT rowid, filename FROM wiki")
+                if name in reindex or name not in current_hashes
+            ]
+            conn.executemany("DELETE FROM wiki WHERE rowid = ?", gone)
+            conn.executemany("DELETE FROM wiki_shown WHERE rowid = ?", gone)
+            self._insert(
+                conn,
+                (rec for rec in current if rec[0] in reindex),
+                config,
+                _intake_prefixes(indexed_roots),
             )
-            if reindex:
-                rows = [
-                    self._row_for(name, path, text, meta, config=config)
-                    for name, path, _h, text, meta, _s in current
-                    if name in reindex
-                ]
-                conn.executemany(self._INSERT_SQL, rows)
             conn.commit()
             total = int(conn.execute("SELECT count(*) FROM wiki").fetchone()[0])
         finally:
@@ -2387,12 +2459,17 @@ class FTS5Backend:
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
         readable: Callable[[str], bool] | None = None,
+        as_shown: bool = False,
     ) -> list[tuple[str, str, float]]:
         """Query the FTS5 index. Returns ``(filename, name, score)`` triples.
 
         *readable* is given for a caller who may read only some of the indexed pages. It
         says, by index file name, which: only those are returned, and their scores are
         computed from those alone (:meth:`_query_readable`). ``None`` means every page.
+
+        *as_shown* is given for a remote caller: the pages are searched and scored as
+        :mod:`athenaeum.shown_text` shows them. An index from before it was made for that
+        raises :class:`DegradedIndexError`.
 
         ``metadata_only`` (issue athenaeum#1789 cross-lane regression, tracked
         against athenaeum#1800): when ``True``, the MATCH is restricted to the
@@ -2535,15 +2612,17 @@ class FTS5Backend:
         # in ``tests/evals/test_recall_covers_grep.py`` for the full,
         # pytest-measured account of what this parameter does and does not
         # fix.
+        table = self._SHOWN if as_shown else "wiki"
         if readable is not None:
             return self._query_readable(
                 cache_dir,
                 terms[:8],
-                f"SELECT rowid FROM wiki WHERE wiki MATCH ? {exclude_clause}{type_clause} "
+                f"SELECT rowid FROM {table} WHERE {table} MATCH ? {exclude_clause}{type_clause} "
                 "ORDER BY rowid",
                 [fts_query, *params, *type_params],
                 readable,
                 n=n,
+                table=table,
                 weights={
                     column: weight
                     for column, weight in zip(
@@ -2552,16 +2631,21 @@ class FTS5Backend:
                     if not (metadata_only and column == "body")
                 },
             )
-        score_expr = "bm25(wiki, " + ", ".join(str(w) for w in self._BM25_WEIGHTS) + ")"
+        score_expr = f"bm25({table}, " + ", ".join(str(w) for w in self._BM25_WEIGHTS) + ")"
         conn = _index_conn(cache_dir)
         try:
+            if as_shown:
+                conn.execute("BEGIN")  # one state of the index for both reads
+                self._add_shown_rows(conn)
             cursor = conn.execute(
-                f"SELECT filename, name, {score_expr} AS score FROM wiki "
-                f"WHERE wiki MATCH ? {exclude_clause}{type_clause} "
+                f"SELECT filename, name, {score_expr} AS score FROM {table} "
+                f"WHERE {table} MATCH ? {exclude_clause}{type_clause} "
                 f"ORDER BY score LIMIT ?",
                 [fts_query, *params, *type_params, n],
             )
             return [(row[0], row[1], row[2]) for row in cursor.fetchall()]
+        except LookupError as exc:
+            raise DegradedIndexError(f"the FTS5 index could not be read ({exc})") from exc
         except sqlite3.OperationalError:
             return []
         finally:
@@ -2577,6 +2661,7 @@ class FTS5Backend:
         *,
         n: int,
         weights: Mapping[str, float],
+        table: str = "wiki",
     ) -> list[tuple[str, str, float]]:
         """The first *n* readable rows of *match_sql*, scored over the readable pages.
 
@@ -2592,9 +2677,11 @@ class FTS5Backend:
         conn = _index_conn(cache_dir)
         try:
             conn.execute("BEGIN")  # one state of the index for all the reads below
+            if table == self._SHOWN:
+                self._add_shown_rows(conn)
             names = {
                 rowid: name
-                for rowid, name in conn.execute("SELECT rowid, filename FROM wiki")
+                for rowid, name in conn.execute(f"SELECT rowid, filename FROM {table}")
                 if readable(name)
             }
             matched = [row[0] for row in conn.execute(match_sql, match_params) if row[0] in names]
@@ -2602,12 +2689,12 @@ class FTS5Backend:
                 return []
             sizes = {
                 rowid: _fts5_row_tokens(size)
-                for rowid, size in conn.execute("SELECT id, sz FROM wiki_docsize")
+                for rowid, size in conn.execute(f"SELECT id, sz FROM {table}_docsize")
                 if rowid in names
             }
             average = sum(sizes[rowid] for rowid in names) / len(names)
             scores = dict.fromkeys(matched, 0.0)
-            for hits in _fts5_phrase_hits(conn, terms, weights, names):
+            for hits in _fts5_phrase_hits(conn, terms, weights, names, table):
                 idf = math.log((len(names) - len(hits) + 0.5) / (len(hits) + 0.5))
                 if idf <= 0.0:
                     idf = 1e-6  # as bm25() does for a word in more than half of the rows
@@ -2618,7 +2705,7 @@ class FTS5Backend:
                         (freq * (_BM25_K1 + 1.0)) / (freq + _BM25_K1 * length)
                     )
             best = heapq.nsmallest(n, matched, key=lambda rowid: -scores[rowid])
-            title = "SELECT name FROM wiki WHERE rowid = ?"
+            title = f"SELECT name FROM {table} WHERE rowid = ?"
             return [
                 (names[rowid], conn.execute(title, (rowid,)).fetchone()[0], -scores[rowid])
                 for rowid in best
@@ -2627,6 +2714,30 @@ class FTS5Backend:
             raise DegradedIndexError(f"the FTS5 index could not be scored ({exc})") from exc
         finally:
             conn.close()
+
+    def _add_shown_rows(self, conn: sqlite3.Connection) -> None:
+        """Give *conn* the table :attr:`_SHOWN` when the index is one version older.
+
+        That one has the same rows without it, so the table is made for this connection,
+        until the next full build writes it once for all. What is not a page of the wiki is
+        left out until then: the index does not say which folders hold notes not compiled yet.
+        """
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == self._SCHEMA_VERSION:
+            return
+        if version != self._VERSION_WITHOUT_SHOWN:
+            raise LookupError(f"it has version {version}, not {self._SCHEMA_VERSION}")
+        conn.execute(self._CREATE_SHOWN_SQL.replace("EXISTS ", "EXISTS temp."))
+        insert = self._INSERT_SHOWN_SQL.replace("INTO ", "INTO temp.")
+        for rowid, filename, *texts, body, audience, kind, surface in conn.execute(
+            "SELECT rowid, * FROM wiki"
+        ).fetchall():
+            if "/" in filename:
+                continue
+            if len(body) >= self._BODY_LIMIT:  # the last word can be a part of one
+                body = body[: max(body.rfind(" "), body.rfind("\n")) + 1]
+            shown = [searched_text(text) for text in (*texts, body)]
+            conn.execute(insert, (rowid, filename, *shown, audience, kind, surface))
 
     def candidates_by_type(self, cache_dir: Path, entity_type: str) -> list[str]:
         """Return every indexed filename whose ``type`` column equals *entity_type*.
@@ -2798,6 +2909,7 @@ def find_personal_page_by_exact_name(
     store: storage.StorageFacade | None = None,
     *,
     location: str | None = None,
+    shown_as: Callable[[Any], Any] | None = None,
 ) -> tuple[str, str, str | None] | None:
     """Exact-name rescue for ``access: personal`` pages (issue athenaeum#1967).
 
@@ -2902,6 +3014,8 @@ def find_personal_page_by_exact_name(
         fm, _ = parse_frontmatter(text)
         if parse_access(fm) != "personal":
             continue
+        if shown_as is not None and shown_as(fm.get("name")) != fm.get("name"):
+            continue  # not the name this caller sees
         # Issue athenaeum#716: a page-level ``embedded: false`` override (a fold
         # tombstone, or athenaeum#718's cold-tier demotion) is excluded from
         # every index and invisible to recall. The FTS5 row read above can
@@ -3301,6 +3415,30 @@ def _runaway_segment_reason(vector_dir: Path) -> str | None:
     return None
 
 
+#: The vector manifest's word that every page is embedded as a remote caller is shown it.
+_AS_SHOWN_KEY = "embedded_as_shown"
+
+
+def backend_for_shown_pages(name: str, cache_dir: Path) -> str:
+    """The backend that answers a remote caller where *name* is configured.
+
+    Each index has to be made of the pages as they are shown, which one from an earlier
+    version is not. Until the next build the next simpler backend answers; ``keyword`` reads
+    the pages themselves.
+    """
+    if name not in ("vector", "fts5"):
+        return name
+    if name == "vector" and _vector_dir_present(cache_dir):
+        if (_load_manifest(cache_dir / _VECTOR_MANIFEST) or {}).get(_AS_SHOWN_KEY):
+            return name
+        name = "fts5"
+    if _index_present(cache_dir):
+        found = FTS5Backend._db_schema_version(cache_dir / _DB_NAME)
+        if found not in (FTS5Backend._SCHEMA_VERSION, FTS5Backend._VERSION_WITHOUT_SHOWN):
+            return "keyword"
+    return name
+
+
 class DegradedIndexError(RuntimeError):
     """The vector index returned a degenerate (non-ranked) result set (athenaeum#489).
 
@@ -3647,8 +3785,11 @@ class VectorBackend:
         self,
         collection: Any,
         records: list[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]],
+        config: dict[str, Any] | None = None,
+        intake: set[str] | None = None,
     ) -> None:
-        """Embed and add a batch of scanned records to the collection."""
+        """Embed and add a batch of scanned records to the collection. *intake* is as for
+        :meth:`FTS5Backend._insert`."""
         ids: list[str] = []
         documents: list[str] = []
         metadatas: list[dict[str, str]] = []
@@ -3707,7 +3848,9 @@ class VectorBackend:
                 doc_text = f"{name}\n\n{doc_body}" if doc_body else name
             else:
                 doc_text = text
-            documents.append(doc_text[: self._DOC_LIMIT])
+            uncompiled = _under_prefixes(indexed_name, intake or set())
+            shown = _uncompiled_text(doc_text, config) if uncompiled else searched_text(doc_text)
+            documents.append(shown[: self._DOC_LIMIT])
             metadatas.append(
                 {
                     "name": name,
@@ -4038,7 +4181,7 @@ class VectorBackend:
                         # a post-hoc ``modify`` on the already-open segment.
                         metadata={"hnsw:search_ef": self._HNSW_SEARCH_EF},
                     )
-                self._add_records(collection, current)
+                self._add_records(collection, current, config, _intake_prefixes(indexed_roots))
                 # Release this process's handle on the temp dir before the swap.
                 del collection, client
                 with _VECTOR_CLIENT_LOCK:
@@ -4063,6 +4206,7 @@ class VectorBackend:
                 {
                     "embedding_model": self.embedding_model,
                     "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
+                    _AS_SHOWN_KEY: True,
                     _SOURCE_KEY: source,
                     # A full build read every file, named files or not.
                     **_policy_record(policy, stored, partial=False),
@@ -4097,6 +4241,8 @@ class VectorBackend:
             self._add_records(
                 collection,
                 [rec for rec in current if rec[0] in reindex],
+                config,
+                _intake_prefixes(indexed_roots),
             )
         total = int(collection.count())
         # Named files alone say nothing about the other pages: the time of the last
@@ -4108,6 +4254,8 @@ class VectorBackend:
             {
                 "embedding_model": self.embedding_model,
                 "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
+                # Named files alone say nothing about how the others are embedded.
+                _AS_SHOWN_KEY: not partial or bool((stored or {}).get(_AS_SHOWN_KEY)),
                 _SOURCE_KEY: source,
                 **_policy_record(policy, stored, partial=partial),
                 **_exclusions_record(config, stored, partial=partial),
@@ -4132,6 +4280,7 @@ class VectorBackend:
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
         readable: Callable[[str], bool] | None = None,
+        as_shown: bool = False,
     ) -> list[tuple[str, str, float]]:
         """Query the chromadb collection with semantic search.
 
@@ -4176,7 +4325,11 @@ class VectorBackend:
                 type_filter=type_filter,
                 metadata_only=metadata_only,
                 readable=readable,
+                as_shown=as_shown,
             )
+        if as_shown and _vector_dir_present(cache_dir):
+            if not (_load_manifest(cache_dir / _VECTOR_MANIFEST) or {}).get(_AS_SHOWN_KEY):
+                raise DegradedIndexError("the vector index is from an earlier version")
         del wiki_store, wiki_location  # Vector reads the pre-built chromadb collection
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
 
@@ -4542,6 +4695,8 @@ class KeywordBackend:
         store: Store | None = None,
         metadata_only: bool = False,
         readable: Callable[[str], bool] | None = None,
+        as_shown: bool = False,
+        shown_as: Callable[[Any], Any] | None = None,
     ) -> list[tuple[str, str, float]]:
         """Score every non-underscore wiki page and return the top-n hits.
 
@@ -4559,11 +4714,15 @@ class KeywordBackend:
         :class:`~athenaeum.storage.filestore.FilesystemStore` over the wiki directory, which
         always declares ``cheap_local_scan=True`` — so the zero-setup
         filesystem fallback this backend exists for is unaffected.
+
+        ``shown_as`` (issue athenaeum#4510) is what a page's texts are to the caller.
+        A word is counted inside others here, so a page is scored as it is shown.
         """
         wiki_dir = None
         if wiki_store is not None:
             wiki_res = _wiki_at(wiki_store, wiki_location)
             wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
+        del as_shown  # *shown_as* says how the pages are shown
         del cache_dir
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
         if wiki_dir is None or not local.probe(wiki_dir).is_dir:
@@ -4619,6 +4778,10 @@ class KeywordBackend:
                 continue
 
             fm, body = parse_frontmatter(_indexed_text(text))
+            scored_as = fm, body
+            if shown_as is not None:
+                fm, body = shown_as(fm), shown_as(body)
+                scored_as = searched_marks(fm), searched_marks(body)
             # Issue athenaeum#191: skip inactive members (deprecated). Issue athenaeum#1493:
             # a declared ``superseded_by`` no longer skips here — it stays a
             # candidate and is demoted + marked at render (see
@@ -4647,7 +4810,7 @@ class KeywordBackend:
                 continue
             if normalized_types is not None and resolve_page_type(fm) not in normalized_types:
                 continue
-            score = score_keyword_page(tokens, fm, body)
+            score = score_keyword_page(tokens, *scored_as)
             if score > 0:
                 name = fm.get("name") or rel_path.stem
                 scored.append((score, rel, str(name)))

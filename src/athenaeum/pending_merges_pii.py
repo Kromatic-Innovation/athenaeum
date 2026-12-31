@@ -70,6 +70,7 @@ from typing import Any
 
 from athenaeum.contact_patterns import (
     find_inline_emails,
+    is_joined_address,
 )
 from athenaeum.pending_merges import (
     _CAS_ATTEMPTS,
@@ -222,7 +223,11 @@ def _allowed_match(value: str, allowed: tuple[PiiAllowlistEntry, ...]) -> bool:
         if entry.value is not None:
             if entry.value.casefold() == folded:
                 return True
-        elif entry.pattern is not None and re.fullmatch(entry.pattern, value):
+        elif (
+            entry.pattern is not None
+            and not is_joined_address(value)
+            and re.fullmatch(entry.pattern, value)
+        ):
             return True
     return False
 

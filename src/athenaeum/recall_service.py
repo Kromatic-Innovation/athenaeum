@@ -65,6 +65,7 @@ from athenaeum.recall_settings import (
 )
 from athenaeum.request_context import REMOTE_CALL
 from athenaeum.search import tokenize_keyword_query
+from athenaeum.shown_text import uncompiled_view
 from athenaeum.storage import (
     BackendKeyError,
     IndexedRoot,
@@ -280,6 +281,7 @@ def recall_search(
     vault_read_allowed: Callable[[str], bool] | None = None,
     contacts_pinned_off: bool = False,
     shown_as: ShownAs = None,
+    private_notes: bool = True,
 ) -> str:
     """Search the knowledge wiki for pages relevant to *query*.
 
@@ -465,6 +467,7 @@ def recall_search(
         session_resolver=session_resolver,
         vault_read_allowed=vault_read_allowed,
         shown_as=shown_as,
+        private_notes=private_notes,
     )
 
 
@@ -627,6 +630,24 @@ def entity_read(
         if page_path is None
         else None
     )
+    not_found = json.dumps(
+        {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
+    )
+    # A remote caller who may not read the page is told what they are for any other uid,
+    # with *include_excluded* and without; a local one that it is there and withheld.
+    if (
+        _vault_page is not None
+        and REMOTE_CALL.get()
+        and not (
+            sensitive_reads
+            and (
+                _vault_page.by_rule  # looked up only for a caller who may read there
+                if _vault_page.vault is None
+                else knowledge_store.vault.may_read(_vault_page.vault)
+            )
+        )
+    ):
+        return not_found
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
         wiki_folder = knowledge_path / "wiki"
@@ -634,9 +655,7 @@ def entity_read(
             where = "" if REMOTE_CALL.get() else f" at {wiki_folder}"
             error = f"Wiki directory not found{where}."
             return json.dumps({"ok": False, "error": error}, indent=2)
-        return json.dumps(
-            {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
-        )
+        return not_found
 
     surface_class = storage.surface_class_for_page_class(page_class, config)
     if include_excluded and sensitive_reads and vault_read_allowed is not None:
@@ -683,23 +702,26 @@ def entity_read(
             uid_only=True,
         )
 
-    result = pii.read_entity(
-        knowledge_store,
-        config,
-        uid,
-        reader=content_reader_for(knowledge_path, store_config),
-        surface_class=surface_class,
-        excluded_index=excluded_index,
-        include_excluded=include_excluded,
-        usage_classes=usage_classes,
-        entity_index=entity_index,
-        contacts_withheld=contacts_withheld,
-        find_vault_record=find_vault_record,
-    )
-    if result is None:
-        return json.dumps(
-            {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
+    try:
+        result = pii.read_entity(
+            knowledge_store,
+            config,
+            uid,
+            reader=content_reader_for(knowledge_path, store_config),
+            surface_class=surface_class,
+            excluded_index=excluded_index,
+            include_excluded=include_excluded,
+            usage_classes=usage_classes,
+            entity_index=entity_index,
+            contacts_withheld=contacts_withheld,
+            find_vault_record=find_vault_record,
         )
+    except storage.AccessDenied:
+        if _vault_page is None or not REMOTE_CALL.get():
+            raise
+        result = None
+    if result is None:
+        return not_found
     # Issue athenaeum#1002: `result.to_dict()["frontmatter"]` is the page's
     # RAW parsed frontmatter, which can carry a `datetime.date`/`datetime`
     # value straight from a bare YAML date — coerce it to ISO-8601 rather
@@ -795,9 +817,11 @@ def hit_frontmatter(
     indexed_roots: Sequence[IndexedRoot],
     location: str | None = None,
     shown_as: ShownAs = None,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, object] | None:
     """The frontmatter of one hit's page, or ``None`` when it cannot be read."""
-    path, _ = resolve_hit_path(filename, store, indexed_roots, location=location)
+    path, label = resolve_hit_path(filename, store, indexed_roots, location=location)
+    shown_as = _view_of(label, shown_as, indexed_roots, config)
     if path is None:
         return None
     try:
@@ -1456,6 +1480,43 @@ def is_uncompiled_display_prefix(
     return True
 
 
+def _view_of(
+    display_prefix: str,
+    shown_as: ShownAs,
+    indexed_roots: Sequence[IndexedRoot],
+    config: dict[str, Any] | None,
+) -> ShownAs:
+    """*shown_as* for the hit *display_prefix*: a note not compiled yet can hold values nobody
+    has decided about (:func:`athenaeum.shown_text.uncompiled_view`)."""
+    if shown_as is None or not is_uncompiled_display_prefix(display_prefix, indexed_roots):
+        return shown_as
+    return uncompiled_view(shown_as, config)
+
+
+def _plain_name(
+    indexed_roots: Sequence[IndexedRoot],
+    tellable: Callable[[str], bool],
+    name: str,
+    *,
+    store: storage.StorageFacade,
+    location: str | None,
+) -> bool:
+    """Whether the indexed file *name* can be named to a caller who sees no private value: a
+    note not compiled yet is left out when its file name or its uid holds one."""
+    if "/" not in name or not is_uncompiled_display_prefix(name, indexed_roots):
+        return True
+    if not tellable(name):
+        return False
+    path, _ = resolve_hit_path(name, store, indexed_roots, location=location)
+    if path is None:
+        return True
+    try:
+        meta, _ = parse_frontmatter(_read_page_text(path))
+    except _PAGE_READ_ERRORS:
+        return False
+    return tellable(str(meta.get("uid") or "")) if isinstance(meta, dict) else True
+
+
 def _reorder_hits_uncompiled_last(
     hits: list[tuple[str, str, float]],
     *,
@@ -1714,6 +1775,7 @@ def _recall_via_backend(
     session_resolver: Any | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
     shown_as: ShownAs = None,
+    private_notes: bool = True,
 ) -> str:
     """Delegate recall to a registered search backend, then format results.
 
@@ -1764,6 +1826,7 @@ def _recall_via_backend(
     from athenaeum.search import (
         DegradedIndexError,
         apply_relevance_cap,
+        backend_for_shown_pages,
         find_personal_page_by_exact_name,
         fts5_index_available,
         get_backend,
@@ -1774,12 +1837,13 @@ def _recall_via_backend(
         reciprocal_rank_fusion,
     )
 
+    effective_cache = resolve_cache_dir(cache_dir)
+    if shown_as is not None:
+        backend_name = backend_for_shown_pages(backend_name, effective_cache)
     try:
         backend = get_backend(backend_name)
     except KeyError as exc:
         return str(exc)
-
-    effective_cache = resolve_cache_dir(cache_dir)
 
     # Issue athenaeum#1783: fetch a window WIDER than ``top_k`` so the
     # relevance-bounded cap (applied below, after the reorders) has real
@@ -1798,11 +1862,17 @@ def _recall_via_backend(
     may_show = (
         _readable_hits(store, indexed_roots, _refused, location=location) if _refused else None
     )
-    raw_shown = raw_files_shown(store, config, indexed_roots)
+    raw_shown = raw_files_shown(store, config, indexed_roots, private_notes=private_notes)
     if raw_shown is not None:
         may_show = functools.partial(_both_show, may_show, raw_shown)
 
+    # What is found, its order and its scores come from the pages as this caller sees them.
+    page_view: dict[str, Any] = {}
+    if shown_as is not None:
+        page_view = {"shown_as": shown_as} if backend_name == "keyword" else {"as_shown": True}
+
     def _query(engine: Any, **options: Any) -> list[tuple[str, str, float]]:
+        options.update(page_view)
         if may_show is not None:
             # Whatever the engine: one that does not take it fails.
             options["readable"] = functools.partial(_may_show_page, may_show)
@@ -1859,6 +1929,7 @@ def _recall_via_backend(
             backend_name=backend_name,
             top_k=window,
             type_filter=type_filter,
+            **page_view,
         )
         if off_corpus_result is not None:
             off_corpus_hits, off_corpus_root = off_corpus_result
@@ -2041,7 +2112,7 @@ def _recall_via_backend(
     # rescue when an explicit `type=` filter would be violated keeps this
     # from surprising a caller who deliberately narrowed by type.
     personal_rescue = find_personal_page_by_exact_name(
-        query, effective_cache, store, location=location
+        query, effective_cache, store, location=location, shown_as=shown_as
     )
     if personal_rescue is not None:
         rescue_filename, rescue_name, rescue_type = personal_rescue
@@ -2079,6 +2150,7 @@ def _recall_via_backend(
             indexed_roots=indexed_roots,
             location=location,
             shown_as=shown_as,
+            config=config,
         ),
         limit=window,
         types=normalized_types,
@@ -2089,6 +2161,13 @@ def _recall_via_backend(
     hits = drop_vanished_hits(
         hits, store, indexed_roots, location=location, off_corpus_root=off_corpus_root
     )
+    if shown_as is not None:
+        tellable = storage.tellable_name(config)
+        hits = [
+            hit
+            for hit in hits
+            if _plain_name(indexed_roots, tellable, hit[0], store=store, location=location)
+        ]
 
     if not hits:
         return f"No wiki pages matched query: {query!r}{unrecognized_note}"
@@ -2179,13 +2258,13 @@ def _recall_via_backend(
         # ``apply_relevance_cap``'s docstring) -- a KEPT hit resolves its
         # type in the render loop below exactly as it always has, never
         # here, so this never duplicates that read for the common case.
-        page_path, _ = resolve_hit_path(
+        page_path, label = resolve_hit_path(
             hit[0], store, indexed_roots, location=location, off_corpus_root=off_corpus_root
         )
         if page_path is None or not local.probe(page_path).is_file:
             return None
         try:
-            fm, _ = _read_page(page_path, shown_as)
+            fm, _ = _read_page(page_path, _view_of(label, shown_as, indexed_roots, config))
         except _PAGE_READ_ERRORS:
             return None
         return resolve_page_type(fm) or None
@@ -2247,13 +2326,14 @@ def _recall_via_backend(
             off_corpus_root=off_corpus_root,
         )
         body = ""
-        display_name: object = name if shown_as is None else shown_as(name)
+        view = _view_of(display_prefix, shown_as, indexed_roots, config)
+        display_name: object = name if view is None else view(name)
         tags: object = "\u2014"
         fm: dict[str, object] = {}
         readable = False
         if page_path is not None and local.probe(page_path).is_file:
             try:
-                fm, body = _read_page(page_path, shown_as)
+                fm, body = _read_page(page_path, view)
                 display_name = fm.get("name", display_name)
                 tags = fm.get("tags", "\u2014")
                 readable = True
@@ -2396,7 +2476,7 @@ def _recall_via_backend(
         )
         block = (
             f"{display_name} (score: {score:.1f}){uncompiled_marker}\n"
-            f"**Path:** {display_prefix}\n"
+            f"**Path:** {display_prefix if shown_as is None else shown_as(display_prefix)}\n"
             f"**Tags:** {tags}\n"
             f"**Uid:** {uid}\n"
             f"**Type:** {page_type}\n"

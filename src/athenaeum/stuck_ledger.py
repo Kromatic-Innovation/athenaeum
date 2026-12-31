@@ -36,6 +36,7 @@ import re
 import threading
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.provider import names_model_access_error
 
 if TYPE_CHECKING:
@@ -107,6 +108,39 @@ PRIVATE_PAGE_EXISTS = "private-page-exists"
 
 #: Every label of such a note: the second is that of one with the ``uid`` of the page.
 PRIVATE_PAGE_LABELS = (PRIVATE_PAGE_EXISTS, "structured-upsert-private-store")
+
+#: The ``skipped`` label of a note about a page in ``wiki/`` whose type belongs in a location
+#: outside the index. It waits until that page has moved or the setting has changed.
+PAGE_STILL_PUBLIC = "private-type-page-in-wiki"
+
+#: The model read no new page of the type the note says it is.
+TYPE_NOT_READ = "declared-type-not-read"
+#: The note says it is of a private type, and more came of it than a page of that type.
+MORE_THAN_ITS_PAGE = "declared-type-and-more"
+#: The note's label cannot be read, and a privacy rule asks for it.
+LABEL_NOT_READ = "label-not-read"
+#: A page bound for a private place could not be made or written.
+PRIVATE_PAGE_FAILED = "private-page-not-written"
+
+#: How the label of every note ends that a run found to belong in a private store.
+_BELONGS_IN_A_PRIVATE_STORE = (
+    *PRIVATE_PAGE_LABELS,
+    PRIVATE_STORE_AWAY,
+    PAGE_STILL_PUBLIC,
+    TYPE_NOT_READ,
+    MORE_THAN_ITS_PAGE,
+    PRIVATE_PAGE_FAILED,
+    LABEL_NOT_READ,
+)
+
+#: The end of a label or ``last_error`` of a note that is not at fault: it is tried again by
+#: itself and is never set aside.
+_WAITING = (PRIVATE_STORE_AWAY, PAGE_STILL_PUBLIC)
+
+
+def waits_by_itself(label: str | None) -> bool:
+    """Whether a kept note with *label* waits for something outside it."""
+    return label is not None and label.endswith(_WAITING)
 
 
 def is_machine_failure(exc: BaseException) -> bool:
@@ -220,7 +254,8 @@ def error_detail(exc: BaseException) -> str:
             parts.append(f"error.message={error_message}")
 
     detail = re.sub(r"\s+", " ", " ".join(parts)).strip()
-    return detail[:_ERROR_DETAIL_MAX_CHARS]
+    # Before the cut, which could leave a part of a value that no rule recognises.
+    return storage.without_values(detail, None)[:_ERROR_DETAIL_MAX_CHARS]
 
 
 #: The version each manifest had when this process last read or wrote it, keyed by
@@ -235,6 +270,57 @@ _LOADED_LOCK = threading.Lock()
 def _loaded_key(store: StorageFacade, name: str, location: str | None) -> tuple[str, str]:
     wiki_dir = store.directory("wiki", location=location)
     return (os.path.abspath(os.fspath(wiki_dir)), name)
+
+
+def private_entries(
+    store: StorageFacade, name: str, location: str | None = None
+) -> dict[str, dict[str, Any]]:
+    """The entries of the list *name* that are about private notes (athenaeum#3174)."""
+    from athenaeum.storage import local, raw_hold
+
+    try:
+        area, file = raw_hold.own_list(store, name, location)
+        found = json.loads(area.read(file).decode("utf-8"))
+    except (OSError, ValueError, TypeError, AttributeError, local.LocalRefusal):
+        return {}
+    return {ref: e for ref, e in found.items() if isinstance(e, dict)} if found else {}
+
+
+def has_private_list(store: StorageFacade, location: str | None = None) -> bool:
+    """Whether this machine has its list of what runs found out about notes, also an empty one.
+    A new machine, a cleared cache or a server with another cache folder has none."""
+    from athenaeum.storage import local, raw_hold
+
+    try:
+        area, file = raw_hold.own_list(store, STUCK_MANIFEST_NAME, location)
+        return isinstance(json.loads(area.read(file).decode("utf-8")), dict)
+    except (OSError, ValueError, TypeError, AttributeError, local.LocalRefusal):
+        return False
+
+
+def start_private_list(store: StorageFacade, location: str | None = None) -> None:
+    """Give this machine an empty list for :func:`has_private_list`."""
+    from athenaeum.storage import raw_hold
+
+    area, file = raw_hold.own_list(store, STUCK_MANIFEST_NAME, location)
+    area.put(file, b"{}")
+
+
+def without_private_entries(
+    store: StorageFacade,
+    name: str,
+    entries: dict[str, dict[str, Any]],
+    location: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """*entries* for the committed list *name*. Those about private notes are kept in the cache
+    of this machine, where the notes are: a file name can say what a note is about."""
+    from athenaeum.storage import raw_hold
+
+    private = {ref: entry for ref, entry in entries.items() if entry.get("private")}
+    if private != private_entries(store, name, location):
+        area, file = raw_hold.own_list(store, name, location)
+        area.put(file, json.dumps(private, indent=2, sort_keys=True).encode("utf-8"))
+    return {ref: entry for ref, entry in entries.items() if ref not in private}
 
 
 def _read_manifest(
@@ -381,8 +467,8 @@ def load_stuck_ledger(
     """
     data = _read_manifest(store, STUCK_MANIFEST_NAME, location)
     files = data.get("files") if isinstance(data, dict) else None
-    if not isinstance(files, dict):
-        return {}
+    own = private_entries(store, STUCK_MANIFEST_NAME, location)
+    files = {**files, **own} if isinstance(files, dict) else own
     # Keep only well-shaped entries; drop anything a future/older schema wrote,
     # and drop any entry escalated against a now-retired error class.
     return {
@@ -402,8 +488,22 @@ def write_stuck_ledger(
     Written beside the deferred manifest under wiki_root so it rides the run's
     git snapshot (it is durable cross-run state, exactly like the deferred
     manifest). An empty ledger removes the file so a corpus that has recovered
-    leaves no stale stuck record behind."""
-    _write_manifest(store, STUCK_MANIFEST_NAME, ledger, location)
+    leaves no stale stuck record behind. An error message can quote the note, so a fixed
+    marker stands for each value a privacy rule flags in one."""
+    config = storage.store_config(store)
+    shared = without_private_entries(store, STUCK_MANIFEST_NAME, ledger, location)
+
+    def shown(entry: dict[str, Any]) -> dict[str, Any]:
+        return {
+            name: shown(value)
+            if name == "no_model" and isinstance(value, dict)
+            else storage.without_values(value, config)
+            if name in ("detail", "last_error_detail") and isinstance(value, str)
+            else value
+            for name, value in entry.items()
+        }
+
+    _write_manifest(store, STUCK_MANIFEST_NAME, {r: shown(e) for r, e in shared.items()}, location)
 
 
 def reap_orphaned_entries(
@@ -547,21 +647,28 @@ def machine_failures(
 
 
 def notes_about_private_pages(ledger: dict[str, dict[str, Any]]) -> frozenset[str]:
-    """The refs of the notes a run kept because they are about a page in a private store, or
-    need a private store that was not there (athenaeum#4486)."""
+    """The refs of the notes a run kept because they are about a page in a private store or
+    of a private type, or need a private store that was not there (athenaeum#4486)."""
     return frozenset(
         ref
         for ref, entry in ledger.items()
-        if (error := str(entry.get("last_error"))) in PRIVATE_PAGE_LABELS
-        or error.endswith(PRIVATE_STORE_AWAY)
+        if is_private_label(str(entry.get("last_error")))
     )
 
 
-def waiting_for_private_store(ledger: dict[str, dict[str, Any]], raw_files: list[Any]) -> int:
-    """How many notes in *raw_files* wait for a private store that was not there."""
+def is_private_label(label: str | None) -> bool:
+    """Whether *label* says that a note was found to belong in a private store."""
+    return label is not None and label.endswith(_BELONGS_IN_A_PRIVATE_STORE)
+
+
+def notes_waiting(
+    ledger: dict[str, dict[str, Any]], raw_files: list[Any], label: str = PRIVATE_STORE_AWAY
+) -> int:
+    """How many notes in *raw_files* wait, by the end of their label: for a private store
+    that was not there, or for a page to leave ``wiki/``."""
     pending = {raw.ref for raw in raw_files}
     return sum(
-        ref in pending and str(entry.get("last_error")).endswith(PRIVATE_STORE_AWAY)
+        ref in pending and str(entry.get("last_error")).endswith(label)
         for ref, entry in ledger.items()
     )
 

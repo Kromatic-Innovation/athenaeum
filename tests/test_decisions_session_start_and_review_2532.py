@@ -198,8 +198,8 @@ class TestReviewLoop:
         options = _cmd_decisions._review_render(item, 1, 1)
         out = capsys.readouterr().out
         assert [o["value"] for o in options] == ["approve", "reject"]
-        assert "  1. Merge (recommended)" in out
-        assert "  2. Keep apart" in out
+        assert "  1. Merge [approve] (recommended)" in out
+        assert "  2. Keep apart [reject]" in out
         assert "Recommended because: same entity" in out
         assert "+ safe" in out and "- hard to undo" in out
 

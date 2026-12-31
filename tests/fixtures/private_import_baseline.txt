@@ -14,14 +14,12 @@ _cmd_index -> librarian : _load_timestamp_stamp
 _cmd_index -> librarian : _read_state
 _cmd_index -> librarian : _write_state
 _cmd_index -> librarian : _write_timestamp_stamp
-_cmd_merges -> models : _FM_RE
 _cmd_merges -> pending_merges : _universal_newlines
 _cmd_merges -> unfold : _path_for_slug
 _cmd_push_metrics -> push_metrics : _parse_ts
 _cmd_push_metrics -> push_metrics : _shape_tail_reference_record
 _cmd_query -> search : _DB_NAME
 access.audit -> storage.local : _tolerant_row
-access.source -> models : _FM_RE
 answer_ingest -> fingerprint : _member_key_str
 answer_ingest -> fingerprint : _pair_text_from_passages
 answer_ingest -> resolutions : _ENACT_DELETE_INDEX
@@ -38,10 +36,8 @@ follow_through -> push_metrics : _appears_as_whole_token
 follow_through -> push_metrics : _find_session_transcript
 follow_through -> push_metrics : _parse_ts
 follow_through -> transcript_verify : _iter_session_records
-frontmatter_stamp -> models : _FM_RE
 intake -> _lint : _strip_self_reference
 intake -> _lint : _strip_self_reference_merge_rejected_with
-intake -> models : _FM_RE
 intake -> transcript_verify : _best_effort_ref
 intake_audit -> intake : _AUTO_MEMORY_SKIP_NAMES
 intake_check -> corrections : _read_text
@@ -58,12 +54,9 @@ librarian -> rule_proposals : _get_rule_proposals_model
 librarian -> tiers : _get_classify_model
 librarian -> tiers : _get_write_model
 librarian -> triage_researcher : _get_triage_model
-memory_class_backfill -> models : _FM_RE
 merge -> _lint : _strip_self_reference
 merge -> _lint : _strip_self_reference_merge_rejected_with
 owner_page -> config_core : _find_top_level_block
-page_description -> models : _FM_RE
-page_recompile -> models : _FM_RE
 page_recompile -> models : _safe_load_frontmatter
 page_recompile_apply -> page_relations : _ancestor_uids
 page_recompile_apply -> page_relations : _children_display_rows
@@ -98,8 +91,6 @@ recurring_claims -> search : _iter_wiki_entries
 relevance_policy -> models : _safe_load_frontmatter
 repair -> models : _safe_load_frontmatter
 resolutions -> models : _coerce_iso_date
-retire_tombstone -> models : _FM_RE
-schema_migrate -> models : _FM_RE
 screening -> storage_settings : _ACCESS_RANK
 shadow_linkage -> clusters : _build_adjacency
 shadow_linkage -> clusters : _single_linkage
@@ -127,7 +118,6 @@ storage.wiki_dir -> storage.paths : _ident
 storage.wiki_dir -> storage.paths : _open_search
 structured_upsert -> page_settings : _field_group_identities
 structured_upsert -> page_settings : _warn_field_group
-subject_population -> models : _FM_RE
 sync_integrate -> store_decisions : _rights
 tiers -> fingerprint : _DEFAULT_RESOLVED_SIMILARITY_THRESHOLD
 tiers -> fingerprint : _member_key_str

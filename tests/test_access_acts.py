@@ -275,7 +275,7 @@ def test_set_capture_rule_over_http_only_files_a_proposal(
     assert not (schema / POLICY_FILENAME).exists(), "no rule was applied"
     assert read_audit(_store_of(kb)) == []
     (pending,) = list_pending_proposals(_store_of(kb))
-    assert pending["id"] == out["proposal_id"]
+    assert out["proposal_id"] is None and pending["rule"] == out["rule"]
 
 
 def test_set_capture_rule_over_stdio_is_the_manage_policy_act(tmp_path: Path) -> None:

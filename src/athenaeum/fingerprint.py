@@ -347,6 +347,18 @@ def _pair_text_from_passages(passage_a: str, passage_b: str) -> str:
     return f"{norm[0]}\n##\n{norm[1]}"
 
 
+def _without_values(text: str) -> str:
+    return storage.value_mark_pattern().sub(" ", text)
+
+
+def _same_values(one: str, other: str) -> bool:
+    """Whether two texts name the same private values. A value without a pointer is not
+    known to be the same as any other."""
+    mark = storage.value_mark_pattern()
+    found = [{m.groups() for m in mark.finditer(text)} for text in (one, other)]
+    return found[0] == found[1] and all(ref for _, ref in found[0])
+
+
 def find_resolved_record(
     store: storage.StorageFacade,
     *,
@@ -422,8 +434,10 @@ def find_resolved_record(
     candidates: list[tuple[float, dict[str, Any]]] = []
     stored_pair_texts = [rec.get("pair_text") for rec in records.values()]
     # We need to embed the new pair_text plus all stored ones in one batch.
-    texts_to_embed = [pair_text] + [
-        pt for pt in stored_pair_texts if isinstance(pt, str) and pt
+    # Every pointer has the same words in it, which would make texts about different
+    # values alike, so the words around the pointers are compared.
+    texts_to_embed = [_without_values(pair_text)] + [
+        _without_values(pt) for pt in stored_pair_texts if isinstance(pt, str) and pt
     ]
     if len(texts_to_embed) < 2:
         return None  # no stored pair_texts to compare against
@@ -446,7 +460,7 @@ def find_resolved_record(
     for idx, rec in enumerate(stored_recs_with_pt):
         stored_vec = vecs[idx + 1]
         sim = cosine(new_vec, stored_vec)
-        if sim >= threshold:
+        if sim >= threshold and _same_values(pair_text, rec["pair_text"]):
             candidates.append((sim, rec))
 
     if not candidates:

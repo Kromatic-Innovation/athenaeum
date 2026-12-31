@@ -24,6 +24,7 @@ from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage.loading import load_config
 from athenaeum.storage_move import move_ruled_pages
 from athenaeum.store_links import admit_page_write
+from athenaeum.stuck_ledger import start_private_list
 from tests import test_page_rules as rules
 from tests.privacy_support import (
     COMPANY_PAGE,
@@ -311,6 +312,8 @@ def test_a_waiting_note_is_hidden_once_a_run_found_what_it_is_about(
     move(root)
     if away:
         (root / MOVED).rename(root.parent / "gone")
+    with opened(root) as at:  # as after a run: this machine has its list
+        start_private_list(at)
     note(root, 0, f"Ada Quill said {LATER}.\n")
     (name,) = (f"sessions/{path.name}" for path in (root / "raw" / "sessions").iterdir())
     allowed = [False]
@@ -334,10 +337,12 @@ def test_a_waiting_note_is_hidden_once_a_run_found_what_it_is_about(
     assert shown()
     allowed.append(False)
     ledger = root / "wiki" / "_stuck_files.json"
+    if ledger.exists():
+        assert name not in ledger.read_text(encoding="utf-8")
     ledger.write_text("{", encoding="utf-8")
-    assert shown()
+    assert not shown()  # what a run found out is kept in the cache of this machine
     ledger.unlink()
-    assert shown()
+    assert not shown()
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["moved-page", "private-type"])

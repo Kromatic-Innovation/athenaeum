@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.logconf import configure_logging
+from athenaeum.logconf import configure_logging, through_the_root
 from athenaeum.serve_settings import SERVE_TRANSPORTS
 from athenaeum.storage import local
 
@@ -797,6 +797,14 @@ def _serve(args: argparse.Namespace) -> int:
         return 1
     except BackendKeyError as exc:
         return _refuse_storage(target, linked_reason if linked_wiki else exc)
+    if transport == "http" or (remote_policy is not None and not remote_policy.sensitive_reads):
+        # Callers of such a server are shown keyed ids, and a listing makes no key.
+        from athenaeum.access import context as access_context
+        from athenaeum.queue_ids import make_key
+        from athenaeum.request_context import acting_as
+
+        with acting_as(access_context.cli()):
+            make_key(store, cfg)
     # athenaeum#4295: build the record indexes now, so no caller waits on a cold one.
     from athenaeum.identity_resolution import start_warming_record_indexes
     from athenaeum.storage import content_reader_for, resolve_locator_surfaces
@@ -820,6 +828,7 @@ def _serve(args: argparse.Namespace) -> int:
         from athenaeum.preload import start_loading
 
         start_loading()
+    through_the_root("fastmcp")  # it set up its own output when it was imported
     try:
         if transport == "http":
             # A bare IPv6 literal needs bracketing to be a valid URL
@@ -846,6 +855,8 @@ def _serve(args: argparse.Namespace) -> int:
                 host=serve_host,
                 port=serve_port,
                 path=path_prefix,
+                # Its own set-up would print errors past this process's log format.
+                uvicorn_config={"log_config": None},
                 **http_guard,
             )
         else:

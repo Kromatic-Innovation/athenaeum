@@ -216,20 +216,20 @@ class TestStoredThroughTheReadPath:
         assert second["fingerprint"] == first["fingerprint"]
         assert path.read_text() == before  # unchanged reads do not rewrite
 
-    def test_a_stored_presentation_is_what_is_served(self, store: Any, tmp_path: Path) -> None:
+    def test_the_wording_is_never_read_from_the_file(self, store: Any, tmp_path: Path) -> None:
         from athenaeum.decisions import list_pending_decisions
 
         wiki = self._wiki(tmp_path)
         (first,) = list_pending_decisions(store)
         path = wiki / PRESENTATIONS_FILENAME
         row = json.loads(path.read_text())
-        row["presentation"]["job"] = "Stored wording that hosts must not re-word."
+        row["presentation"]["job"] = "Another wording."
         path.write_text(json.dumps(row) + "\n")
 
         (second,) = list_pending_decisions(store)
 
-        assert second["presentation"]["job"] == "Stored wording that hosts must not re-word."
-        assert second["fingerprint"] != first["fingerprint"]
+        assert second["presentation"] == first["presentation"]
+        assert second["fingerprint"] == first["fingerprint"]
 
     def test_change_to_a_decision_relevant_field_invalidates_stored_framing(
         self, store: Any, tmp_path: Path

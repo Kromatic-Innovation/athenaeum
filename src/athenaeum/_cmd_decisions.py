@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Any, TextIO
@@ -67,7 +68,7 @@ from athenaeum._cmd_merges import (
     _cmd_scrub_pii,
     _cmd_unfold,
 )
-from athenaeum.answers import parse_pending_questions_text, raise_pending_question
+from athenaeum.answers import parse_pending_questions_text
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.decision_digest import held_notice
 from athenaeum.decision_framing import (
@@ -84,6 +85,7 @@ from athenaeum.decision_settings import (
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import age_days, list_pending_decisions
+from athenaeum.queue_privacy import raise_question
 from athenaeum.storage import StorageFacade, facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
 
@@ -113,6 +115,29 @@ def _value_lines(item: dict) -> list[str]:
         if value in views:
             lines.append(f"    {views[value]}")
     return lines
+
+
+def _for_terminal(text: str) -> str:
+    """*text* with a space for every control or format character: a queue item holds text
+    that others wrote, and a terminal acts on such characters."""
+    return "".join(
+        c if c == "\n" or unicodedata.category(c)[0] != "C" and c not in "\u2028\u2029" else " "
+        for c in text
+    )
+
+
+#: In front of each further line of a text somebody wrote, and of no line of ours.
+_THEIRS = "    | "
+
+
+def _their_lines(text: str) -> list[str]:
+    """The lines of *text*, which somebody wrote, so that none looks like one of ours."""
+    return [f"{_THEIRS}{line}" for line in _for_terminal(text).split("\n")]
+
+
+def _entries(lines: list[str]) -> str:
+    """*lines* as printed: one with a line break in it holds a text somebody wrote."""
+    return "\n".join(_for_terminal(line).replace("\n", f"\n{_THEIRS}") for line in lines)
 
 
 def _format_block(decision: dict) -> str:
@@ -169,25 +194,47 @@ def _format_block(decision: dict) -> str:
     else:
         if payload.get("description"):
             lines.append(f"  description: {payload['description']}")
+        for name in ("observation", "conflicting_claims"):
+            if payload.get(name):
+                lines.append(f"  {name.replace('_', ' ')}:")
+                lines += _their_lines(payload[name])
         if payload.get("previous_answer"):
             lines.append(f"  your last answer: {printable(payload['previous_answer'])}")
         proposal = payload.get("proposal")
         if proposal:
             lines.append("  proposal:")
-            for p_line in proposal.splitlines():
-                lines.append(f"    {p_line}")
+            lines += _their_lines(proposal)
+    if decision.get("address_belongs_to"):
+        lines.append(f"  the address belongs to: {printable(decision['address_belongs_to'])}")
+    if decision.get("asked_by_notes"):
+        lines += _joined_notes(decision)
+    if decision.get("values_withheld"):
+        lines.append(f"  values withheld: {decision['values_withheld']}")
     recommendation = (decision.get("presentation") or {}).get("recommendation")
     if isinstance(recommendation, dict) and recommendation.get("confidence"):
         # Researcher and page text: one line each, no control characters.
+        value = recommendation.get("value", "")
+        options = decision["presentation"].get("options") or []
+        does = next((f": {o['label']}" for o in options if o.get("value") == value), "")
         lines.append(
-            f"  recommendation: {printable(recommendation.get('value', ''))} "
+            f"  recommendation: {printable(value)}{does} "
             f"({printable(recommendation['confidence'])} confidence)"
         )
         lines.append(f"    {printable(recommendation.get('rationale', ''))}")
         for evidence in recommendation.get("evidence") or []:
             if evidence.get("quote"):
                 lines.append(f"    quote: {printable(evidence['quote'])}")
-    return "\n".join(lines)
+    return _entries(lines)
+
+
+def _joined_notes(decision: dict) -> list[str]:
+    """How many notes ask the question of *decision*, and what each different one says."""
+    notes = decision["payload"].get("notes") or []
+    lines = [f"  asked by {decision['asked_by_notes']} notes; one answer is for all"]
+    for position, text in enumerate(notes, start=1):
+        lines.append(f"  text {position} of {len(notes)}:")
+        lines += _their_lines(text)
+    return lines
 
 
 def _counts(decisions: list[dict]) -> tuple[int, int, int, int, int, int, str | None]:
@@ -314,7 +361,10 @@ def _cmd_raise_confirmation(args: argparse.Namespace) -> int:
     """
     wiki_root = _resolve_wiki_root(args)
     pending_path = wiki_root / "_pending_questions.md"
-    result = raise_pending_question(
+    config = load_config(wiki_root.parent)
+    result = raise_question(
+        facade_for(wiki_root.parent, config),
+        config,
         pending_path,
         args.question or "",
         args.context or "",
@@ -408,7 +458,7 @@ def _format_digest(digest: dict) -> str:
         lines.append(f"  not applied: {row['id']} ({row['entity']}): {row['reason']}")
     for item in digest["actionable_now"]:
         lines.append(f"  - [{item['type']}] {item['id']} ({item['age_days']}d): {item['summary']}")
-    return "\n".join(lines)
+    return _entries(lines)
 
 
 def _cmd_digest(args: argparse.Namespace) -> int:
@@ -644,16 +694,20 @@ def _review_render(item: dict, position: int, total: int) -> list[dict]:
     rec_value = recommendation.get("value") if isinstance(recommendation, dict) else None
     print()
     print(f"[{position}/{total}] {item.get('type')}  {item.get('id')}")
-    print(presentation.get("context") or item.get("summary") or "")
+    print("\n".join(_their_lines(presentation.get("context") or item.get("summary") or "")))
+    if item.get("asked_by_notes"):
+        print("\n".join(_joined_notes(item)))
     if presentation.get("job"):
         print(f"Decision: {presentation['job']}")
     for number, option in enumerate(options, start=1):
         tag = " (recommended)" if option.get("value") == rec_value else ""
-        print(f"  {number}. {option.get('label') or option.get('value')}{tag}")
+        # The word that is recorded stands beside what it does.
+        key = f" [{option['value']}]" if option.get("label") else ""
+        print(f"  {number}. {option.get('label') or option.get('value')}{key}{tag}")
         for pro in option.get("pros") or []:
-            print(f"       + {pro}")
+            print(_entries([f"       + {pro}"]))
         for con in option.get("cons") or []:
-            print(f"       - {con}")
+            print(_entries([f"       - {con}"]))
     if isinstance(recommendation, dict) and recommendation.get("rationale"):
         print(f"Recommended because: {printable(recommendation['rationale'])}")
     return options
@@ -1088,10 +1142,12 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         response_schema_for,
         validate_answer,
     )
+    from athenaeum.decision_ids import stored_id
 
     as_json = getattr(args, "json", False)
     decision_type = args.type
     raw = args.answer
+    args.id = stored_id(facade_for(_resolve_knowledge_root(args)), None, args.id)
 
     # The outbound view tags seven types; the inbound applier registers four.
     # Translate, and refuse cleanly on a type that has no applier — passing one

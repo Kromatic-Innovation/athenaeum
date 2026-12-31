@@ -5052,7 +5052,8 @@ rule still applies). No environment variable.
 a note with a stricter label off a looser page, and keeps such a note out of commits
 of ``raw/`` whatever ``librarian.hold_unscreened_raw`` says; see
 `athenaeum.page_labels`. Without ``order``, ``unlabelled`` and ``private_part``
-it does nothing.
+it does neither. ``key`` alone names the frontmatter field that rules with
+``select: {label:...}`` read.
 
 ## `push_budget`
 
@@ -6707,6 +6708,7 @@ form); a ``sensitivity_class`` rule gives the location for values recognised
 in free text and replaces the per-class lookup in ``sensitivity_routing``.
 A field named in a rule needs no value on any page: fields are declared by
 the operator and none is built in.
+The letter case of a page type does not matter, here or in ``storage.mapping``.
 
 **An empty ``to`` discards.** ``to: []`` marks what the rule names as private
 with nowhere to keep it, and the value is stored nowhere. A field rule with

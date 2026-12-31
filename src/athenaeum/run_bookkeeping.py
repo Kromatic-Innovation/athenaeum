@@ -44,10 +44,10 @@ from athenaeum.compile_io import (
     write_text,
 )
 from athenaeum.config_core import resolve_cache_dir
-from athenaeum.models import RawFile
+from athenaeum.models import RawFile, RawFileTooLargeError
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import NameVectorCache
-from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
+from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED, labelled
 from athenaeum.provider import names_model_access_error
 from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
@@ -224,6 +224,28 @@ def load_stuck_ledger(
     return stuck_ledger_mod.load_stuck_ledger(store, location)
 
 
+def _has_private_notes(config: dict[str, Any] | None) -> bool:
+    """Whether a rule can keep a note private: for whole pages, or by the order of labels."""
+    return bool(
+        _storage.label_rules(config) or _storage.whole_page_types(config) or labelled(config)
+    )
+
+
+def _mark_private(
+    store: _storage.StorageFacade, config: dict[str, Any] | None, ledger: dict[str, dict[str, Any]]
+) -> None:
+    """Mark the entries about notes that belong, or may belong, in a private place."""
+    settings = config or _storage.store_config(store)
+    ruled = _has_private_notes(settings)
+    for ref, entry in ledger.items():
+        entry.pop("private", None)
+        if ruled and (
+            stuck_ledger_mod.is_private_label(str(entry.get("last_error")))
+            or raw_screening.may_belong_elsewhere(settings, ref, _storage.raw_text(store, ref))
+        ):
+            entry["private"] = True
+
+
 def write_stuck_ledger(
     store: _storage.StorageFacade,
     ledger: dict[str, dict[str, Any]],
@@ -240,7 +262,21 @@ def write_stuck_ledger(
     # The run-level file write is gated by the open store of the knowledge root, the
     # parent of the wiki directory (athenaeum#3859).
     with open_store_scope(Path(store.directory("wiki", location=location)).parent, config):
+        _mark_private(store, config, ledger)
         stuck_ledger_mod.write_stuck_ledger(store, ledger, location)
+
+
+def keep_private_list(ctx: Any) -> None:
+    """After a run that went through all it had: make sure that this machine has its list of
+    notes about private pages. Readers show no note while there is none (athenaeum#3174)."""
+    wiki = wiki_res_or_none(ctx)
+    if ctx.dry_run or wiki is None or stuck_ledger_mod.has_private_list(*wiki):
+        return
+    if _has_private_notes(ctx.config):
+        stuck_ledger_mod.start_private_list(*wiki)
+        ledger = load_stuck_ledger(*wiki)
+        if ledger:  # what an earlier version listed for everybody
+            write_stuck_ledger(wiki.store, ledger, config=ctx.config, location=wiki.location)
 
 
 def load_never_ingest_holdouts(
@@ -496,11 +532,10 @@ def record_machine_failure(
     return crossed
 
 
-def store_was_away(result: Any) -> str | None:
-    """The label that says *result*'s note was kept because a private store was not there
-    (athenaeum#4486), else ``None``. Nothing of such a note was written."""
-    label = stuck_ledger_mod.PRIVATE_STORE_AWAY
-    return next((said for said in result.skipped if said.endswith(label)), None)
+def waiting_label(result: Any) -> str | None:
+    """The label that says *result*'s note waits for something outside it, such as a private
+    store that was not there (athenaeum#4486), else ``None``. Nothing of it was written."""
+    return next((s for s in result.skipped if stuck_ledger_mod.waits_by_itself(s)), None)
 
 
 def set_aside_at_once(label: str | None, wrote: bool) -> bool:
@@ -527,7 +562,7 @@ def record_kept_notes(ctx: Any, kept: dict[str, tuple[Any, str, bool]]) -> None:
             threshold=threshold,
             at_once=set_aside_at_once(label, wrote),
             now=ctx.now,
-            wait=label.endswith(stuck_ledger_mod.PRIVATE_STORE_AWAY),
+            wait=stuck_ledger_mod.waits_by_itself(label),
         )
         if crossed is not None:
             surface_newly_stuck(ctx, raw, crossed)
@@ -745,15 +780,16 @@ def load_quarantine_candidates(
     genuinely-over-bound file gets one more run before it quarantines."""
     wiki_root = root_arg(store, "wiki_root", location=location)
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
-    if not path_exists(path):
-        return {}
-    try:
-        data = json.loads(read_text(path))
-    except (OSError, ValueError):
-        return {}
-    files = data.get("files") if isinstance(data, dict) else None
-    if not isinstance(files, dict):
-        return {}
+    files = stuck_ledger_mod.private_entries(
+        store, QUARANTINE_CANDIDATE_MANIFEST_NAME, location
+    )
+    if path_exists(path):
+        try:
+            data = json.loads(read_text(path))
+        except (OSError, ValueError):
+            data = None
+        shared = data.get("files") if isinstance(data, dict) else None
+        files = {**(shared if isinstance(shared, dict) else {}), **files}
     return {
         ref: entry
         for ref, entry in files.items()
@@ -780,6 +816,10 @@ def write_quarantine_candidates(
     # The run-level file write is gated by the open store of the knowledge root, the
     # parent of the wiki directory (athenaeum#3859).
     with open_store_scope(wiki_root.parent, config):
+        _mark_private(store, config, ledger)
+        ledger = stuck_ledger_mod.without_private_entries(
+            store, QUARANTINE_CANDIDATE_MANIFEST_NAME, ledger, location
+        )
         if not ledger:
             if path_exists(path):
                 remove_path(path)
@@ -887,8 +927,8 @@ def _record_bound_violation(
     return None
 
 
-#: How long a stricter note that is over a bound waits before it is tried again.
-_STRICTER_RETRY = timedelta(days=7)
+#: How long a private note that is over a bound waits before it is tried again.
+_PRIVATE_RETRY_DAYS = 7
 
 
 def _quarantine_and_surface(
@@ -921,17 +961,32 @@ def _quarantine_and_surface(
     consumed. Returns ``True`` on success (the caller pops the now-terminal
     candidate entry) or ``False`` on failure (the caller leaves it in place,
     retry-eligible).
+
+    A note that belongs in a private place, or may, is not moved: the folder of quarantined
+    notes is in ``wiki/`` and is committed. It stays in ``raw/`` and is tried again after
+    :data:`_PRIVATE_RETRY_DAYS` days (athenaeum#3174).
     """
-    if must_stay_in_raw(ctx.config, raw):
-        # athenaeum#4490: quarantine moves a file under wiki/, where it is committed.
-        log.warning(
-            "%s is over a bound and stricter than text with no label: it stays in raw/ "
-            "and is tried again later",
-            raw.ref,
-        )
-        entry["escalated"] = False
+    try:
+        said = raw.content
+    except (OSError, ValueError, RawFileTooLargeError):
+        said = ""  # too large to read: its type is not known
+    # athenaeum#4490: a label is read from the frontmatter of a note that is too large, too.
+    if must_stay_in_raw(ctx.config, raw) or raw_screening.may_belong_elsewhere(
+        ctx.config, raw.ref, said
+    ):
         base = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
-        entry["retry_after"] = (base + _STRICTER_RETRY).strftime("%Y-%m-%dT%H:%M:%SZ")
+        later = base + timedelta(days=_PRIVATE_RETRY_DAYS)
+        entry.update(
+            escalated=False, kept_private=True, retry_after=later.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+        log.warning(
+            "%s exceeded its %s bound and stays in raw/: its page may belong in a private "
+            "place, or its label is stricter than text with none, so the note is not moved "
+            "into wiki/. It is tried again in %d days",
+            raw.ref,
+            bound,
+            _PRIVATE_RETRY_DAYS,
+        )
         return False
     try:
         wiki_res = run_wiki(ctx)

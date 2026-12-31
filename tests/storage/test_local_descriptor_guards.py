@@ -184,7 +184,8 @@ def test_a_leaf_swapped_for_a_symlink_after_the_chase_is_refused_not_followed(
 @pytest.mark.parametrize("opener", ["_write_atomic", "_open_checked"])
 def test_the_descriptor_check_cannot_be_left_out_by_omission(opener: str) -> None:
     """``guard`` has no default: a write that does not say which kind it guards is a
-    TypeError, not an unguarded write. Only the config kind passes ``None``."""
+    TypeError, not an unguarded write. Only the two settings files that are
+    in the store by design pass ``None``."""
     guard = inspect.signature(getattr(local, opener)).parameters["guard"]
     assert guard.default is inspect.Parameter.empty
     assert guard.kind is inspect.Parameter.KEYWORD_ONLY
@@ -192,11 +193,25 @@ def test_the_descriptor_check_cannot_be_left_out_by_omission(opener: str) -> Non
     assert lock_guard.default is inspect.Parameter.empty
 
 
-def test_the_config_kind_is_the_only_unguarded_write(tmp_path: Path, store: Path) -> None:
+def test_only_the_two_settings_files_in_the_store_are_written_unguarded(
+    tmp_path: Path, store: Path
+) -> None:
     local.write_config(store, "a: 1\n")  # the config file lives in the store, by design
     assert local.read_config(store) == "a: 1\n"
-    source = inspect.getsource(local)
-    assert source.count("guard=None") == 1, "only write_config may pass guard=None"
+    # So does the record of its settings. Both are written whole under a new name and renamed:
+    # a link of the file's name is replaced, not followed.
+    record = store / local.SETTINGS_RECORD_RELPATH
+    record.parent.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("mine\nsections: storage\n", encoding="utf-8")
+    record.symlink_to(outside)
+    local.write_settings_record(store, frozenset({"privacy"}))
+    assert outside.read_text(encoding="utf-8") == "mine\nsections: storage\n"
+    assert not record.is_symlink()
+    assert local.settings_record(store) == {"privacy", "storage"}
+    writers = (local.write_config, local.write_settings_record)
+    assert [inspect.getsource(writer).count("guard=None") for writer in writers] == [1, 1]
+    assert inspect.getsource(local).count("guard=None") == 2, "only those two may pass guard=None"
 
 
 @pytest.mark.parametrize("store_exists", [True, False])

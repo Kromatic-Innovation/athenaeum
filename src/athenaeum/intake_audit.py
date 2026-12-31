@@ -87,7 +87,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.answers import parse_pending_questions, raise_pending_question
+from athenaeum.answers import parse_pending_questions
 from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.corrections import find_correction_batches
@@ -103,6 +103,7 @@ from athenaeum.intake_settings import (
     resolve_raw_file_max_bytes,
 )
 from athenaeum.models import ContentReader, RawFile, parse_frontmatter
+from athenaeum.queue_privacy import raise_question
 from athenaeum.storage import load_config, local
 
 log = logging.getLogger(__name__)
@@ -558,7 +559,9 @@ def raise_unclaimed_files(
             already_open_files += len(paths)
             continue
         question, context = _render_raise_text(reason, group_key, paths, raw_dir, fingerprint)
-        result = raise_pending_question(
+        result = raise_question(
+            raw_store,
+            None,
             pending_path,
             question,
             context,

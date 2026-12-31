@@ -436,7 +436,7 @@ def _cmd_apply_from_report(args: argparse.Namespace) -> int:
             # Issue athenaeum#1946: registry-write-then-stamp ordering --
             # see apply_raw_member_subject_population's own docstring.
             raw_changed, raw_rollback_rows = apply_raw_member_subject_population(
-                raw_report, registry, registry_path=registry_path
+                raw_report, registry, store=store, registry_path=registry_path
             )
             changed += raw_changed
 

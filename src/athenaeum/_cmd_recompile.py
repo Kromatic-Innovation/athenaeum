@@ -54,6 +54,7 @@ from pathlib import Path
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
+    _refuse_unusable_config,
     exit_when_compile_disabled,
 )
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
@@ -243,6 +244,9 @@ def _cmd_generic_headings(args: argparse.Namespace) -> int:
         return 1
     knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=getattr(args, "json", False))
+    if unusable is not None:
+        return unusable
 
     written = 0
     if args.apply:
@@ -287,7 +291,11 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
 
     Exit codes: 0 clean run; 1 wiki root missing.
     """
-    from athenaeum.page_recompile import find_recompile_candidates
+    from athenaeum.page_recompile import (
+        PRIVATE_PLACE_HINT,
+        PRIVATE_PLACE_REASON,
+        find_recompile_candidates,
+    )
     from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
@@ -297,6 +305,9 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(cfg, as_json=getattr(args, "json", False))
+    if unusable is not None:
+        return unusable
     scan = find_recompile_candidates(
         facade_for(knowledge_root, cfg),
         cfg,
@@ -315,6 +326,8 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
     print(f"  blocked:              {len(scan.blocked)}")
     for reason, count in sorted(reason_counts.items()):
         print(f"    {reason}:{' ' * max(1, 20 - len(reason))}{count}")
+    if PRIVATE_PLACE_REASON in reason_counts:
+        print(f"  {PRIVATE_PLACE_REASON}: {PRIVATE_PLACE_HINT}")
     return 0
 
 
@@ -350,6 +363,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         return 1
     knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=getattr(args, "json", False))
+    if unusable is not None:
+        return unusable
 
     client = build_llm_client(
         config,
@@ -440,6 +456,9 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         return 1
     knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=getattr(args, "json", False))
+    if unusable is not None:
+        return unusable
     store = facade_for(knowledge_root, config)  # athenaeum#3856: page and journal writes
 
     # A client is only ever USED when the plan carries a `merge` group
@@ -527,6 +546,9 @@ def _cmd_undo(args: argparse.Namespace) -> int:
         return 1
     knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=getattr(args, "json", False))
+    if unusable is not None:
+        return unusable
     store = facade_for(knowledge_root, config)  # athenaeum#3856: the page restores run under it
 
     acquired = _acquire_or_exit(store, args, config)
@@ -630,6 +652,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
                 "ts": str(record.get("ts") or ""),
                 "sub_pages_created": len(record.get("created_uids") or []),
                 "sections_merged": len(record.get("merges") or []),
+                "in_a_private_place": list(record.get("unlisted_uids") or []),
             }
         )
     # Most recent first -- the operator question this answers ("what did
@@ -651,6 +674,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
             f"sub-pages created={row['sub_pages_created']}  "
             f"sections merged={row['sections_merged']}"
         )
+        kept = row["in_a_private_place"]
+        if isinstance(kept, list) and kept:
+            print(f"    new pages in a private place: {', '.join(map(str, kept))}")
     return 0
 
 

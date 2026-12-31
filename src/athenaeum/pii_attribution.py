@@ -134,6 +134,7 @@ from athenaeum.models import (
     render_frontmatter,
     resolve_page_type,
 )
+from athenaeum.note_rights import ALL_RIGHTS, NoteRights
 from athenaeum.privacy_rules import (
     default_rule,
 )
@@ -512,6 +513,8 @@ class AttributionContext:
     #: built without a caller-supplied path (athenaeum#3526). ``None`` for a context
     #: built from a ``contacts_root`` path; :attr:`contacts_root` is its root either way.
     contacts_destination: "storage.Destination | None" = field(default=None, repr=False)
+    #: What the writer of the note in work may read (:mod:`athenaeum.note_rights`).
+    writer: NoteRights = ALL_RIGHTS
     #: Where the attribution files are (:func:`athenaeum.storage.attribution_place`).
     #: The contacts root, except when that is ``wiki/``: these files never go there. ``None``
     #: for a context made without :func:`build_attribution_context`.
@@ -799,6 +802,64 @@ def build_attribution_context(
         config=config,
         contacts_destination=contacts_destination,
         attribution_root=attribution_root,
+    )
+
+
+def _key_root(store: storage.StorageFacade, config: dict[str, Any] | None) -> Path:
+    roots = storage.attribution_roots_for_read(store, config, surface_class=pii.PII_ENTITY_CLASS)
+    return roots[0]
+
+
+def stored_key(store: storage.StorageFacade, config: dict[str, Any] | None) -> bytes | None:
+    """The key of *store*, or ``None`` when it has none that this caller can use. Makes none."""
+    try:
+        return storage.read_attribution_key(_key_root(store, config))
+    except (OSError, ValueError, storage.AccessDenied, storage.AttributionKeyError):
+        return None
+
+
+def value_context(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    location: str | None = None,
+    make_key: bool = True,
+) -> AttributionContext | None:
+    """A context that says which values were decided about, and nothing about whose they are.
+
+    For text that is not a page (:mod:`athenaeum.queue_privacy`): no page and no contact
+    record is read. Without *make_key* nothing is written or moved, and the answer is
+    ``None`` when the store has no key that can be used.
+    """
+    dest = storage.record_destination(store, config, page_type=pii.PII_ENTITY_CLASS)
+    if make_key:
+        place = storage.attribution_place(
+            store, config, surface_class=pii.PII_ENTITY_CLASS, given=dest
+        )
+        root = place.root if isinstance(place, storage.Destination) else place
+        secret = _load_or_mint_value_key_secret(root)
+    else:
+        found = stored_key(store, config)
+        if found is None:
+            return None
+        root = _key_root(store, config)
+        secret = found
+    return AttributionContext(
+        contacts_root=dest.root,
+        excluded_index=pii.ExcludedRecordIndex(dest.root, filing=True),
+        entity_index=None,
+        owner_uid="",
+        owner_name_aliases=frozenset(),
+        owner_addresses=frozenset(),
+        relay_local_prefixes=frozenset(),
+        operator_mailer_domains=frozenset(),
+        relay_domains=frozenset(),
+        value_key_secret=secret,
+        store=store,
+        location=location,
+        config=config,
+        contacts_destination=dest,
+        attribution_root=root,
     )
 
 
@@ -1643,6 +1704,21 @@ def scrub_compiled_contact_tokens(
             note_discard(nowhere)
             dropped.append(token)
             continue
+        if not context.writer.may_read():
+            # Set aside for the owner.
+            unasked = AttributionVerdict(DISPOSITION_PASS, (), (), value_key_for(context, token))
+            park_suspect(
+                context,
+                token,
+                unasked,
+                target_uid=subject_uid,
+                target_name=target_name,
+                writer=WRITER_PROSE_COMPILE,
+                source_ref=source_ref,
+                shadow=True,
+            )
+            removed.append(token)
+            continue
         verdict = check_contact_attribution(
             token,
             target_uid=subject_uid,
@@ -1923,6 +1999,7 @@ __all__ = [
     "is_d1_narrow",
     "should_enforce_verdict",
     "build_attribution_context",
+    "value_context",
     "check_contact_attribution",
     "scrub_compiled_contact_tokens",
     "default_attribution_log_path",
@@ -4904,6 +4981,31 @@ def _escalate_parked_suspects(
     an edit to it cannot silently diverge between the two modes.
     """
     suspects = [s for s in suspects if s.value]  # nothing is asked about a value that is gone
+    # A question names everybody it is about, so there is none about a private page. The
+    # suspect stays, and `athenaeum attribution show` shows it to the owner.
+    from athenaeum.intake_destination import page_is_private
+
+    known: dict[str, bool] = {}
+
+    def about_a_private_page(suspect: ParkedSuspect) -> bool:
+        named = {suspect.target_uid, suspect.merged_into, *suspect.candidates}
+        named.update(_holder_uids(context, suspect.value))
+        for uid in sorted(named):
+            if uid not in known:
+                known[uid] = page_is_private(
+                    context.store, config, uid, context.entity_index, location=context.location
+                )
+        return any(known[uid] for uid in named)
+
+    asked = [s for s in suspects if not about_a_private_page(s)]
+    if len(asked) != len(suspects):
+        log.info(
+            "attribution: %d suspect(s) are about a private page, so no question is asked. "
+            "Their files are in _attribution/suspects of the private location; `athenaeum "
+            "attribution show <file name without .md>` shows one",
+            len(suspects) - len(asked),
+        )
+    suspects = asked
     considered = len(suspects)
     memo = read_attribution_memo(
         default_attribution_memo_path(context.private_root)

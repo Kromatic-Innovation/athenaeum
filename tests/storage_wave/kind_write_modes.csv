@@ -57,7 +57,7 @@ legacy_raise_ledger,umask,baseline
 legacy_redaction_ledger,umask,baseline
 live_session_markers,private,baseline
 notify_config,umask,baseline
-pending_batches,umask,baseline
+pending_batches,private,athenaeum#3174
 pii_hazard_shadow,private,baseline
 place_counts,private,born in answer_targets (athenaeum#4304: no pre-storage writer)
 push_failure_state,private,baseline

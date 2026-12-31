@@ -408,7 +408,8 @@ def test_run_into_a_surface_puts_each_kind_of_write_in_place(
     assert "Merged note from" in existing.read_text(encoding="utf-8")
     assert list((root / "wiki").glob("*widgeta*.md"))
     assert not list(surface.glob("*widgeta*.md"))
-    assert "someone@" in (surface / "_pending_questions.md").read_text("utf-8")
+    queue = (surface / "_pending_questions.md").read_text("utf-8")
+    assert 'Entity: "[sensitive:contact-details:' in queue
     assert not (root / "wiki" / "_pending_questions.md").exists()
     assert not (root / "wiki" / "u1-gizmo.md").exists()
 
@@ -484,7 +485,8 @@ def test_each_tier3_write_of_process_one_goes_to_the_named_surface(
     finally:
         storage.close_facade(store)
 
-    assert "someone@" in (surface / "_pending_questions.md").read_text("utf-8")
+    queue = (surface / "_pending_questions.md").read_text("utf-8")
+    assert 'Entity: "[sensitive:contact-details:' in queue
     assert not (root / "wiki" / "_pending_questions.md").exists()
 
 

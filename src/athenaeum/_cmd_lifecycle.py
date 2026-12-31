@@ -484,10 +484,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     """
     import json
 
+    from athenaeum._cli_shared import _refuse_unusable_config
     from athenaeum.config_core import resolve_cache_dir
     from athenaeum.intake_waiting import set_aside_summary
     from athenaeum.killswitch import format_status_line
     from athenaeum.status import format_status, status
+    from athenaeum.storage import load_config
 
     as_json = bool(getattr(args, "json", False))
 
@@ -511,6 +513,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 1
     # athenaeum#4255: a default status reads no page.
     scan = bool(getattr(args, "scan", False) or getattr(args, "verbose", False))
+    if scan and (unusable := _refuse_unusable_config(load_config(target), as_json=as_json)):
+        return unusable  # what is private is in the settings, and the figures are kept
     info = status(facade_for(target), scan=scan)
     # athenaeum#4159: raw files `ingest` set aside, with where their names are.
     set_aside, names_in = set_aside_summary(resolve_cache_dir(getattr(args, "cache_dir", None)))

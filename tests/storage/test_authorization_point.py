@@ -410,6 +410,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "requeue_journal",
         # Asks the authorizer whether the caller may read a location; returns the reason.
         "read_refusal",
+        "would_refuse_read",  # the same question, without an audit row: reads nothing
         "undecided_values",
         "would_hold",
         # Moves one file through a directory view, which asks the authorizer (below).
@@ -462,6 +463,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     assert store.list("pages") == []
     assert store.recall("q") == []
     assert store.read_refusal() is not None and store.read_refusal("vault") is not None
+    assert store.would_refuse_read("vault")
     # Refused by this store's own authorizer, it moves nothing (athenaeum#3353). The cache
     # dir is outside the knowledge root, the case in which the move runs under a store.
     leftover = store.directory("wiki") / "batch_reservations.jsonl"

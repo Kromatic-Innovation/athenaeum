@@ -9,11 +9,13 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 
+from athenaeum.stuck_ledger import start_private_list
 from tests.test_mcp_oauth_resource_server import ISSUER
 from tests.test_page_rules_served import (
     ALLOWED_SUBJECT,
@@ -81,6 +83,8 @@ def test_a_stricter_raw_file_is_shown_only_with_the_right(
         waiting = {"last_error": "NotPlacedError", "hash": "0", "failures": 0, "waits": 1}
         stuck = json.dumps({"files": {WAITING: waiting}})
         (root / "wiki" / "_stuck_files.json").write_text(stuck, encoding="utf-8")
+        # A run made this machine's own list; without it no note is shown to the others.
+        start_private_list(SimpleNamespace(directory=lambda *_a, at=root, **_k: at / "wiki"))
         if backend != "keyword":
             index = ["--path", str(root), "--cache-dir", str(root.parent / "cache")]
             subprocess.run([sys.executable, "-m", "athenaeum.cli", "reindex", *index], check=True)

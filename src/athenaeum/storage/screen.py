@@ -57,11 +57,12 @@ from athenaeum.intake_settings import (
     resolve_non_intake_sources,
     resolve_raw_file_max_bytes,
 )
-from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter, render_frontmatter
+from athenaeum.models import note_blocks, parse_frontmatter, render_frontmatter
 from athenaeum.page_labels import held_back, labelled
 from athenaeum.privacy_rules import PageRule, PageRules, label_key, page_rules
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
+from athenaeum.storage.declared_type import declared_types, fold_type, type_needs_processing
 from athenaeum.storage.markers import (  # the facade reads these names from here
     POINTER_PREFIX as POINTER_PREFIX,
 )
@@ -81,7 +82,12 @@ from athenaeum.storage.markers import record_id_for as _record_id_for
 from athenaeum.storage.markers import (
     render_vault_record as render_vault_record,
 )
-from athenaeum.storage.raw_hold import STATE_HELD, STORE_RAW_DIRNAME, is_engine_file
+from athenaeum.storage.raw_hold import (
+    STATE_HELD,
+    STORE_RAW_DIRNAME,
+    is_engine_file,
+    raw_name_of,
+)
 from athenaeum.storage.routing import (
     EXCLUDED,
     RemovedRoutingKeysError,
@@ -267,12 +273,12 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     try:
         for route in configured_routes(config):
             if route.page_type is not None and route.fields is None:
-                types.add(route.page_type)
+                types.add(fold_type(route.page_type))
         adapters = available_adapters(config)
         for page_type, adapter_name in resolve_storage_mapping(config).items():
             adapter = adapters.get(adapter_name)
             if adapter is not None and not adapter.corpus_policy.in_corpus:
-                types.add(page_type)
+                types.add(fold_type(page_type))
     except StorageConfigError:
         # Rules that cannot be read: hold every raw file (``HOLD_ALL`` is no page type).
         return frozenset({HOLD_ALL})
@@ -280,11 +286,7 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
 
 
 def needs_processing(
-    meta: Mapping[str, Any],
-    whole: frozenset[str],
-    labels: PageRules = PageRules(),
-    *,
-    stricter: bool = False,
+    text: str, name: str, whole: frozenset[str], labels: PageRules = PageRules()
 ) -> bool:
     """A raw that cannot be screened without being processed.
 
@@ -292,29 +294,31 @@ def needs_processing(
     declared page type and a file whose declared type is one of those page types. The same
     holds for the label where a privacy rule picks pages by label (athenaeum#4486).
     """
-    if stricter:  # athenaeum#4490, :func:`athenaeum.page_labels.held_back`
-        return True
-    if labels.label_may_select(meta):
-        return True
+    if labels and any(rule.label is not None for rule in labels.rules):
+        blocks, unread = note_blocks(text)
+        said = {labels.key: [block.get(labels.key) for block in blocks]}
+        if unread is not None or labels.label_may_select(said):
+            return True
     if not whole:
         return False
     if HOLD_ALL in whole:
         return True
-    declared = str(meta.get("type") or "").strip()
-    return not declared or declared in whole
+    return type_needs_processing(text, name, whole)
 
 
 def _said(text: str, key: str) -> tuple[list[dict[str, Any]], bool]:
-    """The frontmatter of *text*, and whether its label cannot be told.
+    """What the blocks at the head of *text* say, and whether its label cannot be told.
 
-    For frontmatter YAML cannot read, what its lines say of *key* and of ``type``, so that a
-    mistake in another line hides no label. A line with *key* whose value is not on it, such
-    as a list below it, is a label that cannot be told."""
-    if not has_unreadable_frontmatter(text):
-        return [parse_frontmatter(text)[0] or {}], False
-    head = re.split(r"^---[ \t]*$", text.lstrip("\ufeff \t\r\n")[3:], maxsplit=1, flags=re.M)[0]
-    found: list[dict[str, Any]] = []
-    unknown = False
+    For a block YAML cannot read, what its lines say of *key* and of ``type``, so that a
+    mistake in another line hides no label. When no line does, or one has *key* without its
+    value, such as a list below it, the label cannot be told."""
+    blocks, unread = note_blocks(text)
+    found: list[dict[str, Any]] = list(blocks)
+    if unread is None:
+        return found, False
+    inside = unread[unread.find("---") + 3 :]
+    head = re.split(r"^[ \t]*---[ \t]*$", inside, maxsplit=1, flags=re.M)[0]
+    unknown = not any(label_key(block.get(key)) for block in blocks)
     for indent, name, value in re.findall(r"^([ \t]*)([^\s:#]+)[ \t]*:[ \t]*(.*)$", head, re.M):
         name = name.strip("\"'")
         is_label = name == key and not indent
@@ -324,9 +328,17 @@ def _said(text: str, key: str) -> tuple[list[dict[str, Any]], bool]:
             said = yaml.safe_load(value)
         except yaml.YAMLError:
             said = None
-        unknown = unknown or (is_label and not label_key(said))
+        if is_label:
+            unknown = not label_key(said)
         found.append({name: value.strip() if said is None else said})
     return found, unknown
+
+
+def label_not_told(config: dict[str, Any] | None, text: str) -> bool:
+    """Whether a privacy rule asks for the label of the note *text*, whose frontmatter cannot
+    be read. No page is made of such a note: the page would not get its label."""
+    asked = any(rule.label is not None for rule in label_rules(config).rules)
+    return asked and note_blocks(text)[1] is not None
 
 
 def raw_file_rules(rules: PageRules, name: str, text: str) -> tuple[PageRule, ...]:
@@ -840,18 +852,20 @@ class RawScreening:
 
     def written_state(self, name: str, data: bytes) -> str:
         """The ledger state of *data*, which the store writes as *name*: held out of commits
-        when a privacy rule for whole pages picks it, or may (athenaeum#4486). A file already
-        released, which such a rule does not itself pick, stays released."""
-        if not self.labels or is_engine_file(name):
+        when a rule keeps its page private as a whole, or may (athenaeum#4486,
+        athenaeum#3174). A file already released stays so, unless what it says is picked."""
+        if not (self.labels or self.whole) or is_engine_file(name):
             return STATE_SCREENED
         try:
-            meta = parse_frontmatter(data.decode("utf-8"))[0]
+            text = data.decode("utf-8")
         except UnicodeDecodeError:
             return STATE_HELD
-        if not needs_processing(meta, self.whole, self.labels):
+        if not needs_processing(text, name, self.whole, self.labels):
             return STATE_SCREENED
-        before = self.load().get(f"{RAW_DIRNAME}/{name}", {}).get("state", STATE_HELD)
-        return STATE_HELD if self.labels.rule_for(meta) is not None else before
+        picked = self.labels.rule_for(parse_frontmatter(text)[0]) is not None
+        if picked or not self.whole.isdisjoint(declared_types(text)[0]):
+            return STATE_HELD
+        return self.load().get(f"{RAW_DIRNAME}/{name}", {}).get("state", STATE_HELD)
 
     def is_unadopted(
         self, name: str, data: bytes | None, ledger: dict[str, dict[str, str]] | None = None
@@ -877,9 +891,10 @@ class RawScreening:
             ledger = self.load()
             out: list[str] = []
             for rel in rel_paths:
-                if not rel.startswith(RAW_DIRNAME + "/"):
+                as_raw = raw_name_of(rel)
+                if not as_raw.startswith(RAW_DIRNAME + "/"):
                     continue
-                name = rel[len(RAW_DIRNAME) + 1 :]
+                name = as_raw[len(RAW_DIRNAME) + 1 :]
                 path = Path(repo) / rel
                 if path.is_symlink() or not path.is_file():
                     continue
@@ -889,7 +904,7 @@ class RawScreening:
                     data = None
                 # athenaeum#4490: a stricter note is held whatever the switch says.
                 stricter = data is None or held_back(self.config, data.decode("utf-8", "replace"))
-                state = ledger.get(rel, {}).get("state")
+                state = ledger.get(as_raw, {}).get("state")
                 if labelled(self.config) and stricter and self.in_scope(name):
                     out.append(rel)
                 elif switch and (state == STATE_HELD or self.is_unadopted(name, data, ledger)):

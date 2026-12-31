@@ -91,7 +91,7 @@ def legacy_stacked_item(monkeypatch: pytest.MonkeyPatch) -> str:
     """What the older stamper wrote: it required a line break after the closing delimiter."""
     old = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
     with monkeypatch.context() as patch:
-        patch.setattr(source, "_FM_RE", old)
+        patch.setattr(source, "match_frontmatter", old.match)
         text = stamp(body=NOTE_ENDING_AT_DELIMITER.decode())
     assert text.endswith("\n---\n\n" + NOTE_ENDING_AT_DELIMITER.decode())
     return text

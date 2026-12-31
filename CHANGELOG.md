@@ -90,14 +90,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
-- The server does not start without its settings. In a store that had settings, an empty
+- A store that had settings stops when they are gone. An empty
   or missing `athenaeum.yaml` stops every write, `run`, `reindex` and `serve --transport
-  http`; the message says how to restore it, or which key to write to go on with the
+  http`; `recall`, `decisions list` and the local `serve` go on, with a warning. The message says how to restore it, or which key to write to go on with the
   defaults. A `storage:`, `privacy:` or `access:` that had content and is now empty stops them
   too; delete its line if you emptied it on purpose. A store that never had settings goes on as
   before. If you deleted the file on
   purpose and committed that, this stops you at the first run: write `auto_recall: true`
   into a new `athenaeum.yaml` to go on (athenaeum#4552).
+- A privacy rule that had a file in `privacy-rules/` and is in no file or setting any more
+  stops athenaeum in the same way, and so does a `privacy: rules:` that held rules and has
+  nothing after it. The message names the rule and the command that brings it back. If you
+  removed it on purpose, name it under `privacy: removed_rules:`, or write `rules: []`. A rule
+  you removed and committed before the upgrade is not asked about (athenaeum#4552).
+- When a privacy rule moves a page that had been folded into another one, the text it had
+  before the fold is kept beside it in the private store, as `whole-pages/_folded-<page>`, and
+  `athenaeum decisions unfold` says where it is.
 - A section such as `storage: 7` that is not a set of fields is refused like broken YAML.
   `athenaeum doctor` and the session start warn about an empty file and a misspelt
   `storage:` key (athenaeum#4552).
@@ -115,21 +123,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   reported that there was nothing to do (athenaeum#4531).
 - **A page with an email address, phone number or street address that nobody decided about
   is no longer written.** Just before any page others may read is written, its text is
-  checked against the privacy rules. A flagged value that neither the librarian, you nor
-  `wiki/_pii-allowlist.yml` has cleared holds the whole page: nothing is taken out, the page
+  checked against the privacy rules. A flagged value that no person has cleared, by an
+  answer or in `wiki/_pii-allowlist.yml`, holds the whole page: nothing is taken out, the page
   keeps what it had, and the note, answer, merge or correction it came from is kept. Values
   already in a page's text do not hold later changes to it, but they do hold a split, or a
   merge into another page. **Before the first compile
   after upgrading, run `athenaeum privacy settle --all --dry-run`**, which only counts, to
-  see how many pages have such values; `athenaeum privacy settle --all` has the librarian
-  decide about them, at one or two model calls a page. There is no setting that turns the
+  see how many pages have such values; `athenaeum privacy settle --all` takes every value you
+  have not cleared off them, at one model call or more a page. There is no setting that turns the
   check off (athenaeum#4002).
 - **A compile no longer takes out an email address or phone number that no privacy rule
   looks for.** The older step that removed them from compiled pages is now a command,
   `athenaeum privacy scrub`. If a rule replaces the shipped one and leaves out the `email`
   or `phone` detector (`detectors: []` leaves out both), and no sensitivity class routes
-  its matches, those values stay on compiled pages. `athenaeum doctor` warns when that is
-  so. A value whose field a setting stores nowhere (`to: []`) is still cut
+  its matches, those values stay on compiled pages, and in questions and merge proposals too.
+  `athenaeum doctor` warns when that is so. With a routed class a value leaves a pointer and a
+  record where it left a gap. A value whose field a setting stores nowhere (`to: []`) is still cut
   (athenaeum#4003).
 - Notes taken in as they are and auto-memory pages now go through the librarian's privacy
   decision too, at one model call for each new text with flagged values (athenaeum#4002).
@@ -137,7 +146,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum pii-restore --apply` leaves a page as it is, and exits 1, when an address to put
   back is not cleared. List an address from `pii.restore.safe_email_exact` in
   `wiki/_pii-allowlist.yml` too (athenaeum#4002).
-- The text of a bounce record no longer repeats its address, which is in the `identifier`
+- The text of a bounce record does not repeat its address, which is in the `identifier`
   field (athenaeum#4002).
 - A person page named by one word, such as a first name, is no longer matched,
   hinted or given long-note passages by that word inside a longer personal name,
@@ -147,33 +156,134 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   what the note says about them. The classifier is told the same about a person it is
   offered as a hint. Pages already filled this way are not changed; see
   `athenaeum correct-notes` (athenaeum#4511).
-- When the librarian compiles a page, it now decides about each email address, phone
-  number and street address on it instead of taking out every address and number. A
-  general contact address can stay on a company's page; a private one moves to its
-  private place and leaves a pointer that `include_sensitive=true` resolves. A value it
-  cannot decide about does not stay on the page, and this now includes street addresses,
-  also where the pattern matched ordinary text; the pointer's record holds the exact text.
-  Text with such values costs one more model call the first time, and a second, smaller one
-  when it would leave a value on the page: the librarian has to quote the words that show the
-  value may stay, and they are checked (athenaeum#4000). Both count against the run's spend limits; `models.privacy` sets the model. The text of a question a merge raises for
+- When the librarian compiles a page, it now looks at each email address, phone
+  number and street address on it. The value moves to its private place and leaves a pointer
+  that `include_sensitive=true` resolves. What the model does not call private is withheld too,
+  also where the pattern matched ordinary text, and you are asked (athenaeum#4000); the
+  pointer's record holds the exact text. What you have cleared stays. Text with such values costs
+  one more model call. It counts against the run's spend limits; `models.privacy` or
+  `ATHENAEUM_PRIVACY_MODEL` sets the model. The text of a question a merge raises for
   you goes through the same step. A value whose field a `storage.routes` entry stores nowhere
   (`to: []`) is cut before the model is asked, and everything the detector flags is then
   lost, look-alikes included. An older release does not resolve these pointers. See
   [Privacy rules](docs/guides/privacy-rules.md) (athenaeum#3999).
-- A caller of the MCP server who may not read a withheld value now gets the fixed text
+- A remote caller who may not read contact details is not told of a queue item that names an
+  address or number half masked (`a***@example.org`): questions about whose an address is, merge
+  proposals because of one, and audits of such decisions. A question whose text is kept in a
+  private store is listed only for a remote caller who may see such text.
+- A note from a caller who may not read contact details waits for your answer where it is
+  about an address: a statement about one, a request not to be emailed, the address of the
+  note's sender, or a conversation whose text was about to go to somebody else's page. On your
+  computer the question says whose the address is; `keep it` files the statement on that
+  person's page. For a request not to be emailed, which is offered first, `keep it` marks the
+  page `do_not_email` with the reason and the date. Several such requests about one address are
+  one question, which shows every different note; an answer that names an older `fingerprint`
+  of it is refused as `stale`. When such a note has other text, the question says that no
+  answer takes it up, and the reply to the answer says where it is kept. A remote caller is not shown these questions, in no list, count
+  or digest, unless it signed in and may read contact details. Every note saved over HTTP now says in its
+  `athenaeum_source` label what the caller could read (`channel`, `may_read`); a note saved over HTTP
+  without it, or one with a `source` of `remote:…`, counts as from a caller who may not. Notes from your own
+  tools, and from callers who may read contact details, are filed as before. See
+  [Privacy rules](docs/guides/privacy-rules.md).
+  A note from such a caller whose `uid` holds a value a rule flags stays in `raw/`, and no page is
+  looked for.
+- `read_entity` over HTTP gives a caller who may not read a page in a private location the
+  answer for a uid that no page has, also in a store without an `access:` policy, and with
+  `include_sensitive` too. On your computer the answer still says that the page is withheld.
+  No reply to a remote caller names a folder of the server: a path is relative to the
+  knowledge folder, or the file name alone. A refusal has one text for every remote caller.
+- Log lines, those of the server's libraries too, show an email address as
+  `c***@example.org` and a phone number by its last two digits. Log files that are there are not
+  changed: on macOS `~/Library/Logs/athenaeum-run.log`, on Linux
+  `~/.local/state/athenaeum/schedule-run.log`.
+- `athenaeum decisions list`, `next`, `digest` and `review` print no control or format
+  character of a queue item, and put `|` in front of each further line of a text somebody
+  wrote. `review` prints the word of each option, such as `[approve]`,
+  beside what it does. What an option does always comes from this version of athenaeum, not
+  from `wiki/_decision_presentations.jsonl`; only the recommendation is read from that file.
+  A `fingerprint` from before the upgrade can be refused as `stale`: list the item again.
+- Text that goes into the files of the review queue (questions, the drop log, refused
+  pages) follows the privacy rules like a page, without a model call except for the text of a
+  question a merge raises: a value nobody cleared is a pointer there. On your computer `athenaeum decisions list
+  --include-sensitive` and `athenaeum drops list --include-sensitive` show the values, and
+  `values_withheld` counts what an item still withholds. A remote caller sees a fixed
+  marker for each value, and the counts, cuts and fingerprints in its replies are made from
+  the text with the markers. It sees its own id for each
+  item, `rid-` and 24 letters, made with the store's own key; list the queue again to get the
+  new id for one from before. Decisions are answered on the computer that holds the knowledge
+  folder, where answering takes both ids. In any text a remote caller gets, of the queue or of a
+  page, a word or number of 12 or more hexadecimal digits is `[id withheld]`, except the uid of a
+  page in a link, a file name or after `uid`, and its searches look at the pages as they are
+  shown. The full-text index has a second table for that, which makes it about
+  twice as large. **Run `athenaeum reindex` once after the upgrade**, on each computer: it writes the
+  full-text index anew and embeds only the pages with such words, or with a pointer, again. The nightly `athenaeum run` does it too. Until
+  then a session end and `remember` leave the index as it is, so new notes are not found in it,
+  and a full-text search by a remote caller takes seconds. The key is made when a run
+  needs it and when `athenaeum serve` starts; without one, the ids in a remote reply are
+  empty. Local output and the files keep their ids, but the sentence a short-name answer adds
+  to a page no longer names the decision. A remote `set_capture_rule` gets one reply, whatever
+  the queue and the policy hold, and no id: proposed rules are listed on the computer that
+  holds the knowledge folder and for a caller with the right `manage-policy`, and a digest offers at most one at a time. Remote
+  callers can file 200 such proposals a day (UTC) in all. When a remote caller raises a decision a value in it
+  is not kept. A question
+  that is already open is not raised again because of this. Files from before are not
+  changed: `athenaeum decisions scrub-pii`, which covered merge proposals only, now covers
+  them too (without `--apply` it only counts), and `athenaeum doctor` warns while it finds
+  values there. In the drafts in `_pending_merges.md` `--apply` deletes a value and keeps it
+  nowhere: copy what you need first. Values can still remain in these places:
+  - `_corrections_parked.json`: the address, value and note of a correction that waits;
+  - `_pending_merges.md`: the older check of `scrub-pii` still covers it, for email
+    addresses and phone numbers only (athenaeum#3997);
+  - `_triage_recommendations.jsonl`: what the researcher wrote;
+  - `_stuck_files.json`, `_quarantine.jsonl` and `_pending_retractions.jsonl`: rows from before
+    the upgrade;
+  - names of notes and files;
+  - answers somebody typed;
+  - notes set aside in `wiki/_quarantine/`, which stay whole, and out of commits when they
+    were held out in `raw/`;
+  - git history.
+
+  `athenaeum doctor` does not look at the parked corrections, the recommendations, those
+  three files, the notes set aside or git history, and does not warn about typed answers. See
+  [Privacy rules](docs/guides/privacy-rules.md).
+- For Python code, `subject_population.apply_raw_member_subject_population` now needs the
+  `store`.
+- Every remote caller, also one who may read contact details, and any caller of a server with
+  `serve.sensitive_reads: off`, sees a note that is not compiled yet with the fixed text in place of each value a privacy rule
+  flags, in `recall` and `enumerate_entities`, and searches it as it is shown. A value from
+  `wiki/_pii-allowlist.yml` is covered too until the note is compiled, and a note whose file
+  name or `uid` holds a value is left out. A note that a rule for whole pages sends to a private store is left
+  out too, for a caller over HTTP also when the store has no `access:` section. `relevance_policy` covers the values in rules and in its error text;
+  `hash` is null then. The reply and the errors of every other tool follow the same rule. On
+  your computer nothing changes. Until the index is built anew, such a
+  caller's search finds no note that is not compiled yet.
+- With `sync.mode: integrate`, the file `wiki/_store/settings-seen` of two computers is joined: it
+  keeps the names of both. Upgrade every computer before you sync again (athenaeum#4552).
+- Notes that an older version saved and that are not compiled yet are treated as from somebody
+  else when their label does not say that they are yours. Answer the question about such a note,
+  or run `athenaeum run` before you upgrade.
+- Rules proposed with `set_capture_rule` over HTTP: in a store without an `access:` section no
+  caller over HTTP is shown them, the owner included, also when signed in. Use `athenaeum
+  decisions list` on the computer that holds the knowledge folder.
+- The records of dropped notes (`_drops.jsonl`), of notes that failed or were set aside
+  (`_stuck_files.json`, `_quarantine.jsonl`) and of retracted sources
+  (`_pending_retractions.jsonl`) in `wiki/` hold no value a privacy rule flags, street
+  addresses included, unless `wiki/_pii-allowlist.yml` names it. That goes for the excerpt and the
+  reason of a dropped note, too. Of the rows from before, `athenaeum decisions scrub-pii --apply`
+  changes those in `_drops.jsonl` only (athenaeum#4490).
+- When the page of a batched merge is gone by the time the result is collected, the note
+  now stays in `raw/` and a later run reads it again. The other pages the note is about
+  wait for that run too, so none gets the note twice.
+- A caller of the MCP server who may not read a withheld value gets the fixed text
   `[sensitive:<rule> — value withheld]` where the page holds a pointer, in every tool's
-  answer. One value has one pointer on every page, so two equal pointers would tell such a
-  caller that two values are equal. This covers a server with `serve.sensitive_reads: off`
+  answer. This covers a server with `serve.sensitive_reads: off`
   (the `remote` profile) and a caller without read access to the place that keeps the
   values. The full-text index, the vector index and the keyword search hold the fixed text
   for every pointer, so no search finds a page by a pointer's id, the owner's included,
-  and the text a hook adds to a turn shows the fixed text. Run `athenaeum reindex` once
-  after the upgrade: until then an older index still holds the ids. That build writes
-  again only the pages with a pointer. Files, and the pages the owner reads on the command
+  and the text a hook adds to a turn shows the fixed text. Files, and the pages the owner reads on the command
   line and the local server, are as before (athenaeum#4510).
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
-  the search index now holds no raw intake note, and `athenaeum reindex` says so. Before, every note was
-  indexed, the ones marked `never` included. Compiled pages are indexed as
+  the search index holds no raw intake note, and `athenaeum reindex` says so. Compiled pages are indexed as
   before (athenaeum#4492).
 - Python code that builds a search index over raw intake folders must set a
   caller: without one, `refresh_search_indexes`, `build_fts5_index` and
@@ -185,7 +295,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   route, or `access.contact_details: protect`) still works as before, and now logs
   a deprecation warning that names the class and prints the privacy rule to use.
   `athenaeum doctor` shows the same. From 0.42.0, routing values on a pattern
-  match is refused. Keep the route for now: rules act only on the text of pages so far
+  match is refused. Keep the route for now: rules do not cover raw notes or the fields of pages that are there
   (athenaeum#3998).
 - `sensitivity.routing.classes.<name>.action` written as an unquoted `off`, `no`
   or `false` is now refused. It was ignored until now and the class was still
@@ -226,29 +336,20 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Added
 
 - **How the privacy rules read text (athenaeum#4490).** `git@host:path` and `ssh name@host` are
-  commands, not email addresses. A street at the end of a sentence is flagged without the full
-  stop. A link to a page that `wiki/_index.md` names is left as it
-  is. A `uid` flagged as an address or a written phone
-  number is replaced by a made one; digits alone stay. A frontmatter block that is a sentence, a
-  list or a number carries no label unless a line in it begins with the label's key. A rename rebuilds `wiki/_index.md` and names markdown links as well as wikilinks.
-  The hold message and the questions give the commands to run.
-  A later note that says a replaced uid finds its page. A link with the old uid does not. A
+  commands, not email addresses. A `uid` flagged as an address or a written phone
+  number is replaced by a made one; digits alone stay. A later note that says a replaced uid finds
+  its page. A link with the old uid does not. A rename rebuilds `wiki/_index.md` and names markdown
+  links as well as wikilinks. A
   `wiki/_pii-allowlist.yml` that cannot be read counts for nothing, and `status` and `doctor` say
   so. With git history on, a run still stops at its first commit, before it writes, as for any
   file it cannot read.
-- **A drop's excerpt follows the privacy rules like a page does (athenaeum#4490).** A marker
-  stands for each flagged value that the allowlist does not name, in the excerpt and the reason
-  of a row in `wiki/_drops.jsonl`.
 - **An allowlist entry that cannot be used is named (athenaeum#4490):** `athenaeum doctor` and
   the run give its line number, never its value.
 - `athenaeum privacy scrub` takes email addresses and phone numbers off pages compiled
   before the check before a write, and keeps each one off the wiki. It asks no model and
   counts only unless `--apply` is given. It leaves what you said is not
   private, and values that a setting stores nowhere (athenaeum#4003). It never prints a
-  value, and says where it keeps what it takes off. A compile no longer takes off an address
-  or number that no rule looks for: such a value stays on the page, and in questions and merge
-  proposals too. With a routed class a value now leaves a pointer and a record where it left a
-  gap.
+  value, and says where it keeps what it takes off.
 - Whole pages can be kept in a private store. A privacy rule with
   `select: {label: ...}` or `select: {page_type: ...}` and `to: {store: ...}` picks pages by
   their label or type; `privacy.labels.key` names the frontmatter key of the label (default
@@ -336,6 +437,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   record, and `place` says so. After a merge, `place --as own` means the person who stayed. With
   an `athenaeum.yaml` that lost its settings, both commands give that as the reason instead of "no
   parked suspect" (athenaeum#4517).
+- A question about whose a contact value is, or about the address of a sender, does not name a
+  person whose page is kept in a private store. For the first kind no question is asked: the run
+  says how many there are, and `athenaeum attribution show` shows each. For the second the full
+  question is in `whole-pages/_questions.md` of that store
+  (athenaeum#4486).
+- A question that a note raises about a public page does not quote the note in the public queue
+  when the same note gave text to a page that is kept private, as far as the model recognised
+  whom the note is about. The full question is in the private store (athenaeum#4486).
+- When a page moves to a private store, every open question and merge proposal that names it
+  by its uid or file name, or is about it, goes there too, not only one that quotes it (athenaeum#4486).
 - Frontmatter fields a note brings along are checked against the privacy rules too, each text
   and number in them on its own. One that is private, or not clear, leaves a pointer, and the
   rest of the field stays. When a setting names a private location for such values, the first
@@ -346,12 +457,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `private`, `not private` and `one by one`. `athenaeum decisions list --include-sensitive` shows
   the values a privacy question is about, and `read_entity` with `include_sensitive` also shows
   what is withheld in a frontmatter field (athenaeum#4000).
-- `not private` and `approve` are only taken from the owner's own command on this machine. Over
-  MCP and from an answer file they are refused for good, and the reply has the command to use
-  (athenaeum#4000).
+- `not private` and `approve` are only taken from the owner's own command on this machine, in a
+  terminal or with `athenaeum decisions answer --confirmed-by-owner`; the record of the answer says
+  which it was. Over MCP and from an answer file they are refused for good, and the reply has the
+  command to use (athenaeum#4000, athenaeum#4001).
 - `athenaeum decisions answer --shown-fingerprint current` answers a question about a withheld
   value as it is now, and prints it (athenaeum#4000).
-- `athenaeum privacy holds --json` is now an object: `holds` has the list it was before, and
+- `athenaeum privacy holds --json` prints an object: `holds` has the list of held writes, and
   `withheld` counts the values that wait (athenaeum#4000).
 - Values taken off a page that are in `excluded/` only because no setting names a place for
   their rule stay out of every commit athenaeum makes, like the attribution files beside them.
@@ -359,8 +471,6 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - When a run files contact values, a contact record that is not text is passed over with a
   warning instead of stopping the run. Reads that say whether somebody may be contacted
   still stop at such a file (athenaeum#3999).
-- Eval harness: layers for privacy decisions, with the public values that are hidden without a
-  question apart from everything else (athenaeum#3999, athenaeum#4000).
 - `privacy.labels` keeps a note with a stricter label off a looser page. The note goes to
   the private location `private_part` names and the page gets a pointer to it; the note is
   not sent to the merge model for that page, and no page's label changes. A label that
@@ -375,20 +485,33 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   counts as a label. A page that will not take the pointer gets the note tried a few times
   and then set aside, as for a page that cannot be written; a full or read-only disk is
   waited out. The drop ledger calls the note by its card too, and `drops restore` takes that name or the note's own. An answer about such a note is held and never re-submitted as an unlabelled note. A record of a structured note that cannot be parsed counts as the strictest label, and `remember` keeps a written label with no `privacy.labels.order` too. Off unless `order`, `unlabelled` and
-  `private_part` are set; before this, `privacy.labels` was refused. See
+  `private_part` are set. See
   [privacy rules](docs/guides/privacy-rules.md) (athenaeum#4490).
-- Eval harness: a layer for privacy decisions that reports how often a private value is
-  wrongly cleared apart from everything else (athenaeum#3999).
 - What you answer about a withheld value holds. Each row of `wiki/_privacy_clears.jsonl` has a
-  seal made with the store's key, so a row that somebody changed lets no value stay. `not private`
-  and `approve` need a terminal, or `athenaeum decisions answer --confirmed-by-owner`, and the
-  record of the answer says which it was. `private` to a question that was left open by a stopped
+  seal made with the store's key, so a row that somebody changed lets no value stay. `private` to a question that was left open by a stopped
   `not private` takes the value off the page again, and a run closes such a question when it has
   finished the answer. See [Who is trusted with
   what](docs/guides/privacy-rules.md#who-is-trusted-with-what) (athenaeum#4000, athenaeum#4001).
+- Eval harness: layers for privacy decisions, which report apart from everything else how often a
+  private value is wrongly cleared, and which public values are hidden without a question
+  (athenaeum#3999, athenaeum#4000).
 
 ### Fixed
 
+- `read_entity` and `athenaeum entity` name the file of a contact record only together with the
+  contact details. Without them `contact_record_path` is `null`, unless the page itself is the
+  record, and the new field `contact_record`
+  says whether there is a record.
+- The label that says where a raw note came from can be read back whatever frontmatter the note
+  has. Where the note's own block takes no line, the label stands in a block above it, and only
+  that one counts. A note an older version labelled in a block that cannot be read counts as one
+  from somebody else.
+- `athenaeum doctor` names the notes for a private place that wait or were set aside, from the
+  first failed try, and says what to do about them.
+- A split names no page that goes to a private store on a public page, in a queued question or in
+  the record of refused links, and a large page that belongs in a private store is not split.
+  `athenaeum status --scan` counts and lists the pages whose `related:` names a page in a private
+  store, and the nightly run says how many large pages it leaves alone for that reason.
 - `athenaeum run` that has no right to a file or folder it needs ends with one
   line and exit 1, not a traceback. `doctor` warns when something that is no file stands in
   place of `wiki/_pii-allowlist.yml`. A later note finds the page made for a flagged `uid` also
@@ -398,7 +521,6 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   system waits. A list of private places that cannot
   be read, or is no regular file, is taken as damaged: the notes that may need it wait, and the
   run does not stop (athenaeum#4490).
-
 - **A note nothing is made from leaves a trace in batch mode too** (athenaeum#4542). In `--batch-mode` a note the classifier assigned to nothing was deleted without a row in the drop ledger, so `athenaeum drops restore` could not find it, a note with a stricter label also got no card, and `librarian.drop_action: quarantine` was not applied. Both ways of running now write the same row and card. Also, the synchronous run checks whether a label changed before it checks a page for held values, as batch does, so a page that is not written records no hold.
 - A do-not-email mark counts on whichever contact record of a person it is. Versions up to 0.39.1
   read the first of several records only, so a mark on another one was not seen until a nightly run
@@ -418,8 +540,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `athenaeum doctor` names the people whose mark an earlier fold lost, in the row
   `do_not_email_marks`: look at them once after the update (athenaeum#4556).
 - A contact record is only ever the one of the person its `uid` names. A new record whose file name
-  is taken by somebody else gets another name, where versions 0.22.43 to 0.39.1 wrote into that
-  file and changed its `uid`. This holds for every command that makes a contact record. Two runs
+  is taken by somebody else gets another name. This holds for every command that makes a contact record. Two runs
   that file one address under `emails` for two people at the same moment give it to the first one
   only. `athenaeum storage migrate-pii --rename-name-email` no longer
   replaces a page or a contact record of somebody with the new name, and no longer removes a page
@@ -465,6 +586,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A batch run that a later run collects no longer sends a merge request for a
   person the note was only offered as a hint. It costs one request less, and the
   page is changed only when the classify result names it (athenaeum#4513).
+- A value in `athenaeum.yaml` with a YAML tag that does not fit it, such as `!!bool text`, is
+  reported as "a value in it cannot be read", without the value.
 - `athenaeum doctor` now warns, in the `attribution_files` row, when a place your
   settings chose holds attribution files or withheld values that git ignores, so they
   are never committed: an edited `.gitignore` block, or a line of your own. It covers
@@ -488,7 +611,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   not be read, and `multi_target_divergence` counts the records it could not read. A
   committed link that leads out of the repository stays a warning until you take it out
   of git and list it in `.gitignore` (athenaeum#4508).
-- `athenaeum doctor` now contacts no remote and starts no file system monitor, hook or
+- `athenaeum doctor` now contacts no git remote and starts no file system monitor, hook or
   signature program: an object a partial clone lacks is reported as not read. In a
   parent repository it runs no filters, and reports the files they cover as not read
   (athenaeum#4508). A `raw` folder committed as a link to another folder of the
@@ -496,7 +619,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum doctor` output is harder to misread: characters that do not print, such as
   a line break in a file name, are written as escapes, and the
   `undeclared_vault_data` and `multi_target_divergence` rows give counts and locations
-  in place of record names (athenaeum#4508).
+  (athenaeum#4508).
 - A note or page with a very long unbroken word, such as pasted base64 data, no longer holds
   up a run. The search for email addresses took time with the square of the word's length;
   now it grows with the length, and finds the same addresses. The same is true for a street
@@ -507,21 +630,80 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `athenaeum storage lint-pii` and `migrate-pii`, `athenaeum outbound-lint`, the drop log, the
   merge queue, sync and the privacy rules. A phone number beside a UUID is still found
   (athenaeum#4002).
+- A page type that a `storage.routes` rule keeps whole in a private location is kept there
+  whatever starts the page: structured notes and `athenaeum owner set` write it there, as
+  compile does for other notes. When the location cannot take it, the note waits in `raw/`.
+  When it already has the page, the note stays there too, and after three tries `athenaeum
+  doctor` counts it as held until you change it. A merge answer or a correction that would have to
+  start such a page is refused, and no page is made of auto-memory notes when that type is
+  kept private. If you have such a rule, look for pages of the type in `wiki/`: they are not
+  moved by themselves. [Routing](docs/modules/routing.md#whole-pages-in-a-vault) says how to
+  move them, and `athenaeum doctor` counts them (row `pages_kept_elsewhere`). Without such a
+  rule nothing changes.
+- Of a note whose `type:` is kept out of the search index only a new page of that type is made.
+  When the note is also about something else, the whole note is kept on a card in that private
+  location. Each page in `wiki/` it is about gets one line that points to the card, and you are
+  asked about a page of another type that was not made. When no page of the type comes of the
+  note, or the location is not marked `sensitive`, nothing is written from it, and it stays in
+  `raw/`, outside commits. This holds for auto-memory files as
+  well, and for a type in a list, in rows of JSON or in frontmatter that cannot be read. It
+  also holds for a note that `remember` or another command writes. `recall` and
+  `enumerate_entities` show such a raw file at most to a caller who may read that location.
+  Several types in one text, `entity_type` and records of JSON over several lines count too.
+- A note that an interrupted run had already made into a private page is removed when the page
+  has all of its text. A later note about such a page is tried three times and then waits, in
+  batch mode as well.
+- `athenaeum doctor` counts quarantined files, memory pages and committed raw files made of notes
+  whose type is kept private. The committed list of failed notes does not name such a note.
+- With a privacy rule for whole pages, or a type kept in a private place, `recall` shows a note
+  that waits to be compiled to callers without the right to every private place only after a run
+  has finished on that machine. A server with a cache folder of its own does not show them.
+- Every other auto-memory file is screened before it is compiled, also one that gives no page
+  type.
+- The frontmatter of a note or page is read also when blank lines, a byte order mark or
+  an HTML comment stand before it, by every command. `remember` adds its fields to that block and
+  writes the stricter of two `access:` levels. While a privacy rule selects pages by label, a
+  note whose frontmatter cannot be read is not compiled and not committed, and `athenaeum
+  doctor` names it.
+- A note about a page in `wiki/` whose type is kept out of the search index waits until that
+  page has moved or the setting has changed, and is then tried again by itself.
+- When a page for a private location cannot be made or written, the note stays in `raw/`. A page
+  that is kept there whole keeps the email addresses and phone numbers in its text.
+- The letter case of a page type in `storage.routes` and `storage.mapping` no longer matters.
+  Two settings that send one type, in two spellings, to different places are refused at load.
+- A structured note or a correction of a type that is sent to another searched store starts its
+  page there, as other notes do. One of a type sent to a location that is neither searched nor
+  marked `sensitive` stays in `raw/`.
 - `athenaeum doctor` no longer starts git for every committed raw file, which took
   minutes on a store with thousands of them. With a routing or discard rule
   configured, the `raw_values_in_history` row now reads them through a few shared git
   processes, and reports the same paths and classes. Files git fails to read, and
   files with unusual names (such as one with a line break), still get git processes
   of their own. Permission is still asked file by file (athenaeum#4504).
-- A search index rebuild now removes a raw note the relevance policy marks
-  `never` when an earlier build let it in: after the policy changed, or after a
-  build that ran without it. With a policy in place, the first rebuild after
+- A search index rebuild also removes a raw note that a changed relevance policy marks
+  `never`. With a policy in place, the first rebuild after
   upgrading reads each indexed raw note once per index (twice with the vector
   backend) (athenaeum#4492).
 - `athenaeum doctor` now fails on a `relevance-policy.md` that cannot be read
   (athenaeum#4492).
 - When a store lies below a folder that is itself called `_attribution`, a commit athenaeum
   makes in the repository around it leaves out the attribution files too (athenaeum#3999).
+
+### Security
+
+- Remote callers without the right to read contact details get a fixed text in place of each value
+  a privacy rule withholds. They are not told of questions about whose an address is
+  (athenaeum#4510).
+- In a note that is not compiled yet, every remote caller gets the fixed text in place of each value
+  a rule flags. A search for such a caller looks at the note as it is shown.
+- Each item of the decision queue has an id of its own for remote callers, and other long hexadecimal
+  words are `[id withheld]`.
+- Log lines show email addresses and phone numbers half masked.
+- A store that had settings writes nothing when `athenaeum.yaml` is missing or empty, and
+  `athenaeum serve --transport http` does not start (athenaeum#4552).
+- A do-not-email mark counts on whichever contact record of a person it is (athenaeum#4550).
+
+See [What remote callers see](docs/guides/upgrading.md#what-remote-callers-see).
 
 ## [0.39.1] - 2026-12-29
 

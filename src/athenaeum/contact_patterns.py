@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import re
 import string
-from collections.abc import Iterator
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import islice
 from typing import Any
@@ -29,10 +30,12 @@ __all__ = [
     "LABELED_IDENTIFIER_PREFIXES",
     "PHONE_RE",
     "PII_FLAG",
+    "UUID_PATTERN",
     "VERIFIED_NON_RFC_BOUNCE_VERDICTS",
     "detect_bounce_verdict_fact",
     "detect_hard_bounce_fact",
     "find_bare_smtp_5xx_code",
+    "find_cut_value",
     "find_first_email",
     "find_hard_bounce_code",
     "find_inline_emails",
@@ -44,10 +47,12 @@ __all__ = [
     "has_labeled_identifier_prefix",
     "is_decimal_number",
     "is_embedded_bare_digit_run",
+    "is_joined_address",
     "is_excluded_phone_shape",
     "is_pii_flagged",
     "is_port_range",
     "iter_email_spans",
+    "iter_joined_email_spans",
     "iter_phone_spans",
     "normalize_identifier",
     "normalize_phone_token",
@@ -87,21 +92,70 @@ def iter_email_spans(source: str) -> Iterator[tuple[int, int]]:
     The matches of ``EMAIL_RE.finditer(source)``, in time that grows with the length of the
     text: it goes from one ``@`` to the next, and no character is read for two of them.
     """
+    return _email_spans(source, join=False)
+
+
+def iter_joined_email_spans(source: str) -> Iterator[tuple[int, int]]:
+    """:func:`iter_email_spans`, with no address left over.
+
+    Where an address is written straight after another one, the domain of the first takes
+    in the second one's local part. The span then runs to the end of the second.
+    """
+    return _email_spans(source, join=True)
+
+
+def _email_spans(source: str, *, join: bool) -> Iterator[tuple[int, int]]:
     free = 0  # where the text after the last ``@`` or the last address starts
+    held: tuple[int, int] | None = None
     at = source.find("@")
     while at != -1:
         start = free + len(source[free:at].rstrip(_EMAIL_LOCAL_CHARS))
+        joined = join and held is not None and start == at == held[1]
         free = at + 1
-        if start < at and (domain := _EMAIL_DOMAIN_RE.match(source, at + 1)):
+        if (start < at or joined) and (domain := _EMAIL_DOMAIN_RE.match(source, at + 1)):
             free = domain.end()
-            yield start, free
+            if joined:
+                assert held is not None
+                held = (held[0], free)
+            else:
+                if held is not None:
+                    yield held
+                held = (start, free)
         at = source.find("@", free)
+    if held is not None:
+        yield held
+
+
+def is_joined_address(value: str) -> bool:
+    """Whether *value* is addresses written together, with nothing between them.
+
+    Where one ends and the next starts cannot be told, so nothing that allows an address
+    by its end allows such a value.
+    """
+    return value.count("@") > 1
 
 
 def find_first_email(text: str) -> str | None:
     """The first email address in *text*, or ``None``."""
-    span = next(iter_email_spans(text), None)
+    span = next(iter_joined_email_spans(text), None)
     return None if span is None else text[span[0] : span[1]]
+
+
+#: What is left of a value where a text was cut: an address, its first part when that has a
+#: dot and is no file name, or a number.
+_CUT_VALUE_RE = re.compile(
+    r"(?:[^\s\[\]@]*@[^\s\[\]…]*?|[+(]?\d[\d ().-]{5,}?|\+\d[\d ().-]*?"
+    r"|(?<![^\s(<\"'])[A-Za-z][\w+-]*(?:\.(?!(?:md|jsonl?|ya?ml|txt|pdf|csv|py)\b)[\w+-]+)+)"
+    r"\Z"
+)
+
+
+def find_cut_value(text: str, start: int, end: int) -> int | None:
+    """Where what is left of an address or a number begins that ends at *end*, a place where
+    *text* was cut, not looking before *start*; ``None`` when there is none."""
+    found = _CUT_VALUE_RE.search(text, start, end)
+    return None if found is None else found.start()
+
 
 # A conservative phone-shaped token: 7+ digits allowing common separators
 # (spaces, dashes, dots, parens) and an optional leading '+' or '('.
@@ -626,6 +680,15 @@ def is_decimal_number(candidate: str) -> bool:
     return len(parts) == 2 and all(p.isdigit() and p for p in parts)
 
 
+def _is_plus_decimal(candidate: str) -> bool:
+    """Whether the digits after a ``+`` are a decimal number (``+7.07106781``).
+
+    The one-digit country codes, 1 and 7, take ten digits, so ``+1.4155550134`` stays.
+    """
+    head, _, tail = candidate.partition(".")
+    return len(head) == 1 and tail.isdigit() and not (head in ("1", "7") and len(tail) == 10)
+
+
 def is_port_range(candidate: str) -> bool:
     """True when *candidate* is an ``NNNN-NNNN`` port range (issue athenaeum#2031).
 
@@ -724,6 +787,7 @@ def is_excluded_phone_shape(token: str) -> bool:
         or _is_isbn13(candidate)
         or (not has_plus and _is_epoch_millis(candidate))
         or (not has_plus and is_decimal_number(candidate))
+        or (has_plus and _is_plus_decimal(candidate))
         or (
             not has_plus
             and "(" not in candidate
@@ -934,6 +998,11 @@ def _trimmed_phone_spans(token: str) -> Iterator[tuple[int, int]]:
 #: How much text in front of a number the label rules look at. They read at most
 #: the last 160 characters; copying all of it for each number is quadratic.
 _LABEL_WINDOW = 200
+_EXPONENT_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?[eE][+-]?\Z")
+#: What can be an exponent: ``Apt 3E+1 415 555 0134`` holds a phone.
+_PLAIN_NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_COUNTRY_CODE_RE = re.compile(r"\+[1-9]")
+_PHONE_DOT_RE = re.compile(r"(?<![A-Za-z0-9])(?:tel|phone|mobile|mob|cell|fax)\.\Z", re.IGNORECASE)
 
 
 def _is_other_identifier(
@@ -944,7 +1013,14 @@ def _is_other_identifier(
     *surroundings* holds *source*, and what earlier calls read of it.
     """
     token = source[start:end]
-    preceding = source[max(0, start - _LABEL_WINDOW) : start]
+    preceding = source[max(0, start - _LABEL_WINDOW) : start].replace(VALUE_CUT, "")
+    if _PLAIN_NUMBER_RE.fullmatch(token) and _EXPONENT_RE.search(
+        preceding, max(0, len(preceding) - 24)
+    ):
+        return True  # ``1e+3424967845``
+    # A country code, or ``Tel.`` in front, says it is a phone, whatever label stands there.
+    if _COUNTRY_CODE_RE.match(token) or _PHONE_DOT_RE.search(preceding[-8:]):
+        return False
     # `QBO realm 1008563730`, GA4 `stream 5139685489`, `ISBN 978…` (athenaeum#732).
     if has_labeled_identifier_prefix(preceding):
         return True
@@ -969,9 +1045,215 @@ def _is_other_identifier(
 
 #: A UUID, such as the session ids in the footnotes athenaeum writes. A letter or digit
 #: beside it makes it something else; a hyphen, a slash or a dot does not.
-_UUID_RE = re.compile(
-    r"(?<![0-9A-Za-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9A-Za-z])", re.IGNORECASE
+UUID_PATTERN: str = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_UUID_RE = re.compile(rf"(?<![0-9A-Za-z]){UUID_PATTERN}(?![0-9A-Za-z])", re.IGNORECASE)
+
+
+# ---------------------------------------------------------------------------
+# Values written against each other or against a word, with no gap
+# ---------------------------------------------------------------------------
+#
+# The patterns above ask for a gap, or at least no letter or digit, at both ends
+# of a value. Two values written together hide each other. The text is read a
+# second time with a mark at each place where a value of a certain shape starts
+# or ends, so every rule above applies to it unchanged. The first reading is
+# kept: the second can only add.
+
+#: Put between two values for the second reading. No pattern here crosses it.
+VALUE_CUT = "\x00"
+
+#: A number whose start and end its own shape shows.
+_SHAPED_NUMBER_RE = re.compile(
+    rf"(?:{_PLUS_ONE}|\+33{_PHONE_SEP}?(?:\(0\){_PHONE_SEP}?)?[1-9]"
+    rf"(?:{_PHONE_SEP}\d{{2}}){{4}}"
+    r"|1(?P<one>[-.])[2-9]\d{2}(?P=one)\d{3}(?P=one)\d{4})"
+    rf"|(?P<open>\+[2-9](?:(?:[-.]|{_INLINE_SPACE})?\d){{8,13}})"
+    rf"|\(\d{{3}}\){_PHONE_SEP}?\d{{3}}{_PHONE_SEP}?\d{{4}}"
+    r"|\d{3}(?P<sep>[-.])\d{3}(?P=sep)\d{4}"
 )
+#: The words a street address ends on, and the start of one: ``12 Maple``.
+STREET_TYPES: tuple[str, ...] = (
+    "Street", "St",
+    "Avenue", "Ave",
+    "Boulevard", "Blvd",
+    "Drive", "Dr",
+    "Lane", "Ln",
+    "Road", "Rd",
+    "Court", "Ct",
+    "Place", "Pl",
+    "Way",
+    "Terrace", "Ter",
+    "Circle", "Cir",
+    "Parkway", "Pkwy",
+    "Square", "Sq",
+    "Trail", "Trl",
+    "Highway", "Hwy",
+)
+#: A number, a name and a street type: enough to tell that a number beside it is another
+#: value. The street recogniser of :mod:`athenaeum.sensitivity` decides what is an address.
+_STREET_LIKE_RE = re.compile(
+    r"(?<!\d)\d{1,6}[^\S\r\n]+(?:[A-Z][A-Za-z'\-]{0,30}[^\S\r\n]+){1,4}"
+    rf"(?:{'|'.join(sorted(STREET_TYPES, key=len, reverse=True))})(?:(?![a-z])|(?=x\d))\.?"
+)
+#: Where an address can end after its street type: a unit, or a state and ZIP code.
+_ADDRESS_END_RE = re.compile(
+    r"(?<![A-Za-z])(?:(?:Apartment|Apt|Suite|Ste|Unit)\.?[^\S\r\n]{1,3}\d{1,4}[A-Z]?"
+    r"|[A-Z]{2}[^\S\r\n]{1,3}\d{5}(?:-\d{4})?)"
+)
+_BARE_NUMBER_RE = re.compile(
+    rf"(?<!\d)\d{{{BARE_PHONE_MIN_DIGITS},{_BARE_PHONE_MAX_DIGITS}}}(?!\d)"
+)
+
+
+#: What may stand between a bare run of digits and another value for the two to count
+#: as written together: nothing, punctuation, ``x``, ``or``, ``tel:``.
+BETWEEN_VALUES_RE = re.compile(r"(?:x|[^\w\n]{0,2}(?:or|tel)[^\w\n]{0,2}|(?:[^\w\n]|_){0,3})", re.I)
+_LONE_ONE_RE = re.compile(r"(?<!\d)1[-.]\Z")  # ``1-(100) 200-3000`` is one code
+#: A digit written on with a hyphen or a dot: part of the same longer number.
+_JOINED_DIGIT_RE = re.compile(r"[-.]\d")
+_DIGIT_JOINED_RE = re.compile(r"\d[-.]\Z")
+#: More digits after a gap, which a number of no set length may own.
+_MORE_DIGITS_RE = re.compile(rf"{_INLINE_SPACE}?\d")
+_DIGIT_GAP_RE = re.compile(rf"\d(?:[-.]|{_INLINE_SPACE})\Z")
+#: The text before a number that makes it part of an address or an id of a machine.
+_ID_LEAD_RE = re.compile(
+    r"(?:://[^\s)\]]*|(?:(?!or|el)[A-Za-z]{2}|[A-Za-z][_=#\-])[0-9_\-]*)\Z"
+)
+#: A hash or record id: its digits are never a number.
+_HEX_ID_RE = re.compile(r"(?<![0-9a-f])(?=[0-9]*[a-f])[0-9a-f]{16,}(?![0-9a-f])")
+
+
+#: A number between underscores, as markdown writes italics.
+_UNDERSCORED_RE = re.compile(
+    rf"(?<!\w)(_{{1,3}})([+(]?\d(?:[\d\-.()]|{_INLINE_SPACE}){{5,}}\d)\1(?!\w)"
+)
+#: The digits an address starts with, where a number before it runs on into them.
+_LEADING_DIGITS_RE = re.compile(r"\d{2,}(?=[A-Za-z])")
+
+
+def _near(before: int, after: int, source: str) -> bool:
+    return 0 <= after - before <= 8 and bool(BETWEEN_VALUES_RE.fullmatch(source, before, after))
+
+
+def _value_cuts(source: str, found: list[tuple[int, int]]) -> list[int]:
+    """Where to mark *source* for the second reading, in order.
+
+    *found* is what the first reading reports.
+    """
+    source = _HEX_ID_RE.sub(lambda m: "x" * len(m[0]), source)
+    shaped = list(_SHAPED_NUMBER_RE.finditer(source))
+    emails = list(iter_joined_email_spans(source))
+    bare = [m.span() for m in _BARE_NUMBER_RE.finditer(source)]
+    streets = [
+        m.span() for pattern in (_STREET_LIKE_RE, _ADDRESS_END_RE) for m in pattern.finditer(source)
+    ]
+    # A digit beside a shaped number means a longer number, unless it belongs to
+    # a value of its own.
+    starts = {m.start() for m in shaped} | {a for a, _b in bare}
+    ends = {m.end() for m in shaped} | {b for _a, b in [*bare, *emails, *streets]}
+    cuts: set[int] = set()
+    for m in shaped:
+        start, end = m.span()
+        # ``+1`` and ``(415)`` shapes are whole: digits joined to them are another value.
+        whole = m[0].startswith(("+1", "("))
+        joined = _DIGIT_JOINED_RE.search(source, max(start - 2, 0), start)
+        if whole and not _LONE_ONE_RE.search(source, max(start - 3, 0), start):
+            joined = None
+        freed = start in ends or (joined and start - 1 in ends)
+        if source[start] == "+" or freed or not (source[start - 1 : start].isdigit() or joined):
+            cuts.add(start)
+        goes_on = m.group("open") is not None and _MORE_DIGITS_RE.match(source, end)
+        goes_on = goes_on or (not whole and _JOINED_DIGIT_RE.match(source, end))
+        freed = end in starts or (goes_on and end + 1 in starts)
+        if freed or not (source[end : end + 1].isdigit() or goes_on):
+            cuts.add(end)
+    glued: set[int] = set()
+    for start, end in emails:
+        cuts.update((start, end))
+        # ``020 7946 0958sam@example.org``: the number goes on into the address.
+        digits = _LEADING_DIGITS_RE.match(source, start)
+        if digits and _DIGIT_GAP_RE.search(source, max(start - 2, 0), start):
+            glued.add(start)
+            cuts.add(digits.end())
+    for m in _UNDERSCORED_RE.finditer(source):
+        cuts.update(m.span(2))
+    # A bare run against a word alone stays an id. Beside a value that shows what it is,
+    # it is cut free; two bare runs do not speak for each other.
+    bare_spans = set(bare)
+    marked = [span for span in found if span not in bare_spans and source[span[0]] == "+"]
+    values = [*(m.span() for m in shaped), *emails, *streets, *marked]
+    before = sorted({end for _start, end in values})
+    after = sorted({start for start, _end in values})
+    for start, end in bare:
+        left = bisect_right(before, start) - 1
+        right = bisect_left(after, end)
+        lead = before[left] if left >= 0 else 0
+        if _ID_LEAD_RE.search(source, max(lead, start - 200), start):
+            continue
+        if (left >= 0 and _near(before[left], start, source)) or (
+            right < len(after) and _near(end, after[right], source)
+        ):
+            cuts.update((start, end))
+    inside = [m.span() for m in shaped]
+    begins = [a for a, _b in inside]
+
+    def splits_a_number(cut: int) -> bool:
+        index = bisect_left(begins, cut) - 1
+        return index >= 0 and cut < inside[index][1]
+
+    # An address that starts inside what looks like a number ends the number there.
+    addresses = {m.start() for m in _STREET_LIKE_RE.finditer(source)}
+    cuts |= {a for a in addresses if source[a - 1 : a] in ("-", ".")}
+    return sorted(
+        c
+        for c in cuts - glued
+        if 0 < c < len(source) and (c in addresses or not splits_a_number(c))
+    )
+
+
+def cut_text(source: str, cuts: list[int]) -> tuple[str, Callable[[int], int]]:
+    """*source* with :data:`VALUE_CUT` at each of *cuts*, and the way back.
+
+    The second item turns a position in the new text into one in *source*.
+    """
+    edges = [0, *cuts, len(source)]
+    marked = VALUE_CUT.join(source[a:b] for a, b in zip(edges, edges[1:]))
+    places = [cut + index for index, cut in enumerate(cuts)]
+    return marked, lambda position: position - bisect_left(places, position)
+
+
+def join_spans(
+    first: list[tuple[int, int]], second: Iterable[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """*first*, widened or added to by *second*, so that no two overlap."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted({*first, *second}):
+        if merged and start < merged[-1][1]:
+            # Two readings of one place: keep all of both.
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+#: What any capture with enough digits holds (:data:`PHONE_RE`, :func:`has_enough_digits`).
+_SEVEN_DIGITS_RE = re.compile(r"\d(?:[\s\-.()]*\d){6,}")
+
+
+def _number_lines(source: str) -> list[tuple[int, int]]:
+    """The lines of *source* that can hold a phone number, those that touch joined."""
+    lines: list[tuple[int, int]] = []
+    for m in _SEVEN_DIGITS_RE.finditer(source):
+        if lines and m.end() <= lines[-1][1]:
+            continue  # its line is in already; looking for its ends again is quadratic
+        start = source.rfind("\n", 0, m.start()) + 1
+        end = source.find("\n", m.end())
+        end = len(source) if end == -1 else end
+        if lines and start <= lines[-1][1] + 1:
+            lines[-1] = (lines[-1][0], max(end, lines[-1][1]))
+        else:
+            lines.append((start, end))
+    return lines
 
 
 def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
@@ -995,7 +1277,30 @@ def iter_phone_spans(source: str) -> Iterator[tuple[int, int]]:
     worse than reporting an id.
 
     The digits of a UUID are never a number. A number that stands beside one is found.
+    A number written against another value or a word is found where its own shape shows
+    where it starts and ends; a bare run of digits against a word stays an id.
     """
+    lines = _number_lines(source)
+    if not lines:
+        return
+    found = list(_read_phone_spans(source))
+    # What stands on other lines marks nothing on these, so only these are looked at again.
+    cuts: list[int] = []
+    for start, end in lines:
+        line = _UUID_RE.sub(lambda m: "x" * len(m[0]), source[start:end])
+        there = [(a - start, b - start) for a, b in found if start <= a and b <= end]
+        cuts.extend(start + cut for cut in _value_cuts(line, there))
+    if not cuts:
+        yield from found
+        return
+    marked, back = cut_text(source, cuts)
+    yield from join_spans(
+        found, [(back(start), back(end)) for start, end in _read_phone_spans(marked)]
+    )
+
+
+def _read_phone_spans(source: str) -> Iterator[tuple[int, int]]:
+    """One reading of *source*, for :func:`iter_phone_spans`."""
     # Letters of the same length: no digit of a UUID can be a part of a capture, and every
     # position stays what it is in *source*.
     without_uuids = _UUID_RE.sub(lambda m: "x" * len(m.group()), source)
@@ -1038,7 +1343,7 @@ def is_pii_flagged(meta: dict[str, Any] | None) -> bool:
 def find_inline_emails(text: str) -> list[str]:
     """Return every email-shaped token found in *text*, in order, deduped."""
     text = text or ""
-    return list(dict.fromkeys(text[start:end] for start, end in iter_email_spans(text)))
+    return list(dict.fromkeys(text[start:end] for start, end in iter_joined_email_spans(text)))
 
 
 # ---------------------------------------------------------------------------
@@ -1334,5 +1639,7 @@ def is_service_address(token: str) -> bool:
     normalized = token.strip().lower()
     if normalized in SERVICE_ADDRESSES:
         return True
+    if is_joined_address(normalized):
+        return False
     domain = normalized.rsplit("@", 1)[-1] if "@" in normalized else ""
     return domain in SERVICE_ADDRESS_DOMAINS

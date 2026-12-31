@@ -269,11 +269,19 @@ def scan_outbound_text(text: str, *, allowlist: Allowlist | object = None) -> li
             continue
         assert cm.match.span is not None  # built-in recognisers always set span
         start, end = cm.match.span
-        if any(start < e and s < end for s, e in email_spans):
-            continue  # digits living inside an email match; already reported
+        # Digits inside an email match are already reported. A number that only
+        # runs into one, with no gap between them, is reported for the rest.
+        for s, e in email_spans:
+            if s <= start < e:
+                start = e
+            if start < end and start < s < end:
+                end = s
+        end = start + len(source[start:max(start, end)].rstrip(" .-("))
+        if not any(ch.isdigit() for ch in source[start:end]):
+            continue
         line, column = _locate(start, line_starts)
         findings.append(
-            PiiFinding(PII_KIND_PHONE, cm.match.value, start, end, line, column)
+            PiiFinding(PII_KIND_PHONE, source[start:end], start, end, line, column)
         )
 
     findings.sort(key=lambda f: f.start)

@@ -29,12 +29,15 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import logging
 import os
 import re
 import secrets
+import unicodedata
 import warnings
 from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -524,7 +527,7 @@ def slugify(name: str) -> str:
 
 # The closing delimiter is followed by a line break, or ends the text (athenaeum#4151).
 _FM_RE = re.compile(
-    r"^---\s*\r?\n(.*?)\r?\n---(?:\s*\r?\n|[^\S\r\n]*\Z)", re.DOTALL
+    r"---\s*\r?\n(.*?)\r?\n---(?:\s*\r?\n|[^\S\r\n]*\Z)", re.DOTALL
 )
 
 #: The libyaml-backed safe loader, when this PyYAML build ships one (issue
@@ -649,6 +652,194 @@ def _safe_load_frontmatter(block: str) -> Any:
     return _pure_safe_load(block)
 
 
+#: What may stand before the opening fence and is no text of the note: space, blank lines,
+#: invisible characters, a byte order mark, comments of HTML.
+_BEFORE_FENCE = re.compile(
+    "(?:[\\s\u00ad\u200b-\u200f\u2060\ufeff]+|<!--.*?-->)+", re.DOTALL
+)
+#: Lines that are comments in YAML, and headings in Markdown.
+_HASH_LINES = re.compile(r"(?:(?:#|//)[^\n]*\n\s*)+")
+#: More blocks than this at the head of a note are text.
+_MAX_BLOCKS = 5
+
+
+def text_start(text: str) -> int:
+    """Where the first thing that is text of the note stands."""
+    if text[:1] == "-":
+        return 0
+    before = _BEFORE_FENCE.match(text)
+    return before.end() if before else 0
+
+
+def frontmatter_start(text: str) -> int:
+    """Where the frontmatter block of *text* starts; 0 when it has none (athenaeum#3174).
+
+    The one place that decides it. Blank lines, spaces, invisible characters and HTML
+    comments before the fence are passed over when a block that reads as fields follows.
+    """
+    at = text_start(text)
+    if not at or not text.startswith("---", at):
+        return 0
+    m = _FM_RE.match(text, at)
+    try:
+        fields = _safe_load_frontmatter(m.group(1)) if m else None
+    except yaml.YAMLError:
+        return 0
+    return at if fields and isinstance(fields, dict) else 0
+
+
+def opens_frontmatter(text: str) -> bool:
+    """Whether *text* begins with an opening fence, so that a block was meant."""
+    return text.startswith("---", text_start(text))
+
+
+def match_frontmatter(text: str) -> "re.Match[str] | None":
+    """The frontmatter block of *text* with its fences; group 1 is what is between them."""
+    return _FM_RE.match(text, frontmatter_start(text))
+
+
+def note_blocks(text: str) -> tuple[list[dict[str, object]], str | None]:
+    """Every block of fields at the head of the note *text*, and what stands there and was
+    meant as one but cannot be read, else ``None`` (athenaeum#3174).
+
+    A block can hide another: ``remember``, or the stamp of where a note came from, once put
+    one on top of a note whose own block it did not see. A block below comment lines is seen
+    too. A rule that asks what a note says of itself asks all of them.
+    """
+    records, unread = json_records(text)
+    if records or unread is not None:
+        return records, unread
+    blocks: list[dict[str, object]] = []
+    rest = text
+    while len(blocks) < _MAX_BLOCKS:
+        meta, body = parse_frontmatter(rest)
+        if not isinstance(meta, dict) or not meta:
+            break
+        blocks.append(meta)
+        rest = body
+    own = any(meta.get(key) for meta in blocks for key in ("uid", "type", "name"))
+    if _is_broken_block(rest, only_named=own):
+        return blocks, rest
+    # A block can follow comments or headings, or have the end of the first as its start.
+    head = rest[text_start(rest) :]
+    lines = _HASH_LINES.match(head)
+    after = head[lines.end() :] if lines else head
+    if lines and _is_broken_block(after, only_named=True):
+        return blocks, after
+    if blocks and _SAYS_WHAT_IT_IS.match(after):
+        after = f"---\n{after}"
+    meta, _body = parse_frontmatter(after) if lines or after is not head else ({}, "")
+    if isinstance(meta, dict) and meta:
+        blocks.append(meta)
+    return blocks, None
+
+
+#: A field that says what a note is or who may read it, at the start of a line or in braces.
+_SAYS_WHAT_IT_IS = re.compile(
+    r"""(?:^|[{,])[ \t]*(?:[-?][ \t]+)*["']?(?:entity_type|type|access|metadata)["']?\s*:""",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FIELD_FIRST = re.compile(r"""\s*(?:["'?&{!]|- |[^\s:#]+[ \t]*:(?:\s|$))""")
+
+
+def _is_broken_block(text: str, *, only_named: bool) -> bool:
+    """Whether *text* starts with a block of fields that cannot be read.
+
+    People also draw a line with ``---``. It is a block when it names a field of
+    :data:`_SAYS_WHAT_IT_IS`, with *only_named* only when it is closed too; without
+    *only_named*, also when it is closed, starts with any field and does not load as a list
+    or a sentence.
+    """
+    if not has_unreadable_frontmatter(text):
+        return False
+    # However its lines end.
+    inner = "\n".join(text[text_start(text) :].splitlines()).partition("\n")[2]
+    inner, closed, _rest = inner.partition("\n---")
+    seen = "".join(char for char in inner if unicodedata.category(char) != "Cf")
+    return bool(
+        (_SAYS_WHAT_IT_IS.search(seen) and (closed or not only_named))
+        or (
+            not only_named
+            and closed
+            and _FIELD_FIRST.match(seen)
+            and non_mapping_block_body(text) is None  # a list is text (athenaeum#4543)
+        )
+    )
+
+
+#: How JSON starts: an object, or a list of them, whose first key is quoted. Notes also start
+#: with a link of a wiki (``[[Page]]``), a field of a template (``{{date}}``) or a footnote.
+_JSON_START = re.compile(
+    r"""(?:\[\s*)*\{\s*(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')\s*:|\}\s*(?:[\[{,\]]|\Z))"""
+)
+#: Keys without quotes: JSON only when one of them says what the note is.
+_LOOSE_JSON_START = re.compile(r"(?:\[\s*)*\{\s*\w+\s*:")
+
+
+def json_records(text: str) -> tuple[list[dict[str, object]], str | None]:
+    """The records of a note in JSON: one text, or a record to a line, after any comment
+    lines. With a part that cannot be read, the note as well: that part may say anything."""
+    text = text[text_start(text) :]
+    comments = _HASH_LINES.match(text)
+    text = text[comments.end() :] if comments else text
+    if not _JSON_START.match(text) and not (
+        _LOOSE_JSON_START.match(text) and _SAYS_WHAT_IT_IS.search(text[:_JSON_HEAD])
+    ):
+        return [], None
+    try:
+        values, unread = [json.loads(text)], None
+    except (ValueError, RecursionError):
+        values, unread = [], None
+        for line in map(str.strip, text.splitlines()):
+            if line.startswith(("#", "//")) or line in ("", "[", "]"):
+                continue
+            try:
+                values.append(json.loads(line.rstrip(",")))
+            except (ValueError, RecursionError):
+                unread = text
+    found = [each for value in values for each in (value if isinstance(value, list) else [value])]
+    return [each for each in found if isinstance(each, dict)], unread
+
+
+#: How far a text whose keys have no quotes is looked at for such a field.
+_JSON_HEAD = 4096
+
+
+def unhidden(text: str) -> str:
+    """The note *text* as it was meant: a block that only says where the note came from, and
+    the note's own block right below it, as one. Any other text is returned as it is.
+
+    Where both have a field the note's own one counts, but the stricter ``access:``.
+    """
+    first, rest = parse_frontmatter(text)
+    if not isinstance(first, dict) or not first or any(first.get(k) for k in _OWN_FIELDS):
+        return text
+    second, body = parse_frontmatter(rest)
+    if not isinstance(second, dict) or not second:
+        return text
+    # What the engine says of the note stands in the first block. In the note's own block
+    # anybody can have written it.
+    own = {key: value for key, value in second.items() if key != _ENGINE_LABEL}
+    merged = {**first, **own}
+    levels = [each["access"] for each in (first, second) if each.get("access")]
+    if len(levels) == 2:
+        merged["access"] = max(levels, key=_level)
+    return render_frontmatter(merged) + "\n" + body.lstrip("\r\n")
+
+
+#: The label the engine writes on a raw note (:mod:`athenaeum.access.source`).
+_ENGINE_LABEL = "athenaeum_source"
+#: The fields that say what a note itself is about.
+_OWN_FIELDS = ("uid", "type", "name")
+_LEVELS = ("open", "internal", "confidential", "personal")
+
+
+def _level(access: object) -> int:
+    """The rank of an ``access:`` level; one that is not known is the strictest."""
+    said = str(access).strip().lower()
+    return _LEVELS.index(said) if said in _LEVELS else len(_LEVELS)
+
+
 def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     """Split YAML frontmatter from body. Returns ``(metadata, body)``.
 
@@ -661,7 +852,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     number) is the writer's text: no metadata, and it stays in the body
     (athenaeum#4543).
     """
-    m = _FM_RE.match(text)
+    m = match_frontmatter(text)
     if not m:
         return {}, text
     try:
@@ -686,12 +877,6 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     return meta, body
 
 
-def frontmatter_block(text: str) -> str | None:
-    """The text between the fences *text* opens with; ``None`` when it has no such pair."""
-    m = _FM_RE.match(text)
-    return m.group(1) if m else None
-
-
 class UnreadableFrontmatterError(ValueError):
     """Text that opens with ``---`` but has no readable frontmatter block (athenaeum#4151).
 
@@ -702,9 +887,9 @@ class UnreadableFrontmatterError(ValueError):
 
 def has_unreadable_frontmatter(text: str) -> bool:
     """Whether *text* starts with a frontmatter delimiter that does not parse to a block."""
-    if not text.lstrip("\ufeff \t\r\n").startswith("---"):
+    if not opens_frontmatter(text):
         return False
-    m = _FM_RE.match(text)
+    m = match_frontmatter(text)
     if not m:
         return True
     try:
@@ -720,7 +905,7 @@ def non_mapping_block_body(text: str) -> str | None:
     Such a block is a sentence, a list or a number. An empty value of one of those
     kinds (``[]``, ``0``) counts as an empty block, and broken YAML is not meant here.
     """
-    m = _FM_RE.match(text)
+    m = match_frontmatter(text)
     if not m:
         return None
     try:
@@ -734,7 +919,7 @@ def non_mapping_block_body(text: str) -> str | None:
 
 def has_stacked_frontmatter(text: str) -> bool:
     """Whether the first frontmatter block is immediately followed by a second one."""
-    m = _FM_RE.match(text)
+    m = match_frontmatter(text)
     if not m:
         return False
     meta, _ = parse_frontmatter(text[m.end() :].lstrip())
@@ -848,7 +1033,7 @@ def parse_frontmatter_selective(
     verdict counts) -- correctness never depends on libyaml, only the speedup
     does.
     """
-    m = _FM_RE.match(text)
+    m = match_frontmatter(text)
     if not m:
         return {}, text
     body = text[m.end() :]
@@ -1867,7 +2052,7 @@ class RawFile:
                 data = self.reader.read(self.path)
             if self._read_hash is None:
                 self._read_hash = hashlib.sha256(data).hexdigest()
-            self._content = decode_text(data)
+            self._content = unhidden(decode_text(data))
         return self._content
 
     @property
@@ -2298,6 +2483,22 @@ class EntityAction:
     cut_from_name: tuple[str, ...] = ()
     #: The uid the page gets, when its name has a mark that is made from it.
     new_uid: str = ""
+
+
+#: Names of new pages that go to a private place, for the note in hand: not for a log.
+_NAMES_NOT_LOGGED: ContextVar[frozenset[str]] = ContextVar("names_not_logged", default=frozenset())
+
+
+def do_not_log(names: Iterable[str], *, only: bool = False) -> None:
+    """Keep *names* out of the log lines that name a page being made. With *only* forget the
+    names of the note before."""
+    known = frozenset() if only else _NAMES_NOT_LOGGED.get()
+    _NAMES_NOT_LOGGED.set(known | frozenset(names))
+
+
+def shown_name(name: str) -> str:
+    """*name* as a log line may show it."""
+    return "(a private page)" if name in _NAMES_NOT_LOGGED.get() else name
 
 
 @dataclass
@@ -4238,6 +4439,10 @@ class EntityIndex:
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""
         return self._by_uid.get(uid)
+
+    def type_of(self, uid: str | None) -> str:
+        """The ``type`` of the indexed page *uid*, or ``""``."""
+        return str(self._entities.get(uid or "", {}).get("type") or "")
 
     def page_for_update(self, uid: str) -> Path | None:
         """The page an update of *uid* is written to, or ``None``.

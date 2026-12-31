@@ -40,11 +40,21 @@ _DECISION_PAYLOAD_FIELDS = (
     "entity",
     "merge_target_name",
     "previous_answer",
+    "observation",
+    "conflicting_claims",
 )
 
 
 def _texts(source: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
     return {f: source[f] for f in fields if isinstance(source.get(f), str) and source[f]}
+
+
+def _notes(source: Mapping[str, Any]) -> dict[str, str]:
+    """The different notes behind one question, as one text."""
+    notes = source.get("notes")
+    if not isinstance(notes, list) or not notes:
+        return {}
+    return {"notes": "\n\n---\n\n".join(map(str, notes))}
 
 
 def _label(value: Any, fallback: str) -> str:
@@ -83,7 +93,8 @@ def _recommendation_texts(recommendation: Any) -> dict[str, str]:
 def mark_question_items(items: list[dict]) -> list[dict]:
     """Add ``untrusted_text`` and ``source_label`` to each pending-question item."""
     return [
-        _with(i, _texts(i, _QUESTION_FIELDS), _label(i.get("source"), "question")) for i in items
+        _with(i, _texts(i, _QUESTION_FIELDS) | _notes(i), _label(i.get("source"), "question"))
+        for i in items
     ]
 
 
@@ -98,7 +109,7 @@ def mark_decision_items(envelope: dict) -> dict:
     for item in envelope.get("items", []):
         payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
         text = _texts(item, ("summary",))
-        text.update(_texts(payload, _DECISION_PAYLOAD_FIELDS))
+        text.update(_texts(payload, _DECISION_PAYLOAD_FIELDS) | _notes(payload))
         presentation = item.get("presentation")
         if isinstance(presentation, dict):
             for key, value in _texts(presentation, ("context",)).items():

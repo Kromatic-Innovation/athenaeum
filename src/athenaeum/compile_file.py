@@ -14,6 +14,8 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+from collections.abc import Collection
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar, cast
 
@@ -23,11 +25,17 @@ from athenaeum.adapter_provenance import SOURCE_OBJECT_ID_KEYS, record_adapter_p
 from athenaeum.authority import AuthorityManifest
 from athenaeum.clock import log_slow_step, phase_clock
 from athenaeum.compile_io import path_exists, read_text, require_given, write_page_text
-from athenaeum.compile_routing import PERSON_ENTITY_TYPE, classify_route, resolved_correspondent_uid
+from athenaeum.compile_routing import (
+    PERSON_ENTITY_TYPE,
+    classify_route,
+    resolved_correspondent_uid,
+    route_question,
+)
 from athenaeum.config_core import resolve_cache_dir
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import is_structured_jsonl_raw_file, tier0_passthrough
 from athenaeum.intake_destination import (
+    belongs_in_a_private_place,
     destination_for_new_entity,
     store_away_for,
     vault_page_exists,
@@ -41,17 +49,21 @@ from athenaeum.models import (
     RawFileOverBudgetError,
     TokenUsage,
     WikiEntity,
-    parse_access,
+    do_not_log,
     parse_frontmatter,
+    shown_name,
 )
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
+from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_names import page_uid
 from athenaeum.person_hints import build_hint_action, build_person_hints, cap_hint_claims
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import ExcludedRecordIndex
 from athenaeum.provider import LLMBackend
+from athenaeum.questions_aside import for_the_public_queue
+from athenaeum.queue_privacy import answered_page
 from athenaeum.registry import assert_handles_placed, collect_handles
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
@@ -59,7 +71,7 @@ from athenaeum.relevance_classify import gate_classified_entities, gate_update_a
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.screening import keep_note_access
+from athenaeum.screening import keep_note_access, note_access
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.storage import (
     MISSING,
@@ -78,12 +90,22 @@ from athenaeum.storage import (
 )
 from athenaeum.storage_settings import resolve_storage_config_with_adapter
 from athenaeum.store_links import admit_page_write
+from athenaeum.strict_notes import (
+    PAGE_FAILED,
+    Hold,
+    hold_after_model,
+    hold_before_model,
+    hold_for_private_page,
+    private_pages,
+)
 from athenaeum.stricter_note import (
     WITHHELD,
     NoteGuard,
+    asked_openly,
     guard_for,
     keep_off_pages,
     keep_pointers,
+    kept_apart,
     private_ref,
 )
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
@@ -97,6 +119,7 @@ from athenaeum.tiers import (
     Tier2ParseStats,
     UnreadableClassificationError,
     access_is_stricter_than_default,
+    address_questions,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     first_names,
@@ -121,6 +144,7 @@ from athenaeum.tiers import (
     tier4_escalate,
     unread_passages,
     unwritten_claim_escalation,
+    without_addresses,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type, resolve_admitted_wiki_types
 
@@ -141,6 +165,15 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
     result.skipped.append(PRIVATE_STORE_AWAY if away else "read-only-surface")
     result.retain_raw = True
     result.refused_otherwise = True
+    return result
+
+
+def _keep(result: ProcessingResult, raw: RawFile, hold: Hold) -> ProcessingResult:
+    """Record that *raw* is kept and that nothing of it is written, not even as a dropped fact."""
+    log.warning("  Raw %s is kept: %s", raw.ref, hold.reason)
+    result.skipped.append(hold.label)
+    result.relevance_drops.clear()
+    result.retain_raw = True
     return result
 
 
@@ -222,6 +255,7 @@ def _apply_tier3_results(
     config: dict[str, object] | None,
     incoming_handles: dict[str, object] | None = None,
     raw: RawFile | None = None,
+    private_names: Collection[str] = (),
     excluded_index: ExcludedRecordIndex | None = None,
     guard: NoteGuard | None = None,
 ) -> None:
@@ -278,12 +312,20 @@ def _apply_tier3_results(
     disables the recording itself.
     """
     _wres, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
+    settings = config or load_config(knowledge_root)
     if guard is not None:  # athenaeum#4490: the label first, then where the page goes
         for _new in new_entities:
             guard.label_new_entity(_new)
-    away = store_away_for(new_entities, config or load_config(knowledge_root), store)
+    away = store_away_for(new_entities, settings, store)
     if away is not None:
         _retain_raw_on_read_only(result, away)
+        return
+    hold = hold_for_private_page(
+        raw, new_entities, asked_openly(guard, escalations), private_names, store, settings,
+        location=_wres.location, constraints=True, apart=kept_apart(guard),
+    )  # fmt: skip
+    if hold is not None and raw is not None:
+        _keep(result, raw, hold)
         return
     if incoming_handles:
         _written_metas: list[dict[str, object]] = []
@@ -390,12 +432,15 @@ def _apply_tier3_results(
         pending_updates=pending_updates,
         updated_uids=updated_uids,
         admitted=_field_admitted,
+        raw=raw,
     )
     for _reason in _route.reasons:
         # Logged with its reason either way (AC1) -- the ledger row below is
         # the durable half, this is the operator-visible half.
         log.warning("  Routing divergence (%s): %s", raw.ref if raw else "?", _reason)
-    if _route.prevented and raw is not None:
+    if _route.asks and raw is not None:
+        escalations.append(route_question(raw, _route, parked(raw.content, raw.ref)))
+    elif _route.prevented and raw is not None:
         escalations.append(
             EscalationItem(
                 raw_ref=raw.ref,
@@ -490,7 +535,13 @@ def _apply_tier3_results(
     # spend (athenaeum#1576 AC6). Existing ``related:`` rows (the oversize-split
     # ``split-from``/``split-into`` pairs) are preserved, never replaced.
     step = phase_clock()
-    stamp_related_edges(new_entities, relatedness_run_index(_wres.store, location=_wres.location))
+    stamp_related_edges(
+        new_entities,
+        relatedness_run_index(_wres.store, location=_wres.location),
+        keep_out=lambda e: belongs_in_a_private_place(
+            _wres.store, config, parse_frontmatter(e.render())[0], location=_wres.location
+        ),
+    )
     log_slow_step("entity/related-page-index", step)
 
     # Resolve each entity's target surface up front (athenaeum#2618): a class
@@ -513,8 +564,7 @@ def _apply_tier3_results(
             ):
                 log.warning("  Refused (page already in vault %s)", _dest.vault)
                 result.retain_raw = True
-                if _dest.whole_pages:
-                    result.skipped.append(PRIVATE_PAGE_EXISTS)
+                result.skipped.append(PRIVATE_PAGE_EXISTS)
                 result.refused_otherwise = True
                 _create_vaults.append(None)
                 _create_roots[-1] = None
@@ -704,6 +754,18 @@ def _apply_tier3_results(
     # --- Tier 4: Escalation ---
     if guard is not None:
         escalations = guard.redact(escalations)
+    if escalations and raw is not None:
+        escalations = for_the_public_queue(
+            store,
+            settings,
+            escalations,
+            note=raw.ref,
+            made=new_entities,
+            changed=[*updated_uids],
+            private_names=private_names,
+            index=index,
+            location=_wres.location,
+        )
     if escalations:
         # wiki_root is <knowledge_root>/wiki; the config sits at the
         # knowledge_root level. Reuse the caller's resolved config when
@@ -891,7 +953,7 @@ def process_one(
     # `access:` verbatim; this pins the same guarantee onto the Tier-2/3 LLM
     # path for the unstructured medical notes that never reach Tier 0. Empty
     # when the raw carries none.
-    sticky_access = parse_access(raw_meta)
+    sticky_access = note_access(raw.content)
 
     # Issue athenaeum#968: the never-ingest class gate, entity tier. A no-op
     # unless a manifest was threaded in AND it declares at least one
@@ -952,7 +1014,7 @@ def process_one(
             raw._content = gate.kept_content
             raw_meta, raw_body = parse_frontmatter(raw.content)
             incoming_handles = collect_handles(raw_meta)
-            sticky_access = parse_access(raw_meta)
+            sticky_access = note_access(raw.content)
 
 
     # --- Tier 0: passthrough for pre-structured raw-intake ---
@@ -1062,7 +1124,9 @@ def process_one(
     # on ``uid_bound_action is None``) -- the write itself still goes
     # through Tier 3's ordinary write-merge LLM call below, exactly like a
     # tier1-matched update does.
-    uid_bind_value = str(raw_meta.get("uid", "") or "").strip()
+    uid_bind_value = str(raw_meta.get("uid", "") or "").strip() or answered_page(
+        raw, _wres.store, config
+    )
     uid_bound_action: EntityAction | None = None
     if uid_bind_value:
         uid_bind_value = page_uid(
@@ -1135,6 +1199,7 @@ def process_one(
     actions: list[EntityAction]
     address_escalations: list[EscalationItem]
     hint_decisions: dict[str, tuple[str, str]]
+    private_names: set[str] = set()
     if uid_bound_action is not None:
         actions = [uid_bound_action]
         address_escalations = left_out_escalations(actions, uid_left_out, raw.ref)
@@ -1252,6 +1317,16 @@ def process_one(
                 )
             return result
 
+        hold = hold_before_model(
+            raw,
+            [uid for _name, uid, _path in matched],
+            index,
+            config,
+            apart=kept_apart(guard),
+        )
+        if hold is not None:
+            return _keep(result, raw, hold)
+
         # Deterministic self-resolving-document guard (issue athenaeum#300 follow-up,
         # athenaeum#304): flag embedded self-confirmation claims BEFORE any LLM stage
         # sees the text, so the untrusted-data boundary doesn't depend on the
@@ -1339,6 +1414,7 @@ def process_one(
         # never downgraded. Scoped to new entities only; a merge into a pre-existing
         # page (below) does not relabel that page from this one raw file.
         keep_note_access(classified, sticky_access)
+        do_not_log(private_names := private_pages(classified, config), only=True)
 
         # Issue athenaeum#680: a candidate whose name is a filename/path (a code artifact)
         # must NOT become a wiki entity — the repo is the source of truth for its own
@@ -1349,7 +1425,9 @@ def process_one(
             classified, config
         )
         for _name in _dropped_code:
-            log.info("  T3 create skipped (issue athenaeum#680, code artifact): %s", _name)
+            log.info(
+                "  T3 create skipped (issue athenaeum#680, code artifact): %s", shown_name(_name)
+            )
 
         # Issue athenaeum#1126: a candidate whose name is a bare email address must
         # not become a NEW entity named after that address — resolve it to the
@@ -1370,6 +1448,7 @@ def process_one(
             config=config,
             excluded_index=excluded_index,
             entity_index=index,
+            look_up=rights_of(raw).may_read(),
         )
         classified = address_outcome.kept
         # athenaeum#4490: an address from a stricter note is not logged.
@@ -1378,32 +1457,20 @@ def process_one(
             log.info(
                 "%s: address=%s uid=%s name=%r",
                 TIER2_ADDRESS_RESOLVED_MARKER,
-                WITHHELD if _private else _address,
+                WITHHELD if _private else without_addresses(_address),
                 _uid,
                 WITHHELD if _private else _display_name,
             )
-        address_escalations = []
+        address_escalations = address_questions(
+            address_outcome.declined, raw, look_up=rights_of(raw).may_read()
+        )
         for _ref_name, _reason in address_outcome.declined:
             log.warning(
                 "%s: ref=%s address=%s reason=%s",
                 TIER2_ADDRESS_UNRESOLVED_MARKER,
                 raw.ref,
-                WITHHELD if _private else _ref_name,
+                WITHHELD if _private else without_addresses(_ref_name),
                 _reason,
-            )
-            address_escalations.append(
-                EscalationItem(
-                    raw_ref=raw.ref,
-                    entity_name=_ref_name,
-                    conflict_type="classification_failed",
-                    description=(
-                        f"This statement's subject ({_ref_name!r}) is an email "
-                        "address that resolves to no known entity (reason: "
-                        f"{_reason}); no address-named page was created "
-                        "(athenaeum#1126). The statement text follows so the "
-                        f"fact is not lost:\n\n{parked(raw.content, raw.ref)}"
-                    ),
-                )
             )
 
         # Issue athenaeum#1173: create-path name gate. Sits immediately after the
@@ -1571,6 +1638,18 @@ def process_one(
             )
         )
 
+        hold = hold_after_model(
+            raw,
+            actions,
+            asked_openly(guard, address_escalations),
+            private_names,
+            index,
+            config,
+            apart=kept_apart(guard),
+        )
+        if hold is not None:
+            return _keep(result, raw, hold)
+
         if not actions:
             log.info("  No actions needed for %s", raw.ref)
             # Issue athenaeum#1866: no hint-derived action was built at all (every
@@ -1608,15 +1687,17 @@ def process_one(
                     raw=raw,
                     excluded_index=excluded_index,
                     guard=guard,
+                    private_names=private_names,
                 )
             return result
 
     # athenaeum#4490: a page the note may not join gets a pointer here, and the note is
     # not sent to the merge model for it.
     if guard is not None:
-        actions, kept_off = keep_off_pages(guard, actions, index)
+        made = len(actions)
+        actions, kept_off = keep_off_pages(guard, actions, index, raw)
         result.updated.extend(kept_off)
-        if kept_off:
+        if len(actions) < made:
             incoming_handles = {}  # the handles are on the note's card, with the note
 
     # --- Tier 3: LLM-call phase (issue athenaeum#898: writes NOTHING yet) ---
@@ -1647,6 +1728,7 @@ def process_one(
         excluded_index=excluded_index,
         entity_index=index,
     )
+    attribution_context = replace(attribution_context, writer=rights_of(raw))
     log_slow_step("entity/attribution-context", step)
     try:
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
@@ -1665,6 +1747,11 @@ def process_one(
             started_at_file=started_at_file,
             audit_hook=audit_hook,
         )
+    except ValueError:
+        # Its message may quote the page (athenaeum#3174).
+        if not private_names:
+            raise
+        return _keep(result, raw, PAGE_FAILED)
     except RawFileOverBudgetError as exc:
         # Issue athenaeum#994: land the partial progress BEFORE propagating
         # the error, so the entity loop's over-bound handling (which never
@@ -1694,6 +1781,7 @@ def process_one(
             raw=raw,
             excluded_index=excluded_index,
             guard=guard,
+            private_names=private_names,
         )
         raise
 
@@ -1728,5 +1816,6 @@ def process_one(
         raw=raw,
         excluded_index=excluded_index,
         guard=guard,
+        private_names=private_names,
     )
     return result

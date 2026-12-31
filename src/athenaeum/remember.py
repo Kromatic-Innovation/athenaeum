@@ -21,6 +21,8 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.models import (
     coerce_bucket,
+    note_blocks,
+    parse_access,
     parse_frontmatter,
     render_frontmatter,
     validity_bound_str,
@@ -28,6 +30,7 @@ from athenaeum.models import (
 from athenaeum.page_labels import Labels, may_join, names_label, unordered_rule
 from athenaeum.provenance import resolve_remember_extras, resolve_remember_sources
 from athenaeum.recall_service import failure_detail, required_store
+from athenaeum.screening import more_restrictive, note_access
 from athenaeum.storage import local, write_raw_intake
 from athenaeum.stricter_note import label_rule
 
@@ -589,6 +592,10 @@ def _inject_provenance_frontmatter(
     / ``on_behalf_of`` / ``asserter``) — the on-disk names the read-side
     parsers (``models.parse_asserter`` etc.) look for.
 
+    A label the note gives in a block that is not at its very start is copied to the block
+    on top; of two ``access:`` levels the stricter one is written. *label_key* is the key a
+    privacy rule reads a label from.
+
     No-op when all inputs are absent — used for ``sources=None`` after
     the default-inferred-source path has supplied ``wiki_source``.
     """
@@ -614,8 +621,6 @@ def _inject_provenance_frontmatter(
         # Stamp the screener's read-time access label (issue athenaeum#320). Never
         # downgrade an access the caller already set on the content — take the
         # more restrictive of the two (issue athenaeum#312 rank).
-        from athenaeum.screening import more_restrictive
-
         existing_access = meta.get("access")
         existing = existing_access if isinstance(existing_access, str) else ""
         if labels is None or labels.key != "access" or not existing:
@@ -625,6 +630,16 @@ def _inject_provenance_frontmatter(
             screened = labels.read(render_frontmatter({"access": screened_access})).label
             if own is not None and (screened is None or may_join(own, screened, labels.order)):
                 meta["access"] = screened_access
+    # athenaeum#3174: the block written on top hides no label of the note. Under a configured
+    # order the end of this function decides about its key (athenaeum#4490).
+    label_key = storage.label_rules(config).key
+    for block in note_blocks(content)[0]:
+        if label_key != "access" and label_key in block:
+            meta.setdefault(label_key, block[label_key])
+    if labels is None or labels.key != "access":
+        own_access = note_access(content)
+        if own_access and parse_access(meta) != own_access:
+            meta["access"] = more_restrictive(parse_access(meta), own_access)
     if has_frontmatter:
         rendered = render_frontmatter(meta) + body
     else:

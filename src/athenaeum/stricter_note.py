@@ -10,7 +10,13 @@ random; while the note waits in ``raw/``, a record in the cache, found by the pa
 note's file, says which card it has, so that a second run, or a note that was added to,
 writes the same card and adds no second line.
 
-Without ``privacy.labels`` there is no guard and nothing here runs.
+A note that says it is of a type whose whole pages a setting keeps in a private location
+(athenaeum#3174) is stricter than every page of the wiki, whatever the labels say. Its card is
+in that location. Only the page of its own type is made of it: what it says of other pages
+stays on the card, each such page that exists gets the pointer, and for one that would have
+been new the owner is asked.
+
+Without ``privacy.labels`` and without such a type there is no guard and nothing here runs.
 
 Layering: tier 6 (routines).
 """
@@ -34,9 +40,11 @@ from athenaeum.models import (
     EscalationItem,
     RawFile,
     WikiEntity,
-    frontmatter_block,
+    match_frontmatter,
+    opens_frontmatter,
     parse_frontmatter,
     render_frontmatter,
+    text_start,
 )
 from athenaeum.page_labels import (
     NOTE_FILE_HEADING,
@@ -55,7 +63,6 @@ from athenaeum.relevance_policy import gate_raw_content
 from athenaeum.storage import (
     ConflictError,
     StorageFacade,
-    available_adapters,
     clear_page_ref,
     dir_view,
     discarded_page_types,
@@ -67,15 +74,19 @@ from athenaeum.storage import (
     placeholder_spans,
     pointer_view,
     read_file,
+    read_locations,
     refuse_read_only_write,
+    types_off_the_index,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.strict_notes import declared_location, own_page
 
 __all__ = [
     "WITHHELD",
     "NoteGuard",
     "LabelRefusedError",
     "NotPlacedError",
+    "asked_openly",
     "card_kept",
     "note_done",
     "large_note_label",
@@ -84,11 +95,13 @@ __all__ = [
     "ledger_text",
     "guard_for",
     "keep_off_pages",
+    "kept_apart",
     "keep_pointers",
     "label_rule",
     "labels_differ",
     "note_fits_unlabelled",
     "refuses_rewrite",
+    "rests_on_a_guard",
     "takes_unlabelled",
     "QUESTION_PREFIX",
     "note_names",
@@ -129,9 +142,11 @@ def keep_pointers(current: str | None, new: str) -> str:
 def keep_label_and_pointers(page: Path, new: str, labels: Labels | None) -> str:
     """*new*, a page compiled afresh over *page*, with the label and the pointers *page*
     has."""
-    text = None if labels is None else _page(page)[1]
-    if labels is None or text is None:
+    text = _page(page)[1]
+    if text is None:
         return new
+    if labels is None:
+        return keep_pointers(text, new)
     old, _body = parse_frontmatter(text)
     nested = old.get("metadata")
     inner = nested.get(labels.key) if isinstance(nested, dict) else None
@@ -152,7 +167,7 @@ class NoteGuard:
 
     def __init__(
         self,
-        labels: Labels,
+        labels: Labels | None,
         *,
         ref: str,
         text: str,
@@ -162,8 +177,12 @@ class NoteGuard:
         root: Path,
         location: str | None = None,
         path: Path | None = None,
+        kept_type_in: str | None = None,
     ) -> None:
         self.labels = labels
+        #: The private location for whole pages of the type the note gives itself.
+        self.kept_type_in = kept_type_in
+        self._card_store = kept_type_in or ("" if labels is None else labels.store)
         self._path = path
         #: The label each page had when this note was found to be allowed on it.
         self._seen: dict[Path, LabelRead] = {}
@@ -172,11 +191,15 @@ class NoteGuard:
         #: What was read on the note; a label that cannot be told is the strictest.
         self.found = found
         self._store = store
-        self._config = config
+        self.config = config
         self._location = location
         self._root = root
         #: Whether the note is stricter than text with no label, such as a question's.
-        self.restricted = labels.restricts(found)
+        self.restricted = kept_type_in is not None or (
+            labels is not None and labels.restricts(found)
+        )
+        #: Whether something of the note was left on its card that nobody was told of yet.
+        self._untold = False
         self._questions: dict[str, None] = {}
         self._said: set[str] = set()
         self._id: str | None = None
@@ -191,11 +214,18 @@ class NoteGuard:
         self._named = False
 
     def accepts(self, page_text: str) -> bool:
-        return may_join(self.found.label, self.labels.of(page_text), self.labels.order)
+        """Whether the note may join the page of the wiki *page_text*."""
+        if self.kept_type_in is not None:
+            return False
+        labels = self.labels
+        return labels is None or may_join(self.found.label, labels.of(page_text), labels.order)
 
     def saw(self, page: Path, text: str) -> None:
         """The label of *page* as it was when the merge model was asked about it."""
-        self._seen[page] = self.labels.read(text)
+        self._seen[page] = self._label(text)
+
+    def _label(self, text: str) -> LabelRead:
+        return LabelRead(None) if self.labels is None else self.labels.read(text)
 
     def note_changed(self) -> bool:
         """Whether the note now has another label than the one it was read with, or is gone."""
@@ -204,7 +234,9 @@ class NoteGuard:
         data = read_file(self._path)
         if data is None:
             return True
-        return self.labels.read(data.decode("utf-8", "replace")) != self.found
+        text = data.decode("utf-8", "replace")
+        kept_in = _type_kept_in(text, self.config, self.ref)
+        return self._label(text) != self.found or kept_in != self.kept_type_in
 
     def may_write(self, page: Path, new: str) -> bool:
         """Whether *new*, made from this note, may still be written over the page at *page*.
@@ -218,8 +250,8 @@ class NoteGuard:
         if data is None:
             return True
         current = data.decode("utf-8", "replace")
-        before = self._seen.get(page) or self.labels.read(new)
-        return self.accepts(current) and self.labels.read(current) == before
+        before = self._seen.get(page) or self._label(new)
+        return self.accepts(current) and self._label(current) == before
 
     def _note(self) -> str:
         return self._text.strip()
@@ -233,7 +265,7 @@ class NoteGuard:
 
     def _card_value(self, record_id: str) -> str | None:
         return note_card_text(
-            self._store, self._config, location=self.labels.store, record_id=record_id
+            self._store, self.config, location=self._card_store, record_id=record_id
         )
 
     def _recorded(self) -> dict[str, Any] | None:
@@ -263,8 +295,9 @@ class NoteGuard:
                 self._questions = {**earlier, **self._questions}
                 self._id = str(record["id"])
                 self._named = self._named or bool(record.get("named"))
+                self._untold = self._untold or bool(record.get("untold"))
                 return self._id
-            rules = [default_rule(), *active_rules(self._config)]
+            rules = [default_rule(), *active_rules(self.config)]
             for _attempt in range(_ID_TRIES):
                 record_id = secrets.token_hex(16)
                 if self._card_value(record_id) is not None:
@@ -288,6 +321,7 @@ class NoteGuard:
             "length": len(note),
             "questions": list(self._questions),
             "named": self._named,
+            "untold": self._untold,
         }
         self._records().put(self._record_name(), json.dumps(row).encode("utf-8"))
 
@@ -347,18 +381,17 @@ class NoteGuard:
             NotPlacedError: the private location cannot take the card.
         """
         try:
-            adapter = available_adapters(self._config).get(self.labels.store)
-            if adapter is None or not adapter.sensitive or adapter.corpus_policy.in_corpus:
+            if self._card_store not in read_locations(STRICTER_NOTE, self.config):
                 raise NotPlacedError(
-                    f"{self.ref}: privacy.labels.private_part names {self.labels.store!r}, "
-                    "which is not a private location"
+                    f"{self.ref}: {self._card_store!r}, where the note is to be kept, is not a "
+                    "private location"
                 )
             record_id = self._card_id()
             written = self._card_text()
             pointer = keep_note_card(
                 self._store,
-                self._config,
-                location=self.labels.store,
+                self.config,
+                location=self._card_store,
                 record_id=record_id,
                 text=written,
                 page=page,
@@ -402,7 +435,7 @@ class NoteGuard:
                 return
             new = text.rstrip("\n") + "\n\n" + pointer + "\n"
             refused = refuse_read_only_write(
-                path, self._root, self._config, op="stricter note"
+                path, self._root, self.config, op="stricter note"
             )
             if (
                 refused is not None
@@ -412,7 +445,7 @@ class NoteGuard:
                     path,
                     new,
                     index=index,
-                    config=self._config,
+                    config=self.config,
                     source="stricter-note",
                     location=self._location,
                 )
@@ -432,10 +465,26 @@ class NoteGuard:
                 f"{self.ref}: the pointer could not be written ({type(exc).__name__})"
             ) from None
         log.info(
-            "  Kept off %s: the note's label is stricter than the page's (%s)",
+            "  Kept off %s: the note is stricter than the page (%s)",
             path.name,
             self.ref,
         )
+
+    def leave_out(self, actions: Sequence[EntityAction]) -> None:
+        """Make no page of *actions*, the new pages of a note that is kept private for its
+        type: the note is on its card, which says so, and the owner is asked.
+
+        Raises:
+            NotPlacedError: the card could not be written.
+        """
+        for action in actions:
+            self._questions[
+                f"- page: {action.name}; kind: not-made; no page was made of what the note says "
+                "of this, because its type is kept in a private place. Write a note of its own "
+                "about it if it may be public"
+            ] = None
+        self._untold = self._named = True
+        self.place()
 
     def redact(self, escalations: Sequence[EscalationItem]) -> list[EscalationItem]:
         """The questions that may be raised for this note: none of them with its text.
@@ -450,22 +499,26 @@ class NoteGuard:
         """
         items = list(escalations)
         fresh = [e for e in items if e.description not in self._said]
-        if not self.restricted or not fresh:
+        if self.kept_type_in is not None and self._id is None and self._recorded():
+            self._card_id()  # what an earlier run left on the card of this note
+        if not self.restricted or not (fresh or self._untold):
             return items
         for item in fresh:
             said = " ".join([item.description, *(item.conflicting_claims or [])]).split()
             self._questions[
                 f"- page: {item.entity_name}; kind: {item.conflict_type}; {' '.join(said)}"
             ] = None
-        self._named = True
+        self._named, self._untold = True, False
         pointer = self.place()
         # The queue is a file beside the wiki, so it gets no name of the note: only its card
         # says which note it is.
         name = f"{QUESTION_PREFIX}{self._card_id()}"
+        why = "with a stricter label" if self.kept_type_in is None else "of a private type"
         description = (
-            f"A note with a stricter label raised {len(self._questions)} question(s). "
+            f"A note {why} raised {len(self._questions)} question(s). "
             "The page, kind and claims of each are on its card. List the decisions with "
-            f"include_sensitive to read them. {pointer}"
+            "include_sensitive to read them. An answer here writes nothing to a page; read the "
+            f"card. {pointer}"
         )
         self._said.add(description)
         return [
@@ -482,6 +535,8 @@ class NoteGuard:
     def label_new_entity(self, entity: WikiEntity) -> None:
         """Give *entity*, a new page made from this note, a label no looser than the note's
         before a privacy rule is asked where the page goes."""
+        if self.labels is None:
+            return
         before = entity.render()
         after = self.labels.no_looser(before, self.found)
         if after == before:
@@ -494,7 +549,13 @@ class NoteGuard:
 
     def label_new_page(self, rendered: str) -> str:
         """*rendered*, a new page made from this note, no looser than the note."""
-        return self.labels.no_looser(rendered, self.found)
+        return rendered if self.labels is None else self.labels.no_looser(rendered, self.found)
+
+
+def _type_kept_in(text: str, config: dict[str, Any] | None, ref: str) -> str | None:
+    """The private location for the type the note *text* gives itself, if it takes cards."""
+    kept_in = declared_location(text, config, ref)
+    return kept_in if kept_in in read_locations(STRICTER_NOTE, config) else None
 
 
 def _digest(text: str) -> str:
@@ -543,22 +604,20 @@ def large_note_label(rule: Labels, raw: RawFile) -> LabelRead:
     text = head.decode("utf-8", "replace")
     if len(head) <= _HEAD_BYTES:
         return rule.read(text)
-    start = text[:_HEAD_BYTES].lstrip("\ufeff\u200b\u200c\u200d\u2060 \t\r\n")
+    start = text[text_start(text) : _HEAD_BYTES]
     if raw.path.suffix.lower() == ".jsonl" or start.startswith(("{", "[", "#!", "//")):
         if raw.reader.size(raw.path) > _STRUCTURED_BYTES:
             return LabelRead(None)
         return rule.read(raw.reader.read(raw.path).decode("utf-8", "replace"))
     if not start:
         return LabelRead(None)
-    if not start.startswith("---"):
-        return LabelRead(rule.unlabelled)
-    block = frontmatter_block(start)
+    if not opens_frontmatter(start):
+        return rule.read(start)
+    block = match_frontmatter(start)
     if block is None:
         return LabelRead(None)
-    rest = start[start.index(block) + len(block) :].partition("\n")[2]
-    rest = rest.partition("\n")[2] if rest.startswith("---") else rest
-    second = rest.lstrip()
-    if second.startswith("---") and frontmatter_block(second) is None:
+    rest = start[block.end() :]
+    if opens_frontmatter(rest) and match_frontmatter(rest) is None:
         return LabelRead(None)  # a second block that does not end here
     return rule.read(start)
 
@@ -581,7 +640,8 @@ def guard_for(
     root: Path,
     location: str | None = None,
 ) -> NoteGuard | None:
-    """The guard of the note *raw*, or ``None`` when no label rule is configured.
+    """The guard of the note *raw*, or ``None`` when no label rule is configured and the note
+    gives no type that is kept in a private location.
 
     Built when the note is read, once, and kept on *raw*: a compile changes the text in
     memory and removes the file. The label is read from the file. The card keeps the note
@@ -593,13 +653,16 @@ def guard_for(
         return raw.note_guard
     cfg = load_config(root) if config is None else config
     labels = labels_of(cfg)
-    if labels is None:
+    if labels is None and not types_off_the_index(cfg):
         return None
     try:
         data = read_file(raw.path)
         text = None if data is None else data.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         text = None
+    kept_type_in = _type_kept_in(raw.content if text is None else text, cfg, raw.ref)
+    if labels is None and kept_type_in is None:
+        return None
     content = raw.content
     discarded = discarded_page_types(cfg)
     if discarded:
@@ -610,28 +673,41 @@ def guard_for(
         labels,
         ref=raw.ref,
         text=content,
-        found=LabelRead(None) if text is None else labels.read(text),
+        found=LabelRead(None) if text is None or labels is None else labels.read(text),
         store=store,
         config=cfg,
         root=root,
         location=location,
         path=raw.path,
+        kept_type_in=kept_type_in,
     )
     return raw.note_guard
 
 
+def rests_on_a_guard(config: dict[str, Any] | None, root: Path) -> bool:
+    """Whether a setting can keep a note off a page, so that its card must hold it."""
+    cfg = load_config(root) if config is None else config
+    return labels_of(cfg) is not None or bool(types_off_the_index(cfg))
+
+
 def keep_off_pages(
-    guard: NoteGuard, actions: Sequence[EntityAction], index: Any
+    guard: NoteGuard, actions: Sequence[EntityAction], index: Any, raw: RawFile
 ) -> tuple[list[EntityAction], list[str]]:
     """Split *actions* before any of them reaches the merge model.
 
     Returns the actions whose page may take the note, and the uids of the pages that got a
     pointer instead. A page that cannot be read stays with its action, which then writes
-    nothing to it.
+    nothing to it. Of a note that is kept private for its type, no other new page is made.
 
     Raises:
         NotPlacedError: the note could not be kept privately.
     """
+    if guard.kept_type_in is not None:
+        settings = guard.config
+        other = [a for a in actions if a.kind == "create" and not own_page(raw, a, settings)]
+        if other:
+            guard.leave_out(other)
+            actions = [action for action in actions if action not in other]
     joined: list[EntityAction] = []
     kept: dict[str, None] = {}
     for action in actions:
@@ -740,6 +816,20 @@ def question_card(
     return shown
 
 
+def asked_openly(
+    guard: NoteGuard | None, escalations: Sequence[EscalationItem]
+) -> Sequence[EscalationItem]:
+    """Those of *escalations* that can be a reason to keep the note: none for a note with a
+    stricter label, whose questions go onto its card (:meth:`NoteGuard.redact`). A note of a
+    private type waits when one is about its own page."""
+    return () if guard is not None and guard.restricted and not kept_apart(guard) else escalations
+
+
+def kept_apart(guard: NoteGuard | None) -> bool:
+    """Whether what the note says beside the page of its own private type goes onto a card."""
+    return guard is not None and guard.kept_type_in is not None
+
+
 def private_ref(guard: NoteGuard | None) -> str | None:
     """The ref that stands for the note of *guard* where names are kept or served; ``None``
     for a note no stricter than text with no label."""
@@ -765,20 +855,21 @@ def card_views(
 ) -> dict[str, str]:
     """``{pointer: card text}`` for each pointer to a kept-off note in *text* that this
     caller may read."""
-    labels = labels_of(config)
-    if labels is None or (vault_read_allowed and not vault_read_allowed(labels.store)):
-        return {}
-    return store.vault.note_cards(_pointers(text), labels.store)
+    shown: dict[str, str] = {}
+    if pointers := _pointers(text):
+        for location in read_locations(STRICTER_NOTE, config):
+            if vault_read_allowed is None or vault_read_allowed(location):
+                shown |= store.vault.note_cards(pointers, location)
+    return shown
 
 
 def note_names(source: str, store: StorageFacade, config: dict[str, Any] | None) -> dict[str, str]:
     """``{queue name: note name}`` for the question whose ``source`` is *source*, when it is
     from a stricter note and this caller may read its card; else empty."""
-    labels = labels_of(config)
-    if labels is None or not source.startswith(QUESTION_PREFIX):
+    if not source.startswith(QUESTION_PREFIX):
         return {}
     pointer = note_pointer(source.removeprefix(QUESTION_PREFIX))
-    value = store.vault.note_cards([pointer], labels.store).get(pointer, "")
+    value = card_views(pointer, store, config).get(pointer, "")
     name = split_note_card(value)[0]
     return {source: name} if name else {}
 

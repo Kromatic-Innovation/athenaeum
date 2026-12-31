@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.answers import AGENT_RAISED
 from athenaeum.comparator_answers import pair_ids
 from athenaeum.contact_patterns import (
     is_pii_flagged,
@@ -362,7 +363,8 @@ def _collect_fold(payload: Mapping[str, Any], pages: _Pages, ids: list[str]) -> 
 
 def _collect_widen(payload: Mapping[str, Any], store: StorageFacade, pages: _Pages) -> None:
     """The canonical page, and every page of the proposal the question came from."""
-    description = str(payload.get("description") or "")
+    raised = str(payload.get("source") or "") == AGENT_RAISED
+    description = "" if raised else str(payload.get("description") or "")
     proposal = next(
         (p for p in _proposals(store) if f"(proposal {p.id})" in description), None
     )

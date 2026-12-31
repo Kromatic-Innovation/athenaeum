@@ -71,6 +71,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -93,6 +94,7 @@ from athenaeum.page_recompile import (
     RecompileCandidate,
     classify_page_text,
     sort_candidates,
+    unless_private,
 )
 from athenaeum.page_settings import (
     resolve_oversize_hard_ceiling_chars,
@@ -174,6 +176,10 @@ class StatusInfo(TypedDict):
     # athenaeum#4255: how many there are, whether the page names are listed, and
     # when the figures that need every page were measured.
     pages_unmarked_count: int | None
+    # The pages whose ``related:`` names a page kept in a private place, and how many.
+    # ``None`` when they were not looked for or could not be told.
+    pages_naming_private: list[str] | None
+    pages_naming_private_count: int | None
     pages_listed: bool
     corpus_measured_at: str | None
     #: The wiki lists and holds no page.
@@ -432,6 +438,7 @@ def scan_page_backlog(
     threshold_chars: int,
     ceiling_chars: int,
     pages: PageTexts | None = None,
+    config: dict[str, Any] | None = None,
 ) -> PageSizeWalk:
     """ONE walk of ``wiki/*.md`` producing BOTH page-size reports (issue
     athenaeum#2536 AC3).
@@ -482,6 +489,8 @@ def scan_page_backlog(
         outcome = classify_page_text(
             fpath, text, threshold=threshold_chars, ceiling=ceiling_chars
         )
+        if config is not None:
+            outcome = unless_private(outcome, text, store, config, location=location)
         if isinstance(outcome, RecompileCandidate):
             candidates.append(outcome)
         elif isinstance(outcome, BlockedPage):
@@ -666,6 +675,10 @@ class CorpusScan:
     #: Whether any page could be read. A wiki that is missing, empty in its place or
     #: closed to reading measures nothing: it is not a wiki of no pages.
     measurable: bool = True
+    #: ``None`` when it could not be told.
+    naming_private: list[str] | None = None
+    #: See :func:`_kept_elsewhere`; ``None`` when it could not be told.
+    kept_elsewhere: dict[str, Any] | None = None
 
 
 def _usable_front_matter(text: str) -> bool:
@@ -697,6 +710,68 @@ def wiki_pages_read(view: DirView, names: list[str]) -> int:
     return count
 
 
+def _pages_naming_private(
+    store: storage.StorageFacade, config: dict[str, Any], pages: PageTexts
+) -> list[str] | None:
+    """The *pages* with a row in ``related:`` for a page that is in a private place.
+
+    An earlier version listed such sub-pages on their parent, and nothing removes the rows.
+    ``None`` when a private place could not be asked.
+    """
+    own: set[str] = set()
+    named: dict[str, set[str]] = {}
+    for name, text in pages:
+        meta = parse_frontmatter(text)[0] if text is not None else {}
+        own.add(str(meta.get("uid") or ""))
+        rows = meta.get("related")
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and row.get("uid"):
+                named.setdefault(str(row["uid"]), set()).add(name)
+    found: set[str] = set()
+    try:
+        for uid in named.keys() - own:
+            if storage.private_page_with(store, config, uid) is not None:
+                found |= named[uid]
+    except (OSError, ValueError, local.LocalRefusal, storage.ReadOnlySurfaceError) as exc:
+        log.warning(
+            "status: the pages that name a page in a private place were not counted (%s)",
+            type(exc).__name__,
+        )
+        return None
+    return sorted(found)
+
+
+def _kept_elsewhere(
+    store: storage.StorageFacade, config: dict[str, Any]
+) -> dict[str, Any] | None:
+    """How many files of the wiki a setting keeps in another location, and under which
+    settings that was counted. ``None`` when it could not be told."""
+    from athenaeum.storage_move import pages_kept_elsewhere, settings_of_kept_pages
+
+    try:
+        found = pages_kept_elsewhere(config, store)
+        rows = [[what, to, count] for (what, to), count in sorted(found.pages.items())]
+        otherwise = Counter((kind, to) for _name, kind, to in found.otherwise)
+        return {
+            "settings": settings_of_kept_pages(config),
+            "pages": rows,
+            "otherwise": [[kind, to, count] for (kind, to), count in sorted(otherwise.items())],
+            "unread": found.unread,
+        }
+    except (
+        OSError,
+        ValueError,
+        local.LocalRefusal,
+        storage.BackendError,
+        storage.ReadOnlySurfaceError,
+    ) as exc:
+        log.warning(
+            "status: the pages that belong in another location were not counted (%s)",
+            type(exc).__name__,
+        )
+        return None
+
+
 def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusScan:
     """Count the entities, the recompile backlog and the uncited pages in one walk."""
     read = _top_level_page_text(store)
@@ -721,13 +796,22 @@ def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusS
         threshold_chars=resolve_page_size_threshold_chars(config),
         ceiling_chars=resolve_oversize_hard_ceiling_chars(config),
         pages=pages,
+        config=config,
     )
     unmarked = scan_unmarked_sentences(
         store, resolve_unmarked_sentence_max_ratio(config), pages=pages
     )
     unread = sum(1 for _name, text in pages if text is None)
     return CorpusScan(
-        count, by_type, walk.recompile, unmarked, unread, len(read) - len(pages), measurable
+        count,
+        by_type,
+        walk.recompile,
+        unmarked,
+        unread,
+        len(read) - len(pages),
+        measurable,
+        _pages_naming_private(store, config, pages),
+        _kept_elsewhere(store, config),
     )
 
 
@@ -857,6 +941,10 @@ def _keep_figures(
         "seconds": round(seconds, 1),
         "page_recompile": {key: block[key] for key in _KEPT_BACKLOG},
         "pages_unmarked_count": len(scan.pages_unmarked),
+        "pages_naming_private_count": (
+            None if scan.naming_private is None else len(scan.naming_private)
+        ),
+        "kept_elsewhere": scan.kept_elsewhere,
     }
     try:
         _figures_state(wiki).put(value, expect=local.ANY)
@@ -879,10 +967,37 @@ def _kept_figures(wiki: Path) -> dict[str, Any] | None:
             "entities_by_type": dict(value["entities_by_type"]),
             "page_recompile": dict(value["page_recompile"]),
             "pages_unmarked_count": int(value["pages_unmarked_count"]),
+            # Not in figures an earlier version kept.
+            "pages_naming_private_count": (
+                None
+                if value.get("pages_naming_private_count") is None
+                else int(value["pages_naming_private_count"])
+            ),
+            "kept_elsewhere": value.get("kept_elsewhere"),
             "pages_skipped": int(value.get("pages_skipped", 0)),
             "seconds": float(value.get("seconds", 0.0)),
         }
     except (OSError, ValueError, TypeError, KeyError, RecursionError, local.LocalRefusal):
+        return None
+
+
+def kept_pages_elsewhere(
+    wiki: Path, settings: str
+) -> tuple[list[tuple[str, str, int]], list[tuple[str, str, int]], int, str] | None:
+    """``([(what, location, files)], [(type written otherwise, location, files)], files that
+    cannot be read, measured at)`` of the kept figures; ``None`` when there are none for
+    these *settings*."""
+    kept = _kept_figures(wiki)
+    found = kept["kept_elsewhere"] if kept is not None else None
+    if kept is None or not isinstance(found, dict) or found.get("settings") != settings:
+        return None
+    try:
+        rows, otherwise = (
+            [(str(what), str(to), int(count)) for what, to, count in found[key]]
+            for key in ("pages", "otherwise")
+        )
+        return rows, otherwise, int(found["unread"]), kept["measured_at"]
+    except (KeyError, TypeError, ValueError):
         return None
 
 
@@ -1109,6 +1224,10 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         unmarked_count = kept["pages_unmarked_count"]
     else:
         page_recompile.update({key: None for key in _KEPT_BACKLOG[2:]})
+    naming_private = measured.naming_private if measured is not None else None
+    naming_count = None if naming_private is None else len(naming_private)
+    if measured is None and kept is not None:
+        naming_count = kept["pages_naming_private_count"]
     skipped = measured.skipped if measured is not None else (kept or {}).get("pages_skipped", 0)
 
     # Backlog-drain ETA advisor (issue athenaeum#470): surface the same projection the
@@ -1416,6 +1535,8 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         "corrections_parked_oldest_days": corrections_parked_oldest_days,
         "pages_unmarked": pages_unmarked,
         "pages_unmarked_count": unmarked_count,
+        "pages_naming_private": naming_private,
+        "pages_naming_private_count": naming_count,
         "pages_listed": measured is not None,
         "pages_skipped": skipped,
         "scan_failed": scan_failed,
@@ -1744,6 +1865,11 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     for name, unmarked, total in pages_unmarked:
         pct = round(100 * unmarked / total) if total else 0
         lines.append(f"  [warn] {name} ({unmarked}/{total} sentences uncited, {pct}%)")
+
+    # Only where there is one: most stores keep no page in a private place.
+    if naming := info.get("pages_naming_private_count"):
+        lines.append(f"Pages whose `related:` names a page in a private place: {naming}")
+        lines.extend(f"  [warn] {name}" for name in info.get("pages_naming_private") or [])
 
     # Issue athenaeum#567: one divergence line per operator-tunable schema fragment —
     # ``default`` when it matches the bundled copy, ``edited (sha8 …)`` when the

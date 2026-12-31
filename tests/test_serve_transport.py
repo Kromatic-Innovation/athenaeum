@@ -356,6 +356,7 @@ class TestNonLoopbackBindIsRefusedBeforeBinding:
                 "host": bound,
                 "port": 8124,
                 "path": "/mcp",
+                "uvicorn_config": {"log_config": None},
                 "host_origin_protection": True,
             })
         ]
@@ -401,6 +402,7 @@ class TestFlagPrecedence:
                 "host": "::1",
                 "port": 9100,
                 "path": "/mcp",
+                "uvicorn_config": {"log_config": None},
                 "host_origin_protection": True,
             })
         ]
@@ -425,6 +427,7 @@ class TestFlagPrecedence:
                 "host": "127.0.0.2",
                 "port": 9200,
                 "path": "/mcp",
+                "uvicorn_config": {"log_config": None},
                 "host_origin_protection": True,
             })
         ]
@@ -464,6 +467,7 @@ class TestFlagPrecedence:
                 "host": "127.0.0.3",
                 "port": 9300,
                 "path": "/memory",
+                "uvicorn_config": {"log_config": None},
                 "host_origin_protection": True,
             })
         ]
@@ -551,6 +555,7 @@ class TestHttpTransportDoesNotScanTheCorpus:
                 "host": "127.0.0.1",
                 "port": 8125,
                 "path": "/mcp",
+                "uvicorn_config": {"log_config": None},
                 "host_origin_protection": True,
             })
         ]

@@ -32,7 +32,7 @@ import yaml
 
 from athenaeum import privacy_rules
 from athenaeum.config import check_extra_intake_roots
-from athenaeum.config_core import config_or_stand_in, parse_config_checked
+from athenaeum.config_core import UnusableConfig, config_or_stand_in, parse_config_checked
 from athenaeum.models import (
     AmbiguousPageUidError,
     ContentReader,
@@ -47,6 +47,7 @@ from athenaeum.privacy_rules import PrivacyRuleError
 from athenaeum.spend_settings import check_spend_per_day_needs_ledger
 from athenaeum.storage import paths
 from athenaeum.storage.config_file import read_settings
+from athenaeum.storage.rule_files import RULES_FOLDER
 from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_checks
 from athenaeum.storage_settings import resolve_privacy_rules
 
@@ -58,10 +59,6 @@ __all__ = [
     "load_entity_index",
     "load_schema_list",
 ]
-
-
-#: The folder of one-rule files under the knowledge root (athenaeum#3998).
-_RULES_FOLDER = "privacy-rules"
 
 
 def load_config(
@@ -109,8 +106,9 @@ def load_config(
     )
     config = config_or_stand_in(knowledge_root, config, unread or why)
     check_extra_intake_roots(config)
-    # A memory-kept configuration was merged when its store was opened.
-    if not from_memory:
+    # A memory-kept configuration was merged when its store was opened. Beside settings that
+    # cannot be used the rules may name a location nobody knows: the settings are the reason.
+    if not from_memory and not isinstance(config, UnusableConfig):
         _merge_rule_files(config, knowledge_root)
     if resolve_privacy_rules(config) is not None:
         # Parses every rule, so a malformed one is refused here. The checks that
@@ -125,7 +123,7 @@ def load_config(
 def _read_rule_file(path: Path, name: str) -> Any:
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+    except Exception as exc:
         raise PrivacyRuleError(
             f"{name} could not be read ({type(exc).__name__}). Fix or remove the file; "
             "nothing was written."
@@ -150,9 +148,9 @@ def _is_note(name: str) -> bool:
 
 def _not_a_rule(folder: Path, path: Path, why: str) -> PrivacyRuleError:
     return PrivacyRuleError(
-        f"{_RULES_FOLDER}/{path.relative_to(folder).as_posix()} {why}, so it would not be "
+        f"{RULES_FOLDER}/{path.relative_to(folder).as_posix()} {why}, so it would not be "
         f"read as a rule. Put each rule in a .yaml or .yml file directly in "
-        f"{_RULES_FOLDER}/, or move it out of that folder."
+        f"{RULES_FOLDER}/, or move it out of that folder."
     )
 
 
@@ -195,14 +193,14 @@ def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
     block = resolve_privacy_rules(config)
     if isinstance(block, dict) and "rule_files" in block:
         raise PrivacyRuleError("privacy has unknown key(s) ['rule_files']. It takes rules.")
-    folder = knowledge_root / _RULES_FOLDER
+    folder = knowledge_root / RULES_FOLDER
     if not folder.exists() and not folder.is_symlink():
         return
     try:
         paths_found = _rule_paths(folder)
     except OSError as exc:
         raise PrivacyRuleError(
-            f"{_RULES_FOLDER}/ could not be read ({type(exc).__name__})."
+            f"{RULES_FOLDER}/ could not be read ({type(exc).__name__})."
         ) from exc
     if not paths_found:
         return
@@ -212,12 +210,12 @@ def _merge_rule_files(config: dict[str, Any], knowledge_root: Path) -> None:
     rules = block.get("rules") if isinstance(block, dict) else None
     if not isinstance(block, dict) or not (rules is None or isinstance(rules, list)):
         raise PrivacyRuleError(
-            f"privacy.rules must be a list before the files of {_RULES_FOLDER}/ can be added."
+            f"privacy.rules must be a list before the files of {RULES_FOLDER}/ can be added."
         )
     merged = list(rules or [])
     files: dict[str, str] = {}
     for path in paths_found:
-        name = f"{_RULES_FOLDER}/{path.name}"
+        name = f"{RULES_FOLDER}/{path.name}"
         files[str(len(merged))] = name
         merged.append(_read_rule_file(path, name))
     block["rules"] = merged

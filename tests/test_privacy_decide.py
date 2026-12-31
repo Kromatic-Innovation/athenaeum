@@ -813,7 +813,7 @@ def test_no_rule_clears_a_value_another_rule_discards(
     counted = sum(discard_counts().values())
     client = Client(decisions({EMAIL: CLEAR}))
     settled = store.settle(BODY, client, ambient=ambient)
-    assert settled == Settled("Write to  about it.", undecided=())
+    assert settled == Settled("Write to  about it.", undecided=(), discarded=True)
     assert client.requests == []
     assert sum(discard_counts().values()) == counted + 1
 

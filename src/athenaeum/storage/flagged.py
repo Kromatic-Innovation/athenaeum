@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -21,14 +21,22 @@ from athenaeum.privacy_rules import (
     SCRUBBED_DETECTORS,
     PrivacyRule,
     active_rules,
+    awake_rules,
     default_rule,
     detect,
 )
 from athenaeum.sensitivity import available_classes
-from athenaeum.storage.markers import placeholder_spans
+from athenaeum.storage.markers import placeholder_spans, withheld_marker
 from athenaeum.storage.withheld import discard_setting
 
-__all__ = ["Flags", "Span", "flagged_spans", "page_links"]
+__all__ = [
+    "Flags",
+    "Span",
+    "flagged_spans",
+    "page_links",
+    "tellable_name",
+    "without_values",
+]
 
 #: What the scrubber looks for, whatever the rules in effect are.
 _SCRUBBED = replace(default_rule(), detectors=tuple(sorted(SCRUBBED_DETECTORS)))
@@ -151,6 +159,38 @@ def flagged_spans(
         [(a, b) for a, b, name in placeholders if name in known],
         failed,
     )
+
+
+def without_values(text: str, config: dict[str, Any] | None) -> str:
+    """*text* with a fixed marker for each value a rule in effect flags.
+
+    What comes back depends on the text and the settings alone: no decision about a value is
+    looked up. A text a detector fails on gives the marker and nothing else.
+    """
+    if not text.strip():
+        return text
+    flags = flagged_spans(awake_rules(config), text, None, config)
+    if flags.failed:
+        return withheld_marker("privacy")
+    out: list[str] = []
+    at = 0
+    for span in sorted(flags.spans, key=lambda s: (s.start, -s.end)):
+        if span.rule is None or span.end <= at:
+            continue
+        if span.start >= at:
+            out += [text[at : span.start], withheld_marker(span.rule)]
+        at = span.end
+    return "".join([*out, text[at:]])
+
+
+def tellable_name(config: dict[str, Any] | None) -> Callable[[str], bool]:
+    """Whether a file name can be told to a caller who sees no private value: none is in it."""
+    return functools.partial(_has_no_value, awake_rules(config))
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def _has_no_value(rules: tuple[PrivacyRule, ...], name: str) -> bool:
+    return not detect(rules, name)
 
 
 #: The target of a ``[[link]]``, or of a markdown link to a page.

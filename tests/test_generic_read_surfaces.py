@@ -570,6 +570,7 @@ class TestCliEntityCommand:
             "redactions",
             "contact_included",
             "contact_record_path",
+            "contact_record",
             "classifications",
             # athenaeum#851 — the per-value validity map (co-indexed with
             # `contact`, exactly as `classifications` is) and the per-record

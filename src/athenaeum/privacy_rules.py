@@ -25,7 +25,7 @@ from typing import Any
 import yaml
 
 from athenaeum.config_core import StorageConfigError
-from athenaeum.contact_patterns import is_service_address
+from athenaeum.contact_patterns import is_joined_address, is_service_address
 from athenaeum.page_labels import STRICTER_NOTE, parse_labels
 from athenaeum.schemas import WikiBase
 from athenaeum.sensitivity import (
@@ -169,7 +169,7 @@ _RESERVED_NAMES = frozenset({STRICTER_NOTE})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
 _DESTINATION_KEYS = ("field", "page_type", "store")
-_BLOCK_KEYS = ("rules", "labels", "rule_files")
+_BLOCK_KEYS = ("rules", "labels", "rule_files", "removed_rules")
 _SELECT_KEYS = ("label", "page_type")
 
 #: The frontmatter key a page's label is read from, unless ``privacy.labels.key`` names one.
@@ -308,7 +308,8 @@ class PageRules:
         without a label gets that of what is read in it."""
         if all(rule.label is None for rule in self.rules):
             return False
-        raw = meta.get(self.key)
+        # Text or a list between two lines of dashes is no frontmatter.
+        raw = meta.get(self.key) if isinstance(meta, Mapping) else None
         labelled = any(label_key(v) for v in (raw if isinstance(raw, list) else [raw]))
         return not labelled or any(r.label is not None for r in self.rules_for(meta))
 
@@ -355,6 +356,11 @@ def _block(config: dict[str, Any] | None) -> dict[str, Any]:
     unknown = sorted(str(k) for k in block if k not in _BLOCK_KEYS)
     if unknown:
         raise PrivacyRuleError(f"privacy has unknown key(s) {unknown}. It takes rules.")
+    removed = block.get("removed_rules")
+    if removed is not None and not (
+        isinstance(removed, list) and all(isinstance(name, str) for name in removed)
+    ):
+        raise PrivacyRuleError("privacy.removed_rules must be a list of rule names.")
     return block
 
 
@@ -664,6 +670,8 @@ def _meant(detector: str, text: str, span: tuple[int, int]) -> tuple[int, int] |
     start, end = span
     if detector == "email":
         value = text[start:end]
+        if is_joined_address(value):
+            return span  # a remote or an ssh form in front says nothing about the second
         if is_service_address(value) or _SSH.search(text, max(0, start - 8), start):
             return None
         if value.startswith("git@") and _HOST_PATH.match(text, end):

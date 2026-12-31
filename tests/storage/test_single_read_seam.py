@@ -250,8 +250,8 @@ def test_index_and_embeddings_hold_no_revealed_value(
         def add(self, *, ids: Any, documents: Any, metadatas: Any) -> None:
             embedded.extend([*ids, *documents, *(str(m) for m in metadatas)])
 
-    def spy(self: Any, collection: Any, records: Any) -> None:
-        real_add(self, Recording(), records)  # the ids of pointers are taken out in it
+    def spy(self: Any, collection: Any, records: Any, *args: Any) -> None:
+        real_add(self, Recording(), records, *args)  # the ids of pointers are taken out in it
 
     monkeypatch.setattr(search.VectorBackend, "_add_records", spy)
 
@@ -378,6 +378,8 @@ def test_only_the_delivery_edges_consult_the_class_policy() -> None:
         "_cmd_query.py::_read_entity_to_stdout",
         # The owner's list of open decisions, with include_sensitive only (athenaeum#4000).
         "privacy_questions.py::values_asked_about",
+        # The decision list shows a local caller the values its questions point at.
+        "queue_privacy.py::revealed",
     }
 
 

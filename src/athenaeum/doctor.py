@@ -81,6 +81,7 @@ import sys
 import time
 import urllib.request
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -1644,6 +1645,67 @@ def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
     )
 
 
+def _note_shown(raw: Any, config: dict) -> str:
+    """The raw note *raw* as a line about it may name it: by its file, or only by its folder
+    when the file name holds a value a privacy rule flags, or the name or uid of its page."""
+    from athenaeum.models import note_blocks
+    from athenaeum.privacy_decide import awake_rules, flagged_spans
+
+    def words(value: object) -> str:
+        return "-" + re.sub(r"[\W_]+", "-", str(value).casefold()).strip("-") + "-"
+
+    def silent(text: str) -> bool:
+        found = flagged_spans(awake_rules(config), text, None, config)
+        return not found.failed and not found.spans
+
+    folder, _, name = str(raw.ref).rpartition("/")
+    place = "a note in raw/"
+    try:
+        if silent(folder):
+            place = f"a note in raw/{folder}/" if folder else place
+        elif folder:
+            return place
+        said: list[object] = []
+        for block in note_blocks(raw.content)[0]:
+            aliases = block.get("aliases")
+            said += [block.get("uid"), block.get("name")]
+            said += aliases if isinstance(aliases, list) else [aliases]
+        stem = words(name.removesuffix(".md"))
+        told = any(value and words(value) in stem for value in said)
+        return place if told or not silent(name) else str(raw.ref)
+    except Exception:  # noqa: BLE001 -- a name that cannot be judged is not shown
+        return place
+
+
+def _first_five(shown: list[str]) -> str:
+    more = f" and {len(shown) - 5} more" if len(shown) > 5 else ""
+    return ", ".join(sorted(shown)[:5]) + more
+
+
+def _advice_for_private(kinds: Iterable[str]) -> list[str]:
+    """What to do about held notes that belong in a private place, by the ends of *kinds*.
+    Their entries are not in ``wiki/``, so no advice names the list there."""
+    from athenaeum.stuck_ledger import LABEL_NOT_READ, MORE_THAN_ITS_PAGE, TYPE_NOT_READ
+
+    known = {
+        "no-private-page": "look for the page of the note in the private store; one whose uid has "
+        "other characters than letters, digits, `_` and `-` is not found by itself. If it is "
+        "there, add by hand what is new and delete the note. If not, give the note a name, and a "
+        "type as wiki/_schema/types.md writes it",
+        MORE_THAN_ITS_PAGE: "split the note: one for the private page and one for the rest",
+        TYPE_NOT_READ: "say at the start of the note who or what it is about",
+        LABEL_NOT_READ: "",  # has a line of its own
+    }
+    found = {
+        next((text for end, text in known.items() if kind.endswith(end)), "other")
+        for kind in kinds
+    }
+    advice = [text for text in known.values() if text and text in found]
+    if "other" in found:
+        advice.append("the log of the run that tried it last, on this machine, says why")
+    return [*advice, "an edited note is tried again"]
+
+
 def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> CheckResult:
     """WARN about notes that failed too often to be tried again, and about a machine that
     refuses writes: in *wiki_folder* now, or for a note at its last try. Writes nothing."""
@@ -1651,13 +1713,25 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
     from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
+    from athenaeum.run_bookkeeping import load_quarantine_candidates
     from athenaeum.run_settings import librarian_stuck_file_threshold
+    from athenaeum.storage import (
+        StorageConfigError,
+        label_rules,
+        left_by_older_versions,
+        private_type_in_wiki,
+        whole_page_types,
+    )
     from athenaeum.stuck_ledger import (
+        LABEL_NOT_READ,
+        PAGE_STILL_PUBLIC,
         PRIVATE_PAGE_LABELS,
+        has_private_list,
         load_stuck_ledger,
         machine_failures,
+        notes_waiting,
         stuck_content_hash,
-        waiting_for_private_store,
+        waits_by_itself,
     )
 
     parts, fixes = [], []
@@ -1695,25 +1769,58 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         and entry.get("last_error") == "NotPlacedError"
         and entry.get("hash") == stuck_content_hash(raw)
     ]
+    by_ref = {raw.ref: raw for raw in raws}
+    # athenaeum#3174: the entries of these are kept on this machine and not in wiki/.
+    own = [ref for ref in held if ledger[ref].get("private")]
     if held:
         kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
+        named = _first_five([_note_shown(by_ref[ref], config) for ref in own])
         listed = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
         parts.append(
             f"{len(held)} note(s) held: they failed too many times in a row ({listed}) "
             "and are not tried again until their text changes"
+            + (f". For a private place: {named}" if own else "")
         )
-        fixes.append(
-            "`last_error_detail` in wiki/_stuck_files.json says why; edit a note to "
-            "have it tried again"
+        if len(own) < len(held):
+            fixes.append(
+                "`last_error_detail` in wiki/_stuck_files.json says why; edit a note to "
+                "have it tried again"
+            )
+        if own:
+            fixes.extend(_advice_for_private(str(ledger[ref].get("last_error")) for ref in own))
+    trying = [
+        raw
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("private")
+        and int(entry.get("failures", 0)) > 0
+        and raw.ref not in {*stuck, *refused_line, *not_written, *waiting}
+        and entry.get("hash") == stuck_content_hash(raw)
+        and not waits_by_itself(str(entry.get("last_error")))
+        and not str(entry.get("last_error")).endswith(LABEL_NOT_READ)
+    ]
+    if trying:
+
+        def tries(raw: Any) -> str:
+            count = int(ledger[raw.ref].get("failures", 0))
+            times = "once" if count == 1 else f"{count} times"
+            return f"{_note_shown(raw, config)} (tried {times})"
+
+        parts.append(
+            f"{len(trying)} note(s) for a private place wait and are tried again by themselves: "
+            + _first_five([tries(raw) for raw in trying])
         )
     if private:
         parts.append(
             f"{len(private)} note(s) name a page that is in a private store: anything they "
-            "say about public pages is written, the part for the private page waits in raw/"
+            "say about public pages is written, the part for the private page waits in raw/: "
+            + _first_five([_note_shown(by_ref[ref], config) for ref in private])
         )
         fixes.append(
-            "add that part to the private page by hand and delete the note; an edited note is "
-            "tried again and adds its public text again"
+            "compare each with its page in the private store. A run that was stopped can leave a "
+            "note whose page has the text already: then delete the note. Otherwise add the part to "
+            "the page by hand, unless it was taken out on purpose, then delete the note. An edited "
+            "note is tried again and adds its public text again"
         )
     if refused:
         last = refused[0]
@@ -1747,17 +1854,88 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"{len(waiting)} note(s) stay in raw/ because the private location did not take "
             "them; they are tried again by themselves"
         )
-        fixes.append("make the privacy.labels private_part location writable")
+        fixes.append(
+            "make the private location writable that privacy.labels private_part, or the "
+            "setting for the note's type, names"
+        )
     if memories := count_picked_memories(wiki_folder.parent, config):
         parts.append(
-            f"{memories} memory file(s) that a privacy rule picks stay in raw/: no page is made "
-            "of them"
+            f"{memories} memory file(s) that a privacy rule picks, or whose type is kept in a "
+            "location outside the index, stay in raw/: no page is made of them"
         )
         fixes.append(
             "nothing, if that is what you want; otherwise change the label or type of those "
             "files, or the rule"
         )
-    if away := waiting_for_private_store(ledger, raws):
+    try:
+        candidates = load_quarantine_candidates(store)
+    except OSError:
+        candidates = {}  # a folder that cannot be read is told above
+    if large := sum(1 for entry in candidates.values() if entry.get("kept_private")):
+        parts.append(
+            f"{large} note(s) that went over a limit stay in raw/, because their page may "
+            "belong in a private place"
+        )
+        fixes.append("split those notes, or raise the limit named in the run's log")
+    pending = {raw.ref for raw in raws}
+    unread = sorted(
+        ref
+        for ref, entry in ledger.items()
+        if ref in pending and str(entry.get("last_error")).endswith(LABEL_NOT_READ)
+    )
+    if unread:
+        shown = _first_five([_note_shown(by_ref[ref], config) for ref in unread])
+        parts.append(
+            f"{len(unread)} note(s) stay in raw/ because their frontmatter cannot be read and a "
+            f"privacy rule asks for their label: {shown}"
+        )
+        fixes.append("give each a frontmatter block that YAML reads, at the start of the note")
+    if public := notes_waiting(ledger, raws, PAGE_STILL_PUBLIC):
+        parts.append(
+            f"{public} note(s) wait because they are about pages in wiki/ whose type is kept in "
+            "another location; they are tried again by themselves"
+        )
+        fixes.append(
+            "move those pages (docs/modules/routing.md, Whole pages in a vault) or change the "
+            "setting for their type"
+        )
+    try:
+        ruled = bool(label_rules(config) or whole_page_types(config))
+    except StorageConfigError:
+        ruled = False
+    if ruled and not has_private_list(store):
+        parts.append(
+            "this machine has no list of notes about private pages yet, so `recall` shows notes "
+            "that wait to be compiled only to callers who may read every private place"
+        )
+        fixes.append("let `athenaeum run` finish once on this machine, with this cache folder")
+    try:
+        page = private_type_in_wiki(store, config)
+    except (OSError, StorageConfigError, local.LocalRefusal, BackendKeyError):
+        page = None  # told above, or by the row about the settings
+    if page is not None:
+        parts.append(
+            f"new notes are committed only once they are compiled, because wiki/{page} is, or may "
+            "be, of a type that is kept in a private place"
+        )
+        fixes.append(
+            "move that page (docs/modules/routing.md, Whole pages in a vault), or repair its "
+            "frontmatter if it cannot be read. Until then cache/undo has the only copy of a "
+            "compiled note"
+        )
+    aside, made = left_by_older_versions(store, config)
+    if aside or made:
+        parts.append(
+            f"{len(aside)} file(s) in wiki/_quarantine/ and {len(made)} memory page(s) "
+            "(wiki/auto-*.md) are from notes whose type is kept in a private place: "
+            + ", ".join([*aside, *made][:5])
+            + (" and more" if len(aside) + len(made) > 5 else "")
+        )
+        fixes.append(
+            "an older version put them there: look at each, and move or delete it. "
+            "docs/modules/routing.md, After an upgrade, lists where else to look"
+        )
+    if away := notes_waiting(ledger, raws):
         parts.append(
             f"{away} note(s) wait for a private store that was not there or takes no page; "
             "they are tried again by themselves"
@@ -2759,6 +2937,59 @@ def check_unmarked_vault_locations(config: dict) -> CheckResult:
     )
 
 
+def check_pages_kept_elsewhere(config: dict, wiki: Path) -> CheckResult:
+    """WARN about public pages that a setting keeps in another location.
+
+    A route places new pages only, and a privacy rule moves none by itself. From the counts
+    ``athenaeum run`` keeps (:func:`athenaeum.storage_move.pages_kept_elsewhere`): reads no page.
+    """
+    from athenaeum.config_core import UnusableConfig
+    from athenaeum.status import figure_age, kept_pages_elsewhere
+    from athenaeum.storage import StorageConfigError
+    from athenaeum.storage_move import settings_of_kept_pages
+
+    name = "pages_kept_elsewhere"
+    if isinstance(config, UnusableConfig):  # the defaults say nothing about private pages
+        return CheckResult(
+            name, "skip", "the settings cannot be used, so nothing is known about such pages"
+        )
+    try:
+        settings = settings_of_kept_pages(config)
+    except StorageConfigError as exc:
+        return CheckResult(name, "skip", f"storage config invalid: {exc}")
+    if not settings:
+        return CheckResult(name, "ok", "no page type is kept in another location")
+    kept = kept_pages_elsewhere(wiki, settings)
+    if kept is None:
+        return CheckResult(
+            name, "skip", "not measured with these settings yet; run `athenaeum status --scan`"
+        )
+    rows, otherwise, unread, at = kept
+    when = f"as of {at} ({figure_age(at)})"
+    found = [f"{count} {what} (kept in {to!r})" for what, to, count in rows]
+    found += [
+        f"perhaps {count} of type {kind!r}, written in another way (kept in {to!r})"
+        for kind, to, count in otherwise
+    ]
+    if unread:
+        found.append(f"perhaps {unread} whose frontmatter cannot be read")
+    if not found:
+        return CheckResult(name, "ok", f"no such page is in a public store, {when}")
+    return CheckResult(
+        name,
+        "warn",
+        f"public pages that a setting keeps in another location: {', '.join(found)}, {when}",
+        fix="they are not moved by themselves; see "
+        f"{docs_url('modules/routing.md#whole-pages-in-a-vault')}"
+        + (
+            ". For those written in another way, correct the `type:` line first: "
+            "`athenaeum storage move-private` names them"
+            if otherwise
+            else ""
+        ),
+    )
+
+
 def check_undeclared_vault_data(
     config: dict,
     store: StorageFacade,
@@ -3270,6 +3501,7 @@ def check_raw_values_in_history(
     from athenaeum.raw_screening import (
         FILTERED_CLASS,
         PARENT_GIT_CLASS,
+        PRIVATE_TYPE_CLASS,
         REFUSED_CLASS,
         UNLISTED_CLASS,
         UNPLACED_CLASS,
@@ -3286,7 +3518,8 @@ def check_raw_values_in_history(
         return CheckResult(
             "raw_values_in_history",
             "ok",
-            "no committed raw file holds a routed or discarded value",
+            "in the last commit no raw file holds a routed or discarded value, or gives a type "
+            "kept in a private place; earlier commits are not read",
         )
     holding: list[str] = []
     unread: list[str] = []
@@ -3302,6 +3535,7 @@ def check_raw_values_in_history(
         )
     refused = broken = linked = False
     filtered: list[str] = []
+    typed: list[str] = []
     for shown, classes in found:
         refused = refused or REFUSED_CLASS in classes
         broken = broken or classes in ([UNREAD_CLASS], [UNLISTED_CLASS])
@@ -3314,15 +3548,23 @@ def check_raw_values_in_history(
             unlisted.append(shown)
         elif classes in ([UNREAD_CLASS], [REFUSED_CLASS], [UNPLACED_CLASS]):
             unread.append(shown)
+        elif classes == [PRIVATE_TYPE_CLASS]:
+            typed.append(shown)
         else:
             holding.append(f"{shown} ({', '.join(classes)})")
     problems: list[str] = []
     fixes: list[str] = []
+    if typed:
+        problems.append(
+            f"{len(typed)} committed raw file(s) give a type kept in a private place: "
+            + _some(typed)
+        )
     if holding:
         problems.append(
             f"{len(holding)} committed raw file(s) hold a routed or discarded value: "
             + "; ".join(holding)
         )
+    if holding or typed:
         fixes.append(
             "a value already committed stays in history; screening a file does not rewrite "
             "commits that hold it"
@@ -3527,6 +3769,56 @@ def check_attribution_files(config: dict, store: StorageFacade) -> CheckResult:
         problems.append(waiting)
     return CheckResult(
         name, "fail" if unusable else "warn", "; ".join(problems), fix="; ".join(fixes)
+    )
+
+
+def check_queue_values(config: dict, store: StorageFacade) -> CheckResult:
+    """WARN with a count when files of the review queue hold values the privacy rules withhold.
+
+    New text is withheld when it is written; files from before that keep what they have
+    until the owner runs the command. Reports counts and file names. Read-only.
+    """
+    from athenaeum.pending_merges_pii import scrub_pending_merges
+    from athenaeum.queue_scrub import queue_path, scrub_queue
+    from athenaeum.storage import StorageConfigError, side_view
+
+    name = "queue_values"
+    try:
+        found = scrub_queue(store, config)
+        merges = scrub_pending_merges(
+            side_view(store, "wiki").root / "_pending_merges.md", apply=False, config=config
+        )
+    except StorageConfigError as exc:
+        return CheckResult(name, "skip", f"the privacy or storage settings cannot be used: {exc}")
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise  # run_checks reports a refusal
+    except (OSError, ValueError) as exc:
+        return CheckResult(
+            name,
+            "warn",
+            f"the files of the review queue could not be looked through ({type(exc).__name__})",
+            fix="let this user read wiki/, then run `athenaeum doctor` again",
+        )
+    counts = {queue_path(file): count for file, count in found.values.items()}
+    if merges.values_redacted:
+        counts["wiki/_pending_merges.md"] = merges.values_redacted
+    total = sum(counts.values()) + found.waiting + found.left
+    if not total:
+        detail = "no private values to withhold in the files of the review queue"
+        if found.in_answers:
+            detail += f"; {found.in_answers} in answers somebody typed, which stay"
+        return CheckResult(name, "ok", detail)
+    parts = [f"{file} ({count})" for file, count in sorted(counts.items())]
+    if found.waiting:
+        parts.append(f"answered questions not applied yet ({found.waiting})")
+    if found.left:
+        parts.append(f"text the command leaves for you to look at ({found.left})")
+    return CheckResult(
+        name,
+        "warn",
+        f"{total} private value(s) in the files of the review queue: {', '.join(parts)}",
+        fix="run `athenaeum decisions scrub-pii` to see the counts, then again with --apply; "
+        "earlier commits keep what they hold",
     )
 
 
@@ -4192,6 +4484,7 @@ def run_checks(
         _refusable("allowlist", lambda: check_allowlist(store)),
         _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
+        check_pages_kept_elsewhere(config, knowledge_dir / "wiki"),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable(
             "contact_record_owner", lambda: check_contact_record_owner(config, store)
@@ -4202,6 +4495,7 @@ def run_checks(
         _refusable("multi_target_divergence", lambda: check_multi_target_divergence(config, store)),
         _refusable("raw_values_in_history", lambda: check_raw_values_in_history(config, store)),
         _refusable("attribution_files", lambda: check_attribution_files(config, store)),
+        _refusable("queue_values", lambda: check_queue_values(config, store)),
         _refusable("quarantined_journals", lambda: check_quarantined_journals(store)),
         _refusable("deferred_journals", lambda: check_deferred_journals(store)),
         check_wiki_folder(knowledge_dir / "wiki"),

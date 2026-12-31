@@ -156,7 +156,8 @@ and quotes from the pages it rests on.
   folded or removed page shows no quote. A quote that is not verbatim page text
   is dropped. The value and rationale are the researcher's own words and are
   kept in `wiki/_decision_presentations.jsonl` and
-  `wiki/_triage_recommendations.jsonl`.
+  `wiki/_triage_recommendations.jsonl`. What each option does is not read from these
+  files: athenaeum writes it, beside the word of the option (`[approve]`).
 
 A researcher may also **decline**: it looked and will not recommend. The
 decline is kept in `wiki/_triage_recommendations.jsonl` as a short reason code
@@ -717,10 +718,13 @@ athenaeum decisions recompare [--apply] [--limit N] [--json]
                                                     # or archives a proposal, and PII-hazard proposals
                                                     # always route to a human.
 athenaeum decisions scrub-pii [--apply] [--allowlist F] [--json]
-                                                    # redact contact data out of proposal BODIES in
-                                                    # place. Zero LLM cost, and it does NOT force the
-                                                    # merge decision — the proposal stays unresolved.
-                                                    # Dry-run by default.
+                                                    # take private values out of pending questions,
+                                                    # their archive, the drop log, refused pages and
+                                                    # proposal BODIES, in place. Zero LLM cost, and
+                                                    # it does NOT decide anything: questions and
+                                                    # proposals stay open. --allowlist is for the
+                                                    # proposals. Dry-run (counts) by default.
+                                                    # Read the note below before --apply.
 athenaeum decisions propose-fold --into PAGE --source PAGE [--source PAGE ...] [--apply]
                                                     # propose folding one or more source pages INTO a
                                                     # named canonical page. Dry-run by default.
@@ -734,6 +738,14 @@ athenaeum decisions unfold PAGE [--apply] [--json]
                                                     # rest of the answer that retired it). Dry-run
                                                     # by default.
 ```
+
+**Before `scrub-pii --apply`, save what you need from proposals.** In the drafts in
+`wiki/_pending_merges.md` it deletes each email address and phone number and keeps them nowhere,
+also a public address or an order number that looks like a phone number. `athenaeum storage
+lint-pii` shows the values. Copy what you need, or list what is public in
+`wiki/_pii-allowlist.yml`. In the other files a value is kept in its private place. Cleaning these
+files does not clean earlier commits, and the next push sends them, also if nothing was pushed
+before.
 
 **`revalidate` is the first move for "is the merge queue healthy?"** It
 re-runs the current suppression gate (size cap + confidence floor) against
@@ -836,7 +848,9 @@ still there. Once the window has passed it refuses, says so, and changes
 nothing, because an empty page is never restored: recover the body through your
 storage medium (`git log` and `git checkout` for a git store, the service's
 version history for a synced folder). A plain directory has no history, so after
-the window that body is gone. The merge archive
+the window that body is gone. When a privacy rule moves such a stub to a private
+store, the body is kept beside it there, and `decisions unfold` says where
+([privacy rules](privacy-rules.md#keep-whole-pages-in-a-private-store)). The merge archive
 (`wiki/_pending_merges_archive.md`) works the same way for proposals: it keeps
 who decided what, when and why, and drops the proposed draft body. The pending
 questions archive holds no draft bodies and is unchanged.

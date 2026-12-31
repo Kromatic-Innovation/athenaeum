@@ -42,6 +42,7 @@ from athenaeum.compile_routing import (
 )
 from athenaeum.contact_patterns import HardBounceFact
 from athenaeum.intake import Tier0Outcome
+from athenaeum.intake_destination import page_is_private, private_place_of_page
 from athenaeum.models import (
     EntityIndex,
     EscalationItem,
@@ -51,6 +52,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.note_rights import NOT_LOOKED_UP, rights_of
 from athenaeum.page_names import page_uid
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry
 from athenaeum.pii import (
@@ -65,6 +67,7 @@ from athenaeum.pii import (
     mask_contact_address,
     record_observed_contact_value,
 )
+from athenaeum.questions_aside import without_names
 from athenaeum.registry import collect_handles
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
@@ -76,7 +79,8 @@ from athenaeum.storage import (
     require_writable_path,
     root_arg,
 )
-from athenaeum.stricter_note import guard_for
+from athenaeum.strict_notes import declared_location
+from athenaeum.stricter_note import NoteGuard, guard_for
 
 log = logging.getLogger(__name__)
 
@@ -569,7 +573,7 @@ def tier0_bounce_verdict_mark(
             log.info(
                 "  T0 bounce-verdict: verdict for %r names no existing "
                 "entity and pins no uid — leaving to LLM tiers",
-                fact.identifier,
+                mask_contact_address(fact.identifier),
             )
             return None
         resolved_uid, existing_path = resolved.uid, resolved.path
@@ -581,7 +585,7 @@ def tier0_bounce_verdict_mark(
             log.warning(
                 "  T0 bounce-verdict: verdict for %r matched a non-entity "
                 "page %s — mark not placed",
-                fact.identifier,
+                mask_contact_address(fact.identifier),
                 existing_path.name,
             )
             return None
@@ -761,7 +765,7 @@ def tier0_do_not_email_mark(
             log.info(
                 "  T0 do-not-email: statement for %r names no existing "
                 "entity and pins no uid — leaving to LLM tiers",
-                fact.identifier,
+                mask_contact_address(fact.identifier),
             )
             return None
         resolved_uid, existing_path = resolved.uid, resolved.path
@@ -773,13 +777,48 @@ def tier0_do_not_email_mark(
             log.warning(
                 "  T0 do-not-email: statement for %r matched a non-entity "
                 "page %s — mark not placed",
-                fact.identifier,
+                mask_contact_address(fact.identifier),
                 existing_path.name,
             )
             return None
 
+    return mark_do_not_email(
+        resolved_uid,
+        existing_path,
+        reason=fact.reason,
+        observed_at=meta.get("observed_at"),
+        store=store,
+        config=config,
+        dry_run=dry_run,
+        guard_of=lambda: guard_for(
+            raw, store, config, root=root_arg(store, "knowledge_root"), location=location
+        ),
+        index=index,
+    )
+
+
+def mark_do_not_email(
+    uid: str,
+    path: Path,
+    *,
+    reason: str,
+    observed_at: object,
+    store: _storage.StorageFacade,
+    config: dict[str, Any] | None,
+    dry_run: bool = False,
+    guard_of: Callable[[], NoteGuard | None] | None = None,
+    index: EntityIndex | None = None,
+) -> tuple[WikiEntity, bool] | None:
+    """Mark the page of *uid* at *path* as not to be emailed: the one writer of the mark.
+
+    *guard_of* gives the guard of the note that says so, when one does: the wording of a note
+    stricter than the page does not go on it.
+
+    ``(entity, changed)``; not changed when the page is marked already, which keeps the
+    reason and the date it has. ``None`` for a page without frontmatter.
+    """
     existing_meta, existing_body = parse_frontmatter(
-        read_text(existing_path)
+        read_text(path)
     )
     if not existing_meta:
         return None
@@ -791,7 +830,7 @@ def tier0_do_not_email_mark(
     existing_aliases = existing_meta.get("aliases")
     existing_tags = existing_meta.get("tags")
     entity = WikiEntity(
-        uid=resolved_uid,
+        uid=uid,
         type=existing_type,
         name=existing_name,
         aliases=[
@@ -817,8 +856,7 @@ def tier0_do_not_email_mark(
 
     merged_meta = dict(existing_meta)
     merged_meta["do_not_email"] = True
-    merged_meta["do_not_email_reason"] = fact.reason
-    observed_at = meta.get("observed_at")
+    merged_meta["do_not_email_reason"] = reason
     if observed_at is not None:
         merged_meta["do_not_email_date"] = str(observed_at)
 
@@ -839,26 +877,20 @@ def tier0_do_not_email_mark(
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
-        existing_path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
+        path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
 
-    guard = guard_for(
-        raw,
-        store,
-        config,
-        root=root_arg(store, "knowledge_root"),
-        location=location,
-    )
-    if guard is not None and not guard.accepts(read_text(existing_path)):
+    guard = None if guard_of is None else guard_of()
+    if guard is not None and not guard.accepts(read_text(path)):
         # athenaeum#4490: the opt-out itself is recorded, so that nobody is written to;
         # the wording and the date of the note go with the note.
         flagged = {**existing_meta, "do_not_email": True, "updated": updated_today}
-        write_page_text(existing_path, render_frontmatter(flagged) + "\n" + existing_body)
-        guard.keep_off(existing_path, index=index)
+        write_page_text(path, render_frontmatter(flagged) + "\n" + existing_body)
+        guard.keep_off(path, index=index)
         return entity, True
 
     write_page_text(
-        existing_path,
+        path,
         render_frontmatter(merged_meta) + "\n" + existing_body,
     )
     return entity, True
@@ -1016,6 +1048,24 @@ def _pick_correspondent_entity(
     )
 
 
+def _correspondent_question(raw: RawFile, ref: CorrespondentRef) -> EscalationItem:
+    """The one question about the correspondent of a note whose writer may not read contact
+    details (:mod:`athenaeum.note_rights`): the address is not looked up, and not recorded.
+    """
+    who = ref.display_name or "its correspondent"
+    return EscalationItem(
+        raw_ref=raw.ref,
+        entity_name=ref.display_name or ref.address,
+        conflict_type="classification_failed",
+        description=(
+            f"The note gives {ref.address} as the address of {who}. The writer of the note "
+            f"{NOT_LOOKED_UP} and not recorded. "
+            "Answer 'keep it' to record it, or 'dismiss' to drop it. The statement text "
+            f"follows so the fact is not lost:\n\n{who} can be reached at {ref.address}."
+        ),
+    )
+
+
 def record_correspondent_contact(
     result: ProcessingResult,
     *,
@@ -1113,7 +1163,44 @@ def record_correspondent_contact(
     if not ref.address:
         return
 
+    if not rights_of(raw).may_read():
+        if created_people:
+            escalations.append(_correspondent_question(raw, ref))
+        return
+
     masked = mask_contact_address(ref.address)
+
+    def is_private(uid: str) -> bool:
+        return page_is_private(identity_store, config, uid, index, location=location)
+
+    def ask(item: EscalationItem, why: str, *others: str) -> None:
+        """Queue *item*. When it is about a page that is kept private it names nobody: it says
+        *why* the address was not recorded, and the full question is in the private store."""
+        uids = [*(entity.uid for entity in created_people), *others]
+        places = [
+            place
+            for uid in uids
+            if (place := private_place_of_page(identity_store, config, uid, index,
+                                               location=location)) is not None
+        ]
+        if places:
+            made = "\n".join(f"- {e.name} (uid {e.uid})" for e in created_people)
+            item = without_names(
+                identity_store,
+                config,
+                next(filter(None, places), None),
+                item,
+                said=(
+                    f"Correspondent address {masked} was not recorded: {why}. The person's page "
+                    "is kept in a private store, so nobody is named here."
+                ),
+                full=(
+                    f"The note made these pages:\n{made}\n\nIf the address is theirs, add it to "
+                    "their contact record in this store by hand. An answer to the public "
+                    "question does not do that."
+                ),
+            )
+        escalations.append(item)
 
     resolved_page: Path | None = None
     try:
@@ -1173,13 +1260,14 @@ def record_correspondent_contact(
             )
         else:
             return
-        escalations.append(
+        ask(
             EscalationItem(
                 raw_ref=raw.ref,
                 entity_name=ref.display_name or masked,
                 conflict_type="ambiguous",
                 description=description,
-            )
+            ),
+            "it does not clearly belong to a person whose page this file created",
         )
         return
 
@@ -1190,6 +1278,8 @@ def record_correspondent_contact(
     # propagates, never read as "no rule" (athenaeum#3526).
     from athenaeum import pii as _pii
 
+    # A page in a private place is not named in the log.
+    who = "a private page" if is_private(entity.uid) else f"{entity.name} (uid {entity.uid})"
     try:
         contacts_dest = _storage.field_destination(
             identity_store,
@@ -1258,11 +1348,10 @@ def record_correspondent_contact(
             # verdict. Never mint, never classify: this writer's write
             # primitive is not even called.
             log.info(
-                "  Correspondent address for %s (uid %s) is withheld under "
+                "  Correspondent address for %s is withheld under "
                 "the current attribution mode; not recorded (issue "
                 "athenaeum#2220)",
-                entity.name,
-                entity.uid,
+                who,
             )
             return
         written = record_observed_contact_value(
@@ -1283,16 +1372,15 @@ def record_correspondent_contact(
         )
     except Exception:
         log.warning(
-            "  Could not record correspondent address for %s (uid %s) from %s",
-            entity.name,
-            entity.uid,
+            "  Could not record correspondent address for %s from %s",
+            who,
             raw.ref,
             exc_info=True,
         )
         return
 
     if written.outcome == OBSERVED_CONTACT_OTHER_ENTITY:
-        escalations.append(
+        ask(
             EscalationItem(
                 raw_ref=raw.ref,
                 entity_name=entity.name,
@@ -1304,11 +1392,13 @@ def record_correspondent_contact(
                     f"{entity.uid}. No contact record was written (issue "
                     "athenaeum#1948)."
                 ),
-            )
+            ),
+            "the contact record of somebody else has it",
+            *written.uids,
         )
         return
     if written.outcome == OBSERVED_CONTACT_RECORD_WITHOUT_UID:
-        escalations.append(
+        ask(
             EscalationItem(
                 raw_ref=raw.ref,
                 entity_name=entity.name,
@@ -1319,11 +1409,12 @@ def record_correspondent_contact(
                     f"is, so it was not claimed for the person page "
                     f"{entity.uid} this file created (issue athenaeum#1948)."
                 ),
-            )
+            ),
+            "a contact record without a uid has it, so whose it is cannot be told",
         )
         return
     if written.outcome == OBSERVED_CONTACT_UNREADABLE:
-        escalations.append(
+        ask(
             EscalationItem(
                 raw_ref=raw.ref,
                 entity_name=entity.name,
@@ -1334,15 +1425,15 @@ def record_correspondent_contact(
                     f"person page {entity.uid} this file created. The log names the file "
                     "(athenaeum#3999)."
                 ),
-            )
+            ),
+            "it belongs in a contact record that cannot be read as text; the log names the file",
         )
         return
     if written.path is not None:
         result.correspondent_contacts_recorded += 1
         log.info(
-            "  Recorded correspondent address for %s (uid %s) from %s",
-            entity.name,
-            entity.uid,
+            "  Recorded correspondent address for %s from %s",
+            who,
             raw.ref,
         )
 
@@ -1368,15 +1459,19 @@ def tier0_marks(
     model.
     """
     try:
-        upsert = tier0_handle_upsert(
-            raw,
-            index,
-            store,
-            valid_types,
-            dry_run=dry_run,
-            person_registry=person_registry,
-            config=config,
-            location=location,
+        upsert = (
+            tier0_handle_upsert(
+                raw,
+                index,
+                store,
+                valid_types,
+                dry_run=dry_run,
+                person_registry=person_registry,
+                config=config,
+                location=location,
+            )
+            if declared_location(raw.content, config) is None
+            else None  # its text may go on no page of the wiki (athenaeum#3174)
         )
         if upsert is not None:
             entity, changed = upsert
@@ -1401,7 +1496,7 @@ def tier0_marks(
         if bounce_fact is not None:
             log.info(
                 "  T0 bounce-mark: %s marked non-deliverable on the contacts surface",
-                bounce_fact.identifier,
+                mask_contact_address(bounce_fact.identifier),
             )
             return Tier0Outcome()
 

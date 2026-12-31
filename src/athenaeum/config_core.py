@@ -544,10 +544,9 @@ def removed_config_keys_in_file(knowledge_dir: Path | None = None) -> list[tuple
     root = knowledge_dir if knowledge_dir is not None else Path.home() / "knowledge"
     try:
         text = local.read_config(root)
-        raw = yaml.safe_load(text) if text is not None else None
-    except (yaml.YAMLError, OSError):
+    except OSError:
         return []
-    return find_removed_config_keys(raw) if isinstance(raw, dict) else []
+    return find_removed_config_keys(settings_in_text(text or "")[0])
 
 
 def removed_config_key_reason(key: str) -> str:
@@ -599,7 +598,7 @@ def settings_in_text(text: str) -> tuple[dict[str, Any], str | None]:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
         return {}, f"it is not valid YAML{where}"
-    except (ValueError, RecursionError):  # such as a date with month 13
+    except Exception:  # noqa: BLE001 - a date with month 13, `!!bool text`; may hold the value
         return {}, BAD_VALUE
     if raw is None:
         return {}, None

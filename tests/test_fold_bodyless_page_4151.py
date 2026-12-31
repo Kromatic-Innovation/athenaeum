@@ -437,8 +437,11 @@ def test_frontmatter_that_ends_the_file_parses(text: str) -> None:
     assert parse_frontmatter_selective(text, ["uid"]) == ({"uid": "aa11"}, "")
 
 
-def test_a_block_pushed_down_by_blank_lines_counts_as_unreadable() -> None:
-    assert has_unreadable_frontmatter("\n\n---\nuid: aa11\n---\n")
+def test_a_block_pushed_down_by_blank_lines_is_read() -> None:
+    text = "\n\n---\nuid: aa11\n---\n"
+    assert not has_unreadable_frontmatter(text)
+    assert parse_frontmatter(text) == ({"uid": "aa11"}, "")
+    assert has_unreadable_frontmatter("\n\n---\nuid: [aa11\n---\n")
 
 
 def test_a_closing_line_with_more_text_is_still_not_a_delimiter() -> None:

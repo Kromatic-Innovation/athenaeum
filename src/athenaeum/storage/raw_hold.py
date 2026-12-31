@@ -39,15 +39,20 @@ __all__ = [
     "STATE_HELD",
     "ledger_entries",
     "ledger_object_at",
+    "own_list",
     "make_raw_hold",
     "out_of_scope_sources",
     "parse_ledger",
     "prefixes_at",
+    "raw_name_of",
     "read_ledger_bytes",
     "sha",
 ]
 
 RAW_DIRNAME = "raw"
+
+#: Where a note that broke a limit on several runs is parked, at the path it had in ``raw/``.
+PARKED_DIRNAME = "_quarantine"
 
 ANSWERS_SOURCE = "answers"
 
@@ -84,6 +89,12 @@ def ledger_object_at(knowledge_dir: Path, cache_dir: Path | None) -> tuple[local
         str(local.probe(Path(knowledge_dir)).resolved).encode("utf-8")
     ).hexdigest()[:16]
     return local.area("raw_screened", cache_dir=resolve_cache_dir(cache_dir)), f"{key}.json"
+
+
+def own_list(store: Any, name: str, location: str | None = None) -> tuple[local.Area, str]:
+    """The place in the cache of this machine for what the list *name* in the wiki leaves out."""
+    area, key = ledger_object_at(store.directory("wiki", location=location), None)
+    return area, f"{key.removesuffix('.json')}-{name.strip('_')}"
 
 
 def ledger_entries(area: local.Area, name: str) -> dict[str, dict[str, str]]:
@@ -152,15 +163,25 @@ def _switch_on(config: dict[str, Any] | None) -> bool:
         return True
 
 
+def raw_name_of(rel: str) -> str:
+    """The path under ``raw/`` a file parked in ``wiki/_quarantine/`` came from.
+
+    A parked note was moved there unread, so it is held as it was in ``raw/``: its text is
+    not in a commit because it is somewhere else now. Any other path is its own.
+    """
+    parked = f"wiki/{PARKED_DIRNAME}/"
+    return f"{RAW_DIRNAME}/{rel[len(parked) :]}" if rel.startswith(parked) else rel
+
+
 def make_raw_hold(
     root_view: Callable[[], DirView],
     config: dict[str, Any] | None,
 ) -> RawHold:
     """The hold :mod:`athenaeum.storage.filestore` consults before a whole-directory commit.
 
-    Given the repository root and the changed paths under ``raw/``, returns those
-    that are in scope and whose current bytes are neither marked screened nor
-    marked processed. Reads only the files git reports as changed.
+    Given the repository root and the changed paths under ``raw/``, and those parked from
+    there (:func:`raw_name_of`), returns those that are in scope and whose current bytes
+    are neither marked screened nor marked processed. Reads only the files git reports as changed.
 
     *root_view* gives a directory view of the knowledge root. It is called on every
     commit: the hold is registered with the storage layer while a store is being built,
@@ -180,7 +201,8 @@ def make_raw_hold(
         prefixes = prefixes_at(view.root)
         held: list[str] = []
         for rel in rel_paths:
-            if not in_scope(rel, excluded, prefixes):
+            as_raw = raw_name_of(rel)
+            if not in_scope(as_raw, excluded, prefixes):
                 continue
             here = local.probe(Path(repo) / rel)
             if here.is_symlink or not here.is_file:
@@ -198,7 +220,7 @@ def make_raw_hold(
                 continue
             if not switch:
                 continue
-            entry = ledger.get(rel)
+            entry = ledger.get(as_raw)
             if entry is None or entry.get("sha") != digest or entry.get("state") == STATE_HELD:
                 held.append(rel)
         return held

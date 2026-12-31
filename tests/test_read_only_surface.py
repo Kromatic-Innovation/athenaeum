@@ -761,6 +761,23 @@ class TestRoutedCreateRefusesAReadOnlySurface:
         assert sorted(p.name for p in wiki.iterdir()) == before
         assert not (wiki.parent / "recipes").exists()
 
+    @pytest.mark.parametrize("private", [False, True], ids=["read-by-all", "private"])
+    def test_a_read_only_location_is_private_only_when_it_is(
+        self, tmp_path: Path, private: bool
+    ) -> None:
+        from athenaeum.intake_destination import belongs_in_a_private_place
+
+        cfg = _config()
+        if private:
+            cfg["storage"]["adapters"]["recipes"]["sensitive"] = True
+            cfg["storage"]["adapters"]["recipes"]["corpus_policy"] = {"embedded": False}
+            cfg["storage"]["routes"] = [{"page_type": "reference", "to": ["recipes"]}]
+        else:
+            cfg["storage"]["mapping"] = {"reference": "recipes"}
+        (tmp_path / "wiki").mkdir()
+        store = facade_for(tmp_path)
+        assert belongs_in_a_private_place(store, cfg, {"type": "reference"}) is private
+
 
 class TestRelationsRefuseAReadOnlySurface:
     def test_set_and_remove_relation(self, kb: Path, ro_page: Path) -> None:

@@ -35,8 +35,8 @@ from typing import Any, Callable, Literal, ParamSpec
 from athenaeum import storage
 from athenaeum.answers import (
     answer_body,
+    engine_text,
     parse_pending_questions,
-    raise_pending_question,
     resolve_by_id,
 )
 from athenaeum.clock import now_iso
@@ -119,6 +119,7 @@ from athenaeum.pending_merges import (
     write_text,
 )
 from athenaeum.privacy_decide import UndecidedText
+from athenaeum.queue_privacy import raise_question
 from athenaeum.sidecar_blocks import (
     escape_block_text,
 )
@@ -216,8 +217,9 @@ def _withdraw_stale_widen_question(
     for pq in questions:
         if pq.answered or pq.entity != target_slug or marker not in pq.question:
             continue
-        if "(proposal " in pq.description and proposal_marker not in pq.description:
-            # Names a DIFFERENT proposal's fold -- not this one's to resolve.
+        if "(proposal " in pq.description and proposal_marker not in engine_text(pq):
+            # Names a DIFFERENT proposal's fold, or is no text of the engine -- not this
+            # one's to resolve.
             continue
         resolve_by_id(
             pending_path,
@@ -1107,16 +1109,16 @@ def _unreadable_contacts_refusal(
 def _private_page_refusal(
     store: storage.StorageFacade, pm: PendingMerge, location: str | None
 ) -> dict | None:
-    """The refusal of a merge whose new page a privacy rule keeps in a private store, or
+    """The refusal of a merge whose new page a setting keeps in a private store, or
     whose page is in one already (athenaeum#4486); ``None`` for any other."""
     if location not in (None, storage.DEFAULT_ADAPTER_NAME):
         return None
     meta, _ = parse_frontmatter(pm.draft_merged_body)
-    if not isinstance(meta, dict) or not str(meta.get("uid") or "").strip():
-        return None  # such a page is not moved either: nothing could read it there
+    if not isinstance(meta, dict):
+        return None
     try:
         place = storage.place_of_new_page(store, storage.store_config(store), meta)
-        why = f"a privacy rule keeps the merged page in '{place.location}'" if place else ""
+        why = f"the merged page is kept in '{place.location}'" if place and place.private else ""
     except storage.PrivatePagesUnknown as exc:
         return {
             "ok": False,
@@ -1708,7 +1710,9 @@ def _apply_fold_into_existing(
                         not pq.answered
                         for pq in widen_questions_for(pending_path, pm.id, dimension.name)
                     ):
-                        raise_pending_question(
+                        raise_question(
+                            store,
+                            None,
                             pending_path,
                             question=widen_question,
                             context=(
@@ -1730,6 +1734,7 @@ def _apply_fold_into_existing(
                             ),
                             entity=target_slug,
                             source=str(target_path),
+                            proposal=pm.id,
                         )
                     return {
                         "ok": False,

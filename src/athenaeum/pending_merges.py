@@ -89,6 +89,7 @@ from typing import Any, Callable, Literal, cast
 
 from athenaeum import storage
 from athenaeum.answers import (
+    engine_text,
     parse_pending_questions,
     resolve_by_id,
 )
@@ -1816,7 +1817,7 @@ def widen_questions_for(
         pq
         for pq in questions
         if _WIDEN_QUESTION_PHRASE in pq.question
-        and f"(proposal {proposal_id})" in pq.description
+        and f"(proposal {proposal_id})" in engine_text(pq)
         and marker in pq.question
     ]
 

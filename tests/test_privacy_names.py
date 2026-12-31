@@ -1302,3 +1302,41 @@ def test_an_address_listed_after_its_page_was_made_starts_no_second_page(
     assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
 
     assert pages(root) == [made]
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["flagged", "listed"])
+@pytest.mark.parametrize("key", ["there", "broken"])
+def test_an_approved_merge_with_the_flagged_uid_of_a_private_page_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: bool, key: str
+) -> None:
+    from athenaeum.merge_resolution import _private_page_refusal
+    from athenaeum.pending_merges import PendingMerge
+    from athenaeum.storage import attribution_key, place
+    from tests.privacy_support import opened
+    from tests.test_page_rules import LABEL_RULE, config, move
+
+    root = seed(tmp_path / "vault-kb", config(LABEL_RULE), pages={})
+    made = _made_page(root, monkeypatch, "person")
+    text = made.read_text(encoding="utf-8")
+    made.write_text(text.replace("type: person\n", "type: person\naccess: personal\n"), "utf-8")
+    move(root)
+    if listed:
+        allow(root, SAID_UID)
+
+    def broken(*_args: Any) -> bytes:
+        raise attribution_key.AttributionKeyError(tmp_path, "what it holds is not a key")
+
+    if key == "broken":
+        monkeypatch.setattr(place, "stored_attribution_key", broken)
+
+    def refusal(uid: str) -> dict[str, Any] | None:
+        merge = PendingMerge.__new__(PendingMerge)
+        draft = page(json.dumps(uid), "person", "Moss Works", "Merged.")
+        object.__setattr__(merge, "draft_merged_body", draft)
+        with opened(root) as store:
+            return _private_page_refusal(store, merge, None)
+
+    refused = refusal(SAID_UID)
+    assert refused is not None and refused["error_code"] == "private_page"
+    assert SAID_UID not in json.dumps(refused)
+    assert refusal("aabb0011") is None  # a page of its own is merged as before

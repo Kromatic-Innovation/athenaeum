@@ -83,10 +83,10 @@ These are intentional for the current release line, not things to debug:
 
 ## A contact record under the wrong person
 
-Versions 0.22.43 to 0.39.1 named a new contact record after the address. When a file of that name was
-there and belonged to somebody else, it got the new person's `uid`, and the addresses of both were in
-it from then on. The first person had no contact record any more. `athenaeum doctor`
-names the people this may have happened to, in its row `contact_record_owner`. It changes nothing.
+A contact record belongs to the person its `uid` names. In a store from before 0.40 a record can
+have the `uid` of one person and the name of another, with the addresses of both in it. The other
+person then has no contact record. `athenaeum doctor` names the people this may be true for, in its
+row `contact_record_owner`. It changes nothing.
 
 athenaeum cannot tell which address is whose, so put it right by hand:
 
@@ -94,8 +94,8 @@ athenaeum cannot tell which address is whose, so put it right by hand:
    person's name in `name` or `contact_of` and the second person's `uid`.
 2. See what it was before. For seven days (`librarian.undo_window_days`) there is a copy in the undo
    area, `~/.cache/athenaeum/undo/`: one file for each replaced file, with its path in the first
-   line. When the folder is in a git repository, `git log -p -- <file>` in that repository shows
-   every change. A synced folder has the version history of its service.
+   line. When the folder is in a git repository, `git log -p --all --full-history -- <file>` in that
+   repository shows every change. A synced folder has the version history of its service.
 3. Copy the file under another name, such as `contact-<uid>.md` with the second person's `uid`.
    Leave in the copy only what is the second person's, with their name.
 4. In the first file, write the first person's `uid`, and take out the second person's addresses:

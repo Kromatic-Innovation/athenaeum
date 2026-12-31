@@ -161,8 +161,9 @@ def test_without_the_numbers_to_score_with_a_reader_gets_an_error(
 ) -> None:
     before = every_page.ask(OWNER, "recall", query="lantern")
     with sqlite3.connect(every_page.cache / "wiki-index.db") as conn:
-        conn.execute("DELETE FROM wiki_docsize WHERE id = (SELECT max(id) FROM wiki_docsize)")
-        conn.execute("UPDATE wiki_docsize SET sz = NULL")
+        for sizes in ("wiki_docsize", "wiki_shown_docsize"):  # the second for a remote reader
+            conn.execute(f"DELETE FROM {sizes} WHERE id = (SELECT max(id) FROM {sizes})")
+            conn.execute(f"UPDATE {sizes} SET sz = NULL")
     with pytest.raises(DegradedIndexError):
         FTS5Backend().query("lantern", every_page.cache, readable=lambda _: True)
     answer = every_page.ask(MAIN_READER, "recall", query="lantern")

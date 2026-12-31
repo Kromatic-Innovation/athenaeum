@@ -139,7 +139,7 @@ def test_repeated_session_ends_only_count_deferrals(
     for _ in range(3):
         result = _session_end(root, cache, "fts5")
         assert result.reindexed is False
-        assert result.full_rebuild_deferred == "db schema version 1, expected 7"
+        assert result.full_rebuild_deferred == "db schema version 1, expected 8"
 
     marker = index_rebuild_marker.read_marker(cache)
     assert marker is not None
@@ -234,7 +234,7 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
     assert index_rebuild_marker.read_marker(cache) is None
     conn = sqlite3.connect(str(cache / "wiki-index.db"))
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
     finally:
         conn.close()
 
@@ -393,7 +393,7 @@ def test_nightly_rebuild_without_a_prior_session_end_is_still_tracked(
 
     marker = index_rebuild_marker.read_marker(cache)
     assert marker is not None
-    assert marker.reason == "db schema version 1, expected 7"
+    assert marker.reason == "db schema version 1, expected 8"
     assert marker.consecutive_failures == 1 and marker.deferrals == 0
 
 
@@ -582,7 +582,7 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
     # schema, so the blocker alone now reads "reusable".
     conn = sqlite3.connect(str(cache / "wiki-index.db"))
     try:
-        conn.execute("PRAGMA user_version = 7")
+        conn.execute("PRAGMA user_version = 8")
         conn.commit()
     finally:
         conn.close()

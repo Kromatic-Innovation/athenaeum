@@ -14,7 +14,6 @@ Layering: tier 2 (policy).
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import unicodedata
@@ -26,9 +25,13 @@ import yaml
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import (
-    frontmatter_block,
     has_stacked_frontmatter,
     has_unreadable_frontmatter,
+    json_records,
+    match_frontmatter,
+    non_mapping_block_body,
+    note_blocks,
+    opens_frontmatter,
     parse_frontmatter,
     render_frontmatter,
 )
@@ -38,6 +41,7 @@ __all__ = [
     "LabelRead",
     "Labels",
     "STRICTER_NOTE",
+    "PUBLIC_REF_PREFIX",
     "QUESTION_PREFIX",
     "POINTER_REFUSED",
     "PAGE_NOT_WRITTEN",
@@ -54,6 +58,8 @@ __all__ = [
 STRICTER_NOTE = "stricter-note"
 #: What the queue calls the note of a question a stricter note raised; the id of its card follows.
 QUESTION_PREFIX = f"{STRICTER_NOTE}-question:"
+#: The same for a question kept in the private store of a page (:mod:`athenaeum.questions_aside`).
+PUBLIC_REF_PREFIX = "private-question:"
 #: The stuck-ledger reason for a note whose pointer a page refused.
 POINTER_REFUSED = "PointerRefused"
 #: The stuck-ledger reason for a note whose page could not be written.
@@ -121,55 +127,9 @@ def _visible(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
-#: How a note of JSON records opens. Prose that opens with a bracket or a brace does not.
-_RECORDS_OPEN = re.compile(r'\s*(?:\{\s*(?:"|$)|\[\s*(?:\{|$))')
-
-
-def _records(text: str) -> list[Mapping[str, Any] | None]:
-    """The records of a structured note: an array, one object, or an object to a line.
-    Comment lines before them are passed over. ``None`` stands for a record that cannot
-    be parsed. Empty when *text* is not a note of records."""
-    lines = text.splitlines()
-    while lines and (not lines[0].strip() or lines[0].lstrip().startswith(("#", "//"))):
-        del lines[0]
-    if not lines or not lines[0].lstrip().startswith(("{", "[")):
-        return []
-    try:
-        whole = json.loads("\n".join(lines))
-    except (ValueError, RecursionError):
-        values: list[Any] = []
-        unread = False
-        for line in lines:
-            record = line.strip().rstrip(",")
-            if record in ("", "[", "]") or record.startswith(("#", "//")):
-                continue
-            try:
-                values.append(json.loads(record))
-            except (ValueError, RecursionError):
-                unread = True
-        if unread and _RECORDS_OPEN.match(lines[0]):
-            values.append(None)
-    else:
-        values = [whole]
-    found: list[Mapping[str, Any] | None] = []
-    for value in values:
-        found.extend(v for v in (value if isinstance(value, list) else [value])
-                     if v is None or isinstance(v, Mapping))
-    return found
-
-
-def _is_text(block: str) -> bool:
-    """Whether the frontmatter *block* is readable and is no set of fields."""
-    try:
-        node = yaml.compose(block, Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError):
-        return False
-    return node is not None and not isinstance(node, yaml.MappingNode)
-
-
 def _top_keys(block: str) -> list[str] | None:
     """The top-level keys of the frontmatter *block*, a key as often as it is written;
-    ``None`` when the block is no mapping."""
+    ``None`` when the block is no mapping, or has a key twice in its ``metadata``."""
     try:
         node = yaml.compose(block, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, RecursionError):
@@ -178,6 +138,14 @@ def _top_keys(block: str) -> list[str] | None:
         return []
     if not isinstance(node, yaml.MappingNode):
         return None
+    nested = [v for k, v in node.value if k.value == "metadata"]
+    inner = [_scalars(v) for v in nested if isinstance(v, yaml.MappingNode)]
+    if len(nested) > 1 or any(len(set(keys)) < len(keys) for keys in inner):
+        return None
+    return _scalars(node)
+
+
+def _scalars(node: yaml.MappingNode) -> list[str]:
     return [str(k.value) for k, _v in node.value if isinstance(k, yaml.ScalarNode)]
 
 
@@ -194,33 +162,52 @@ class Labels:
         """The label of the page or note *text*.
 
         A label is what stands under the key at the top level of the frontmatter the text
-        opens with, or of the records of a structured note. Anything else is text. A
-        frontmatter block that cannot be read, has the key twice or is followed directly
-        by a second block makes the label unknown. A block that is a sentence, a list or
-        a number is the writer's text (athenaeum#4543) and carries no label, unless a
-        line in it begins with the key: then nobody can tell.
+        opens with, or of the records of a structured note. Anything else is text. What is
+        frontmatter, and what is a record, :mod:`athenaeum.models` says, as for the type of
+        a note. A block that cannot be read, has the key twice, is followed directly by a
+        second block, or has the key below comment lines makes the label unknown.
+        A block that is a sentence, a list or a number is the writer's text (athenaeum#4543)
+        and carries no label, unless a line in it begins with the key: then nobody can tell.
         """
         shown = _visible(text)
-        body = shown.lstrip(" \t\r\n")
-        if not body.startswith("---"):
-            found = [
-                LabelRead(None) if r is None else self._of_value(r, list(r))
-                for r in _records(body)
-            ]
-            return self._strictest(found or [LabelRead(self.unlabelled)])
-        block = frontmatter_block(body)
-        if block is not None and _is_text(block) and not has_stacked_frontmatter(body):
-            if self._begins_a_line(block):
-                return LabelRead(None)
+        records, unread = json_records(shown)
+        if records or unread is not None:
+            found = [self._of_value(record, list(record)) for record in records]
+            return self._strictest(found + [LabelRead(None)] * (unread is not None))
+        opens = opens_frontmatter(shown)
+        blocks, unread = note_blocks(shown)
+        # A label in a block below comment lines or below another block: a note says so, but
+        # no reader of a page takes it.
+        hidden = [key for each in blocks[opens:] for key in self._keys_of(each)]
+        if unread is not None or self._named(hidden):
+            return LabelRead(None)
+        if not opens:
             return LabelRead(self.unlabelled)
-        # The readers take a block only at the very start: one that follows blank lines
-        # is one they cannot read.
-        if block is None or has_unreadable_frontmatter(shown) or has_stacked_frontmatter(body):
+        rest = non_mapping_block_body(shown)
+        if rest is not None:
+            # Text between two lines of dashes is no block. One can follow it.
+            if self._begins_a_line(shown[: len(shown) - len(rest)]):
+                return LabelRead(None)
+            below, unread = note_blocks(rest)
+            named = self._named([key for each in below for key in self._keys_of(each)])
+            return LabelRead(None if named or unread is not None else self.unlabelled)
+        block = match_frontmatter(shown)
+        if block is None or has_unreadable_frontmatter(shown) or has_stacked_frontmatter(shown):
             return LabelRead(None)
-        keys = _top_keys(block)
-        if keys is None or sum(_norm(k) == _norm(self.key) for k in keys) > 1:
+        keys = _top_keys(block.group(1))
+        if keys is None or self._named(keys) > 1:
             return LabelRead(None)
-        return self._of_value(parse_frontmatter(body)[0], keys)
+        return self._of_value(parse_frontmatter(shown)[0], keys)
+
+    def _named(self, keys: Sequence[str]) -> int:
+        """How often *keys* name the label."""
+        return sum(_norm(str(key)) == _norm(self.key) for key in keys)
+
+    @staticmethod
+    def _keys_of(fields: Mapping[str, Any]) -> list[str]:
+        """The keys of *fields* and of its ``metadata``."""
+        nested = fields.get("metadata")
+        return [*fields, *(nested if isinstance(nested, Mapping) else ())]
 
     def _begins_a_line(self, block: str) -> bool:
         """Whether a line of *block* begins with the key, indented, quoted or listed."""

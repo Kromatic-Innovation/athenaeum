@@ -97,8 +97,9 @@ def test_a_memory_file_no_rule_picks_is_treated_as_without_page_rules(
         assert not _committed(root, ROUTED, "raw", "wiki")
         own = git(root, "log", "--all", "--format=%h", "--", "raw/_librarian-clusters.jsonl")
         found.append((_committed(root, SAID, "raw"), len(_memory_pages(root)), own != ""))
-    # Such a file waits where a route sends a whole type away and the file names no type.
-    assert found == [(not (routes and kind == "metadata"), 1, True)] * 3
+    # Also where a route sends a whole type away and the file names no page type
+    # (athenaeum#3174): what it says goes into a page of its own kind.
+    assert found == [(True, 1, True)] * 3
 
 
 PICKED = {
@@ -113,6 +114,21 @@ PICKED = {
     "type": ({**TYPE_RULE, "select": {"page_type": "feedback"}}, KINDS["type"]),
     "metadata-type": ({**TYPE_RULE, "select": {"page_type": "feedback"}}, KINDS["metadata"]),
 }
+
+
+@pytest.mark.parametrize("to", [["vault"], []], ids=["vault", "nowhere"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_memory_file_of_a_routed_type_is_in_no_page_and_no_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, to: list[str]
+) -> None:
+    """athenaeum#3174: a memory page is public, so it quotes no file of such a type."""
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    cfg = _config(routes=({"page_type": "feedback", "to": to},))
+    root = _store(tmp_path / "k", cfg, KINDS[kind], KINDS[kind])
+    for _ in range(2):
+        assert compile_store(root, Model({}), monkeypatch) == 0
+    assert _memory_pages(root) == []
+    assert not _committed(root, SAID) and not _committed(root, DISCARDED)
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])

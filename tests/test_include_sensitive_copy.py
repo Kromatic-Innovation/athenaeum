@@ -83,7 +83,10 @@ def test_list_pending_decisions_flag_names_its_field_correction_scope(
     assert "redaction marker" in first, described
     assert "recall" in described and "read_entity" in described, described
     text = " ".join((tool.description or "").split())
-    assert text.index("only affects field-correction") < text.index("A field-correction question")
+    assert text.index("shows three things: the proposed value of a field-correction") < text.index(
+        "A field-correction question"
+    )
+    assert "to a local caller, each value an item's text holds a" in text
 
 
 def _check_passage(passage: str, flag_tool_names: list[str]) -> None:

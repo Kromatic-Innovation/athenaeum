@@ -518,10 +518,9 @@ def test_the_screen_and_legacy_agree_on_the_out_of_corpus_mapping_branches(cfg: 
     assert screen_mod.rules_configured(cfg) == storage.rules_configured(cfg)
     assert screen_mod.hold_active(cfg) == storage.hold_active(cfg)
     whole = screen_mod.whole_page_types(cfg)
-    for meta in ({"type": "old"}, {"type": "person"}, {"type": "note"}, {}):
-        assert screen_mod.needs_processing(meta, whole) == raw_screening._needs_processing(
-            meta, whole
-        )
+    for kind in ("type: old", "type: person", "type: note", "topic: x"):
+        asked = (f"---\n{kind}\n---\n", "s/n.md", whole)
+        assert screen_mod.needs_processing(*asked) == raw_screening._needs_processing(*asked)
 
 
 def test_the_mapping_branches_are_exercised() -> None:

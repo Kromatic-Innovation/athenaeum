@@ -2015,6 +2015,7 @@ def merge_clusters_to_wiki(
         # handed, so handing it one that was not written would put that page into ``wiki/``.
         written: list[MergedWikiEntry] = []
         held = 0
+        kept_raw = 0
         held_members: list[Path] = []
 
         @functools.cache
@@ -2024,6 +2025,23 @@ def merge_clusters_to_wiki(
         held_before = held_memory(store, resolved_config) if out_wiki_root is None else None
         for entry in entries:
             starting()
+            if wiki_view.files.meta(entry.filename) is None:
+                try:
+                    storage.place_of_new_page(
+                        store,
+                        resolved_config,
+                        parse_frontmatter(render_merged_entry(entry))[0] or {},
+                    )
+                except storage.ReadOnlySurfaceError as exc:
+                    # Its type goes to a private location, which cannot take it. The notes
+                    # stay in raw/ and no public page is started.
+                    kept_raw += 1
+                    held_members += [am.path for am in entry.resolved_members]
+                    log.error(
+                        "merge: a page of %d note(s) is not written: %s", len(entry.sources), exc
+                    )
+                    write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
+                    continue
             given = _settled_from(entry)
             digest = hashlib.sha256(given).hexdigest()
             known = held_before.held(entry.filename, lambda: given) if held_before else None
@@ -2100,7 +2118,7 @@ def merge_clusters_to_wiki(
         if out_stats is not None:
             out_stats["erasure_refused"] = refused
             out_stats["erasure_routed_off_corpus"] = (
-                len(entries) - len(written) - refused - held
+                len(entries) - len(written) - refused - held - kept_raw
             )
             out_stats["held_for_privacy"] = held
             # A caller that remembers which files it compiled must leave these out.

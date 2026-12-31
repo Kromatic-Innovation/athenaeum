@@ -1088,7 +1088,7 @@ def test_a_routing_error_is_told_to_the_local_caller_only(
         assert "vault/a.md" in _local_call(server, "remember", content=content)[1]
 
 
-def test_a_refusal_keeps_its_words_on_an_install_without_a_policy(
+def test_a_refusal_has_one_text_on_an_install_without_a_policy_too(
     tmp_path: Path,
     issuer: _FakeIssuer,
     _no_ambient_serve_auth_env: Any,
@@ -1108,7 +1108,7 @@ def test_a_refusal_keeps_its_words_on_an_install_without_a_policy(
     error, text = _call(app, issuer, "recall", query="x")
 
     assert error is True
-    assert "not yours to read" in text
+    assert text == "athenaeum: not-permitted"
 
 
 def test_a_token_without_the_scope_is_told_so(

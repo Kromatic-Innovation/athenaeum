@@ -35,7 +35,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.models import opens_frontmatter, parse_frontmatter, render_frontmatter
 from athenaeum.owner_settings import resolve_owner_bridge_memory_types
 from athenaeum.person_hints import _owner_candidate, owner_uid_from_config
 from athenaeum.storage import (
@@ -182,7 +182,7 @@ def bridge_owner_memories(
             log.warning("owner bridge: cannot read %s (%s); skipping", path, exc)
             continue
         meta, body = parse_frontmatter(text)
-        if not isinstance(meta, dict) or (not meta and text.lstrip().startswith("---")):
+        if not isinstance(meta, dict) or (not meta and opens_frontmatter(text)):
             # A frontmatter block that does not parse to a mapping comes back
             # as ``({}, whole text)``; stamping it would re-render the broken
             # block into the body as plain text. Leave such a file untouched.
