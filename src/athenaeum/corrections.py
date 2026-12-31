@@ -196,6 +196,7 @@ from athenaeum.storage import (
     read_file,
     remove_file,
     repository,
+    root_config,
     route_for,
     routes_yaml,
     undo_operation,
@@ -2460,7 +2461,7 @@ def _process_correction_record(
             if _dead_meta(existing_meta) is not None:
                 # Folded, retired or superseded since it was resolved.
                 return _replan()
-            rule = label_rule(store.loaded_config() if config is None else config)
+            rule = label_rule(root_config(store) if config is None else config)
             if not takes_unlabelled(entity_path, rule):
                 return _raised("target page's label takes no correction (privacy.labels)")
         _route_for_page(existing_meta.get("type"))

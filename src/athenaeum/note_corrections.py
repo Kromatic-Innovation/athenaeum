@@ -147,6 +147,7 @@ from athenaeum.storage import (
     load_entity_index,
     local,
     read_file,
+    root_config,
     write_file,
 )
 from athenaeum.stricter_note import label_rule
@@ -1044,7 +1045,7 @@ def _plan_and_commit(
     if resolution.problems:
         raise NoteCorrectionError("; ".join(resolution.problems))
 
-    rule = label_rule(store.loaded_config())
+    rule = label_rule(root_config(store))
     if rule is not None and any(
         not may_join(
             rule.of(render_frontmatter(meta)),

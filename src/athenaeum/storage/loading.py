@@ -52,6 +52,7 @@ from athenaeum.storage_settings import resolve_privacy_rules
 __all__ = [
     "PageLocator",
     "load_config",
+    "root_config",
     "entity_index_of",
     "load_entity_index",
     "load_schema_list",
@@ -439,3 +440,11 @@ def load_schema_list(reader: ContentReader, schema_path: Path, filename: str) ->
     except (FileNotFoundError, NotADirectoryError):
         return []
     return parse_schema_list(text)
+
+
+def root_config(store: Any) -> dict[str, Any]:
+    """The configuration at *store*'s knowledge root, as a command loads it (athenaeum#4490).
+
+    Not a method of the store: what a caller may reach through one is only its content.
+    """
+    return load_config(Path(store._knowledge_root))

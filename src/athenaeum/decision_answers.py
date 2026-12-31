@@ -2171,7 +2171,7 @@ def _apply_short_name_escalated_answer(
         )
 
     if pq.recovered_observation and not takes_unlabelled(
-        page_path, label_rule(store.loaded_config())
+        page_path, label_rule(storage.root_config(store))
     ):
         return DecisionAnswerOutcome(
             path=answer.path,

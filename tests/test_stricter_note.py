@@ -59,13 +59,15 @@ from athenaeum.quarantine import quarantine_file, release_quarantine
 from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import cards as storage_cards
-from athenaeum.storage import content_reader_for, load_config
+from athenaeum.storage import content_reader_for, load_config, screen
+from athenaeum.storage.facade import VaultSpace
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.raw_hold import make_raw_hold
 from athenaeum.storage.routing import configured_routes
 from athenaeum.storage.withheld import card_from, read_locations
 from athenaeum.stricter_note import (
     LabelRefusedError,
+    card_views,
     guard_for,
     keep_pointers,
     label_rule,
@@ -1045,6 +1047,28 @@ def test_the_listing_shows_the_owner_what_a_question_is_about(
 
     assert "## Questions about this note" not in plain
     assert "## Questions about this note" in shown
+
+
+def test_a_card_is_shown_by_the_location_grant_and_never_to_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path, ["---\naccess: confidential\n---\n\nSomebody wrote in.\n"])
+    _compile_as(root, monkeypatch, False, _classifying(f"{SENTINEL.lower()}@example.com"))
+    [card] = _cards(root)
+    config = load_config(root)
+
+    def views(caller: str, **kwargs: Any) -> dict[str, str]:
+        with storage.acting_as(RequestContext.system(caller)):
+            store = storage.open_facade(config, root)
+            return card_views(f"See {card.pointer}.", store, config, **kwargs)
+
+    [(pointer, shown)] = views("cli").items()
+    assert pointer == card.pointer and card.value.strip() in shown
+    assert shown.startswith(screen.REVEALED_MARK)  # a write refuses it
+    assert views("librarian") == {} and views("scheduled") == {}
+    assert views("cli", vault_read_allowed=lambda _location: False) == {}
+    monkeypatch.setattr(VaultSpace, "may_read", lambda *_a, **_k: False)
+    assert views("cli") == {}
 
 
 @pytest.mark.parametrize("label", ["open", "confidential"])

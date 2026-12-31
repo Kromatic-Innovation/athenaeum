@@ -2397,7 +2397,7 @@ def merge_duplicate_persons(
                 rule = (
                     label_rule(None, cpath.parent.parent)
                     if store is None
-                    else label_rule(store.loaded_config())
+                    else label_rule(storage.root_config(store))
                 )
                 if labels_differ([cpath, apath], rule):  # athenaeum#4490
                     report.errors.append(

@@ -892,7 +892,7 @@ def _apply(
     detail = f"{sides[winner].page_id} supersedes {loser.page_id}"
     if unrecorded:
         detail += f" (the supersession ledger row was not written: {failure})"
-    labels = labels_of(store.loaded_config())
+    labels = labels_of(storage.root_config(store))
     stored = claim_for(loser.page.meta, loser.page.body, winning.meta, passages, labels=labels)
     if stored != passages:
         detail += (

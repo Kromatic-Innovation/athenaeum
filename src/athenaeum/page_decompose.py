@@ -93,7 +93,7 @@ from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
 from athenaeum.page_labels import may_join
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.storage import content_reader_for, dir_view, load_entity_index, local
+from athenaeum.storage import content_reader_for, dir_view, load_entity_index, local, root_config
 from athenaeum.stricter_note import keep_pointers, label_rule
 
 if TYPE_CHECKING:
@@ -1201,11 +1201,10 @@ def apply_report(
             + "; ".join(invalid_pages)
         )
 
-    loaded = getattr(store, "loaded_config", None)
-    if loaded is None:  # a wiki folder given as a path: the settings are its root's
-        rule = label_rule(None, Path(str(store)).parent)
+    if isinstance(store, (str, Path)):  # a wiki folder: the settings are its root's
+        rule = label_rule(None, Path(store).parent)
     else:
-        rule = label_rule(loaded())
+        rule = label_rule(root_config(store))
     if rule is not None and source_path is not None:
         source_meta_now = _read_page(source_path)[0]
         for bullet, target_path in plans:

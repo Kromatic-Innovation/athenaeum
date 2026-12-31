@@ -759,7 +759,7 @@ def enact_supersession(
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
     stamped_at = now_dt.isoformat(timespec="seconds")
 
-    labels = labels_of(store.loaded_config())
+    labels = labels_of(storage.root_config(store))
 
     for _attempt in range(_ENACT_ATTEMPTS):
         # Each attempt plans from a fresh read of the page: a page edited since

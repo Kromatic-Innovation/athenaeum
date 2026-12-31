@@ -685,8 +685,7 @@ def card_views(
     labels = labels_of(config)
     if labels is None or (vault_read_allowed and not vault_read_allowed(labels.store)):
         return {}
-    shown = {p: store.vault.resolve(p) for p in _pointers(text)}
-    return {pointer: value for pointer, value in shown.items() if value != pointer}
+    return store.vault.note_cards(_pointers(text), labels.store)
 
 
 def label_as(rendered: str, source: Path, labels: Labels | None) -> str:

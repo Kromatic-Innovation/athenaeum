@@ -2358,6 +2358,35 @@ class VaultSpace:
             and all(self.may_read(place, caller) for place in places)
         )
 
+    def note_cards(self, pointers: Iterable[str], location: str) -> dict[str, str]:
+        """``{pointer: card text}`` for the kept-off notes of *location* the ambient caller
+        may read (athenaeum#4490).
+
+        A decision or listing read, so the location authorizer decides (:meth:`may_read`,
+        with its audit row) and the class read policy does not. A pipeline caller is never
+        handed a value. Each text is marked as :meth:`resolve` marks one, so that a write
+        refuses it.
+        """
+        from athenaeum.storage.cards import note_card_text
+
+        facade = self._facade
+        caller = facade._caller()
+        if caller.transport == "system" and caller.system_name in _PIPELINE_SYSTEM_CALLERS:
+            return {}
+        if location not in facade._locations or not self.may_read(location, caller):
+            return {}
+        shown: dict[str, str] = {}
+        for pointer in pointers:
+            match = _screen._POINTER_RE.fullmatch(pointer)
+            if match is None or match.group(1) != STRICTER_NOTE:
+                continue
+            value = note_card_text(
+                facade, facade._config, location=location, record_id=match.group(2)
+            )
+            if value is not None:
+                shown[pointer] = _screen.REVEALED_MARK + value
+        return shown
+
     def read_check(self) -> VaultReadAsked:
         """A ``vault -> bool`` check for the ambient caller, asking the authorizer once per vault.
 
@@ -2708,12 +2737,6 @@ class StorageFacade:
 
             self._legacy = legacy_open_store(self._config, self._knowledge_root)
         return self._legacy
-
-    def loaded_config(self) -> dict[str, Any]:
-        """The configuration at this store's knowledge root, as a command loads it."""
-        from athenaeum.storage.loading import load_config
-
-        return load_config(Path(self._knowledge_root))
 
     # -- the folder of a location, for code that still needs a path ---------------
 
