@@ -180,7 +180,8 @@ taken off there later, the suspect and older pointers do not lead to it any more
 attribution show` says so, and `place` refuses. When it is the contact record of somebody else,
 the private record keeps the value. For a page that is no person, such as a company, this is
 always the case, so the value then stays in two private places. If the person was merged into
-another one since, `--as own` means the person who stayed. If a placement was a mistake, take the value off that contact
+another one since, `--as own` means the person who stayed, and the private record keeps the value
+there too, because a merge can be undone. If a placement was a mistake, take the value off that contact
 record and run `place` again with the right answer. To erase such a value for good, take it off
 the contact record and also delete the private record whose name is in the `record` line of the
 suspect file; `athenaeum attribution show` prints the path of that file. A contact record that a

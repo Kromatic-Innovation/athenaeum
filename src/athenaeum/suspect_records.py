@@ -160,7 +160,7 @@ class Records:
         """Leave one copy of the value of the suspect *meta*, when the contact record of the
         person it was parked for has it as well: its private record then names that one. Not
         when *needed_by* says that another suspect cannot rely on the contact record of that
-        person. Whether anything was written.
+        person, and not after a merge, which can be undone. Whether anything was written.
 
         When the private record names the contact record of somebody else, it takes the value
         back, unless the suspect is settled, which it is when its person has the value. An
@@ -183,7 +183,7 @@ class Records:
                 if value is None:
                     continue
                 held_in = self.on_a_contact(value, {owner})
-                if held_in is None or needed_by(owner):
+                if held_in is None or meta.get(PERSON_FIELD) or needed_by(owner):
                     return taken
                 return cards.leave_to(record_id, held_in) or taken
         return False

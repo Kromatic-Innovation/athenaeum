@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -336,7 +337,11 @@ def test_placing_leaves_one_copy_and_the_page_still_leads_to_it(
 def _contact(root: Path) -> Path:
     """The contact record that has the value; under a name that says nothing of its address,
     as the file of a person who has had others."""
-    (copy,) = [name for name in copies(root, VALUE) if "sensitivity/" not in name]
+    (copy,) = [
+        name
+        for name in copies(root, VALUE)
+        if "sensitivity/" not in name and not name.endswith(".retired")
+    ]
     return (root / copy).rename((root / copy).with_name(f"contact-{len(copy)}.md"))
 
 
@@ -442,16 +447,23 @@ def merge(root: Path, gone: str, into: str) -> None:
         assert resolve_merge(queue, waits.id, "approve", store=store)["ok"]
 
 
+def undo(root: Path, folded: str) -> None:
+    command = ["decisions", "unfold", folded.removesuffix(".md"), "--apply"]
+    assert main([*command, "--path", str(root)]) == 0
+
+
 @pytest.mark.parametrize("merges", [1, 2])
-@pytest.mark.parametrize("first", ["placed", "waits"])
+@pytest.mark.parametrize(("first", "places"), [("placed", 1), ("waits", 2)])
 def test_placing_after_the_person_was_merged_into_another(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     first: str,
+    places: int,
     merges: int,
 ) -> None:
-    """It lands on the person who stayed, once, or is there; nobody is told to take it off."""
+    """It lands on the person who stayed, or is there; nobody is told to take it off. Placed
+    after the merge, the private record keeps it, because the merge can be undone."""
     (root / "wiki" / BOB_PAGE).write_text(page(BOB_UID, "person", "Bob Green"), encoding="utf-8")
     suspect = met(root, monkeypatch)
     if first == "placed":
@@ -474,27 +486,99 @@ def test_placing_after_the_person_was_merged_into_another(
     assert [there in text for text in said] == [first == "placed", True]
     for other in suspects(root):  # a merge parks the value for the one who stays as well
         assert place(root, other, "own") == 0
-    (live,) = [name for name in copies(root, VALUE) if not name.endswith(".retired")]
-    assert pii.uid_on_record(root / live) == stayed
+    live = [name for name in copies(root, VALUE) if not name.endswith(".retired")]
+    (filed,) = [name for name in live if "sensitivity/" not in name]
+    assert pii.uid_on_record(root / filed) == stayed and len(live) == places
     assert shown(root, suspect, capsys)["value"] == VALUE and _settled(root) == 0
 
 
-def test_placing_after_that_merge_was_undone(
-    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("first", "merges", "again"),
+    [
+        ("waits", 1, False),
+        ("waits", 1, True),
+        ("waits", 2, False),
+        ("waits", 2, True),
+        ("placed", 1, True),
+        ("placed", 2, False),
+        ("placed", 2, True),
+    ],
+)
+def test_a_value_placed_after_a_merge_that_was_undone(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    first: str,
+    merges: int,
+    again: bool,
 ) -> None:
-    """The value is on Joe's contact record, and Ada is somebody else again."""
+    """Ada is somebody else again. The owner takes her value off the contact record of the
+    other person, and it is not lost.
+
+    Not here: placed before one merge and not again after its undo. An undo does not bring her
+    contact record back, so the value is in the ``.retired`` file only."""
+    (root / "wiki" / BOB_PAGE).write_text(page(BOB_UID, "person", "Bob Green"), encoding="utf-8")
+    suspect = met(root, monkeypatch)
+    if first == "placed":
+        assert place(root, suspect, "own") == 0
+    chain = [(PERSON_PAGE, JOE_PAGE), (JOE_PAGE, BOB_PAGE)][:merges]
+    for gone, into in chain:
+        merge(root, gone, into)
+    compile_store(root, Model({}), monkeypatch)
+    assert place(root, suspect, "own") == 0
+    for gone, _ in reversed(chain):
+        undo(root, gone)
+    compile_store(root, Model({}), monkeypatch)
+    if again:
+        capsys.readouterr()
+        assert place(root, suspect, "own") == 1
+        assert "Take it off there" in capsys.readouterr().err
+    _taken_off(_contact(root))
+    compile_store(root, Model({}), monkeypatch)
+    assert shown(root, suspect, capsys)["value"] == VALUE
+    assert place(root, suspect, "own") == 0
+    assert pii.uid_on_record(_contact(root)) == PERSON_UID
+
+
+def _deleted(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / "wiki" / PERSON_PAGE).unlink()
+
+
+def _retired(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for command in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *command]
+        subprocess.run(git, cwd=root, check=True, capture_output=True)
+    retire = ["retire", "--uids", f"page:{PERSON_UID}", "--reason", "x", "--apply"]
+    assert main([*retire, "--path", str(root)]) == 0
+
+
+def _moved_whole(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import yaml
+
+    settings = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    rule = {"name": "own", "select": {"label": "personal"}, "to": {"store": "vault"}}
+    settings["privacy"] = {"rules": [rule]}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    path = root / "wiki" / PERSON_PAGE
+    labelled = path.read_text(encoding="utf-8").replace(
+        "type: person", "type: person\naccess: personal", 1
+    )
+    path.write_text(labelled, encoding="utf-8")
+    compile_store(root, Model({}), monkeypatch)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("goes", [_deleted, _retired, _moved_whole])
+def test_a_page_that_goes_after_the_merge_was_undone_is_not_the_other_person(
+    root: Path, monkeypatch: pytest.MonkeyPatch, goes: Any
+) -> None:
     suspect = met(root, monkeypatch)
     merge(root, PERSON_PAGE, JOE_PAGE)
+    undo(root, PERSON_PAGE)
+    goes(root, monkeypatch)
     assert place(root, suspect, "own") == 0
-    undo = ["decisions", "unfold", PERSON_PAGE.removesuffix(".md"), "--apply"]
-    assert main([*undo, "--path", str(root)]) == 0
-    capsys.readouterr()
-    assert place(root, suspect, "own") == 1
-    assert "Take it off there" in capsys.readouterr().err
-    _taken_off(_contact(root))
-    assert place(root, suspect, "own") == 0
-    (copy,) = copies(root, VALUE)
-    assert pii.uid_on_record(root / copy) == PERSON_UID
+    assert pii.uid_on_record(_contact(root)) == PERSON_UID
+    assert f"placed_on: {PERSON_UID}" in suspect.read_text(encoding="utf-8")
 
 
 def test_a_merge_that_leads_nowhere_places_nothing(

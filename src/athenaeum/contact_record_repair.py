@@ -239,8 +239,12 @@ def _live_ends(uid: str, facts: _WikiFacts) -> set[str]:
 def who_stayed(store: storage.StorageFacade, uid: str) -> set[str] | None:
     """The uid(s) of the live page(s) that *uid* was merged into, over any number of merges:
     empty when none can be found any more. ``None`` when *uid* has a live page or no merge
-    names it. Reads the whole wiki, so ask only when *uid* has no live page."""
+    names it. Reads the whole wiki, so ask only when *uid* has no live page.
+
+    Goes by the folded page and ``merged_from``. The merge ledger also has merges that were
+    undone since."""
     facts = _read_wiki_facts(store)
+    facts.provenance_folds = []
     if uid in facts.live_uids or not _has_absorption_record(uid, facts):
         return None
     return _live_ends(uid, facts)
