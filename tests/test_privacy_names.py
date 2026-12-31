@@ -1040,7 +1040,8 @@ def test_an_opt_out_statement_with_a_flagged_uid_marks_its_page(
     root: Path, monkeypatch: pytest.MonkeyPatch, page_type: str, batch: bool
 ) -> None:
     made = _made_page(root, monkeypatch, page_type, batch)
-    note(root, 1, page(json.dumps(SAID_UID), page_type, "Moss Works", "desk@moss.example.com asked to opt out."))
+    said = "desk@moss.example.com asked to opt out."
+    note(root, 1, page(json.dumps(SAID_UID), page_type, "Moss Works", said))
 
     assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
 
