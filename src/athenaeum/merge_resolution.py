@@ -777,22 +777,16 @@ def _keep_longest_lived_expiry(meta: dict[str, Any], pages: list[dict[str, Any]]
         meta.pop("valid_until_derived", None)
     elif "valid_until" in meta:
         meta["valid_until"] = max(end for end in ends if end).isoformat()
-    records = [page.get("note_first_compiled") for page in pages]
-    if any(isinstance(record, dict) for record in records):
-        meta["note_first_compiled"] = {
-            key: day
-            for record in records
-            if isinstance(record, dict)
-            for key, day in record.items()
-        }
     # The date is the compile's only if each page's own was; else it is an owner's.
-    meta.pop("valid_until_derived", None)
-    if "valid_until" in meta and all(
+    recorded = any("valid_until_derived" in page for page in pages)
+    ours = "valid_until" in meta and all(
         page.get("valid_until_derived")
         and parse_valid_until({"valid_until": page["valid_until_derived"]}) == end
         for page, end in zip(pages, ends, strict=True)
-    ):
-        meta["valid_until_derived"] = meta["valid_until"]
+    )
+    meta.pop("valid_until_derived", None)
+    if recorded:
+        meta["valid_until_derived"] = meta["valid_until"] if ours else ""
     buckets = [parse_bucket(page) for page in pages]
     if not all(buckets):
         meta.pop("bucket", None)

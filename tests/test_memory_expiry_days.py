@@ -122,7 +122,6 @@ def _as_before_the_record(root: Path) -> None:
     """The page as an earlier version wrote it: no record of what was compiled when."""
     path = _page(root)
     meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    meta.pop("note_first_compiled", None)
     meta.pop("valid_until_derived", None)
     path.write_text(render_frontmatter(meta) + body, encoding="utf-8")
 
@@ -206,12 +205,27 @@ def test_a_file_time_never_moves_the_date(tmp_path: Path, touched: datetime) -> 
     assert _compile(tmp_path, [A], date(2026, 6, 28)) == "2026-06-11"
 
 
-def test_new_text_in_a_file_counts_as_a_new_note(tmp_path: Path) -> None:
-    _note(tmp_path, A, _mid(10))
-    _compile(tmp_path, [A], date(2026, 6, 10))
-    _note(tmp_path, A, _mid(10), text="A line added later.")
+def test_nothing_on_a_page_tests_a_guess_at_a_number_in_a_note(tmp_path: Path) -> None:
+    pages = []
+    for digit in "78":
+        root = tmp_path / digit
+        number = f"471{digit}"  # a value a reader may be refused
+        _note(root, A, _mid(10), text=f"The Zephyr door code is {number}.")
+        _note(root, B, _mid(10))
+        for day in (10, 11):
+            _compile(root, [A, B], date(2026, 6, day))
+        pages.append(_page(root).read_text(encoding="utf-8").replace(number, "WITHHELD"))
 
-    assert _compile(tmp_path, [A], date(2026, 6, 15)) == "2026-06-16"
+    assert "WITHHELD" in pages[0]
+    assert pages[0] == pages[1]
+
+
+def test_a_note_that_repeats_another_does_not_move_the_date(tmp_path: Path) -> None:
+    _note(tmp_path, A, _mid(10), text="The same words.")
+    _note(tmp_path, B, _mid(10), text="The same words.")
+
+    for day in (10, 11, 20):
+        assert _compile(tmp_path, [A, B], date(2026, 6, day)) == "2026-06-11"
 
 
 @pytest.mark.parametrize("bucket", ["daily", "weekly"])
@@ -470,7 +484,7 @@ def test_a_fold_of_two_dated_pages_takes_the_later_date(tmp_path: Path) -> None:
 def test_a_fold_of_two_compiled_pages_is_not_refused(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     for name, until in (("aaa-example.md", "2026-06-17"), ("bbb-example.md", "2026-06-20")):
-        record = {"note_first_compiled": {name: until}, "valid_until_derived": until}
+        record = {"valid_until_derived": until}
         _wiki_page(wiki, name, f"{name} body.\n", bucket="weekly", valid_until=until, **record)
     init_git_repo(tmp_path)
     _scan(wiki)
