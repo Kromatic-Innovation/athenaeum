@@ -40,6 +40,7 @@ __all__ = [
     "pointer_pattern",
     "pointer_text",
     "pointer_view",
+    "pointers_in",
     "record_id_for",
     "render_vault_record",
     "withheld_marker",
@@ -89,6 +90,14 @@ _SERVED_POINTER_RE = re.compile(
     rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):"
     r"(?:[0-9a-f]{32}\s[^\[\]\"…]*\]|[0-9a-f]+(?:\s[^\[\]\"…]*)?…|[0-9a-f]+)"
 )
+
+
+def pointers_in(text: str) -> set[tuple[str, str]]:
+    """``(name, record id)`` of every pointer in *text*, also of one that is cut short or
+    folded over two lines."""
+    return {
+        (found[1], found[0].split(":", 2)[2][:32]) for found in _SERVED_POINTER_RE.finditer(text)
+    }
 
 
 def pointer_view(shown: Callable[[str], bool]) -> Callable[[Any], Any]:

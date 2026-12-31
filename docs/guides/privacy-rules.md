@@ -282,8 +282,11 @@ question or merge that waits, still has the pointer. A person's contact record t
 same value is never changed: it is that person's own entry, and an address can be a company's
 public contact and somebody's own at once.
 
-The page and the record are written together. If the machine stops in between, the next write
-to the store finishes it, so the value is never lost. When the page was edited or renamed
+The page and what the record says about it are written together. If the machine stops in
+between, the next write to the store finishes it, so the value is never lost. The record goes
+after all values of the answer are back. If another process changes pages at that moment, it
+stays, and the next run removes it, or asks you about a page that has the pointer by then. When
+something kept a value of the answer from going back, the reply says for how many and why. When the page was edited or renamed
 since, the next run starts anew and the value still goes where the pointer is. When athenaeum
 merged the page into another, or split it, your answer went along and the value goes back there.
 Text you moved to another page yourself gets a question there. If the page or the pointer is gone,

@@ -262,8 +262,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `athenaeum privacy holds` counts both. A value whose question is gone from the queue is asked
   about again, unless your answer stands. `athenaeum doctor` counts the values that wait without
   a question, in the row `privacy_questions` (athenaeum#4000).
-- A value you call not private goes back on its page, and its private record is removed in the
-  same step, unless another page still points to it. This includes text that earlier versions
+- A value you call not private goes back on its page, and its private record is removed
+  after that, unless another page still points to it. This includes text that earlier versions
   took off a page while nobody could decide about it. An answer that cannot be carried out at
   once is tried again on every run, and `athenaeum privacy holds` lists it. See
   [Putting a value back](docs/guides/privacy-rules.md#putting-a-value-back) (athenaeum#4001).

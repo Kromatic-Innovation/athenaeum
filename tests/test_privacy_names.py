@@ -511,7 +511,8 @@ def test_an_old_page_comes_back_from_its_undo_copy(root: Path) -> None:
 
 
 def test_an_undo_copy_with_a_value_says_what_to_do(root: Path) -> None:
-    from athenaeum.storage import HeldPublicWrite, Ref, restore_undo
+    from athenaeum.fold_bodies import restore_page
+    from athenaeum.storage import HeldPublicWrite, Ref
     from athenaeum.storage.undo import put_undo
 
     path = root / "wiki" / "aaaa0001-ann.md"
@@ -522,13 +523,13 @@ def test_an_undo_copy_with_a_value_says_what_to_do(root: Path) -> None:
         assert entry is not None
         path.unlink()
         with pytest.raises(HeldPublicWrite) as caught:
-            restore_undo(store, entry)
+            restore_page(store, entry, None)
         said = str(caught.value)
         assert "_pii-allowlist.yml" in said and "restore again" in said and PHONE not in said
         assert not path.exists()
     allow(root, PHONE)  # as it says
     with opened(root) as store:
-        restore_undo(store, entry)
+        restore_page(store, entry, None)
     assert path.read_bytes() == kept
 
 

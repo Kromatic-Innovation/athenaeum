@@ -12,10 +12,13 @@ Layering: the storage seam (tier 3).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import random
+import time
 import uuid
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +46,7 @@ from athenaeum.storage.withheld import (
     STATE_BESIDE,
     STATE_MATCHED,
     STATE_OWNER_SAID,
+    STATE_RETURNED,
     STATE_SINGLE,
     STATE_UNSURE,
     WAITING,
@@ -67,10 +71,18 @@ log = logging.getLogger(__name__)
 
 _INDEX_FILENAME = "_index.jsonl"
 _ID_TRIES = 8
+#: How often a card is read again because another process wrote it meanwhile.
+_WRITE_TRIES = 30
 #: What the text of a card has in it when a status on it is not a final one.
 _OPEN_MARKS = tuple(
     mark.encode("ascii") for mark in (STATE_UNSURE, STATE_OWNER_SAID, WAITING, ASKED)
 )
+
+
+def _waits() -> Iterator[Callable[[], None]]:
+    """For each try of a write that others may be in the way of, how to wait after it."""
+    for n in range(_WRITE_TRIES):
+        yield lambda n=n: time.sleep(random.uniform(0, 0.005 * (n + 1)))  # type: ignore[misc]
 
 
 def tries_of(status: str) -> int:
@@ -259,15 +271,21 @@ class Cards:
         stood in its place.
         """
         key = self.key_of(value, exact=exact)
-        card = self.find(key)
-        found = None if card is None else self._value_at(card, value)
-        if card is not None and found is not None:
+        for wait in _waits():
+            card = self.find(key)
+            found = None if card is None else self._value_at(card, value)
+            if card is None or found is None:
+                break
             kept = _put_for(card, page, state, seems)
-            if kept != card:
-                self._write(kept, value)
+            if not self._change(card.record_id, card, kept):
+                wait()  # another process wrote it, or removed it when its value went back
+                self._ids = None
+                continue
             if found != value:
                 return self._written_so(value, page, rule_field, state, seems)
             return kept
+        else:
+            raise ConflictError(f"a card of {self._folder} kept changing")
         made = Card(
             record_id=self._new_id(),
             rule=self._rule.name,
@@ -332,66 +350,79 @@ class Cards:
         meta, _ = parse_frontmatter((raw or b"").decode("utf-8"))
         return self._held_value(card.held_in, meta)
 
+    def returned(self) -> Iterator[Card]:
+        """The cards whose value is back on the last page they knew."""
+        pages = dir_view(self._dest.root).pages
+        for listed in pages.list(f"{self._folder}/"):
+            raw = pages.read(listed.key.name)
+            if raw is not None and STATE_RETURNED.encode("ascii") in raw:
+                card = self._read(listed.key.name.rpartition("/")[2].removesuffix(".md"))
+                if card is not None and card.state == STATE_RETURNED and not card.pages:
+                    yield card
+
     def advance(self, record_id: str, page: str, status: str, seems: str = "") -> bool:
         """:meth:`set_statuses`, for *page*, to what its status becomes by *status*, with
         what a model took the value for there, when it *seems* anything."""
-        card = self._read(record_id)
-        if card is None:
-            return False
-        self._change(record_id, card, _put_for(card, page, status, seems))
-        return True
+        return self._alter(record_id, lambda card: _put_for(card, page, status, seems))
 
     def set_statuses(self, record_id: str, statuses: Mapping[str, str | None]) -> bool:
         """Give the pages in *statuses* theirs on the card; ``False`` when it cannot be read."""
-        card = self._read(record_id)
-        if card is None:
-            return False
-        self._change(record_id, card, card.with_statuses(statuses))
-        return True
+        return self._alter(record_id, lambda card: card.with_statuses(statuses))
 
     def let_go(
-        self,
-        txn: Transaction,
-        record_id: str,
-        page: str,
-        *,
-        keep: bool,
-        needs: tuple[int, ...] = (),
+        self, txn: Transaction, record_id: str, page: str, *, needs: tuple[int, ...] = ()
     ) -> None:
-        """Stage in *txn* that *page* is off the card, and unless *keep* that the card goes.
+        """Stage in *txn* that *page* is off the card, because its value is back there. Not
+        unless the steps *needs*, which put it on the page, were done. The card stays, and
+        :meth:`remove` takes it away when nothing needs it."""
+        key, version, raw, card = self._stored(record_id)
+        data = _with_statuses_of(raw, card.without(page)).encode("utf-8")
+        txn.put(self.location, key, data, expect=version, needs=needs)
 
-        A card that has a status for another page never goes: a value may have been withheld
-        there since the caller looked.
-        The index says so of a card that goes, first, so that it is not looked for as lost.
-        Neither happens unless the steps *needs*, which put the value on the page, were done.
-        The contact record a card may name stays as it is.
+    def remove(self, record_ids: Iterable[str]) -> None:
+        """Remove the cards *record_ids*, whose value is back on every page, in one step.
+
+        One that has a page again, because its value was withheld meanwhile, stays. The index
+        says first which go, so that they are not looked for as lost. The contact record a
+        card may name stays as it is.
+
+        Raises:
+            ConflictError: another process wrote one of them, or the index, at this moment.
         """
+        stored = [(one, *self._stored(one)) for one in record_ids]
+        going = [
+            (one, key, version)
+            for one, key, version, _, card in stored
+            if card.state == STATE_RETURNED and not card.pages
+        ]
+        if not going:
+            return
+        backend = self._store._locations[self.location].backend
+        index = Key("pages", f"{self._folder}/{_INDEX_FILENAME}")
+        there = backend.stat(index)
+        lines = b"" if there is None else backend.read(index)
+        if lines and not lines.endswith(b"\n"):
+            lines += b"\n"
+        txn = self._store.transaction()
+        said = txn.put(
+            self.location,
+            index,
+            lines + "".join(gone_line(one) for one, _, _ in going).encode("utf-8"),
+            expect=None if there is None else there.version,
+        )
+        for _, key, version in going:
+            txn.delete(self.location, key, expect=version, needs=(said,))
+        txn.commit()
+
+    def _stored(self, record_id: str) -> tuple[Key, str, bytes, Card]:
+        """The card as it is now, for a step of a transaction."""
         backend = self._store._locations[self.location].backend
         key = Key("pages", self._name(record_id))
         found, raw = backend.stat(key), backend.read(key)
         card = card_from(raw.decode("utf-8"), self._rule.name)
         if found is None or card is None:
             raise ConflictError(f"{key} changed")
-        if not keep and set(card.statuses) - {page}:
-            raise ConflictError(f"{key} changed")
-        if not keep:
-            index = Key("pages", f"{self._folder}/{_INDEX_FILENAME}")
-            there = backend.stat(index)
-            lines = b"" if there is None else backend.read(index)
-            if lines and not lines.endswith(b"\n"):
-                lines += b"\n"
-            said = txn.put(
-                self.location,
-                index,
-                lines + gone_line(record_id).encode("utf-8"),
-                expect=None if there is None else there.version,
-                needs=needs,
-            )
-            txn.delete(self.location, key, expect=found.version, needs=(*needs, said))
-            return
-        changed = _with_statuses_of(raw, card.with_statuses({page: None}))
-        data = changed.encode("utf-8")
-        txn.put(self.location, key, data, expect=found.version, needs=needs)
+        return key, found.version, raw, card
 
     def carry(self, txn: Transaction, record_id: str, sources: set[str], target: str) -> bool:
         """Stage in *txn* that the card says of *target* what it says of *sources*: that the
@@ -414,20 +445,48 @@ class Cards:
         txn.put(self.location, key, data, expect=found.version)
         return True
 
-    def _change(self, record_id: str, card: Card, changed: Card) -> None:
-        if changed != card:
-            name = self._name(record_id)
-            raw = dir_view(self._dest.root).pages.read(name)
-            put_record(self._dest, name, _with_statuses_of(raw or b"", changed))
+    def _alter(self, record_id: str, alter: Callable[[Card], Card]) -> bool:
+        """Write the card as *alter* makes it of what it says now; ``False`` when it cannot be
+        read. What another process wrote meanwhile is kept.
+
+        Raises:
+            ConflictError: others kept writing it.
+        """
+        for wait in _waits():
+            card = self._read(record_id)
+            if card is None:
+                return False
+            if self._change(record_id, card, alter(card)):
+                return True
+            wait()
+        raise ConflictError(f"{self._name(record_id)} kept changing")
+
+    def _change(self, record_id: str, card: Card, changed: Card) -> bool:
+        """Write *changed* over *card*; ``False`` when the card is not that one any more."""
+        if changed == card:
+            return True
+        pages, name = dir_view(self._dest.root).pages, self._name(record_id)
+        meta = pages.meta(name)  # the version first, so that it is never newer than the text
+        raw = pages.read(name)
+        if meta is None or raw is None or card_from(raw.decode("utf-8"), self._rule.name) != card:
+            return False
+        try:
+            text = _with_statuses_of(raw, changed)
+            put_record(self._dest, name, text, expect=meta.version)
+        except ConflictError:
+            return False
+        return True
 
     def check_writable(self, record_id: str) -> None:
         """Write the card as it is, for a caller about to write something that goes with it.
 
         Raises what a real change would: ``AccessDenied`` or another error of the location.
         """
-        name = self._name(record_id)
-        if (raw := dir_view(self._dest.root).pages.read(name)) is not None:
-            put_record(self._dest, name, raw.decode("utf-8"))
+        pages, name = dir_view(self._dest.root).pages, self._name(record_id)
+        meta, raw = pages.meta(name), pages.read(name)
+        if meta is not None and raw is not None:
+            with contextlib.suppress(ConflictError):  # another process has just written it
+                put_record(self._dest, name, raw.decode("utf-8"), expect=meta.version)
 
     def _written_so(
         self, value: str, page: str, rule_field: str, state: str, seems: str
@@ -459,7 +518,7 @@ class Cards:
         if not self._marked:
             self._marked = True
             self._keep_local()
-        put_record(self._dest, self._name(card.record_id), card.render(value))
+        put_record(self._dest, self._name(card.record_id), card.render(value), expect=None)
 
     def _keep_local(self) -> None:
         """List these cards in the ignore file of a location nobody chose for them.
@@ -530,19 +589,25 @@ def carry_put_back(
     pointed = {(m.group(1), m.group(2)) for m in POINTER_RE.finditer(" ".join(text.split()))}
     if not pages or not target or not pointed:
         return 0
+    key = ValueKey(b"", stored=False)  # no card is looked up by its value
     try:
-        txn = store.transaction()
-        told = 0
-        key = ValueKey(b"", stored=False)  # no card is looked up by its value
-        for cards in every_cards(store, store_config(store), key):
-            for rule, record_id in sorted(pointed):
-                if rule == cards.rule:
-                    told += cards.carry(txn, record_id, pages, target)
-        txn.commit()
+        for wait in _waits():
+            txn = store.transaction()
+            told = 0
+            for cards in every_cards(store, store_config(store), key):
+                for rule, record_id in sorted(pointed):
+                    if rule == cards.rule:
+                        told += cards.carry(txn, record_id, pages, target)
+            try:
+                txn.commit()
+            except ConflictError:  # another process wrote a card; what it said is kept
+                wait()
+                continue
+            return told
+        raise ConflictError("the cards kept changing")
     except (BackendError, StorageConfigError, OSError, ValueError) as exc:
         log.warning(
             "privacy: what may go back was not carried to the merged page (%s)",
             type(exc).__name__,
         )
         return 0
-    return told

@@ -77,6 +77,9 @@ STATE_BESIDE = "beside"
 #: Only this status puts a value back: a row in the clears ledger is synced and can be copied
 #: to another page.
 STATE_OWNER_SAID = "put-back-said"
+#: Of a card without a page: its value is back on the last one. The card goes when nothing has
+#: its pointer any more (athenaeum#4001).
+STATE_RETURNED = "returned"
 #: Not decided, and the owner wants a question for this value alone.
 STATE_SINGLE = "unsure-single"
 #: In front of the name of a frontmatter field, in ``rule_field``, when the card has a value
@@ -158,6 +161,11 @@ class Card:
         on = tuple((page, status) for page, status in kept.items() if status != state)
         seems = tuple((page, text) for page, text in self.seems if page in kept)
         return replace(self, state=state, pages=tuple(kept), on=on, seems=seems)
+
+    def without(self, page: str) -> Card:
+        """This card when its value is back on *page*."""
+        left = self.with_statuses({page: None})
+        return left if left.pages else replace(left, state=STATE_RETURNED)
 
     def with_view(self, page: str, seems: str) -> Card:
         """This card with *seems* as what a model took the value for on *page*, if anything."""

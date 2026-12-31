@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.config import resolve_undo_window_days
 from athenaeum.storage import (
+    HeldPublicWrite,
     UndoError,
     load_config,
     open_facade,
@@ -142,13 +143,24 @@ def restore_page(
     """Write undo entry *undo_id* back over the page it was taken from.
 
     Raises :class:`FoldBodyAgedOut` when the entry is gone, with the window and the way to
-    recover through the storage medium in the message.
+    recover through the storage medium in the message. Raises
+    :class:`~athenaeum.storage.HeldPublicWrite` when the page is gone or changed and the copy
+    would bring a value back to it that nobody has cleared; the message says what the owner
+    can do.
     """
     opened = _open(store, cache_dir)
     try:
         restore_undo(opened, undo_id, cache_dir=cache_dir)
     except UndoError as exc:
         raise _aged_out(store, exc) from exc
+    except HeldPublicWrite as exc:
+        raise HeldPublicWrite(
+            exc.page,
+            exc.held,
+            "The undo copy has the value and is kept until it ages out. To restore the page as it "
+            "was, list the value in wiki/_pii-allowlist.yml and restore again; that lets it stand "
+            "on every page. If it is private, write the page anew without it",
+        ) from exc
 
 
 def stub_meta(meta: Mapping[str, object], undo_id: str) -> dict[str, object]:

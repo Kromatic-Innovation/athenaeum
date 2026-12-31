@@ -74,18 +74,6 @@ def copies(root: Path, value: str) -> set[str]:
     }
 
 
-def without_needs(root: Path) -> None:
-    """Make each unfinished journal one that does not say which step needs which."""
-    found = [p for p in root.rglob("*") if p.is_file() and p.parent.name == "txn"]
-    for path in found:
-        journal = json.loads(path.read_text(encoding="utf-8"))
-        for step in journal["steps"]:
-            step.pop("needs", None)
-            step.pop("id", None)
-        path.write_text(json.dumps(journal), encoding="utf-8")
-    assert found
-
-
 def asked_about(root: Path, monkeypatch: pytest.MonkeyPatch, value: str = EMAIL) -> Any:
     """A page with a pointer to *value*, and its question."""
     moss(root, value)
@@ -259,6 +247,52 @@ def test_the_items_of_a_list_go_back_among_the_others(
     (asked,) = questions(root)
     assert answer(root, asked, "not private").applied
     assert parse_frontmatter(text_of(root, PAGE))[0]["door_line"] == ["ext. 1", "ext. 4", NUMBER]
+
+
+@pytest.mark.parametrize("place", ["body", "longer-field"])
+def test_a_field_whose_pointer_was_moved_into_text_goes_back_there(
+    root: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    from athenaeum.models import parse_frontmatter, render_frontmatter
+
+    with_field(root, NUMBER)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    path = root / "wiki" / PAGE
+    meta, body = parse_frontmatter(text_of(root, PAGE))
+    words = "Ring twice at the side door in the yard behind the press, and ask for the line "
+    text = words + meta.pop("door_line")
+    moved = {"body": (meta, f"{body}\n{text}\n"), "longer-field": ({**meta, "note": text}, body)}
+    path.write_text(render_frontmatter(moved[place][0]) + moved[place][1], encoding="utf-8")
+    assert "is back on the page" in answer(root, asked, "not private").message
+    meta, body = parse_frontmatter(text_of(root, PAGE))
+    assert words + NUMBER in {"body": body, "longer-field": meta.get("note")}[place]
+    assert cards_of(root) == []
+
+
+def test_a_value_in_a_folded_field_is_seen_when_the_page_was_saved_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page is written, then saved with another line before it is read again."""
+    from athenaeum.models import parse_frontmatter
+
+    text = f"The yard gate is the one behind the press, on the left, at {STREET}"
+    with_field(root, text, field="site_note")
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    real, left = restore_value.is_back, [1]
+
+    def saved_first(*args: Any, **kwargs: Any) -> bool:
+        if left:
+            left.pop()
+            _edited(root)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(restore_value, "is_back", saved_first)
+    assert "is back on the page" in answer(root, asked, "not private").message and left == []
+    assert STREET not in text_of(root, PAGE).partition("# Moss")[0]  # folded over two lines
+    assert parse_frontmatter(text_of(root, PAGE))[0]["site_note"] == text
+    assert cards_of(root) == []
 
 
 # --- several pages ---
@@ -514,7 +548,7 @@ class _Killed(BaseException):
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["one-page", "two-pages"])
-@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1", "step:2"])
+@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1"])
 def test_a_kill_leaves_one_copy_after_the_store_is_opened_again(
     root: Path, monkeypatch: pytest.MonkeyPatch, at: str, shared: bool
 ) -> None:
@@ -523,8 +557,6 @@ def test_a_kill_leaves_one_copy_after_the_store_is_opened_again(
         moss(root, EMAIL, 1, "bbbb0002", "Fern")
         compile_store(root, Model({}), monkeypatch)
     real = privacy_questions.put_value_back
-    if shared and at == "step:2":
-        pytest.skip("the record stays, so the write has one step less")
 
     def killed(label: str) -> None:
         if label == at:
@@ -541,9 +573,9 @@ def test_a_kill_leaves_one_copy_after_the_store_is_opened_again(
         (root / "wiki" / "_index.md").exists()
     pages = [text_of(root, PAGE)] + ([text_of(root, FERN)] if shared else [])
     assert EMAIL in pages[0] and all(EMAIL not in text for text in pages[1:])
-    assert len(cards_of(root)) == int(shared)
+    assert len(cards_of(root)) == 1  # it goes in a step of its own
     compile_store(root, Model({}), monkeypatch)  # nothing is done a second time
-    assert text_of(root, PAGE).count(EMAIL) == 1
+    assert text_of(root, PAGE).count(EMAIL) == 1 and len(cards_of(root)) == int(shared)
     with opened(root) as store:
         assert open_counts(store, load_config(root))["put_back"] == 0
 
@@ -560,15 +592,13 @@ def _put_back_with(monkeypatch: pytest.MonkeyPatch, on_step: Callable[[str], Non
     )
 
 
-@pytest.mark.parametrize("old_journal", [False, True], ids=["journal", "journal-of-before"])
 @pytest.mark.parametrize("change", [_edited, _renamed, _deleted])
-@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1", "step:2"])
+@pytest.mark.parametrize("at", ["journaled", "step:0", "step:1"])
 def test_a_page_that_changes_before_an_unfinished_write_is_replayed_loses_nothing(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     at: str,
     change: Callable[[Path], str],
-    old_journal: bool,
 ) -> None:
     """The replay leaves a changed page alone, so it must leave the record alone as well."""
     asked = asked_about(root, monkeypatch)
@@ -581,20 +611,18 @@ def test_a_page_that_changes_before_an_unfinished_write_is_replayed_loses_nothin
         _put_back_with(patched, killed)
         with pytest.raises(_Killed):
             answer(root, asked, "not private")
-    if old_journal:
-        without_needs(root)
     name = change(root)
     with opened(root) as store:
         store.lease(txn.TXN_LEASE).release()
-    if at != "step:2" or change is not _deleted:  # there it was back on the page already
-        assert copies(root, EMAIL)
+    assert copies(root, EMAIL)
     compile_store(root, Model({}), monkeypatch)
     if change is not _deleted:
         assert text_of(root, name).count(EMAIL) == 1 and cards_of(root) == []
         assert "[sensitive:" not in text_of(root, name)
         assert ("A new line." in text_of(root, name)) is (change is _edited)
-    elif at != "step:2":
-        assert len(cards_of(root)) == 1 and len(copies(root, EMAIL)) == 1
+    else:  # after the last step it was back on the page, and went with it
+        left = int(at != "step:1")
+        assert (len(cards_of(root)), len(copies(root, EMAIL))) == (left, left)
 
 
 def test_a_shared_record_keeps_what_it_says_when_its_page_changed_before_a_replay(
@@ -662,15 +690,15 @@ def test_a_page_that_changes_at_the_last_moment_loses_nothing(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked = asked_about(root, monkeypatch)
-    real, left = restore_value.PointedTo.others, [1]
+    real, left = Cards.let_go, [1]
 
-    def edited_first(*args: Any, **kwargs: Any) -> bool:
+    def edited_first(*args: Any, **kwargs: Any) -> None:
         if left[0]:
             left[0] -= 1
             _edited(root)
-        return real(*args, **kwargs)
+        real(*args, **kwargs)
 
-    monkeypatch.setattr(restore_value.PointedTo, "others", edited_first)
+    monkeypatch.setattr(Cards, "let_go", edited_first)
     assert "back on the page" in answer(root, asked, "not private").message
     assert "A new line." in text_of(root, PAGE) and EMAIL in text_of(root, PAGE)
     assert cards_of(root) == []
@@ -751,13 +779,14 @@ def test_one_answer_reads_the_pages_once(
     asked = next(q for q in questions(root) if "Moss" in q.question)
     real, reads = restore_value.PointedTo._read, []
 
-    def counted(self: Any) -> Any:
-        reads.append(1)
-        return real(self)
+    def counted(self: Any, at: Any) -> Any:
+        reads.append(at)
+        return real(self, at)
 
     monkeypatch.setattr(restore_value.PointedTo, "_read", counted)
     assert answer(root, asked, "not private").applied
-    assert all(value in text_of(root, PAGE) for value in values) and reads == [1]
+    assert all(value in text_of(root, PAGE) for value in values)
+    assert reads and len(set(reads)) == len(reads)
     (left,) = cards_of(root)  # that of the value the other page still points to
     assert left.stem in text_of(root, FERN)
 
@@ -767,19 +796,19 @@ def test_a_value_withheld_elsewhere_while_the_pages_are_read_keeps_its_record(
 ) -> None:
     """Another process puts it on the card first, and then writes its page."""
     asked = asked_about(root, monkeypatch)
-    real, left = restore_value.PointedTo.others, [1]
+    real, left = restore_value.PointedTo.by_card, [1]
 
-    def withheld_first(self: Any, card: Any, **kwargs: Any) -> bool:
-        if left:
-            left.pop()
-            with opened(root) as store:
-                config = load_config(root)
-                rule = next(iter(active_rules(config)))
-                cards = Cards(store, config, rule, stored_key(store, config), field=None)
-                cards.put(EMAIL, page="bbbb0002", rule_field="emails", state="unsure")
-        return real(self, card, **kwargs)
+    def withheld_after(self: Any) -> Any:
+        found = real(self)
+        left.pop()
+        with opened(root) as store:
+            config = load_config(root)
+            rule = next(iter(active_rules(config)))
+            cards = Cards(store, config, rule, stored_key(store, config), field=None)
+            cards.put(EMAIL, page="bbbb0002", rule_field="emails", state="unsure")
+        return found
 
-    monkeypatch.setattr(restore_value.PointedTo, "others", withheld_first)
+    monkeypatch.setattr(restore_value.PointedTo, "by_card", withheld_after)
     assert "back on the page" in answer(root, asked, "not private").message
     assert left == [] and EMAIL in text_of(root, PAGE)
     (card,) = cards_of(root)

@@ -117,6 +117,7 @@ from athenaeum.storage import (
     configured_routes,
     dir_view,
     every_cards,
+    is_back,
     load_config,
     named_location,
     own_field,
@@ -220,6 +221,11 @@ class _Pointers:
             if adapter.corpus_policy.in_corpus and location in self._store.locations()
             for listed in self._store.pages.list(location=location)
         ]
+
+    @functools.cached_property
+    def files(self) -> frozenset[tuple[str, str]]:
+        """``(location, name)`` of every page others may read."""
+        return frozenset(self._names)
 
     @functools.cached_property
     def _by_stem(self) -> dict[str, list[tuple[str, str]]]:
@@ -1142,10 +1148,50 @@ def _settle(
         one.advance(STATE_MATCHED if private else STATE_OWNER_SAID)
     if private:
         return "applied", "the value stays off the page"
+    # From here on the answer is recorded, so it is applied whatever happens. The next run does
+    # what is left of it.
     said = {(one.card.record_id, one.page.ref) for one in found}
-    done = put_back(store, config, said, pointers)
-    words = [WHAT_HAPPENED[outcome] for outcome in dict.fromkeys(done.values())]
-    return "applied", "; ".join(words or [WHAT_HAPPENED[BUSY]]) + _name_stays(found)
+    try:
+        done = put_back(store, config, said, pointers)
+    except Exception as exc:  # noqa: BLE001 - said to the owner below, value by value
+        log.warning("privacy: an answer is not carried out yet (%s)", type(exc).__name__)
+        done = {}
+    return "applied", _what_happened(store, found, done) + _name_stays(found)
+
+
+def _what_happened(
+    store: StorageFacade, found: Iterable[_Open], done: Mapping[tuple[str, str], str]
+) -> str:
+    """What the owner is told about each of the values *found*. None is left out."""
+    outcomes: Counter[str] = Counter()
+    for one in found:
+        outcome = done.get((one.card.record_id, one.page.ref))
+        outcomes[outcome or _as_it_is(store, one)] += 1
+    if len(outcomes) == 1:
+        return WHAT_HAPPENED[next(iter(outcomes))]
+    everything = sum(outcomes.values())
+    return "; ".join(
+        f"{outcomes[each]} of {everything} values: {words}"
+        for each, words in WHAT_HAPPENED.items()
+        if outcomes[each]
+    )
+
+
+def _as_it_is(store: StorageFacade, one: _Open) -> str:
+    """What became of a value this answer did not come to: another process was faster, its
+    record was changed or cannot be read, or something failed."""
+    try:
+        if one.page.name and is_back(
+            store, one.page.name, one.page.location, one.card, one.value
+        ):
+            return BACK
+        card = one.cards.card(one.card.record_id)
+        if card is None:
+            return NO_VALUE
+        return BUSY if card.status(one.page.ref) == STATE_OWNER_SAID else CHANGED
+    except READ_ERRORS as exc:
+        log.warning("privacy: what became of a value is not known (%s)", type(exc).__name__)
+        return CHANGED
 
 
 def _say(
@@ -1357,6 +1403,8 @@ def _owner_let(
     return row is not None and (row.by, row.outcome) == (BY_OPERATOR, OUTCOME_CLEAR)
 
 
+#: The page or the card was changed by another process, and the value is not on the page.
+CHANGED = "changed"
 #: What the owner is told about a value that was to go back.
 WHAT_HAPPENED = {
     BACK: "the value is back on the page",
@@ -1370,6 +1418,10 @@ WHAT_HAPPENED = {
     ),
     BUSY: (
         "written down, but the page could not be changed now; the next run puts the value back"
+    ),
+    CHANGED: (
+        "written down, but the page or the private record was changed at that moment and the "
+        "value is not back; look at the page and at the open questions"
     ),
 }
 
@@ -1388,51 +1440,133 @@ def put_back(
     *only* these, else every one. When the pointer went to another page with a merge or a
     split, the card says so. A page it came to in another way gets a question of its own. So
     does a value whose answer the ledger does not have any more, when every one is put back.
+
+    First all values go back, then the records nobody needs are removed
+    (:func:`_remove_returned`), so that the pages are read once for it. An error about one
+    value stops no other.
     """
     key = stored_key(store, config)
     if key is None:
         return {}
     clears = read_clears(store)
-    pointers, others = pointers or _Pointers(store, config), PointedTo(store)
+    pointers = pointers or _Pointers(store, config)
     done: dict[tuple[str, str], str] = {}
     for cards in every_cards(store, config, key):
         for card in cards.with_open_ones():
-            wanted = {
-                page
-                for page, status in card.statuses.items()
-                if status == STATE_OWNER_SAID and (only is None or (card.record_id, page) in only)
-            }
-            value = cards.value_of(card.record_id) if wanted else None
-            if value is None:
-                done |= {(card.record_id, ref): NO_VALUE for ref in wanted}
-                continue
-            now = _followed(cards, card, pointers)
-            for ref in wanted - set(now.statuses):
-                done[card.record_id, ref] = NO_POINTER
-            for ref, status in now.statuses.items():
-                if status != STATE_OWNER_SAID or (ref in card.statuses and ref not in wanted):
-                    continue
-                if not _owner_let(clears, cards.rule, ref, key, value):
-                    if only is None:
-                        revoked = clears.kept_private(ref, cards.rule, key.of(value))
-                        after = STATE_MATCHED if revoked else STATE_UNSURE
-                        cards.set_statuses(card.record_id, {ref: after})
-                else:
-                    page = pointers.carriers(card.record_id, [ref]).get(ref) or pointers.page(ref)
-                    done[card.record_id, ref] = NO_POINTER if page is None else put_value_back(
-                        store,
-                        cards,
-                        card.record_id,
-                        page=ref,
-                        name=page.name,
-                        location=page.location,
-                        others=others,
-                    )
+            try:
+                done |= _put_card_back(store, cards, card, only, pointers, clears, key)
+            except ConfigFileError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the others go on; the next run tries again
+                log.warning("privacy: a value is not back yet (%s)", type(exc).__name__)
     counts = Counter(done.values())
     if counts:
         told = ", ".join(f"{n} {outcome}" for outcome, n in sorted(counts.items()))
         log.info("privacy: values to put back on their page: %s", told)
+    _remove_returned(store, config, key)
     return done
+
+
+def _put_card_back(
+    store: StorageFacade,
+    cards: Cards,
+    card: Card,
+    only: Collection[tuple[str, str]] | None,
+    pointers: _Pointers,
+    clears: Clears | None,
+    key: ValueKey,
+) -> dict[tuple[str, str], str]:
+    """:func:`put_back` for the pages of one *card*."""
+    wanted = {
+        page
+        for page, status in card.statuses.items()
+        if status == STATE_OWNER_SAID and (only is None or (card.record_id, page) in only)
+    }
+    value = cards.value_of(card.record_id) if wanted else None
+    if value is None:
+        return {(card.record_id, ref): NO_VALUE for ref in wanted}
+    now = _followed(cards, card, pointers)
+    done = {(card.record_id, ref): NO_POINTER for ref in wanted - set(now.statuses)}
+    for ref, status in now.statuses.items():
+        if status != STATE_OWNER_SAID or (ref in card.statuses and ref not in wanted):
+            continue
+        if not _owner_let(clears, cards.rule, ref, key, value):
+            if only is None:
+                revoked = clears is not None and clears.kept_private(
+                    ref, cards.rule, key.of(value)
+                )
+                after = STATE_MATCHED if revoked else STATE_UNSURE
+                cards.set_statuses(card.record_id, {ref: after})
+            continue
+        page = pointers.carriers(card.record_id, [ref]).get(ref) or pointers.page(ref)
+        done[card.record_id, ref] = NO_POINTER if page is None else put_value_back(
+            store, cards, card.record_id, page=ref, name=page.name, location=page.location
+        )
+    return done
+
+
+def _remove_returned(
+    store: StorageFacade, config: dict[str, Any] | None, key: ValueKey
+) -> None:
+    """Remove the records whose value is back on every page and that nothing points to.
+
+    One that another page has the pointer to stays, and that page gets a question, so that no
+    value waits behind a pointer without one. What cannot be removed now, the next run removes.
+    """
+    try:
+        left = {
+            (cards.rule, card.record_id): cards
+            for cards in every_cards(store, config, key)
+            for card in cards.returned()
+        }
+        found = PointedTo(store).by_card() if left else None
+        if found is None:
+            return
+        needed = _needed(left, found)
+        by_cards: dict[int, tuple[Cards, list[str]]] = {}
+        for (rule, record_id), cards in left.items():
+            if (rule, record_id) not in needed:
+                by_cards.setdefault(id(cards), (cards, []))[1].append(record_id)
+        for cards, record_ids in by_cards.values():  # at once: nothing may be written between
+            try:
+                cards.remove(record_ids)
+            except READ_ERRORS as exc:
+                log.info("privacy: records are removed later (%s)", type(exc).__name__)
+        if not needed:
+            return
+        pages = _Pointers(store, config)
+        for one in needed:
+            for location, namespace, name in found.get(one, ()):
+                if namespace != "pages" or (location, name) not in pages.files:
+                    continue
+                read = pages._read(location, name)
+                if read is not None:
+                    left[one].advance(one[1], read[0].ref, STATE_UNSURE)
+    except ConfigFileError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the values are back; the next run removes them
+        log.warning("privacy: records are removed later (%s)", type(exc).__name__)
+
+
+def _needed(
+    left: Mapping[tuple[str, str], Cards],
+    found: Mapping[tuple[str, str], Collection[tuple[str, str, str]]],
+) -> set[tuple[str, str]]:
+    """Those of the cards *left* that something has the pointer to, by *found*. One of them
+    does not count for that, unless it is needed itself: its value can have a pointer in it."""
+    own = {
+        (cards.location, "pages", cards.name_of(one[1])): one for one, cards in left.items()
+    }
+    needed: set[tuple[str, str]] = set()
+    more = {one for one in left if set(found.get(one, ())) - own.keys()}
+    while more:
+        needed |= more
+        more = {
+            one
+            for one in left.keys() - needed
+            if any(own.get(at) in needed for at in found.get(one, ()))
+        }
+    return needed
 
 
 def values_asked_about(
