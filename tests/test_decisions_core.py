@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,9 @@ def test_age_days_basic() -> None:
 
 
 def test_age_days_datetime_form() -> None:
-    assert age_days("2026-07-01T09:15:00Z", today=date(2026, 7, 20)) == 19
+    stamped = datetime(2026, 7, 1, 9, 15, tzinfo=timezone.utc).astimezone().date()
+    expected = (date(2026, 7, 20) - stamped).days
+    assert age_days("2026-07-01T09:15:00Z", today=date(2026, 7, 20)) == expected
 
 
 def test_age_days_unparseable() -> None:
