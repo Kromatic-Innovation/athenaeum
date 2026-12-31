@@ -4292,11 +4292,13 @@ def mark_bounced(
     """
     contacts_root = _placement_root(contacts_root)
     target = record_path or resolve_contact_record(contacts_root, identifier, index=index)
+    preferred = default_bounce_record_path(contacts_root, identifier)
+    if target is None and index is not None and _present(preferred):
+        # Another process may have made it since the index was built.
+        target = resolve_contact_record(contacts_root, identifier)
     listed = target is not None  # else the file name is all that leads to it
     if target is None:
-        target = free_record_path(
-            default_bounce_record_path(contacts_root, identifier), None, identifier
-        )
+        target = free_record_path(preferred, None, identifier)
     version = _version_of(target)
     if version is not None and not listed and not _is_record_for(target, "", identifier):
         raise storage.ConflictError(f"{target.name} is another person's by now")

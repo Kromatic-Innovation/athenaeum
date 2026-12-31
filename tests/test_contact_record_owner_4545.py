@@ -137,6 +137,18 @@ def test_a_bounce_is_not_marked_on_the_record_of_somebody_else(root: Path) -> No
         assert file_for(store, root, PERSON_UID, "Ada Quill").path == marked
 
 
+def test_a_bounce_finds_a_record_that_was_made_after_the_index(root: Path) -> None:
+    with opened(root) as store:
+        place = build_attribution_context(store, load_config(root)).contacts_place
+        index = pii.ExcludedRecordIndex(place.root)
+        assert index.uids() == []
+        joes = file_for(store, root, JOE, "Joe Brown").path
+        marked, _ = pii.mark_bounced(
+            place, VALUE, diagnostic="550", observed_at="2024-01-02", source="a note", index=index
+        )
+    assert marked == joes and records(root) == {JOE: [VALUE]}
+
+
 def test_a_fold_makes_a_record_of_its_own_when_the_name_is_taken(root: Path) -> None:
     from athenaeum.contact_record_fold import fold_absorbed_contact_records
 
