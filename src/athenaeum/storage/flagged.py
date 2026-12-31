@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from athenaeum.contact_patterns import normalize_identifier
-from athenaeum.page_labels import STRICTER_NOTE
+from athenaeum.page_labels import STRICTER_NOTE, labels_of
 from athenaeum.privacy_rules import (
     SCRUBBED_DETECTORS,
     PrivacyRule,
@@ -157,15 +157,29 @@ def flagged_spans(
 _LINK_TARGET = re.compile(r"\[\[([^\[\]|#\n]+)|\]\(([^()\s#]+)\.md(?=[)#\s])")
 
 
-def page_links(store: Any, text: str, *, location: str | None = None) -> list[tuple[int, int]]:
-    """Where *text* names a page of *store* that is there, inside a link. Its name is public
-    already, so what a rule flags there is left as it is."""
+def page_links(
+    store: Any, config: dict[str, Any] | None, text: str, *, location: str | None = None
+) -> list[tuple[int, int]]:
+    """Where *text* names, inside a link, a page of *store* that ``wiki/_index.md`` names too:
+    its name is public already, so what a rule flags there is left as it is. A page with a
+    stricter label, and every page without a *config*, counts as not named."""
+    if config is None:
+        return []
+    labels = labels_of(config)
     out: list[tuple[int, int]] = []
     for found in _LINK_TARGET.finditer(text):
         group = 1 if found[1] is not None else 2
         name = found[group].strip()
         if "/" in name or name.startswith("."):
             continue
-        if store.pages.meta(f"{name}.md", location=location) is not None:
-            out.append(found.span(group))
+        if store.pages.meta(f"{name}.md", location=location) is None:
+            continue
+        if labels is not None:
+            try:
+                there = store.pages.read(f"{name}.md", location=location).decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if labels.restricts(labels.read(there)):
+                continue
+        out.append(found.span(group))
     return out

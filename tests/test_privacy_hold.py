@@ -246,7 +246,7 @@ def test_the_users_own_files_beside_them_are_committed(tmp_path: Path) -> None:
     assert not {p for p in keep_local.files_in(root) if p in mine}
     with opened(root) as store:
         row = doctor.check_attribution_files(load_config(root), store)
-    assert "2 file(s) of values taken off a page" in row.detail
+    assert "1 file(s) of values taken off a page" in row.detail  # the index is none
     git_backend.commit_repo(root, "x")
     assert _excluded(root) == mine
 
@@ -377,17 +377,17 @@ def test_doctor_says_that_they_are_on_this_machine_only(tmp_path: Path) -> None:
         row = doctor.check_attribution_files(load_config(root), store)
     assert row.status == "warn"
     folder = root / "excluded" / "sensitivity"
-    assert f"2 file(s) of values taken off a page are in {folder}, on this machine" in row.detail
+    assert f"1 file(s) of values taken off a page are in {folder}, on this machine" in row.detail
     assert "Maple" not in row.detail
 
     _git(root, "add", "-f", CARDS)
     _git(root, "commit", "-qm", "by hand")
     with opened(root) as store:
         row = doctor.check_attribution_files(load_config(root), store)
-    assert f"earlier commits hold 2 file(s) of values taken off a page, under {folder}" in (
+    assert f"earlier commits hold 1 file(s) of values taken off a page, under {folder}" in (
         row.detail
     )
-    assert "git already tracks 2 of those" in row.detail
+    assert "git already tracks 1 of those" in row.detail
 
 
 def test_a_place_for_one_page_type_is_not_one_for_the_rule(tmp_path: Path) -> None:

@@ -803,7 +803,7 @@ class _Reading:
         found = [s for s in found if not any(a <= s.start and s.end <= b for a, b in linked)]
         if fields:
             found = _whole_fields(found, fields)
-        places = self._all_places(text, found)
+        places = self._all_places(text, found, linked)
 
         gone = [False] * len(text)
         self.dropped: dict[str, str] = {}
@@ -847,7 +847,7 @@ class _Reading:
         self.items = self._items()
 
     def _all_places(
-        self, text: str, found: Sequence[Span]
+        self, text: str, found: Sequence[Span], linked: Sequence[tuple[int, int]] = ()
     ) -> dict[Span, set[tuple[int, int]]]:
         """The places the text of each span leaves together with it, with its own.
 
@@ -867,6 +867,7 @@ class _Reading:
             if (part, kind) not in same:
                 taken = [
                     *self._kept,
+                    *linked,
                     *(
                         (o.start, o.end)
                         for o in found
@@ -1442,7 +1443,7 @@ def settle_text(
         return Settled(text)
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
-    linked = page_links(context.store, text, location=context.location)
+    linked = page_links(context.store, context.config, text, location=context.location)
     reading = _Reading(rules, text, page_type, context.config, fields, linked)
     items = reading.items
     if reading.failed:

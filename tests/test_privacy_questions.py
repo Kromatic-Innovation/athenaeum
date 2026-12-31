@@ -7,6 +7,8 @@ from __future__ import annotations
 import io
 import json
 import re
+import shlex
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1798,3 +1800,22 @@ def test_a_field_waits_for_a_model_and_is_asked_about_with_its_name(
     compile_store(root, model, monkeypatch)
     assert f"door_line: {NUMBER}" in model.requests[-1]["messages"][0]["content"]
     assert questions(root) == [] and NUMBER not in text_of(root, PAGE)
+
+
+def test_the_command_a_question_gives_answers_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.cli import main
+
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    text = " ".join(asked.raw_block.split())
+    command = re.search(r"type this at a terminal: `(athenaeum decisions answer [^`]+)`", text)
+    assert command
+    given = command[1].replace("<id>", asked.id).replace("...", "not private")
+    monkeypatch.setattr(sys, "stdin", Terminal())
+
+    assert main([*shlex.split(given)[1:], "--path", str(root)]) == 0
+
+    assert EMAIL in text_of(root, PAGE)

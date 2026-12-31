@@ -78,7 +78,7 @@ from athenaeum.remember import _inject_provenance_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.run_settings import librarian_stuck_file_threshold
 from athenaeum.storage import cards as storage_cards
-from athenaeum.storage import content_reader_for, load_config, screen
+from athenaeum.storage import content_reader_for, load_config, page_links, screen
 from athenaeum.storage.facade import VaultSpace
 from athenaeum.storage.markers import pointer_text
 from athenaeum.storage.raw_hold import make_raw_hold
@@ -2081,3 +2081,16 @@ def test_a_note_classified_into_nothing_leaves_a_row_and_comes_back(
 
     [dest] = sorted((root / "raw").rglob("*.md"))
     assert dest.read_text() == note
+
+
+def test_only_a_link_to_a_page_the_index_names_is_left_alone(tmp_path: Path) -> None:
+    root = _root(tmp_path, [])
+    for stem, access in (("aaaa0003-call-1", "confidential"), ("aaaa0004-call-2", "open")):
+        (root / "wiki" / f"{stem}.md").write_text(
+            f"---\nuid: {stem[:8]}\nname: {stem}\naccess: {access}\n---\n\nText.\n"
+        )
+    text = "See [[aaaa0003-call-1]], [[aaaa0004-call-2]] and [[aaaa0005-gone]]."
+
+    found = page_links(_store(root), load_config(root), text)
+
+    assert [text[a:b] for a, b in found] == ["aaaa0004-call-2"]

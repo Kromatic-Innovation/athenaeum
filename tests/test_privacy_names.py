@@ -903,15 +903,19 @@ def test_a_command_stays_on_the_page_it_is_written_on(
     assert said in made.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("prose", ["", f" Call {PHONE} today."], ids=["link", "and-prose"])
+@TRANSPORTS
+@pytest.mark.parametrize(
+    "said", ["", PHONE, "1-415-555-0134"], ids=["link", "and-prose", "and-as-the-link-writes-it"]
+)
 @pytest.mark.parametrize("new", [True, False], ids=["new-page", "merge"])
 def test_a_link_a_model_writes_to_a_page_you_have_stays(
-    root: Path, monkeypatch: pytest.MonkeyPatch, new: bool, prose: str
+    root: Path, monkeypatch: pytest.MonkeyPatch, new: bool, said: str, batch: bool
 ) -> None:
     other = "aaaa0003-call-1-415-555-0134"  # the number of PHONE, as a file name writes it
     wiki = root / "wiki"
     (wiki / f"{other}.md").write_text(page("aaaa0003", "company", "Calling Desk"), encoding="utf-8")
-    body = f"See [[{other}]] and [the desk]({other}.md).{prose}"
+    body = f"See [[{other}]] and [the desk]({other}.md)."
+    body += f" Call {said} today." if said else ""
     if new:
         note(root, 0, "Pine told us.\n")
         model: Model = Naming("Pine Press", body)
@@ -921,9 +925,9 @@ def test_a_link_a_model_writes_to_a_page_you_have_stays(
         note(root, 0, "Pine Press moved.\n")
         model = Model({}, merge={"# Pine Press": body})
 
-    assert compile_store(root, model, monkeypatch) == 0
+    assert compile_store(root, model, monkeypatch, batch=batch) == 0
 
     (made,) = [p for p in pages(root) if not p.name.startswith("aaaa0003")]
     text = made.read_text(encoding="utf-8")
     assert f"[[{other}]]" in text and f"]({other}.md)" in text
-    assert not prose or f"Call {PHONE}" not in text
+    assert not said or f"Call {said}" not in text

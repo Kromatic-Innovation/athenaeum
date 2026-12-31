@@ -408,8 +408,8 @@ id and tells nothing of the value. For a memory page, whose id is that of a grou
 made with your store's key, and the names of the note files leave the headings of that page. In
 the text and the heading the value leaves a pointer, and you get the usual question. A value that
 was only in the name is put at the end of the text for that. File names in links are cleaned in
-the same way, unless they are those of a page you have. A merge leaves a `[[link]]` or a
-markdown link to such a page as it is. A `uid` in a note that a rule flags is replaced by a
+the same way, unless they are those of a page that `wiki/_index.md` names, which a page with a
+stricter label is not. A merge leaves a `[[link]]` or a markdown link to such a page as it is. A `uid` in a note that a rule flags is replaced by a
 made one, because it starts the file name.
 
 A shortened name never leads to another page: two notes that name different people "Ann Reed" and
