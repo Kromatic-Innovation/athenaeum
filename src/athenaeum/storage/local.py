@@ -3391,37 +3391,71 @@ def history_stamp(root: Path | str) -> tuple[int, int] | None:
     return info.st_mtime_ns, info.st_size
 
 
-def has_settings_record(root: Path | str) -> bool:
+#: Every section that can mark a store: what a record whose names cannot be read stands for.
+_ALL_MARKING_SECTIONS = frozenset({"storage", "privacy", "access"})
+
+
+def settings_record(root: Path | str) -> frozenset[str] | None:
+    """The names of the sections the record at *root* says had content; ``None`` when
+    there is no record. A record whose names cannot be read stands for all of them.
+    Raises :class:`OSError` when it cannot be told whether there is one."""
+    path = Path(root) / SETTINGS_RECORD_RELPATH
     try:
-        return (Path(root) / SETTINGS_RECORD_RELPATH).is_file()
+        text = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return None
+    except UnicodeDecodeError:
+        return _ALL_MARKING_SECTIONS
     except OSError:
-        return False  # a folder that cannot be looked at: doctor and the page checks say so
-
-
-def settings_record_sections(root: Path | str) -> frozenset[str]:
-    """The names of the sections the record at *root* says had content."""
-    try:
-        text = (Path(root) / SETTINGS_RECORD_RELPATH).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return frozenset()
+        path.stat()  # raises when even that cannot be seen
+        return _ALL_MARKING_SECTIONS
     for line in text.splitlines():
         if line.startswith(_SETTINGS_RECORD_SECTIONS):
-            return frozenset(line[len(_SETTINGS_RECORD_SECTIONS) :].split())
-    return frozenset()
+            names = line[len(_SETTINGS_RECORD_SECTIONS) :].split()
+            return frozenset(names) or _ALL_MARKING_SECTIONS
+    return _ALL_MARKING_SECTIONS
+
+
+def has_settings_record(root: Path | str) -> bool:
+    try:
+        return settings_record(root) is not None
+    except OSError:
+        return False  # not known to be there: the caller then writes it, or says it cannot
+
+
+def _keep_out_of_git(root: Path) -> None:
+    """Name the record in the repository's own exclude file: it is this machine's, and a
+    run that stops before its first commit must leave nothing to commit."""
+    info = root / ".git" / "info"
+    line = f"/{SETTINGS_RECORD_RELPATH}"
+    if not info.parent.is_dir():
+        return
+    try:
+        info.mkdir(exist_ok=True)
+        path = info / "exclude"
+        data = path.read_bytes() if path.is_file() else b""
+        if line.encode() not in data.splitlines():
+            gap = b"" if not data or data.endswith(b"\n") else b"\n"
+            path.write_bytes(data + gap + line.encode() + b"\n")
+    except OSError:
+        pass  # the record is then committed with the next change, which does no harm
 
 
 def write_settings_record(root: Path | str, sections: frozenset[str]) -> None:
     """Write the record at *root*, or add *sections* to it. It holds their names and
     nothing about what they said. A store without a ``wiki/`` has none."""
     path = Path(root) / SETTINGS_RECORD_RELPATH
-    known = settings_record_sections(root)
-    if not path.parent.parent.is_dir() or (has_settings_record(root) and sections <= known):
+    if not path.parent.parent.is_dir():
+        return
+    known = settings_record(root)
+    if known is not None and sections <= known:
         return
     path.parent.mkdir(exist_ok=True)
+    _keep_out_of_git(Path(root))
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o644)
     try:
-        named = " ".join(sorted(known | sections))
+        named = " ".join(sorted((known or frozenset()) | sections))
         text = f"{_SETTINGS_RECORD_TEXT}{_SETTINGS_RECORD_SECTIONS} {named}\n"
         os.write(fd, text.encode("utf-8"))
     finally:

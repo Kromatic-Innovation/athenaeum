@@ -117,7 +117,7 @@ def kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     (_recipes(root) / "README.md").write_text("recipes store\n")
     # A store in use already holds the record its first write left (athenaeum#4552).
-    local.write_settings_record(root)
+    local.write_settings_record(root, frozenset({"storage"}))
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "seed")
     _git(_recipes(root), "add", "-A")

@@ -613,3 +613,112 @@ def test_what_an_older_run_leaves_in_an_emptied_file_is_the_empty_file(
 
 def test_what_an_older_run_leaves_stops_no_store_without_settings(tmp_path: Path) -> None:
     assert _unusable(_store(tmp_path, _LEFT_OVER, committed=True)) is None
+
+
+def test_a_version_that_could_not_be_shown_once_is_asked_again(
+    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+    _lose(root, "empty")
+    real = storage.config_file.run_git
+    failures = [True]
+
+    def show_fails_once(*args: Any, **kwargs: Any) -> Any:
+        if args[1] == "show" and failures:
+            failures.pop()
+            return subprocess.CompletedProcess([], 128, "", "fatal: unable to read")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(storage.config_file, "run_git", show_fails_once)
+
+    assert _unusable(root) is None
+    assert "history of athenaeum.yaml could not be read" in caplog.text
+    assert "had settings" in (_unusable(root) or "")
+
+
+@pytest.mark.parametrize("how", ["empty", "deleted"])
+def test_a_record_that_cannot_be_looked_at_is_not_read_as_no_record(
+    tmp_path: Path, how: str
+) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS))
+    _write(root)
+    _lose(root, how)
+    folder = root / "wiki" / "_store"
+    mode = folder.stat().st_mode
+    folder.chmod(0)
+    try:
+        assert "cannot be told" in (_unusable(root) or "")
+    finally:
+        folder.chmod(mode)
+    assert "had settings" in (_unusable(root) or "")  # the failed look was not kept
+
+
+@pytest.mark.parametrize("left", ["", "half a li", "sections:\n"])
+def test_a_record_whose_names_cannot_be_read_stands_for_every_section(
+    tmp_path: Path, left: str
+) -> None:
+    root = _store(tmp_path, "auto_recall: false\nprivacy:\n")
+    (root / "wiki" / "_store").mkdir()
+    (root / _RECORD).write_text(left, encoding="utf-8")
+
+    assert "`privacy:` is there and empty" in (_unusable(root) or "")
+
+
+_BOTH = {"storage": {"adapters": {"mine": _private("mine")}}, "privacy": {"rules": [_RULE]}}
+
+
+@pytest.mark.parametrize("command", [["run"], ["run", "--batch-mode"], ["session-end"]])
+@pytest.mark.parametrize("record", [True, False])
+def test_a_cut_file_that_a_sync_committed_still_stops(
+    tmp_path: Path, command: list[str], record: bool, monkeypatch: Any, capsys: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = _store(tmp_path, yaml.safe_dump(_BOTH), committed=True)
+    good = _git(root, "rev-parse", "HEAD")[:12]
+    if record:
+        _write(root)
+    cut = yaml.safe_dump({"storage": _BOTH["storage"]}) + "privacy:\n"
+    (root / "athenaeum.yaml").write_text(cut, encoding="utf-8")
+    _git(root, "commit", "-q", "-am", "cut by a sync")
+
+    assert main([*command, "--path", str(root)]) != 0
+
+    reason = _unusable(root) or ""
+    assert "`privacy:` is there and empty" in reason
+    assert f"checkout {good} -- athenaeum.yaml" in reason
+
+
+def test_what_an_older_run_leaves_with_a_linked_folder_is_the_empty_file(tmp_path: Path) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_STORE_ONLY), committed=True)
+    left = "storage:\n  intake_roots:\n  - {link: raw/x, target: /nowhere/x}\n"
+    (root / "athenaeum.yaml").write_text(left, encoding="utf-8")
+
+    assert "had settings" in (_unusable(root) or "")
+
+
+def test_the_record_is_nothing_to_commit(tmp_path: Path) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+
+    storage.config_file.note_settings(root)
+
+    assert (root / _RECORD).exists()
+    assert _git(root, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("record", [True, False])
+@pytest.mark.parametrize("section", ["storage", "access"])
+def test_every_section_cut_and_committed_still_stops(
+    tmp_path: Path, section: str, record: bool
+) -> None:
+    both = {**_STORE_ONLY, "access": _SECTION["access"]}
+    root = _store(tmp_path, yaml.safe_dump(both), committed=True)
+    good = _git(root, "rev-parse", "HEAD")[:12]
+    if record:
+        storage.config_file.note_settings(root)
+    kept = {name: value for name, value in both.items() if name != section}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(kept) + f"{section}:\n")
+    _git(root, "commit", "-q", "-am", "cut by a sync")
+
+    reason = _unusable(root) or ""
+
+    assert f"`{section}:` is there and empty" in reason and f"checkout {good}" in reason

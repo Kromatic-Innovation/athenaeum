@@ -54,8 +54,11 @@ _MARKING = ("storage", "privacy", "access")
 #: What athenaeum writes into ``storage:`` by itself.
 _WRITTEN_BY_ATHENAEUM = frozenset({"history", "intake_roots"})
 
+#: The newest commit that marks a store, and for each marking section the newest commit in
+#: which it had content.
+_History = tuple[str | None, dict[str, str]]
 #: The last :func:`_committed_settings` of a root, and the history it was read from.
-_COMMITTED: dict[str, tuple[tuple[int, int], tuple[str | None, frozenset[str]]]] = {}
+_COMMITTED: dict[str, tuple[tuple[int, int], _History]] = {}
 #: Roots whose history could not be read the last time it was asked: nothing learned
 #: from such a read is kept.
 _UNREAD: set[str] = set()
@@ -81,19 +84,27 @@ def _marked(settings: dict[str, Any]) -> frozenset[str]:
     return frozenset(names)
 
 
-def _read_history(root: Path | str) -> tuple[str | None, frozenset[str]]:
+def _read_history(root: Path | str) -> _History:
     _UNREAD.discard(str(root))
     try:
-        log = run_git(
-            root, "log", "-n", "20", "--format=%H", "--", "athenaeum.yaml", check=False, text=True
-        )
+        # AMT: a commit that deleted the file has no version to show
+        wanted = ["-n", "20", "--diff-filter=AMT", "--format=%H", "--", "athenaeum.yaml"]
+        log = run_git(root, "log", *wanted, check=False, text=True)
         if log.returncode != 0 and "does not have any commits" not in log.stderr:
             raise OSError(log.stderr.strip())
+        newest: str | None = None
+        by_section: dict[str, str] = {}
         for commit in log.stdout.split():
             shown = run_git(root, "show", f"{commit}:./athenaeum.yaml", check=False, text=True)
-            names = _marked(settings_in_text(shown.stdout)[0]) if shown.returncode == 0 else None
-            if names:
-                return commit, names
+            if shown.returncode != 0:
+                raise OSError(shown.stderr.strip())
+            names = _marked(settings_in_text(shown.stdout)[0])
+            newest = newest or (commit if names else None)
+            for name in names:
+                by_section.setdefault(name, commit)
+            if len(by_section) == len(_MARKING):
+                break
+        return newest, by_section
     except (OSError, GitCommandError, UnicodeDecodeError):
         _UNREAD.add(str(root))
         _LOG.warning(
@@ -101,14 +112,14 @@ def _read_history(root: Path | str) -> tuple[str | None, frozenset[str]]:
             "whether this store had settings",
             root,
         )
-    return None, frozenset()
+    return None, {}
 
 
-def _committed_settings(root: Path | str) -> tuple[str | None, frozenset[str]]:
-    """The newest commit of the store at *root* whose ``athenaeum.yaml`` marks it, and
-    the sections that do. Read once, until the history moves; a failed read is not kept."""
+def _committed_settings(root: Path | str) -> _History:
+    """What the history of the store at *root* says about its ``athenaeum.yaml``. Read
+    once, until the history moves; a failed read is not kept."""
     if not (Path(root) / ".git").exists():
-        return None, frozenset()
+        return None, {}
     stamp = local.history_stamp(root)
     known = _COMMITTED.get(str(root))
     if stamp is not None and known is not None and known[0] == stamp:
@@ -130,25 +141,46 @@ def _lost_settings(root: Path | str, text: str | None) -> str | None:
             return None
         bare = [name for name in _MARKING if name in settings and settings[name] is None]
         # what a run of an older version leaves in an emptied file
-        left_over = settings == {"storage": {"intake_roots": []}}
+        storage = settings.get("storage")
+        keys = set(storage) if isinstance(storage, dict) else set()
+        left_over = set(settings) == {"storage"} and keys == {"intake_roots"}
         if settings and not bare and not left_over:
             return None
     else:
         left_over = False
-    commit, had = _committed_settings(root)
-    if commit is None:
-        if not local.has_settings_record(root):
-            return None
-        had = local.settings_record_sections(root)
+    commit, by_section = _committed_settings(root)
+    try:
+        recorded = local.settings_record(root)
+    except OSError:
+        _UNREAD.add(str(root))
+        if commit is None:
+            what = "it is gone" if text is None else "it sets nothing that can be used"
+            return (
+                f"{what}, and whether this store had settings cannot be told: "
+                f"{local.SETTINGS_RECORD_RELPATH} cannot be looked at. Make its folder "
+                f"readable, or write `{HARMLESS_SETTING}` into the file to go on with the "
+                "default settings"
+            )
+        recorded = None
+    if commit is None and recorded is None:
+        return None
+    # both: a cut file that was committed still has its sections in the record, and a
+    # store without a record has them in the older commits
+    had = set(by_section) | (recorded or set())
     lost = [name for name in bare if name in had]
     if bare and not lost and not left_over and set(settings) - set(bare):
         return None  # an empty section that never had content, beside real settings
     if lost:
         what = f"its `{lost[0]}:` is there and empty, as in a file that was cut short"
         other = f"replace the file with `{HARMLESS_SETTING}`"
+    elif left_over:
+        what = "it holds only `storage.intake_roots`, which athenaeum writes itself"
+        other = f"replace the file with `{HARMLESS_SETTING}`"
     else:
         what = "it is gone" if text is None else "it is empty"
         other = f"write `{HARMLESS_SETTING}` into it"
+    if lost:
+        commit = by_section.get(lost[0])  # the newest version may be the cut one
     restore = (
         "Put your settings back"
         if commit is None
