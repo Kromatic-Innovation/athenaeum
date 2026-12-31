@@ -576,12 +576,43 @@ def _too_deep_for_c(block: str) -> bool:
     return flow + column > _MAX_C_DEPTH
 
 
+def _as_text_on_failure(construct: Any) -> Any:
+    def build(loader: Any, node: Any) -> Any:
+        try:
+            return construct(loader, node)
+        except Exception:  # noqa: BLE001 - PyYAML raises many types on a bad value
+            return loader.construct_scalar(node)
+
+    return build
+
+
+def _frontmatter_loader(base: Any) -> Any:
+    """*base*, reading a value YAML cannot build as its text (athenaeum#4543).
+
+    ``due: 2026-13-45``, ``!!int ''`` or a number of thousands of digits is one
+    mistyped value: the other fields count, and no run stops over it.
+    """
+    loader: Any = type(f"Frontmatter{base.__name__}", (base,), {})
+    for kind in ("bool", "int", "float", "timestamp"):
+        tag = f"tag:yaml.org,2002:{kind}"
+        loader.add_constructor(tag, _as_text_on_failure(base.yaml_constructors[tag]))
+    return loader
+
+
+_TEXT_SAFE_LOADER = _frontmatter_loader(yaml.SafeLoader)
+_TEXT_C_SAFE_LOADER: Any = _frontmatter_loader(_C_SAFE_LOADER) if _C_SAFE_LOADER else None
+
+
 def _pure_safe_load(block: str) -> Any:
     """``yaml.safe_load``, with nesting past the interpreter's limit as a ``YAMLError``."""
     try:
-        return yaml.safe_load(block)
+        return yaml.load(block, Loader=_TEXT_SAFE_LOADER)
     except RecursionError as exc:
         raise yaml.YAMLError("nested too deeply to read") from exc
+    except yaml.YAMLError:
+        raise
+    except Exception as exc:  # anything else YAML could not build
+        raise yaml.YAMLError(f"cannot be read ({type(exc).__name__})") from exc
 
 
 def _safe_load_frontmatter(block: str) -> Any:
@@ -610,9 +641,10 @@ def _safe_load_frontmatter(block: str) -> Any:
     """
     if _C_SAFE_LOADER is not None and not _too_deep_for_c(block):
         try:
-            return yaml.load(block, Loader=_C_SAFE_LOADER)
-        # Some constructors recurse in Python, such as a long chain of merge keys.
-        except (yaml.YAMLError, RecursionError):
+            return yaml.load(block, Loader=_TEXT_C_SAFE_LOADER)
+        # Some constructors recurse in Python, such as a long chain of merge keys,
+        # and some raise their own types: the pure-Python loader has the last word.
+        except Exception:  # noqa: BLE001
             pass
     return _pure_safe_load(block)
 
@@ -676,6 +708,24 @@ def has_unreadable_frontmatter(text: str) -> bool:
     return not (meta is None or isinstance(meta, dict))
 
 
+def non_mapping_block_body(text: str) -> str | None:
+    """The text after a block that loads and is no set of fields, else ``None``.
+
+    Such a block is a sentence, a list or a number. An empty value of one of those
+    kinds (``[]``, ``0``) counts as an empty block, and broken YAML is not meant here.
+    """
+    m = _FM_RE.match(text)
+    if not m:
+        return None
+    try:
+        meta = _safe_load_frontmatter(m.group(1))
+    except yaml.YAMLError:
+        return None
+    if not meta or isinstance(meta, dict):
+        return None
+    return text[m.end() :]
+
+
 def has_stacked_frontmatter(text: str) -> bool:
     """Whether the first frontmatter block is immediately followed by a second one."""
     m = _FM_RE.match(text)
@@ -732,7 +782,7 @@ def _construct_selective_mapping(
     bare scalar or list): that block is text, not frontmatter.
     """
     assert _C_SAFE_LOADER is not None
-    loader = _C_SAFE_LOADER(block)
+    loader = _TEXT_C_SAFE_LOADER(block)
     try:
         node = loader.get_single_node()
         if node is None or node.tag == "tag:yaml.org,2002:null":
@@ -816,7 +866,7 @@ def parse_frontmatter_selective(
     else:
         try:
             meta = _construct_selective_mapping(block, wanted)
-        except (yaml.YAMLError, RecursionError):
+        except Exception:  # noqa: BLE001 - as in _safe_load_frontmatter
             meta = _fallback_full_parse()
     if meta is None:
         return {}, text

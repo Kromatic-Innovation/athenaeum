@@ -253,6 +253,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A note with only text between two `---` lines at its start (a sentence, a list, a
   number) is compiled again instead of stopping the run. The text stays in the note's
   body, and no `originSessionId` is written into it (athenaeum#4543).
+- A date or number YAML cannot build (`due: 2026-13-45`) stays text instead of stopping
+  the run. The source label of a dropped file is written where it can be read
+  (athenaeum#4543).
 - Counts by day were off by one for some hours of each day, west of UTC in the evening
   and east of it in the morning: `athenaeum status` (nights since page-recompile
   progress, plans applied in the last 7 days), the age of a waiting decision, and the
