@@ -664,7 +664,28 @@ def restore_undo(
     Re-applies the recorded file mode. The entry is kept: it ages out with the window.
     Returns the :class:`~athenaeum.storage.routing.Ref` written, or ``None`` for an entry
     :func:`put_undo_file` recorded by path, which is written back to that path.
+
+    Raises:
+        HeldPublicWrite: the page is gone or changed, and the copy would bring a value back to
+            it that nobody has cleared. The message says what the owner can do.
     """
+    from athenaeum.storage.hold_net import HeldPublicWrite
+
+    try:
+        return _write_back(store, undo_id, cache_dir)
+    except HeldPublicWrite as exc:
+        raise HeldPublicWrite(
+            exc.page,
+            exc.held,
+            "The undo copy has the value and is kept until it ages out. To restore the page as it "
+            "was, list the value in wiki/_pii-allowlist.yml and restore again; that lets it stand "
+            "on every page. If it is private, write the page anew without it",
+        ) from exc
+
+
+def _write_back(
+    store: StorageFacade, undo_id: str, cache_dir: Path | str | None
+) -> Ref | None:
     from athenaeum.storage.hold_net import shown_openly
 
     header, data = _read_entry(undo_id, cache_dir)

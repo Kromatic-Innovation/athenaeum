@@ -509,6 +509,44 @@ def test_an_old_page_comes_back_from_its_undo_copy(root: Path) -> None:
     assert old.read_bytes() == kept
 
 
+def test_an_undo_copy_with_a_value_says_what_to_do(root: Path) -> None:
+    from athenaeum.storage import HeldPublicWrite, Ref, restore_undo
+    from athenaeum.storage.undo import put_undo
+
+    path = root / "wiki" / "aaaa0001-ann.md"
+    path.write_text(page("aaaa0001", "concept", "Ann", f"Call {PHONE}."), encoding="utf-8")
+    kept = path.read_bytes()
+    with opened(root) as store:
+        entry = put_undo(store, Ref("pages", path.name))
+        assert entry is not None
+        path.unlink()
+        with pytest.raises(HeldPublicWrite) as caught:
+            restore_undo(store, entry)
+        said = str(caught.value)
+        assert "_pii-allowlist.yml" in said and "restore again" in said and PHONE not in said
+        assert not path.exists()
+    allow(root, PHONE)  # as it says
+    with opened(root) as store:
+        restore_undo(store, entry)
+    assert path.read_bytes() == kept
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [
+        ("Müllerstraße 5", "Möllerstraße 5", False),
+        ("улица Мира 5", "улица Лесная 5", False),
+        ("Müllerstraße 5", "MU\u0308LLERSTRASSE 5", True),
+        ("+1 (415) 555-0134", "1-415-555-0134", True),
+        ("12 Harbour Road, Springfield", "12-harbour-road-springfield", True),
+    ],
+)
+def test_what_is_one_value_in_a_name(one: str, other: str, same: bool) -> None:
+    from athenaeum.storage.hold_net import _in_a_name
+
+    assert (_in_a_name(one) == _in_a_name(other)) is same
+
+
 @pytest.mark.parametrize("where", ["child", "standalone"])
 def test_a_split_brings_no_value_into_a_name(
     root: Path, monkeypatch: pytest.MonkeyPatch, where: str

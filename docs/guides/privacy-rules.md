@@ -296,6 +296,9 @@ value is written the way YAML reads it. An unquoted `0012` becomes `10`, `1_000`
 
 When you wrote the value on the page yourself, only the record is removed.
 
+An answer reads every page once, to find other places of the pointer. In a large store, of 30,000
+pages, that takes up to half a minute.
+
 Your answer waits when the page or its pointer is away, or the page could not be changed just
 then. Every run tries it again, and `athenaeum privacy holds` lists each such answer by page and
 rule. While it waits, no command takes it back.
@@ -350,6 +353,8 @@ leave it out there and in the file name. The command then names the pages whose 
 Whoever writes a page, a value nobody cleared in a new name, `preferred_name`, summary
 (`description`), alias or file name holds it, as one in the text does. What others can see on that page already
 does not hold it, nor what is on the pages a merge takes together or in the undo copy you restore.
+So a correction to an old page, from a submitter you allowed, can lift a value that stands in the
+page's text already into its name, which lists and the index show.
 
 ### Frontmatter fields
 

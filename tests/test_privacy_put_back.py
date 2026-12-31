@@ -972,3 +972,17 @@ def test_nothing_is_put_back_on_a_page_that_became_private(
     moss_page.rename(root / "wiki" / PAGE)
     compile_store(root, Model({}), monkeypatch)
     assert EMAIL in text_of(root, PAGE) and cards_of(root) == []
+
+
+@pytest.mark.parametrize("verdict", ["private", "not private"])
+def test_the_command_says_that_it_reads_every_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], verdict: str
+) -> None:
+    asked = asked_about(root, monkeypatch)
+    command = ["decisions", "answer", "--type", "question", "--path", str(root), "--json"]
+    command += ["--shown-fingerprint", "current", "--include-sensitive", "--id", asked.id]
+    capsys.readouterr()
+    assert main([*command, "--answer", json.dumps({"verdict": verdict})]) == 0
+    out = capsys.readouterr()
+    assert ("Reading every page" in out.err) == (verdict == "not private")
+    assert json.loads(out.out)["applied"]

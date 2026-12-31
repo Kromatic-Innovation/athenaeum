@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from collections import Counter, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -181,13 +182,13 @@ class HeldPublicWrite(ScreeningError, OSError):
     Names the page and the rules, never a value. Also an ``OSError``, as
     :class:`~athenaeum.storage.screen.HeldFileError` is: a pass that leaves a page it
     cannot write and goes on must do the same for this one. It has no ``errno``, so it is
-    never taken for a disk that fails.
+    never taken for a disk that fails. *more* is a sentence on what the owner can do here.
     """
 
-    def __init__(self, page: str, held: Sequence[Held]) -> None:
+    def __init__(self, page: str, held: Sequence[Held], more: str = "") -> None:
         self.page = page
         self.held = tuple(held)
-        super().__init__(describe(page, held))
+        super().__init__(". ".join(filter(None, [describe(page, held), more])))
 
 
 def describe(page: str, held: Sequence[Held]) -> str:
@@ -290,7 +291,8 @@ def shown_openly(*pages: tuple[str, bytes], same_page: bool = False) -> Iterator
 
 def _in_a_name(value: str) -> str:
     """*value* so that it is the same in a name and in the file name made from it."""
-    bare = re.sub(r"[^a-z0-9]", "", value.casefold())
+    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", value).casefold())
+    bare = "".join(c for c in text if c.isalnum())
     return bare[1:] if len(bare) == 11 and bare.isdigit() and bare[0] == "1" else bare
 
 

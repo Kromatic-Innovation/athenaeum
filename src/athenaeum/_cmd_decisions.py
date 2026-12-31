@@ -70,9 +70,12 @@ from athenaeum.answers import parse_pending_questions_text, raise_pending_questi
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.decision_digest import held_notice
 from athenaeum.decision_framing import (
+    NOT_PRIVATE_VERDICT,
     PRIVACY_CONFLICT_TYPES,
+    PRIVACY_VALUE_CONFLICT_TYPE,
     STATE_HELD,
     counted,
+    read_privacy_verdict,
     split_answerable,
 )
 from athenaeum.decision_settings import (
@@ -1257,6 +1260,14 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
+    said = read_privacy_verdict(PRIVACY_VALUE_CONFLICT_TYPE, str(parsed["verdict"]))
+    if said == NOT_PRIVATE_VERDICT:
+        print(
+            "Reading every page before the value goes back. In a large store this takes up to "
+            "half a minute.",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         result = write_and_apply_decision_answer(
             store,
