@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,10 @@ from athenaeum import storage
 from athenaeum._cli_shared import _refuse_unusable_config
 from athenaeum.cli import main
 from athenaeum.config_core import ConfigFileError, UnusableConfig
-from athenaeum.search import FTS5Backend
+from athenaeum.search import FTS5Backend, VectorBackend
+from tests import test_relevance_index_policy_4492 as policy
+
+collection = policy.collection
 
 _RECORD = "wiki/_store/settings-seen"
 _HARMLESS = "auto_recall: true\n"
@@ -72,7 +76,7 @@ def test_a_committed_file_that_is_lost_stops(tmp_path: Path, how: str) -> None:
     reason = _unusable(root)
 
     assert reason is not None and "had settings" in reason
-    assert f"git -C {root} checkout {head} -- athenaeum.yaml" in reason
+    assert f"git -C {shlex.quote(str(root))} checkout {head} -- athenaeum.yaml" in reason
     with pytest.raises(ConfigFileError):
         storage.require_usable_config_file(root)
     assert _refuse_unusable_config(storage.load_config(root)) == 1
@@ -103,16 +107,16 @@ def test_a_store_without_history_is_known_by_its_record(tmp_path: Path, how: str
 
 @pytest.mark.parametrize("settings", [None, "", _HARMLESS, "storage:\n  history: none\n"])
 def test_a_new_store_is_never_stopped(tmp_path: Path, settings: str | None) -> None:
-    root = _store(tmp_path, settings, committed=True)
+    root = _store(tmp_path, settings)  # nothing committed: only the record could mark it
     _write(root)
     assert not (root / _RECORD).exists()
     _lose(root, "empty")
-    if settings in (None, ""):
-        assert _unusable(root) is None
-        _write(root)
+
+    assert _unusable(root) is None
+    _write(root)
 
 
-_COMMANDS = [["run", "--dry-run"], ["run"], ["run", "--batch"], ["reindex"]]
+_COMMANDS = [["run", "--dry-run"], ["run"], ["run", "--batch-mode"], ["reindex"]]
 
 
 @pytest.mark.parametrize("command", _COMMANDS)
@@ -120,6 +124,9 @@ def test_the_commands_stop_and_the_harmless_key_lets_them_go_on(
     tmp_path: Path, command: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: Any
 ) -> None:
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    # `run` wants a key; nothing here calls a model, and no call could leave the machine
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
     root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
     head = _git(root, "rev-parse", "HEAD")
     for how in ("empty", "deleted"):
@@ -129,10 +136,15 @@ def test_the_commands_stop_and_the_harmless_key_lets_them_go_on(
         assert _git(root, "rev-parse", "HEAD") == head  # the loss is not committed
 
     (root / "athenaeum.yaml").write_text(_HARMLESS, encoding="utf-8")
+    (root / "wiki" / "later.md").write_text("---\nname: later\nuid: later1\n---\n\nlater\n")
 
     assert _unusable(root) is None
-    main([*command, "--path", str(root)])
+    assert main([*command, "--path", str(root)]) == 0
     assert "had settings" not in "".join(capsys.readouterr())
+    if command[0] == "run" and "--dry-run" not in command:
+        assert _git(root, "rev-parse", "HEAD") != head  # it wrote and committed
+    if command == ["reindex"]:
+        assert "later.md" in set(FTS5Backend().list_surface(tmp_path / "cache", "wiki"))
 
 
 def test_an_http_server_is_not_started(
@@ -213,3 +225,64 @@ def test_a_dry_run_writes_no_record(tmp_path: Path, monkeypatch: Any) -> None:
     main(["doctor", "--path", str(root)])
 
     assert not (root / _RECORD).exists()
+
+
+def test_a_committed_deletion_still_names_the_last_version(tmp_path: Path) -> None:
+    root = _store(tmp_path / "with space", yaml.safe_dump(_SETTINGS), committed=True)
+    good = _git(root, "rev-parse", "HEAD")[:12]
+    _lose(root, "deleted")
+    _git(root, "commit", "-q", "-am", "deleted by a sync")
+
+    assert f"git -C '{root}' checkout {good}" in (_unusable(root) or "")
+
+
+_DOCUMENTED = ("adapters", "backend", "git", "history", "intake_roots", "mapping", "routes")
+
+
+@pytest.mark.parametrize("key", [*_DOCUMENTED, "pii_scan_exclude"])
+def test_a_known_storage_key_is_not_reported_and_a_misspelling_is(tmp_path: Path, key: str) -> None:
+    root = _store(tmp_path, f"storage:\n  {key}: {{}}\n")
+    assert storage.settings_notes(root) == []
+    (root / "athenaeum.yaml").write_text(f"storage:\n  {key[:-1]}: {{}}\n", encoding="utf-8")
+    assert any(f"storage.{key}" in note for note in storage.settings_notes(root))
+
+
+def _vectors(root: Path, cache: Path) -> None:
+    VectorBackend().build_index(storage.facade_for(root), cache, config=storage.load_config(root))
+
+
+@pytest.mark.parametrize("how", ["rule", "route"])
+def test_the_vector_index_drops_a_page_that_becomes_private(
+    tmp_path: Path, how: str, collection: policy.Collection
+) -> None:
+    root = _store(tmp_path, _HARMLESS)
+    _pages(root)
+    _vectors(root, tmp_path / "cache")
+    assert any(i.endswith("secret.md") for i in collection.ids)
+
+    settings: dict[str, Any] = {"storage": {"adapters": {"mine": _private("mine")}}}
+    if how == "rule":
+        settings["privacy"] = {
+            "rules": [{"name": "r", "select": {"page_type": "concept"}, "to": {"store": "mine"}}]
+        }
+    else:
+        settings["storage"]["mapping"] = {"concept": "mine"}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    _vectors(root, tmp_path / "cache")
+
+    assert {i.rsplit("/", 1)[-1] for i in collection.ids} == {"plain.md"}
+
+
+def test_the_vector_index_is_kept_on_settings_that_cannot_be_used(
+    tmp_path: Path, collection: policy.Collection
+) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+    _pages(root)
+    _vectors(root, tmp_path / "cache")
+    before = set(collection.ids)
+    (root / "wiki" / "new.md").write_text("---\nname: new\nuid: new1\n---\n\nnew\n")
+    _lose(root, "empty")
+
+    _vectors(root, tmp_path / "cache")
+
+    assert collection.ids == before

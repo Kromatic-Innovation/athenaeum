@@ -12,11 +12,18 @@ Layering: tier 3, storage group. Imports no storage module but
 
 from __future__ import annotations
 
+import shlex
 from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config_core import HARMLESS_SETTING, ConfigFileError, refusal_text, settings_in_text
+from athenaeum.config_core import (
+    HARMLESS_SETTING,
+    STORAGE_KEYS,
+    ConfigFileError,
+    refusal_text,
+    settings_in_text,
+)
 from athenaeum.storage import local
 from athenaeum.storage.backends.gitexec import run_git
 
@@ -66,7 +73,8 @@ def _lost_settings(root: Path | str, text: str | None) -> str | None:
     restore = (
         "Put your settings back"
         if commit is None
-        else f"Restore it with `git -C {root} checkout {commit[:12]} -- athenaeum.yaml`"
+        else f"Restore it with `git -C {shlex.quote(str(root))} checkout "
+        f"{commit[:12]} -- athenaeum.yaml`"
     )
     return (
         f"it {what}, and this store had settings. {restore}, or write `{HARMLESS_SETTING}` "
@@ -94,22 +102,6 @@ def note_settings(root: Path | str) -> None:
         local.write_settings_record(root)
 
 
-#: What ``storage:`` reads.
-_STORAGE_KEYS = (
-    "action",
-    "adapters",
-    "backend",
-    "git",
-    "history",
-    "intake_roots",
-    "mapping",
-    "routes",
-    "rules",
-    "runlock",
-    "undo",
-)
-
-
 def settings_notes(root: Path | str) -> list[str]:
     """What in a usable ``athenaeum.yaml`` at *root* is probably not what was meant: an
     empty file, and a key of ``storage:`` that is one letter or so off a known one."""
@@ -128,8 +120,8 @@ def settings_notes(root: Path | str) -> list[str]:
     return [
         f"{path}: `storage.{key}` is not read; did you mean `storage.{near[0]}`?"
         for key in storage
-        if key not in _STORAGE_KEYS
-        for near in [get_close_matches(str(key), _STORAGE_KEYS, n=1, cutoff=0.7)]
+        if key not in STORAGE_KEYS
+        for near in [get_close_matches(str(key), STORAGE_KEYS, n=1, cutoff=0.7)]
         if near
     ]
 

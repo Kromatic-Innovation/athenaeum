@@ -573,6 +573,21 @@ NEVER_DEFAULTS = frozenset({local.NOT_UTF8, BAD_VALUE})
 #: The key a message names for going on with the default settings (athenaeum#4552).
 HARMLESS_SETTING = "auto_recall: true"
 
+#: What ``storage:`` itself holds: the keys read, and the two removed ones, which are
+#: refused by name elsewhere.
+STORAGE_KEYS = (
+    "adapters",
+    "backend",
+    "excluded_fields",
+    "excluded_read_mapping",
+    "git",
+    "history",
+    "intake_roots",
+    "mapping",
+    "pii_scan_exclude",
+    "routes",
+)
+
 _SECTIONS = ("storage", "privacy", "access", "serve", "recall", "librarian", "spend", "llm")
 
 
