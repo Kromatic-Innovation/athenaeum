@@ -88,6 +88,50 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-31
+
+**Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when
+it is not sure.
+
+- **New.** Privacy rules say what is private and where it goes. One ships and needs no setting. It
+  looks for email addresses, phone numbers and street addresses. A rule can also keep whole pages in
+  a private store.
+- **What changes.** A compile moves such a value to a private place and leaves a pointer. Only you
+  can let one stay, and you are asked about each that the model does not call private. A page that
+  would get a value nobody has decided about is not written (`athenaeum privacy holds`).
+- **What stops.** If a store had settings and `athenaeum.yaml` is missing or empty, nothing is
+  written, and most commands exit 1.
+- **Security-relevant.** Remote callers get a fixed text in place of withheld values, and of flagged
+  values in notes that are not compiled yet. Log lines show addresses and numbers half masked. A
+  do-not-email mark on any contact record of a person counts. See `### Security`.
+- **Cost.** A compiled text with flagged values takes one more model call, with the small model.
+- Serving over HTTP with sign-in and `sync.mode: integrate` are still experimental.
+- It also ships an eval-harness change; it does not change behaviour.
+
+**Upgrading from 0.39.1**
+
+The guide has the details: [I want to upgrade to
+0.40.0](docs/guides/upgrading.md#i-want-to-upgrade-to-0400).
+
+1. Run `athenaeum run`, so that no old note waits. Then stop scheduled runs, syncing and
+   `athenaeum serve` on every computer that shares the store.
+2. Upgrade every one of these computers, with your extras.
+3. List values you know to be public in `wiki/_pii-allowlist.yml`, each with a `reason`.
+4. Run `athenaeum reindex` on every computer.
+5. Run `athenaeum doctor` on every computer, and follow each `fix:` line of a `WARN` or `FAIL` row.
+6. Run `athenaeum privacy settle --all --dry-run`. It only counts the values on your pages.
+7. Run `athenaeum decisions scrub-pii`, which counts the values in the files of the review queue.
+   Before you run it with `--apply`, copy what you need from the drafts in `wiki/_pending_merges.md`:
+   there it deletes email addresses and phone numbers and keeps them nowhere, also a public address or
+   a number that only looks like a phone number. `athenaeum storage lint-pii` shows the values.
+   Cleaning files does not clean earlier commits, and the next push sends them, also if nothing was
+   pushed before.
+8. Turn runs, syncing and `athenaeum serve` on again. After the first run, answer
+   `athenaeum decisions list`.
+9. If you use `sync.mode: integrate`: do not sync before every computer is upgraded. The file
+   `wiki/_store/settings-seen` of two computers is now joined and keeps the names of both; an older
+   version holds it for you instead.
+
 ### Changed
 
 - A store that had settings stops when they are gone. An empty
@@ -4153,7 +4197,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.0...HEAD
+[0.40.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...v0.38.0
