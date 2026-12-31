@@ -135,12 +135,14 @@ def test_entity_rename_with_a_new_file_name(root: Path) -> None:
     index = _planted(root, NAME)
     named = ["--uid", GONE, "--name", "New Name"]
     args = ["entity", "--path", str(root), "rename", *named, "--reslug", "--apply"]
-    assert main(args) == 1  # nobody said the address may go to a new page (athenaeum#4002)
-    assert (root / "wiki" / NAME).exists()
-    entry = f"- {{value: {ADDRESS}, reason: public}}\n"
-    (root / "wiki" / "_pii-allowlist.yml").write_text(entry, encoding="utf-8")
+    before = {p.name for p in (root / "wiki").glob("*.md")}
+    # It is the same page, so the address in its text is nothing new (athenaeum#4000).
     assert main(args) == 0
     assert NAME not in index.read_text(encoding="utf-8")
+    (new,) = {p.name for p in (root / "wiki").glob("*.md")} - before
+    assert not (root / "wiki" / NAME).exists()
+    assert ADDRESS in (root / "wiki" / new).read_text(encoding="utf-8")
+    assert ADDRESS.partition("@")[0] not in new and new.endswith("new-name.md")
 
 
 def test_moving_a_type_to_another_store(kb: Path) -> None:
