@@ -427,6 +427,27 @@ def test_another_value_that_has_this_one_in_it_is_not_this_one(
     assert text_of(root, PAGE) == text and len(cards_of(root)) == 1
 
 
+@pytest.mark.parametrize(
+    ("text", "there"),
+    [
+        ("Call +1 415 555 0134 77 now.", False),
+        ("Call 22 415 555 0134 now.", False),
+        ("Call 415 555 0134-12 now.", False),
+        ("Call 415 555 0134, or 415 555 0199.", True),
+        ("1. 415 555 0134", True),
+        ("Since 2024: (415 555 0134).", True),
+    ],
+)
+def test_a_number_is_there_only_as_a_whole(
+    root: Path, monkeypatch: pytest.MonkeyPatch, text: str, there: bool
+) -> None:
+    asked = asked_about(root, monkeypatch, "415 555 0134")
+    (root / "wiki" / PAGE).write_text(page(UID, "company", "Moss", text), encoding="utf-8")
+    done = answer(root, asked, "not private")
+    assert done.applied and ("back on the page" in done.message) is there
+    assert len(cards_of(root)) == int(not there)
+
+
 def test_a_record_that_cannot_be_read_once_is_read_again(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

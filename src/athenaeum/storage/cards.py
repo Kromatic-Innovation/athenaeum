@@ -45,6 +45,7 @@ from athenaeum.storage.withheld import (
     MAX_TRIES,
     STATE_BESIDE,
     STATE_MATCHED,
+    STATE_NO_PLACE,
     STATE_OWNER_SAID,
     STATE_RETURNED,
     STATE_SINGLE,
@@ -75,7 +76,8 @@ _ID_TRIES = 8
 _WRITE_TRIES = 30
 #: What the text of a card has in it when a status on it is not a final one.
 _OPEN_MARKS = tuple(
-    mark.encode("ascii") for mark in (STATE_UNSURE, STATE_OWNER_SAID, WAITING, ASKED)
+    mark.encode("ascii")
+    for mark in (STATE_UNSURE, STATE_OWNER_SAID, STATE_NO_PLACE, WAITING, ASKED)
 )
 
 
@@ -243,6 +245,14 @@ class Cards:
         return read_index(
             dir_view(self._dest.root).files.read(f"{self._folder}/{_INDEX_FILENAME}")
         )
+
+    def keys_of(self, record_id: str) -> set[str]:
+        """The hashes of the value of the card *record_id*, also when it went with its value."""
+        raw = dir_view(self._dest.root).files.read(f"{self._folder}/{_INDEX_FILENAME}") or b""
+        if read_index(raw).damaged:
+            return set()
+        rows = (json.loads(line) for line in raw.decode("utf-8").splitlines() if line)
+        return {row["key"] for row in rows if row["id"] == record_id and row["key"]}
 
     def find(self, key: str) -> Card | None:
         """The card of the value whose hash (:meth:`key_of`) is *key*, or ``None``."""
@@ -515,12 +525,14 @@ class Cards:
         pages, name = dir_view(self._dest.root).pages, self._name(record_id)
         meta = pages.meta(name)  # the version first, so that it is never newer than the text
         raw = pages.read(name)
-        if meta is None or raw is None or card_from(raw.decode("utf-8"), self._rule.name) != card:
-            return False
         try:
+            if meta is None or raw is None:
+                return False
+            if card_from(raw.decode("utf-8"), self._rule.name) != card:
+                return False
             text = _with_statuses_of(raw, changed) if value is None else changed.render(value)
             put_record(self._dest, name, text, expect=meta.version)
-        except ConflictError:
+        except (ConflictError, ValueError):  # written again, or damaged, since it was read
             return False
         return True
 

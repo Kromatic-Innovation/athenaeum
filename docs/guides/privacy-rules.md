@@ -153,7 +153,9 @@ file is repaired.
 
 A **matched** email address or number whose owner is not clear is also set aside as a suspect
 (`athenaeum attribution`). The suspect names the private record and does not hold the value, so
-the value is stored once. The record stays while a suspect names it, also when you call the value
+the value is usually in one private place. It is in a second one while it is parked for somebody
+other than the person whose contact record has it: when you take it off there, the suspect still
+has it. The record stays while a suspect names it, also when you call the value
 not private. `athenaeum attribution place` puts the value on a contact record, and the private
 record then names that one. When the value is taken off that contact record later, the suspect
 and older pointers do not lead to it any more: `athenaeum attribution show` says so, and `place`
@@ -301,7 +303,14 @@ In the text of a page nothing but the pointer changes. When the pointer is in th
 the frontmatter is written anew, as when a note is merged into the page: comments go, and a
 value is written the way YAML reads it. An unquoted `0012` becomes `10`, `1_000` becomes `1000`.
 
-When you wrote the value on the page yourself, only the record is removed.
+When you wrote the value on the page yourself, only the record is removed. When you took the
+value and its pointer out, one run says so and then nothing waits for it any more; if the pointer
+is on the page again, as from an undo, the value goes back.
+
+A record is looked for again on every run, which reads all pages once more, while only a merge
+that waits, a page that is private as a whole, or a file of the wiki whose name starts with `_`
+has its pointer. The pages are also read once more on every run after you took a value and its
+pointer out, so that the pointer is found when you put it on another page.
 
 An answer reads every page once, to find other places of the pointer. In a large store, of 30,000
 pages, that takes up to half a minute.

@@ -144,7 +144,23 @@ def _is_there(text: str, card: Card, value: str, *, anywhere: bool = False) -> b
     ):
         return value in fields
     whole = re.compile(rf"(?<![\w.+%@-]){re.escape(value)}(?![\w@]|[.-]\w)")
-    return bool(value.strip()) and any(whole.search(part) for part in (*fields, body))
+    number = not anywhere and _NUMBER.fullmatch(value) is not None
+    return bool(value.strip()) and any(
+        not (number and _is_longer(part, *found.span()))
+        for part in (*fields, body)
+        for found in whole.finditer(part)
+    )
+
+
+_NUMBER = re.compile(r"\+?[\d \t()./-]*\d[\d \t()./-]*")
+
+
+def _is_longer(text: str, start: int, end: int) -> bool:
+    """Whether the number at *start* to *end* of *text* goes on before or after that. The
+    number of a list item in front of it (``1. ``) does not count."""
+    line = text[text.rfind("\n", 0, start) + 1 : start]
+    before = re.search(r"\d[ \t()./-]*$", line) and not re.fullmatch(r"\s*\d+[.)][ \t]+", line)
+    return bool(before) or re.match(r"[ \t()./-]*\d", text[end:]) is not None
 
 
 class PointedTo:

@@ -96,6 +96,7 @@ from athenaeum.storage import (
     OUTCOME_REVOKED,
     READ_ERRORS,
     STATE_MATCHED,
+    STATE_NO_PLACE,
     STATE_OWNER_SAID,
     STATE_SINGLE,
     STATE_UNSURE,
@@ -1129,6 +1130,8 @@ def _settle(
         return "held", "the private record of the value cannot be read"
     if not found:
         if _own_record(every, question):
+            if private:
+                return "applied", _private_after_all(store, config, every, question, key, pointers)
             return "applied", "it was settled before"
         return "held", "the private record of the value cannot be read"
     if as_shown and not _shows(question, found, key, config):
@@ -1157,6 +1160,60 @@ def _settle(
         log.warning("privacy: an answer is not carried out yet (%s)", type(exc).__name__)
         done = {}
     return "applied", _what_happened(store, found, done) + _name_stays(found)
+
+
+def _private_after_all(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    every: Iterable[Cards],
+    question: PendingQuestion,
+    key: ValueKey,
+    pointers: _Pointers,
+) -> str:
+    """What becomes of ``private`` when no record waits for an answer to *question* any more:
+    an earlier one was carried out, and nobody could write that it was.
+
+    The record a question about one value names leads to the hash of that value, so the answer
+    counts for it. A question about several values names none.
+    """
+    settled = "it was settled before"
+    ref = question.entity.rpartition("(")[2].removesuffix(")")
+    page, clears = pointers.page(ref) if ref else None, read_clears(store)
+    if page is None:
+        return settled
+    text = store.pages.read(page.name, location=page.location).decode("utf-8")
+    cleared = {
+        (hit.rule, text[slice(*hit.span)])
+        for hit in detect(active_rules(config), text)
+        if hit.span is not None
+        and _owner_let(clears, hit.rule, ref, key, text[slice(*hit.span)])
+    }
+    if question.conflict_type == PRIVACY_GROUP_CONFLICT_TYPE:
+        return f"{settled}, and nothing was changed. {STANDS_THERE}" if cleared else settled
+    record_id = (question.source.split(":") + ["", ""])[2]
+    keys = set().union(*(cards.keys_of(record_id) for cards in every))
+    revisions = {rule.name: rule_revision(rule) for rule in active_rules(config)}
+    rows = [
+        Clear(ref, rule, revisions[rule], key.of(value), by=BY_OPERATOR, outcome=OUTCOME_REVOKED)
+        for rule, value in sorted(cleared)
+        if keys & {key.of(value), key.exact(value)}
+    ]
+    if not rows:
+        return settled
+    append_clears(store, rows)
+    named = page.uid if _SHOWN_UID.fullmatch(page.uid) else "--all"
+    return (
+        "written down. The value is still on the page, because an earlier answer let it back: "
+        f"`athenaeum privacy settle {named}` takes it off now"
+    )
+
+
+#: Added to the reply to ``private`` for a question about several values that was settled before.
+STANDS_THERE = (
+    "The page has a value now that you called not private, in this question or another one. If it "
+    "is private after all, take it out of the page yourself, and out of notes that are still to "
+    "be read"
+)
 
 
 def _what_happened(
@@ -1479,6 +1536,15 @@ def _put_card_back(
     key: ValueKey,
 ) -> dict[tuple[str, str], str]:
     """:func:`put_back` for the pages of one *card*."""
+    if only is None:
+        back = {
+            page: STATE_OWNER_SAID
+            for page, status in card.statuses.items()
+            if status == STATE_NO_PLACE and pointers.carriers(card.record_id, [page])
+        }
+        if back:  # somebody took the pointer out, and it is on that page or another one now
+            cards.set_statuses(card.record_id, back)
+            card = card.with_statuses(back)
     wanted = {
         page
         for page, status in card.statuses.items()
@@ -1504,6 +1570,13 @@ def _put_card_back(
         done[card.record_id, ref] = NO_POINTER if page is None else put_value_back(
             store, cards, card.record_id, page=ref, name=page.name, location=page.location
         )
+        if only is None and page is not None and done[card.record_id, ref] == NO_POINTER:
+            cards.set_statuses(card.record_id, {ref: STATE_NO_PLACE})
+            log.warning(
+                "privacy: a value you called not private is not on page %s, nor is its pointer: "
+                "somebody took it out. It stays in its private record, and nothing waits for it",
+                shown_page(ref, [value]),
+            )
     return done
 
 
@@ -1538,14 +1611,29 @@ def _remove_returned(
             return
         pages = _Pointers(store, config)
         for one in needed:
-            if any(SUSPECTS_FOLDER in f"/{name}" for _, _, name in found.get(one, ())):
-                left[one].keep(one[1])  # until the suspect is placed (athenaeum#4517)
+            keep = False
             for location, namespace, name in found.get(one, ()):
-                if namespace != "pages" or (location, name) not in pages.files:
+                if SUSPECTS_FOLDER in f"/{name}":
+                    keep = True  # until the suspect is placed (athenaeum#4517)
+                read = (
+                    pages._read(location, name)
+                    if namespace == "pages" and (location, name) in pages.files
+                    else None
+                )
+                if read is None:
                     continue
-                read = pages._read(location, name)
-                if read is not None:
+                whole = pointer_pattern().finditer(" ".join(read[1].split()))
+                if any(pointer.group(2) == one[1] for pointer in whole):
                     left[one].advance(one[1], read[0].ref, STATE_UNSURE)
+                    continue
+                keep = True
+                log.warning(
+                    "privacy: page %s has a pointer that was cut short. Its value stays in its "
+                    "private record; put the whole pointer or the value there, or take it out",
+                    shown_page(read[0].ref, [left[one].value_of(one[1]) or ""]),
+                )
+            if keep:
+                left[one].keep(one[1])  # it is not looked for on each run
     except ConfigFileError:
         raise
     except Exception as exc:  # noqa: BLE001 - the values are back; the next run removes them
