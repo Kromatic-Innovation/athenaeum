@@ -550,6 +550,63 @@ def test_a_changed_word_of_a_question_makes_the_answer_stale(
     assert "Fern" not in now.raw_block and answer(root, now, "not private").applied
 
 
+@pytest.mark.parametrize("count", [1, 4], ids=["one", "many"])
+def test_a_pointer_that_is_gone_makes_no_answer_stale(
+    root: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    """The page is there and has its name, so the question says what it did."""
+    if count == 1:
+        moss(root, EMAIL)
+    else:
+        many(root, count)
+    compile_store(root, Model({}), monkeypatch)
+    path = root / "wiki" / PAGE
+    text = path.read_text(encoding="utf-8")
+    path.write_text(re.sub(r"\[sensitive:[^\]]+\]", "gone", text, count=1), encoding="utf-8")
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = _open(root)
+    assert "Moss (bbbb0001)" in asked.question
+    assert answer(root, asked, "not private").applied
+
+
+def test_a_ticked_box_waits_for_the_run_that_reads_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody is asked twice meanwhile, and in the end the answer stands."""
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    _edit_queue(root, old="- [ ] Is the value", new="- [x] Is the value")
+    _edit_queue(root, old="**Fingerprint**:", new="private\n\n**Fingerprint**:")
+    compile_store(root, Model({}), monkeypatch)
+    assert len(questions(root)) <= 1 and _open(root) == []
+    ingest(root)
+    compile_store(root, Model({}), monkeypatch)
+    assert _open(root) == [] and _unasked(root) == 0 and EMAIL not in text_of(root, PAGE)
+    assert [row["outcome"] for row in ledger_rows(root)] == ["revoked"]
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["unsure", "no-answer-yet"])
+def test_an_entry_in_the_allowlist_does_not_silence_a_value_that_is_off_its_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, answered: bool
+) -> None:
+    """The entry counts for what a note brings. The pointer stays, so the question does too."""
+    model = Model({})
+    if not answered:
+        model.answer = lambda items: "?"
+    moss(root, EMAIL)
+    compile_store(root, model, monkeypatch)
+    model.answer = None
+    allow(root, EMAIL)
+    for _ in range(2):
+        compile_store(root, model, monkeypatch)
+    assert EMAIL not in text_of(root, PAGE) and _unasked(root) == 0
+    (asked,) = _open(root)
+    assert answer(root, asked, "not private").applied
+    moss(root, EMAIL, 1, "bbbb0002", "Fern")
+    compile_store(root, model, monkeypatch)
+    assert EMAIL in text_of(root, "bbbb0002-fern.md") and _open(root) == []
+
+
 def test_a_note_added_to_a_question_is_not_shown(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

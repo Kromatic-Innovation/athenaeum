@@ -231,6 +231,14 @@ class _Pointers:
                     found.setdefault(pointer.group(2), {})[read[0].ref] = read[0]
         return found
 
+    def named(self, ref: str) -> _Page | None:
+        """The page *ref*, with the pointer or not, when its file has the usual name."""
+        for location, name in self._by_stem.get(ref.removeprefix("name:"), ()):
+            read = self._read(location, name)
+            if read is not None and read[0].ref == ref:
+                return read[0]
+        return None
+
     def carriers(self, record_id: str, expected: Iterable[str]) -> dict[str, _Page]:
         """The pages with the pointer to *record_id*: *expected* if they have it, else all."""
         found: dict[str, _Page] = {}
@@ -802,6 +810,7 @@ def _raise_due(
             due.setdefault((one.cards.rule, one.page.ref), []).append(one)
     groups: dict[tuple[str, str], tuple[PendingQuestion, list[_Open]]] = {}
     cards_now = _with_open_ones(every_cards(store, config, key))
+    pointers = _Pointers(store, config)
     for question in queue:
         parts = question.source.split(":")
         if question.answered:
@@ -811,7 +820,7 @@ def _raise_due(
         if single and not ones:
             continue
         asked = f"{ASKED}{question.fingerprint}"
-        if not _add_those_of_no_page(cards_now, asked, ones):
+        if not _add_those_of_no_page(cards_now, asked, ones, pointers):
             continue
         if single:  # its page may have another name now, or be another page
             _reword(store, question, ones, key, config)
@@ -1008,7 +1017,8 @@ def _settle(
     # Follows the pointer first, for a page that was merged since the last run.
     found = [one for one in _open_values(store, config, key, set()) if one.status == asked]
     every = list(every_cards(store, config, key))
-    if not _add_those_of_no_page(_with_open_ones(every), asked, found):
+    pointers = _Pointers(store, config)
+    if not _add_those_of_no_page(_with_open_ones(every), asked, found, pointers):
         return "held", "the private record of the value cannot be read"
     if not found:
         if _own_record(every, question):
@@ -1063,7 +1073,7 @@ def _with_open_ones(every: Iterable[Cards]) -> list[tuple[Cards, Card]]:
 
 
 def _add_those_of_no_page(
-    every: Iterable[tuple[Cards, Card]], asked: str, found: list[_Open]
+    every: Iterable[tuple[Cards, Card]], asked: str, found: list[_Open], pointers: _Pointers
 ) -> bool:
     """Add to *found* the values with the status *asked* whose page has no pointer to them, or
     is gone; it may come back. ``False`` when one cannot be read."""
@@ -1075,7 +1085,8 @@ def _add_those_of_no_page(
             value = cards.value_of(card.record_id)
             if value is None:
                 return False
-            found.append(_Open(cards, card, _Page(page, "", None, ""), asked, value))
+            there_now = pointers.named(page) or _Page(page, "", None, "")
+            found.append(_Open(cards, card, there_now, asked, value))
     return True
 
 
