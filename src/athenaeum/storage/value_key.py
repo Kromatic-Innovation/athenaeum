@@ -51,6 +51,13 @@ class ValueKey:
         text = b"exact\0" + value.encode("utf-8")
         return hmac.new(self._secret, text, hashlib.sha256).hexdigest()
 
+    def seal(self, text: str) -> str:
+        """A seal only who has the key can make for *text*. It is another function than the
+        hashes above: those of values a note brings are written down for everybody to read."""
+        return hashlib.blake2b(
+            text.encode("utf-8"), key=self._secret, digest_size=32, person=b"clears-seal"
+        ).hexdigest()
+
 
 def open_value_key(load: Callable[[], bytes]) -> ValueKey | None:
     """The store's :class:`ValueKey`, or ``None`` when *load* gives no usable key."""

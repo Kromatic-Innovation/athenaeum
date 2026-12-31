@@ -343,6 +343,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   [privacy rules](docs/guides/privacy-rules.md) (athenaeum#4490).
 - Eval harness: a layer for privacy decisions that reports how often a private value is
   wrongly cleared apart from everything else (athenaeum#3999).
+- What you answer about a withheld value holds. Each row of `wiki/_privacy_clears.jsonl` has a
+  seal made with the store's key, so a row that somebody changed lets no value stay. `not private`
+  and `approve` need a terminal, or `athenaeum decisions answer --confirmed-by-owner`, and the
+  record of the answer says which it was. `private` to a question that was left open by a stopped
+  `not private` takes the value off the page again, and a run closes such a question when it has
+  finished the answer. See [Who is trusted with
+  what](docs/guides/privacy-rules.md#who-is-trusted-with-what) (athenaeum#4000, athenaeum#4001).
 
 ### Fixed
 

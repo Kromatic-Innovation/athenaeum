@@ -749,6 +749,7 @@ wb03-pii-attribution,tests/test_privacy_hold_net.py
 wb08-corrections,tests/test_privacy_hold_paths.py
 wa2-models,tests/test_privacy_match_or_clear.py
 wb27-cli-ledgers,tests/test_privacy_names.py
+wb03-pii-attribution,tests/test_privacy_owner_said.py
 wa2-models,tests/test_privacy_put_back.py
 wx-shared,tests/test_privacy_put_back_races.py
 wb06-answers,tests/test_privacy_questions.py

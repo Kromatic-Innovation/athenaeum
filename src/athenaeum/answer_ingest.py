@@ -281,7 +281,7 @@ def _privacy_outcome(
     again and says how to answer it.
     """
     from athenaeum.privacy_questions import (
-        JOINED,
+        CLOSED_BY_A_RUN,
         settle_question,
         settled_before,
         withdrawn_rightly,
@@ -294,10 +294,10 @@ def _privacy_outcome(
     if verdict in (RULE_VERDICT, NOT_PRIVATE_VERDICT):
         if settled_before(store, config, pq):
             return "applied", "it was settled before; nothing is changed"
-        return "reopen", "this answer is not taken from this file. Give it with: " + (
+        return "reopen", "this answer is not taken from this file. Give it in a terminal with: " + (
             privacy_answer_command(store, pq.id, verdict)
         )
-    if (pq.answered_by_agent or pq.answerer_unknown) and answer != JOINED:
+    if (pq.answered_by_agent or pq.answerer_unknown) and answer not in CLOSED_BY_A_RUN:
         return "reopen", "only a person may answer this question"
     outcome, detail = settle_question(store, config, pq, answer)
     return {"refused": "reopen", "forbidden": "held"}.get(outcome, outcome), detail
