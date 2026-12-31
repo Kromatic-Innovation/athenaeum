@@ -257,7 +257,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   only. `athenaeum storage migrate-pii --rename-name-email` no longer
   replaces a page or a contact record of somebody with the new name, and no longer removes a page
   whose file name differs from the new one in capitals only. `migrate-pii` refuses when the contact
-  record in its way cannot be read, and keeps the text below the fields of one it adds to.
+  record in its way cannot be read, keeps the text below the fields of one it adds to, and ends
+  with 1 when a page is not text. A rename that was stopped halfway is finished only when neither
+  page was changed since.
   `athenaeum doctor` names the
   people whose contact record may be under somebody else, in the row `contact_record_owner`. See
   [A contact record under the wrong
