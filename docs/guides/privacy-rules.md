@@ -632,7 +632,8 @@ A note with a label or a type that no rule picks is committed as usual, before a
 which page it is about, also when that page turns out to be in the private store. A note that
 is not committed is deleted once it is compiled, as every note is, and is then in no commit:
 you can bring it back only within `librarian.undo_window_days`.
-`librarian.hold_unscreened_raw: false` turns all of this off.
+`librarian.hold_unscreened_raw: false` turns all of this off. A note that is stricter than
+`unlabelled` under a label order (below) stays uncommitted either way.
 
 Memory files under `raw/auto-memory/` are different, because what they say goes into pages that
 have no `uid` and that no rule moves:
@@ -692,8 +693,138 @@ never had the location has no such list.
 If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.
 Until then the page can be in both places.
 
-`privacy.labels` takes no other key yet, and `select: {page_type: auto-memory}` is refused:
-those pages are built again from their notes.
+`select: {page_type: auto-memory}` is refused: those pages are built again from their notes.
+
+## Keep a stricter note off a looser page
+
+`privacy.labels` says which frontmatter key holds a page's label, the order of
+the labels, and where a note goes that is too strict for its page:
+
+```yaml
+storage:
+  adapters:
+    vault:
+      backing_store: markdown
+      surface_root: vault
+      sensitive: true
+      corpus_policy: {embedded: false, recallable: false, merge_eligible: false}
+privacy:
+  labels:
+    key: access                              # the default
+    order: [open, internal, confidential, personal]    # least strict first
+    unlabelled: internal                     # what a page or note with no label counts as
+    private_part: {store: vault}
+```
+
+`order`, `unlabelled` and `private_part` go together; with `key` alone the rule
+is off. A label selects a rule. It is not access control.
+
+A note joins a page only when the page's label is at least as strict as the
+note's. A note whose label cannot be told counts as the strictest, and a page
+whose label cannot be told takes no note.
+
+A label is what stands under the key at the top level of the frontmatter a note
+or page opens with, or of the records of a structured note: an array, one
+object, or an object to a line, with comment lines before them passed over. With
+several records the strictest counts. Invisible characters are dropped before
+reading. The same key under `metadata:` counts as a label too, as `metadata.type`
+counts as a type; with both, the stricter one. A label cannot be told when it is not in `order`, or when the opening
+frontmatter block cannot be read, has the key twice, follows blank lines, is
+followed directly by a second block, or writes the key in another case.
+
+Everything else is text, however much it looks like a label: a line in the body,
+a key nested under any other key than `metadata`, a block in a code fence, TOML frontmatter, and
+frontmatter quoted with `>`. No part of athenaeum reads those as fields.
+
+`athenaeum doctor` names the raw notes held because their label cannot be read.
+
+Athenaeum writes `internal`, `confidential` and `personal` itself. Keep them in
+`order`, or a page labelled with a missing one takes no note. Loading a rule that
+leaves one out logs a warning.
+
+When a page may not take a note, the note is not sent to the model for that
+page. The whole note is kept on a card in the `private_part` location, and the
+page gets one line that points to it
+(`[sensitive:stricter-note:<id> — ...]`), which `include_sensitive=true`
+resolves for a caller who may read that location. Each note has its own card,
+under a random id. A note still waiting in `raw/` that is added to keeps its
+card; one that is otherwise edited, or a new note with the same file name, gets
+another, and no card is replaced by other text. Before a raw file is removed its
+card is read back; if it does not hold the note's text, the note stays. No
+page's label changes. A new page made from a note
+gets a label at least as strict as the note's. If the card or the pointer cannot
+be written, the note stays in `raw/` and is tried again later, each time after a
+longer wait, for as long as it takes: a private location that is away never gets
+a note set aside. `athenaeum doctor` counts the notes waiting for it. A page that
+will not take the line is another matter: the note is tried a few times and then
+set aside like any note that keeps failing, and `doctor` says so. A question such a
+note raises is listed only for a caller who may read `private_part.store`, and the
+queue file and the drop ledger call the note by its card. Over HTTP that right is
+the one a grant declared in the private location gives, the owner's too: without
+such a grant there, nobody is told over HTTP that these questions exist. A page
+that cannot be written because of a file error gets its own line in `doctor` and
+is tried a few times in the same way; a full or read-only disk is waited out. A note set aside stays set aside when the page is writable again: edit the note to have it tried. `athenaeum drops restore` takes the card's name or the note's own, and needs the card to be readable. An answer to a question about a stricter note is never re-submitted as a new note: the question is held until you put the change on the page yourself and mark it `waived`, and `dismiss` closes it. The text of an answer is stored in `wiki/_pending_questions.md`, `raw/answers/` and the archive of questions, not in the private location, so a secret does not belong in an answer. A page
+whose label, or a note whose label, changes while the note is compiled is not
+written; the next run decides again.
+
+A page that a rule with `select` picks is private as a whole, so that rule comes
+first: a new page made from a stricter note gets the note's label, goes to the
+rule's location with all its text, and no card is made. An existing public page
+with a looser label gets the card and the pointer.
+
+`recall` and the listing of entities also find raw files. One that stays in
+`raw/` because it is stricter than `unlabelled`, because its label cannot be
+told, or because it waits for the private location, is shown only to a caller who
+may read `private_part.store`. Where a rule with `select` picks the file, that
+rule's location decides instead.
+
+A note stricter than `unlabelled` is not committed in `raw/`. This does not
+follow `librarian.hold_unscreened_raw`: that switch is about values not yet
+screened, and a label rule is your own wish. With the switch off, stricter notes
+are still held and other raw files are committed. Such a note that runs over a
+per-file bound is not quarantined, which would move it under `wiki/`: it stays
+in `raw/` and, after a model-call or time bound, is tried again a week later.
+Of a note too large to take in, only the frontmatter is read for its label (the
+records, for a structured note); an ordinary one is quarantined as before.
+
+The card is a file in the private
+location. When that location lies inside the repository and git does not ignore
+it, the card is committed like any other file there: put the location outside the
+repository, or ignore it, if the private part must not be in history.
+
+The cluster report under `raw/` is committed, and a file name can say what a note
+is about. A memory stricter than `unlabelled` is left out of it; a cluster it was
+in keeps a count (`stricter_members`), and the log gives the total. An answer that
+lets one page supersede another does not copy the passage of a stricter page onto
+a looser one, and changes neither label.
+
+The same labels also limit other writes:
+
+- Two pages with different labels are not merged, and the question stays open.
+- Content is not moved from one page to a looser one.
+- An answer or a correction is not written onto a page looser than
+  `unlabelled`, or one whose label is unknown.
+- A question raised by a note stricter than `unlabelled` does not repeat the
+  note's text. Its page, kind and claims are on the card, and listing the
+  decisions with `include_sensitive` shows them.
+- An opt-out in a stricter note still sets `do_not_email: true` on the page;
+  its wording and date go to the card.
+- A memory stricter than `unlabelled` is left out of the page compiled from its
+  cluster, and stays in `raw/`. A warning gives the count. A compiled page that
+  is written again keeps its label and its pointers.
+- A memory copied into intake, such as by the owner bridge, keeps its label, and
+  so does a note saved with `remember`.
+- A shape rule does not apply to a note stricter than `unlabelled`; the note is
+  compiled as usual.
+
+The files a run keeps for itself do not name a stricter note: the list of failed
+notes and the ledgers of refused writes use the raw file's ref, and `_index.md`
+leaves out a page stricter than `unlabelled`. A refused new page from such a
+note is not copied aside; the note stays in `raw/`. The log on this machine can
+name the pages a note is about.
+
+Pages compiled before you added the rule are not changed or split, and
+questions already open keep their text.
 
 ## The shipped rule
 

@@ -25,6 +25,7 @@ from typing import Any
 from athenaeum.config_core import StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.page_labels import STRICTER_NOTE, labels_of
 from athenaeum.privacy_rules import PrivacyRule, active_rules, default_place, default_rule
 from athenaeum.sensitivity import SensitivityConfigError, available_classes
 from athenaeum.storage import keep_local
@@ -353,8 +354,15 @@ def read_locations(name: str, config: dict[str, Any] | None) -> tuple[str, ...]:
     """The locations the records a pointer names under *name* are read from, primary first.
 
     *name* is a sensitivity class or a privacy rule; a class comes first. The cards of a
-    rule can be in one place for each of its fields.
+    rule can be in one place for each of its fields. Notes kept off a looser page are in
+    the location ``privacy.labels.private_part`` names.
     """
+    if name == STRICTER_NOTE:
+        try:
+            labels = labels_of(config)
+        except StorageConfigError:
+            return ()
+        return () if labels is None else (labels.store,)
     rule = rule_named(name, config)
     if rule is None or kept_by_class(name, config):
         return vault_read_targets(name, config)
@@ -506,3 +514,8 @@ def held_value(
         return found
     others = (n for n in names() if n != first and "/" not in n and n.endswith(".md"))
     return next((v for v in map(value_in, others) if v is not None), None)
+
+
+def note_pointer(record_id: str) -> str:
+    """The pointer a page carries to a note kept off it (athenaeum#4490)."""
+    return pointer_text(STRICTER_NOTE, record_id)

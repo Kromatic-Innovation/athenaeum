@@ -3109,6 +3109,8 @@ def create_server(
         all_items = list_unanswered(pending_path, shows=shows)
         page = paginate(all_items, offset=offset, limit=limit)
         page = _queue_for_remote(page)
+        if _queue_shown_as() is None:  # which note a question is from (athenaeum#4490)
+            page = {**page, "items": [_with_note_name(item) for item in page["items"]]}
         return {**page, "items": mark_question_items(page["items"])}
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
@@ -3710,6 +3712,18 @@ def create_server(
             owner=_tool_authorizer.acts_for_owner(caller),
             covered=_tool_authorizer.covers,
         )
+
+    def _with_note_name(item: dict) -> dict:
+        """*item*, a listed question, naming the note where it has its card's name."""
+        from athenaeum.storage import load_config
+        from athenaeum.stricter_note import note_names
+
+        source = str(item.get("source") or "")
+        for name, note in note_names(source, _server_store, load_config(_knowledge_root)).items():
+            return {
+                k: v.replace(name, note) if isinstance(v, str) else v for k, v in item.items()
+            }
+        return item
 
     def _queue_shown_as() -> "Callable[[Any], Any] | None":
         """What a queue item is to the caller: no pointer, for whoever may not see all.

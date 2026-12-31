@@ -288,6 +288,7 @@ owner_page 6 routines
 owner_settings 1 settings
 page_decompose 6 routines
 page_description 6 routines
+page_labels 2 policy
 page_merge 0 foundation
 page_names 6 routines
 page_recompile 6 routines
@@ -476,6 +477,7 @@ store_intake_dispatch 6 routines
 store_links 4 records
 store_reviews 4 records
 store_rights 3 access
+stricter_note 6 routines
 structured_upsert 6 routines
 stuck_ledger 4 records
 subject_population 6 routines

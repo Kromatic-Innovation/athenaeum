@@ -1650,11 +1650,13 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.intake import count_picked_memories, discover_raw_files
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
+    from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
     from athenaeum.run_settings import librarian_stuck_file_threshold
     from athenaeum.stuck_ledger import (
         PRIVATE_PAGE_LABELS,
         load_stuck_ledger,
         machine_failures,
+        stuck_content_hash,
         waiting_for_private_store,
     )
 
@@ -1670,8 +1672,29 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     )
     stuck = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
     private = [r for r in stuck if ledger[r].get("last_error") in PRIVATE_PAGE_LABELS]
-    held = [ref for ref in stuck if ref not in private]
+    refused_line = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == POINTER_REFUSED
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
+    not_written = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == PAGE_NOT_WRITTEN
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
+    held = [ref for ref in stuck if ref not in {*private, *refused_line, *not_written}]
     refused = machine_failures(ledger, raws)
+    waiting = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == "NotPlacedError"
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
     if held:
         kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
         listed = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
@@ -1699,6 +1722,32 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"at {last.get('last_failed')} ({last.get('last_error_detail')}); they are "
             "tried again by themselves"
         )
+    if refused_line:  # athenaeum#4490
+        set_aside = sum(ref in stuck for ref in refused_line)
+        parts.append(
+            f"{len(refused_line)} note(s) stay in raw/ because a page would not take the line "
+            f"that points to them ({set_aside} set aside after too many tries)"
+        )
+        fixes.append(
+            "make the page named in the log accept the line, or remove the name from the note; "
+            "a note set aside is tried again only once it is edited"
+        )
+    if not_written:  # athenaeum#4490
+        set_aside = sum(ref in stuck for ref in not_written)
+        parts.append(
+            f"{len(not_written)} note(s) stay in raw/ because a page could not be written "
+            f"({set_aside} set aside after too many tries)"
+        )
+        fixes.append(
+            "make the page named in the log writable, or free space on its disk; a note "
+            "set aside is tried again only once it is edited"
+        )
+    if waiting:  # athenaeum#4490: never held, so said here or nowhere.
+        parts.append(
+            f"{len(waiting)} note(s) stay in raw/ because the private location did not take "
+            "them; they are tried again by themselves"
+        )
+        fixes.append("make the privacy.labels private_part location writable")
     if memories := count_picked_memories(wiki_folder.parent, config):
         parts.append(
             f"{memories} memory file(s) that a privacy rule picks stay in raw/: no page is made "
@@ -1722,6 +1771,36 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     if not parts:
         return CheckResult("held_notes", "ok", "no note is held")
     return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
+
+
+def check_unreadable_labels(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about raw notes held because their label cannot be read, naming them. The
+    names stay on this machine. Writes nothing (athenaeum#4490)."""
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.page_labels import labels_of
+    from athenaeum.stricter_note import large_note_label
+
+    rule = labels_of(config)
+    if rule is None:
+        return CheckResult("unreadable_labels", "ok", "no label rule is configured")
+    held = []
+    for raw in discover_raw_files(store, config, reader=store.content_reader()):
+        try:
+            found = large_note_label(rule, raw)
+        except OSError:
+            found = None
+        if found is None or (found.label is None and found.written is None):
+            held.append(str(raw.path))
+    if not held:
+        return CheckResult("unreadable_labels", "ok", "every note's label can be read")
+    more = f" and {len(held) - 20} more" if len(held) > 20 else ""
+    return CheckResult(
+        "unreadable_labels",
+        "warn",
+        f"{len(held)} raw note(s) count as the strictest because their label cannot be "
+        f"read: {', '.join(held[:20])}{more}",
+        fix="give each a frontmatter block that reads, with the label once",
+    )
 
 
 def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
@@ -3892,6 +3971,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
         _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
+        _refusable("unreadable_labels", lambda: check_unreadable_labels(store, config)),
         check_batch_request_errors(store, config),
         check_run_lock(knowledge_dir, config),
         check_schedule_state(home=home),

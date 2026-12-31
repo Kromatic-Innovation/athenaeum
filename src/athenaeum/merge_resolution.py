@@ -27,6 +27,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Literal, ParamSpec
@@ -130,6 +131,7 @@ from athenaeum.store_boundary import (
     assert_same_surface,
     locator_for,
 )
+from athenaeum.stricter_note import keep_pointers, label_as, label_rule, labels_differ
 from athenaeum.undone_folds import (
     ERROR_UNDONE_BEFORE,
     UNDONE_BEFORE_MESSAGE,
@@ -983,6 +985,33 @@ def _with_public_name(
     if not public.count:
         return draft, False
     return render_frontmatter({**meta, "name": before or public.name}) + body, True
+
+
+def _label_refusal(
+    store: storage.StorageFacade, sources: list[str], target: Path
+) -> dict | None:
+    """Refuse to merge pages whose labels differ (athenaeum#4490). The question stays open."""
+    pages = [Path(s) for s in sources]
+    if not labels_differ([target, *pages], label_rule(storage.root_config(store))):
+        return None
+    return {
+        "ok": False,
+        "error_code": "labels_differ",
+        "message": "the pages have different labels (privacy.labels). Nothing was merged",
+        "resolved_block": None,
+    }
+
+
+def _with_pointers(sources: list[str], target: Path, pm: PendingMerge) -> PendingMerge:
+    """*pm* with every pointer to a kept-off note that its pages have (athenaeum#4490)."""
+    have: list[str] = []
+    for path in dict.fromkeys([target, *(Path(s) for s in sources)]):
+        try:
+            have.append(read_file_text(path))
+        except READ_ERRORS:
+            continue
+    draft = keep_pointers("\n".join(have), pm.draft_merged_body)
+    return pm if draft == pm.draft_merged_body else replace(pm, draft_merged_body=draft)
 
 
 def _held_refusal(exc: storage.HeldPublicWrite | UndecidedText | str) -> dict:
@@ -2686,6 +2715,9 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _fold_sources, resolved_target):
+                return refusal
+            target_pm = _with_pointers(_fold_sources, resolved_target, target_pm)
             # Issue athenaeum#4152: no writer's draft drops a value unasked.
             if refusal := drop_refusal(
                 target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
@@ -2868,6 +2900,18 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _sources, target_path):
+                return refusal
+            target_pm = _with_pointers(_sources, target_path, target_pm)
+            if _sources:  # athenaeum#4490: the new page is no looser than its sources
+                target_pm = replace(
+                    target_pm,
+                    draft_merged_body=label_as(
+                        target_pm.draft_merged_body,
+                        Path(_sources[0]),
+                        label_rule(storage.root_config(store)),
+                    ),
+                )
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
                 return refusal
             if refusal := _private_page_refusal(store, target_pm, location):

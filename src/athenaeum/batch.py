@@ -125,6 +125,7 @@ from athenaeum.models import (
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
+from athenaeum.page_labels import labelled
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import (
     PersonHintSet,
@@ -172,6 +173,21 @@ from athenaeum.storage import (
     screen_raw_for_read,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import (
+    WITHHELD,
+    NoteGuard,
+    NotPlacedError,
+    card_kept,
+    guard_for,
+    keep_off_pages,
+    keep_pointers,
+    label_rule,
+    ledger_ref,
+    ledger_text,
+    log_failure,
+    note_done,
+    private_ref,
+)
 from athenaeum.structured_upsert import (
     STATUS_APPLIED,
     STATUS_REFUSED,
@@ -961,6 +977,10 @@ class BatchRunResult:
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
+    #: athenaeum#4490: failed notes whose private card could not be written.
+    unplaced: list[RawFile] = field(default_factory=list)
+    #: Stricter notes kept because their new page was refused (athenaeum#4490).
+    refused: list[RawFile] = field(default_factory=list)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
     #: wall-clock deadline arrived. Kept SEPARATE from ``failed_refs`` (which
@@ -1281,6 +1301,33 @@ class HeldNote:
     waits: bool
 
 
+def _retain_on_label_change(st: _FileState, page: Path) -> None:
+    """A label changed while the note was compiled: *page* is not written and the raw file
+    waits (athenaeum#4490)."""
+    log.warning(
+        "  Not written (a label changed during the compile): %s from %s", page.name, st.raw.ref
+    )
+    st.retain_raw = True
+
+
+def _shown_error(exc: BaseException, config: Any) -> object:
+    """*exc* as a log line says it. With a label rule its type, status code and request id
+    only: a batch error's message can repeat text of a stricter note (athenaeum#4490)."""
+    if not labelled(config):
+        return exc
+    found: dict[str, object] = {}
+    error: BaseException | None = exc
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        for name in ("status_code", "request_id"):
+            value = getattr(error, name, None)
+            if isinstance(value, int) or (isinstance(value, str) and value):
+                found.setdefault(name, value)
+        error = getattr(error, "last_error", None) or error.__cause__
+    return " ".join([type(exc).__name__, *(f"{name}={value}" for name, value in found.items())])
+
+
 def _note_held(
     result: BatchRunResult,
     raw: RawFile,
@@ -1516,6 +1563,15 @@ def process_batch_run(
     ni_holdout_updates: dict[str, dict[str, Any]] = {}
 
     # --- Tier 0/1 + phase-1 assembly (budget gate per file, athenaeum#220) ---
+    def _guard(raw: RawFile) -> NoteGuard | None:
+        return guard_for(
+            raw,
+            wiki_res.store,
+            cast("dict[str, Any] | None", config),
+            root=wiki_dir.parent,
+            location=wiki_res.location,
+        )
+
     for i, raw in enumerate([] if resume is not None else raw_files):
         if usage.api_calls >= max_api_calls:
             log.warning(
@@ -1536,6 +1592,7 @@ def process_batch_run(
             # discards), before any tier reads the raw. A routing error
             # propagates to the handler below and leaves the raw on disk.
             screen_raw_for_read(raw, config=config, knowledge_root=wiki_dir.parent)
+            _guard(raw)  # athenaeum#4490: before any gate changes the text
 
             # Issue athenaeum#2363: the never-ingest class gate, entity tier --
             # mirrors athenaeum.compile_file.process_one's own check (the only
@@ -1600,10 +1657,18 @@ def process_batch_run(
                         else [(d.reason, d.excerpt) for d in _rp_gate.drops]
                     )
                     if resolve_drop_log(config):
+                        try:  # athenaeum#4490: no stricter text in the ledger
+                            _rp_guard = _guard(raw)
+                            _rp_rows = [(r, ledger_text(_rp_guard, t)) for r, t in _rp_rows]
+                            _rp_ref = ledger_ref(_rp_guard, raw.ref)
+                        except NotPlacedError as exc:
+                            log.warning("  %s; the note stays in raw/", exc)
+                            st.failed = True
+                            continue
                         for _rp_reason, _rp_excerpt in _rp_rows:
                             drops_mod.record_drop(
                                 facade_for(wiki_dir.parent, config),
-                                raw_ref=raw.ref,
+                                raw_ref=_rp_ref,
                                 content=_rp_excerpt,
                                 stage=drops_mod.DROP_STAGE_OTHER,
                                 reason=_rp_reason,
@@ -1659,8 +1724,8 @@ def process_batch_run(
             if tier0_marks is not None:
                 try:
                     marked = tier0_marks(raw)
-                except Exception as exc:  # one file's failure, as in the synchronous loop
-                    log.exception("Failed to process %s", raw.ref)
+                except Exception as exc:  # noqa: BLE001 -- logged below
+                    log_failure(log, raw)
                     _note_held(result, raw, facade_for(wiki_dir.parent, config), config, exc)
                     st.failed = True
                     continue
@@ -1753,8 +1818,8 @@ def process_batch_run(
                             ),
                         )
                     )
-        except Exception as exc:
-            log.exception("Failed to process %s", raw.ref)
+        except Exception as exc:  # noqa: BLE001 -- logged below
+            log_failure(log, raw)
             _note_held(result, raw, facade_for(wiki_dir.parent, config), config, exc)
             st.failed = True
             if st.t2_id is not None:
@@ -1849,7 +1914,7 @@ def process_batch_run(
                     "Tier-2 batch %s failed (%s) — it was submitted, so a later "
                     "run collects it",
                     exc.batch_id,
-                    exc,
+                    _shown_error(exc, config),
                 )
                 t2_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
                 batch_state.mark_in_flight(
@@ -1861,7 +1926,10 @@ def process_batch_run(
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
-                log.error("Tier-2 batch failed (%s) — affected files retried next run", exc)
+                log.error(
+                    "Tier-2 batch failed (%s) — affected files retried next run",
+                    _shown_error(exc, config),
+                )
                 t2_outcome = BatchOutcome()
         if t2_outcome.in_flight:
             # Issue athenaeum#1144: the classify batch is still running and paid
@@ -1965,8 +2033,8 @@ def process_batch_run(
                 # text-block-equivalent for a text-only response and keeps the
                 # batch site robust if the posture changes).
                 text = response_text(msg)
-            except Exception:
-                log.exception("Failed to process %s", st.raw.ref)
+            except Exception:  # noqa: BLE001 -- logged below
+                log_failure(log, st.raw)
                 st.failed = True
                 continue
             # athenaeum#472: repair bare control chars inside string values before
@@ -1975,6 +2043,7 @@ def process_batch_run(
             # response's stop_reason so a max_tokens truncation is counted as
             # ``truncated`` (distinct from a genuine parse ``degraded``).
             t2_stats = Tier2ParseStats()
+            _parse_guard = _guard(st.raw)  # athenaeum#4490
             classified = parse_tier2_entities(
                 text,
                 st.raw.ref,
@@ -1986,6 +2055,7 @@ def process_batch_run(
                 stop_reason=getattr(msg, "stop_reason", None),
                 store=store,
                 person_candidates=_hint_candidates,
+                private=_parse_guard is not None and _parse_guard.restricted,
             )
             # athenaeum#476: a batch response TRUNCATED at max_tokens dropped every
             # entity — retry ONCE synchronously with a LARGER budget (the same
@@ -2162,13 +2232,16 @@ def process_batch_run(
             entity_index=index,
         )
         classified = address_outcome.kept
+        # athenaeum#4490: an address from a stricter note is not logged.
+        _guarded = _guard(st.raw)
+        _private = _guarded is not None and _guarded.restricted
         for _address, _uid, _display_name in address_outcome.resolved:
             log.info(
                 "%s: address=%s uid=%s name=%r (%s)",
                 TIER2_ADDRESS_RESOLVED_MARKER,
-                _address,
+                WITHHELD if _private else _address,
                 _uid,
-                _display_name,
+                WITHHELD if _private else _display_name,
                 st.raw.ref,
             )
         for _ref_name, _reason in address_outcome.declined:
@@ -2176,7 +2249,7 @@ def process_batch_run(
                 "%s: ref=%s address=%s reason=%s",
                 TIER2_ADDRESS_UNRESOLVED_MARKER,
                 st.raw.ref,
-                _ref_name,
+                WITHHELD if _private else _ref_name,
                 _reason,
             )
             st.address_escalations.append(
@@ -2247,10 +2320,10 @@ def process_batch_run(
                     config=config,
                     discarded=_discarded_types,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 -- logged below
                 # A failed reasoning-tier call is a per-file failure (raw kept,
                 # retried next run), never a run abort and never a drop.
-                log.exception("Failed to process %s", st.raw.ref)
+                log_failure(log, st.raw)
                 st.failed = True
                 continue
             classified = _rel_outcome.kept
@@ -2353,15 +2426,34 @@ def process_batch_run(
                 _rel_rows = [(_rel_drops[-1].reason, st.raw.content)]
             else:
                 _rel_rows = [(d.reason, d.excerpt) for d in _rel_drops]
+            try:  # athenaeum#4490: no stricter text in the ledger
+                _rel_guard = _guard(st.raw)
+                _rel_rows = [(r, ledger_text(_rel_guard, t)) for r, t in _rel_rows]
+                _rel_ref = ledger_ref(_rel_guard, st.raw.ref)
+            except NotPlacedError as exc:
+                log.warning("  %s; the note stays in raw/", exc)
+                st.failed = True
+                continue
             for _rel_reason, _rel_text in _rel_rows:
                 drops_mod.record_drop(
                     facade_for(wiki_dir.parent, config),
-                    raw_ref=st.raw.ref,
+                    raw_ref=_rel_ref,
                     content=_rel_text,
                     stage=drops_mod.DROP_STAGE_OTHER,
                     reason=_rel_reason,
                     run_id=run_id_var.get(),
                 )
+        # athenaeum#4490: before any page body is read for a merge request, a page the
+        # note may not join gets a pointer and the note's actions for it are dropped.
+        try:
+            guard = _guard(st.raw)
+            if guard is not None:
+                st.actions, kept_off = keep_off_pages(guard, st.actions, index)
+                st.updated_uids.extend(kept_off)
+        except NotPlacedError as exc:
+            log.warning("  %s; the note stays in raw/", exc)
+            st.failed = True
+            continue
         if not st.actions:
             log.info("  No actions needed for %s", st.raw.ref)
             st.done = True
@@ -2537,8 +2629,8 @@ def process_batch_run(
                     )
             if len(t3_requests) > requests_mark or st.sync_merges or st.sync_creates:
                 phase2_spent = True
-        except Exception:
-            log.exception("Failed to process %s", st.raw.ref)
+        except Exception:  # noqa: BLE001 -- logged below
+            log_failure(log, st.raw)
             # Drop this file's already-appended requests and restore their
             # attempt counts — they are never submitted, so they must not
             # consume budget or batch spend.
@@ -2631,7 +2723,7 @@ def process_batch_run(
                     "Tier-3 batch %s failed (%s) — it was submitted, so a later "
                     "run collects it",
                     exc.batch_id,
-                    exc,
+                    _shown_error(exc, config),
                 )
                 t3_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
                 batch_state.mark_in_flight(
@@ -2643,7 +2735,10 @@ def process_batch_run(
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
-                log.error("Tier-3 batch failed (%s) — affected files retried next run", exc)
+                log.error(
+                    "Tier-3 batch failed (%s) — affected files retried next run",
+                    _shown_error(exc, config),
+                )
                 t3_outcome = BatchOutcome()
         if t3_outcome.batch_id and t3_outcome.batch_id == t2_batch_id:
             # One handle per batch id: the write record replaced the
@@ -2765,6 +2860,13 @@ def process_batch_run(
             deferred_now.append(st.raw.ref)
             continue
         if st.done:
+            if st.address_escalations and (guard := _guard(st.raw)) is not None:
+                try:
+                    st.address_escalations = guard.redact(st.address_escalations)
+                except NotPlacedError as exc:
+                    log.warning("  %s; the note stays in raw/", exc)
+                    result.failed_refs.append(st.raw.ref)
+                    continue
             _release(st.raw.ref)
             result.created += len(st.created)
             result.skipped += len(st.skipped)
@@ -2795,7 +2897,16 @@ def process_batch_run(
             if st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
                 continue
+            if not card_kept(
+                st.raw,
+                facade_for(wiki_dir.parent, config),
+                config,
+                root=wiki_dir.parent,
+            ):
+                result.failed_refs.append(st.raw.ref)
+                continue
             remove_file(st.raw.path)
+            note_done(st.raw)
             log.info("  Deleted: %s", st.raw.path)
             continue
         _wrote = False
@@ -2854,7 +2965,15 @@ def process_batch_run(
                     continue
                 new_entities.append(new_entity)
 
+            guard = _guard(st.raw)
             for cid, action, page_path, meta, existing_body in st.merge_ids:
+                if guard is not None:
+                    # A batch can be collected after the page or the settings changed.
+                    now = _read_page_text(page_path)
+                    if now is not None and not guard.accepts(now):
+                        guard.keep_off(page_path, index=index)
+                        st.updated_uids.append(action.existing_uid or "")
+                        continue
                 msg = t3_results.get(cid)
                 if msg is None:
                     raise _BatchItemError(cid)
@@ -2980,6 +3099,12 @@ def process_batch_run(
                         unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                     )
                     continue
+                if guard is not None:
+                    if not guard.accepts(page_text):
+                        guard.keep_off(existing_path, index=index)
+                        st.updated_uids.append(action.existing_uid or "")
+                        continue
+                    guard.saw(existing_path, page_text)
                 meta, existing_body = parse_frontmatter(page_text)
 
                 # Issue athenaeum#1182: page-size invariant, enforced BEFORE the
@@ -3083,6 +3208,9 @@ def process_batch_run(
             # write-boundary behaviour belongs on both or on neither.
             # The lookup shares the run's excluded-record index (athenaeum#4191).
             _release(st.raw.ref)
+            if guard is not None:  # athenaeum#4490: the label first, then the place
+                for _new in new_entities:
+                    guard.label_new_entity(_new)
             _away = store_away_for(new_entities, resolved_config, parent_store)
             if _away is not None:  # as compile_file._apply_tier3_results (athenaeum#4486)
                 log.warning("  Refused (read-only surface): %s", _away)
@@ -3156,6 +3284,11 @@ def process_batch_run(
                     )
                 )
 
+            # athenaeum#4490: the card gets the questions before any page is written, so
+            # that a card that cannot be written leaves every page as it was.
+            if guard is not None:
+                escalations = guard.redact(escalations)
+
             # All calls for this file succeeded — apply writes (updates
             # first, then creates, matching the synchronous order).
             _applied_updated_uids: list[str] = []
@@ -3182,6 +3315,9 @@ def process_batch_run(
                     log.warning("  Refused (read-only surface): %s", _ro_refusal)
                     _ro_refused += 1
                     continue
+                if guard is not None and not guard.may_write(path, content):
+                    _retain_on_label_change(st, path)
+                    continue
                 _held = hold_counts()
                 if not admit_page_write(
                     store,
@@ -3195,6 +3331,8 @@ def process_batch_run(
                     _link_refused = True
                     _refused_otherwise |= hold_counts() == _held
                     continue
+                if guard is not None:
+                    content = keep_pointers(_read_page_text(path), content)
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
                 _wrote = True
                 if _update_idx < len(updated_uids):
@@ -3245,7 +3383,12 @@ def process_batch_run(
             ):
                 if _create_root is None:
                     continue
+                if guard is not None and guard.note_changed():
+                    _retain_on_label_change(st, _create_root / entity.filename)
+                    continue
                 rendered = entity.render()
+                if guard is not None:
+                    rendered = guard.label_new_page(rendered)
                 # Same schema gate as process_one: re-parse the rendered
                 # frontmatter so the validator sees the on-disk bytes.
                 rendered_meta, _ = parse_frontmatter(rendered)
@@ -3263,8 +3406,12 @@ def process_batch_run(
                     rendered_meta,
                     source="batch",
                     location=location,
+                    private_ref=private_ref(guard),
                 ):
                     result.type_rejected += 1
+                    if private_ref(guard) is not None:
+                        st.retain_raw = True
+                        result.refused.append(st.raw)
                     continue
                 _ro_refusal = refuse_read_only_write(
                     _create_root / entity.filename,
@@ -3288,6 +3435,8 @@ def process_batch_run(
                 ):
                     _link_refused = True
                     _refused_otherwise |= hold_counts() == _held
+                    if private_ref(guard) is not None and hold_counts() == _held:
+                        result.refused.append(st.raw)  # no privacy hold covers it
                     continue
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
@@ -3303,6 +3452,8 @@ def process_batch_run(
                 else:  # athenaeum#3174: a vault page's title and file name are not logged
                     log.info("  Created: 1 page in vault %s", _create_vault)
 
+            if guard is not None:  # any raised by a refusal while writing
+                escalations = guard.redact(escalations)
             if escalations:
                 tier4_escalate(
                     escalations,
@@ -3315,7 +3466,7 @@ def process_batch_run(
             # Issue athenaeum#1949: a refused misroute is never counted as an
             # update — it never reached disk, same posture as the synchronous
             # transport's `result.updated` exclusion.
-            result.updated += len(_applied_updated_uids)
+            result.updated += len(_applied_updated_uids) + len(st.updated_uids)
             result.escalated += len(escalations)
             # Issue athenaeum#1248: derived from `escalations` by conflict_type,
             # mirroring athenaeum.compile_file._apply_tier3_results on the
@@ -3354,8 +3505,16 @@ def process_batch_run(
                 log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
+            elif not card_kept(
+                st.raw,
+                facade_for(wiki_dir.parent, config),
+                config,
+                root=wiki_dir.parent,
+            ):
+                result.failed_refs.append(st.raw.ref)
             else:
                 remove_file(st.raw.path)
+                note_done(st.raw)
                 log.info("  Deleted: %s", st.raw.path)
         except _BatchItemError as exc:
             log.error(
@@ -3373,13 +3532,21 @@ def process_batch_run(
                 type(exc.last_error).__name__,
             )
             result.failed_refs.append(st.raw.ref)
-        except Exception as exc:
-            log.exception("Failed to process %s", st.raw.ref)
+        except Exception as exc:  # noqa: BLE001 -- logged below
+            log_failure(log, st.raw)
             _note_held(
                 result, st.raw, facade_for(wiki_dir.parent, config), config, exc, written=_wrote
             )
             result.failed_refs.append(st.raw.ref)
 
+    # athenaeum#4490: a note whose card could not be written waits longer each time.
+    result.unplaced = [
+        st.raw
+        for st in states
+        if st.raw.note_guard is not None
+        and st.raw.note_guard.unplaced
+        and st.raw.ref in result.failed_refs
+    ]
     # Intake order: files deferred at phase-2/finalize precede the tail
     # deferred at phase-1 assembly (raw_files[i:]).
     result.deferred_refs = deferred_now + result.deferred_refs
@@ -3447,6 +3614,10 @@ class BatchCollectResult:
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
+    #: athenaeum#4490: failed notes whose private card could not be written.
+    unplaced: list[RawFile] = field(default_factory=list)
+    #: Stricter notes kept because their new page was refused (athenaeum#4490).
+    refused: list[RawFile] = field(default_factory=list)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).
     in_flight_refs: list[str] = field(default_factory=list)
@@ -3602,6 +3773,7 @@ def _states_for_classify_handle(
         # athenaeum#3168: the raw is re-read from disk, so re-apply the
         # first-read screen the submitting run applied.
         screen_raw_for_read(raw, config=config, knowledge_root=knowledge_dir)
+        guard_for(raw, store, config, root=knowledge_dir)
         _discarded_types = discarded_page_types(config)
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
             _rp_gate = gate_raw_content(
@@ -3654,6 +3826,7 @@ def _states_for_write_handle(
     *,
     out: "BatchCollectResult",
     reader: ContentReader,
+    rescreen: Callable[[RawFile], None],
     moved: Callable[[str], bool] = lambda uid: False,
 ) -> tuple[list[_FileState], list[str]]:
     """Rebuild the per-file states a collected ``write`` batch applies to.
@@ -3693,6 +3866,7 @@ def _states_for_write_handle(
         if _updates_page_that_moved(entry, moved):
             _keep_for_moved_page(out, ref, handle.batch_id, dropped)
             continue
+        rescreen(raw)
         st = _FileState(raw=raw)
         skipped = entry.get("skipped")
         st.skipped = [str(x) for x in skipped] if isinstance(skipped, list) else []
@@ -4163,10 +4337,29 @@ def collect_pending_batches(
                 store=parent_store,
             )
         elif knob == "write":
+
+            def rescreen(raw: RawFile, policy: Any = relevance_policy) -> None:
+                # athenaeum#4490: a card keeps a note as a compile screens it, so a
+                # re-read raw is screened and gated again before anything may copy it.
+                knowledge = wiki_dir.parent
+                if label_rule(config, knowledge) is None:
+                    return
+                screen_raw_for_read(raw, config=config, knowledge_root=knowledge)
+                guard_for(raw, parent_store, config, root=knowledge)
+                discarded = discarded_page_types(config)
+                if (policy is not None and policy.rules) or discarded:
+                    raw._content = gate_raw_content(
+                        policy,
+                        raw.content,
+                        jsonl=raw.path.suffix.lower() == ".jsonl",
+                        discarded=discarded,
+                    ).kept_content
+
             states, dropped = _states_for_write_handle(
                 handle,
                 out=out,
                 reader=reader,
+                rescreen=rescreen,
                 moved=lambda uid: (
                     index.page_for_update(uid) is None
                     and _in_private_store(
@@ -4222,7 +4415,7 @@ def collect_pending_batches(
                 "collect: could not read results for batch %s (%s) — keeping "
                 "the handle for a later run",
                 batch_id,
-                exc,
+                _shown_error(exc, config),
             )
             _keep_handle(
                 effective_cache_dir,
@@ -4307,6 +4500,8 @@ def collect_pending_batches(
         out.oversize_log_demoted += applied.oversize_log_demoted  # issue athenaeum#1248
         out.type_rejected += applied.type_rejected  # issue athenaeum#1196
         out.failed_refs.extend(applied.failed_refs)
+        out.unplaced.extend(applied.unplaced)
+        out.refused.extend(applied.refused)
         out.request_errors.update(applied.request_errors)
         out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)

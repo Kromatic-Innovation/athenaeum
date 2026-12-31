@@ -1,0 +1,34 @@
+# Label pairs for privacy.labels (athenaeum#4490). `note` and `page` are what the
+# frontmatter says; `~` is no label. `joins` is whether the note may join the page.
+order: [open, internal, confidential, personal]
+unlabelled: internal
+cases:
+  - {note: ~, page: ~, joins: true}
+  - {note: open, page: open, joins: true}
+  - {note: ~, page: open, joins: false}
+  - {note: internal, page: open, joins: false}
+  - {note: confidential, page: ~, joins: false}
+  - {note: confidential, page: internal, joins: false}
+  - {note: confidential, page: confidential, joins: true}
+  - {note: confidential, page: personal, joins: true}
+  - {note: personal, page: confidential, joins: false}
+  - {note: ~, page: personal, joins: true}
+  - {note: mystery, page: confidential, joins: false}
+  - {note: mystery, page: personal, joins: true}
+  - {note: open, page: mystery, joins: false}
+  - {note: "[confidential]", page: confidential, joins: false}
+# What a note's text says its label is (`~`: it cannot be told, so it is the strictest).
+texts:
+  - {name: ordinary_first_line, text: "Access: rear entrance\n", label: internal}
+  - {name: after_a_rule, text: "Intro.\n\n---\n\nAccess: rear entrance\n", label: internal}
+  - {name: nested_key, text: "---\nfield_sources: {access: a note}\n---\nx\n", label: internal}
+  - {name: invisible_before_fence, text: "\u200b---\naccess: confidential\n---\nx\n", label: confidential}
+  - {name: structured_array, text: "[{\"access\": \"confidential\"}]\n", label: confidential}
+  - {name: key_twice, text: "---\naccess: open\naccess: confidential\n---\nx\n", label: ~}
+  - {name: unreadable_block, text: "---\naccess: confidential\nx: [\n---\nx\n", label: ~}
+# The label a new page made from a note gets, when the model proposes `proposed`.
+new_pages:
+  - {note: confidential, proposed: internal, label: confidential}
+  - {note: internal, proposed: confidential, label: confidential}
+  - {note: ~, proposed: open, label: internal}
+  - {note: mystery, proposed: internal, label: mystery}

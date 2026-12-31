@@ -697,6 +697,9 @@ register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", 
 # The per-installation screened ledger of raw intake (athenaeum#3239): one
 # ``<digest>.json`` per knowledge root, at the path it has always had.
 register_kind("raw_screened", private=True, relpath="raw-screened", shape="dir", apis=("area",))
+# Which card each note still waiting in raw/ has (athenaeum#4490): one
+# ``<digest of its full path>.json``. No text of a note but its own questions.
+register_kind("note_cards", private=True, relpath="note-cards", shape="dir", apis=("area",))
 # Held around "is this batch already in the spend ledger?" plus the append
 # (athenaeum#4188); it sits beside whichever ledger file is in use.
 register_kind(

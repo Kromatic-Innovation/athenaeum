@@ -1937,7 +1937,8 @@ that is not a boolean is a configuration error and fails the run.
 configured (``sensitivity.routing.enabled`` is on, or any ``storage.routes``
 rule exists). With no rule nothing is held, whatever the value, and every
 commit is exactly what it was. The hold is off only when the key is set to
-``false`` explicitly.
+``false`` explicitly. A note stricter than
+``privacy.labels.unlabelled`` is held whatever this value is.
 
 **What it does.** The compile run starts with a screening phase, before its
 first commit (the snapshot taken before a sync included). For every raw file
@@ -5046,6 +5047,12 @@ each ``privacy-rules/*.yaml`` file of the knowledge root.
 
 Precedence: yaml ``privacy.rules`` > code default (no written rules; the shipped
 rule still applies). No environment variable.
+
+``privacy.labels`` (``key``, ``order``, ``unlabelled``, ``private_part.store``) keeps
+a note with a stricter label off a looser page, and keeps such a note out of commits
+of ``raw/`` whatever ``librarian.hold_unscreened_raw`` says; see
+`athenaeum.page_labels`. Without ``order``, ``unlabelled`` and ``private_part``
+it does nothing.
 
 ## `push_budget`
 

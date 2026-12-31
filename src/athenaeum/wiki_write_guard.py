@@ -106,6 +106,7 @@ def guard_entity_write_type(
     *,
     source: str = "unknown",
     location: str | None = None,
+    private_ref: str | None = None,
 ) -> bool:
     """Admit or refuse one NEW entity page write, by its ``type``.
 
@@ -122,6 +123,10 @@ def guard_entity_write_type(
     free-text tag (e.g. ``"tier3-create"`` / ``"batch"``) recorded on the
     ledger entry for traceability; it never affects the admission decision.
 
+    *private_ref* is the ref of a note stricter than text with no label
+    (athenaeum#4490). Then no copy is parked and the record names the ref, not the
+    page or its file: the caller keeps the raw file.
+
     Never touches an existing page: this guard only runs at a NEW-entity
     write call site, and ``filename`` under ``_type_rejected/`` is a fresh
     path each call (a repeated rejection of the same uid/name simply
@@ -135,14 +140,15 @@ def guard_entity_write_type(
         return True
 
     view = storage.dir_view(wiki_dir)
-    view.files.put(f"{TYPE_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
+    if private_ref is None:
+        view.files.put(f"{TYPE_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
 
     record = {
         "ts": now_iso(),
-        "filename": filename,
+        "filename": filename if private_ref is None else "",
         "type": etype,
         "uid": str(meta.get("uid", "") or ""),
-        "name": str(meta.get("name", "") or ""),
+        "name": str(meta.get("name", "") or "") if private_ref is None else private_ref,
         "source": source,
     }
     view.files.append(
@@ -156,7 +162,7 @@ def guard_entity_write_type(
         etype,
         wiki_dir,
         TYPE_REJECTED_DIR_NAME,
-        filename,
+        private_ref or filename,
         TYPE_REJECTED_LEDGER_NAME,
     )
     return False

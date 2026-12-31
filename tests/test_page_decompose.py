@@ -900,3 +900,23 @@ class TestCliRefusals:
         assert err.startswith("error: --resolutions/--rewrite-body cannot be read")
         assert len(err.strip().splitlines()) == 1 and "Traceback" not in err
         assert _digests(workspace / "wiki") == before
+
+
+def test_apply_moves_no_text_onto_a_looser_page(workspace: Path) -> None:
+    (workspace / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        "      surface_root: vault\n      sensitive: true\n      corpus_policy:\n"
+        "        {embedded: false, recallable: false, merge_eligible: false}\n"
+        "privacy:\n  labels:\n    order: [open, internal, confidential, personal]\n"
+        "    unlabelled: internal\n    private_part: {store: vault}\n",
+        encoding="utf-8",
+    )
+    page = workspace / "wiki" / SOURCE_PAGE
+    meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
+    page.write_text(render_frontmatter({**meta, "access": "confidential"}) + "\n" + body)
+    before = _digests(workspace / "wiki")
+
+    rc = main(_apply_argv(workspace))
+
+    assert rc != 0
+    assert _digests(workspace / "wiki") == before

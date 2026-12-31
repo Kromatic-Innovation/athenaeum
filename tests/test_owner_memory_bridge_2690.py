@@ -587,3 +587,27 @@ def test_stamp_refused_after_a_concurrent_edit_is_reported_not_raised(
     edited = f"---\nname: n\nextra: x{REVEALED_MARK}\n---\n" + FACT_BODY
     path, _digest = _stamp_after_edit(tmp_path / "raw" / "auto-memory", edited)
     assert path.read_text(encoding="utf-8") == edited
+
+
+def test_a_bridged_note_keeps_the_memory_label(make_env) -> None:
+    env = make_env()
+    cfg = env.knowledge / "athenaeum.yaml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8")
+        + "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        + "      surface_root: vault\n      sensitive: true\n      corpus_policy:\n"
+        + "        {embedded: false, recallable: false, merge_eligible: false}\n"
+        + "privacy:\n  labels:\n    order: [open, internal, confidential, personal]\n"
+        + "    unlabelled: internal\n    private_part: {store: vault}\n",
+        encoding="utf-8",
+    )
+    memory = _write_memory(env.knowledge, "coffee", FACT_BODY)
+    memory.write_text(
+        memory.read_text(encoding="utf-8").replace("---\n", "---\naccess: confidential\n", 1),
+        encoding="utf-8",
+    )
+
+    assert env.run() == 0
+
+    [note] = env.bridge_notes()
+    assert parse_frontmatter(note.read_text(encoding="utf-8"))[0]["access"] == "confidential"

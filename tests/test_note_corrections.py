@@ -1176,3 +1176,43 @@ def test_previously_applied_fails_open_when_given_no_store() -> None:
     handing it something that is not a store no longer raises ``TypeError`` from the
     seam, but ``AttributeError`` from ``store.directory``, and still fails open."""
     assert previously_applied(object(), "any-batch") is False  # type: ignore[arg-type]
+
+
+def test_a_move_puts_no_text_onto_a_looser_page(workspace: Path) -> None:
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {
+                "vault": {
+                    "backing_store": "markdown",
+                    "surface_root": "vault",
+                    "sensitive": True,
+                    "corpus_policy": {
+                        "embedded": False,
+                        "recallable": False,
+                        "merge_eligible": False,
+                    },
+                }
+            },
+        },
+        "privacy": {
+            "labels": {
+                "order": ["open", "internal", "confidential", "personal"],
+                "unlabelled": "internal",
+                "private_part": {"store": "vault"},
+            }
+        },
+    }
+    (workspace / "athenaeum.yaml").write_text(json.dumps(config), encoding="utf-8")
+    wiki = workspace / "wiki"
+    page = wiki / f"{SOURCE_UID}-jamie.md"
+    page.write_text(page.read_text().replace("---\n", "---\naccess: confidential\n", 1))
+    before = _digests(wiki)
+    batch_path = _write_batch(
+        workspace, "b-label", [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}]
+    )
+
+    with pytest.raises(NoteCorrectionError, match="privacy.labels"):
+        apply_batch(_wiki_store(wiki), load_batch(batch_path))
+
+    assert _digests(wiki) == before

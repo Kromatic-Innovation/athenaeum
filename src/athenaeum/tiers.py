@@ -181,6 +181,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_names import (
     name_mark,
     public_line,
@@ -3315,6 +3316,7 @@ def tier2_classify(
         stop_reason=first_stop_reason,
         store=store,
         person_candidates=person_candidates,
+        private=_is_private(raw),
     )
     first_truncated = stats.truncated > truncated_before
     first_degraded = stats.degraded > degraded_before
@@ -3400,6 +3402,7 @@ def tier2_classify(
             stop_reason=retry_stop_reason,
             store=store,
             person_candidates=person_candidates,
+            private=_is_private(raw),
         )
         if not retry_stats.degraded and not retry_stats.truncated:
             # Recovered — clear the degrade recorded on the first attempt so
@@ -3510,6 +3513,11 @@ def _parse_relevance_category(
     return category, confidence
 
 
+def _is_private(raw: RawFile) -> bool:
+    """Whether *raw* is stricter than text with no label (athenaeum#4490)."""
+    return raw.note_guard is not None and raw.note_guard.restricted
+
+
 def parse_tier2_entities(
     text: str,
     ref: str,
@@ -3522,6 +3530,7 @@ def parse_tier2_entities(
     *,
     store: storage.StorageFacade | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
+    private: bool = False,
 ) -> list[ClassifiedEntity]:
     """Parse a Tier-2 classification response into entities.
 
@@ -3586,6 +3595,9 @@ def parse_tier2_entities(
     # drop as degraded, preserving pre-athenaeum#476 behavior.
     _truncated = stop_reason == "max_tokens"
 
+    # athenaeum#4490: a response about a stricter note is not repeated in a log.
+    shown = "(withheld)" if private else text[:200]
+
     def _record_drop(reason: str) -> None:
         if _truncated:
             log.warning(
@@ -3593,7 +3605,7 @@ def parse_tier2_entities(
                 TIER2_TRUNCATED_MARKER,
                 ref,
                 reason,
-                text[:200],
+                shown,
             )
             if stats is not None:
                 stats.truncated += 1
@@ -3603,7 +3615,7 @@ def parse_tier2_entities(
                 TIER2_DEGRADED_MARKER,
                 ref,
                 reason,
-                text[:200],
+                shown,
             )
             if stats is not None:
                 stats.degraded += 1
@@ -3905,6 +3917,7 @@ def tier2_reclassify_larger_budget(
         stop_reason=retry_stop_reason,
         store=store,
         person_candidates=person_candidates,
+        private=_is_private(raw),
     )
     return entities, retry_stats
 
@@ -10631,6 +10644,8 @@ def close_moot_notices(pending_path: Path) -> int:
         if pq.recovered_observation:
             continue
         ref = pq.source.strip()
+        if ref.startswith(QUESTION_PREFIX):  # athenaeum#4490: names a card, not a file
+            continue
         if ref and local.probe(raw_root / ref).exists:
             continue
         moot.add(pq.raw_block)

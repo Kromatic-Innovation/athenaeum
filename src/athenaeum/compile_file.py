@@ -15,7 +15,7 @@ import functools
 import inspect
 import logging
 from pathlib import Path
-from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
+from typing import Any, Callable, Concatenate, ParamSpec, TypeVar, cast
 
 from athenaeum import pii_attribution
 from athenaeum import storage as _storage
@@ -77,6 +77,14 @@ from athenaeum.storage import (
 )
 from athenaeum.storage_settings import resolve_storage_config_with_adapter
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import (
+    WITHHELD,
+    NoteGuard,
+    guard_for,
+    keep_off_pages,
+    keep_pointers,
+    private_ref,
+)
 from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPLIED
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
@@ -187,6 +195,17 @@ def _tell_pages_written(
     return told
 
 
+def _retain_on_label_change(result: ProcessingResult, raw: RawFile | None, page: Path) -> None:
+    """A label changed while the note was compiled: *page* is not written and the raw file
+    waits, so that the next run decides with the labels as they are (athenaeum#4490)."""
+    log.warning(
+        "  Not written (a label changed during the compile): %s from %s",
+        page.name,
+        raw.ref if raw else "?",
+    )
+    result.retain_raw = True
+
+
 @_under_call_config
 @_tell_pages_written
 def _apply_tier3_results(
@@ -203,6 +222,7 @@ def _apply_tier3_results(
     incoming_handles: dict[str, object] | None = None,
     raw: RawFile | None = None,
     excluded_index: ExcludedRecordIndex | None = None,
+    guard: NoteGuard | None = None,
 ) -> None:
     """Write a Tier-3 result set to disk and fold it into *result* in place.
 
@@ -257,6 +277,9 @@ def _apply_tier3_results(
     disables the recording itself.
     """
     _wres, wiki_root, knowledge_root = compile_wiki(store, wiki_location)
+    if guard is not None:  # athenaeum#4490: the label first, then where the page goes
+        for _new in new_entities:
+            guard.label_new_entity(_new)
     away = store_away_for(new_entities, config or load_config(knowledge_root), store)
     if away is not None:
         _retain_raw_on_read_only(result, away)
@@ -311,9 +334,11 @@ def _apply_tier3_results(
             _update_meta or {},
             source="tier3-merge",
             location=_wres.location,
+            private_ref=private_ref(guard),
         )
         if not _update_admitted:
             result.field_constraint_rejected += 1
+            result.retain_raw |= private_ref(guard) is not None  # nothing was parked
             continue
         _current = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
         _shrunk = refuse_merge_that_drops_page(
@@ -385,6 +410,11 @@ def _apply_tier3_results(
             )
         )
 
+    # athenaeum#4490: the card gets the questions before any page is written, so that
+    # a card that cannot be written leaves every page as it was.
+    if guard is not None:
+        escalations = guard.redact(escalations)
+
     _admitted_updated_uids: list[str] = []
     _prevented_uids: list[str] = []
     for _update_idx in _field_admitted:
@@ -415,6 +445,15 @@ def _apply_tier3_results(
             result.retain_raw = True  # a refused page must not consume its raw
             result.refused_otherwise |= hold_counts() == _held
             continue
+        if guard is not None and not guard.may_write(_update_path, _update_content):
+            _retain_on_label_change(result, raw, _update_path)
+            continue
+        if guard is not None:
+            _on_page = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
+            _update_content = keep_pointers(
+                None if _on_page is None else _on_page.decode("utf-8", "replace"),
+                _update_content,
+            )
         write_page_text(_update_path, _update_content)
         result.pages_written += 1
         if _update_idx < len(updated_uids):
@@ -489,7 +528,12 @@ def _apply_tier3_results(
         if _create_root is None:
             continue
         page_path = _create_root / entity.filename
+        if guard is not None and guard.note_changed():
+            _retain_on_label_change(result, raw, page_path)
+            continue
         rendered = entity.render()
+        if guard is not None:
+            rendered = guard.label_new_page(rendered)
         # Schema-gate the LLM-produced entity before write. Re-parse the
         # rendered frontmatter so the validator sees exactly the bytes
         # that would land on disk — this round-trip catches YAML-render
@@ -517,8 +561,10 @@ def _apply_tier3_results(
             rendered_meta,
             source="tier3-create",
             location=_wres.location,
+            private_ref=private_ref(guard),
         ):
             result.type_rejected += 1
+            result.retain_raw |= private_ref(guard) is not None
             continue
         # Write-boundary field-constraint guard (issue athenaeum#1416),
         # same shape as the type guard immediately above: a declared
@@ -541,9 +587,11 @@ def _apply_tier3_results(
             rendered_meta,
             source="tier3-create",
             location=_wres.location,
+            private_ref=private_ref(guard),
         )
         if not _create_admitted:
             result.field_constraint_rejected += 1
+            result.retain_raw |= private_ref(guard) is not None
             log.info(
                 "  Refused (field constraint): %s -- %d violation(s)",
                 "a vault page" if _create_vault else entity.name,
@@ -653,6 +701,8 @@ def _apply_tier3_results(
     )
 
     # --- Tier 4: Escalation ---
+    if guard is not None:
+        escalations = guard.redact(escalations)
     if escalations:
         # wiki_root is <knowledge_root>/wiki; the config sits at the
         # knowledge_root level. Reuse the caller's resolved config when
@@ -821,6 +871,16 @@ def process_one(
         )
         incoming_handles = collect_handles(raw_meta)
 
+    # athenaeum#4490: built before any gate changes the text, so that the card of a
+    # stricter note holds every item of it.
+    guard = guard_for(
+        raw,
+        _wres.store,
+        cast("dict[str, Any] | None", config),
+        root=knowledge_root,
+        location=_wres.location,
+    )
+
     # Sticky intake access (issue athenaeum#320 §5): an `access:` stamped on the raw
     # file at remember() time by the intake screener is CALLER-AUTHORITATIVE —
     # it must survive compile onto the wiki page, not be re-guessed by the LLM
@@ -892,6 +952,7 @@ def process_one(
             raw_meta, raw_body = parse_frontmatter(raw.content)
             incoming_handles = collect_handles(raw_meta)
             sticky_access = parse_access(raw_meta)
+
 
     # --- Tier 0: passthrough for pre-structured raw-intake ---
     # When upstream producers already emit valid wiki-schema frontmatter,
@@ -1176,9 +1237,11 @@ def process_one(
                 len(matched),
                 len(result.skipped),
             )
-            log.info(
-                "  [DRY RUN] Raw content preview: %s", raw.content[:120].replace("\n", " ")
-            )
+            if guard is None or not guard.restricted:
+                log.info(
+                    "  [DRY RUN] Raw content preview: %s",
+                    raw.content[:120].replace("\n", " "),
+                )
             return result
 
         # Deterministic self-resolving-document guard (issue athenaeum#300 follow-up,
@@ -1301,13 +1364,15 @@ def process_one(
             entity_index=index,
         )
         classified = address_outcome.kept
+        # athenaeum#4490: an address from a stricter note is not logged.
+        _private = guard is not None and guard.restricted
         for _address, _uid, _display_name in address_outcome.resolved:
             log.info(
                 "%s: address=%s uid=%s name=%r",
                 TIER2_ADDRESS_RESOLVED_MARKER,
-                _address,
+                WITHHELD if _private else _address,
                 _uid,
-                _display_name,
+                WITHHELD if _private else _display_name,
             )
         address_escalations = []
         for _ref_name, _reason in address_outcome.declined:
@@ -1315,7 +1380,7 @@ def process_one(
                 "%s: ref=%s address=%s reason=%s",
                 TIER2_ADDRESS_UNRESOLVED_MARKER,
                 raw.ref,
-                _ref_name,
+                WITHHELD if _private else _ref_name,
                 _reason,
             )
             address_escalations.append(
@@ -1534,8 +1599,17 @@ def process_one(
                     incoming_handles=incoming_handles,
                     raw=raw,
                     excluded_index=excluded_index,
+                    guard=guard,
                 )
             return result
+
+    # athenaeum#4490: a page the note may not join gets a pointer here, and the note is
+    # not sent to the merge model for it.
+    if guard is not None:
+        actions, kept_off = keep_off_pages(guard, actions, index)
+        result.updated.extend(kept_off)
+        if kept_off:
+            incoming_handles = {}  # the handles are on the note's card, with the note
 
     # --- Tier 3: LLM-call phase (issue athenaeum#898: writes NOTHING yet) ---
     # Issue athenaeum#994: the per-file LLM-call / wall-clock bound is now
@@ -1611,6 +1685,7 @@ def process_one(
             config=config,
             raw=raw,
             excluded_index=excluded_index,
+            guard=guard,
         )
         raise
 
@@ -1644,5 +1719,6 @@ def process_one(
         incoming_handles=incoming_handles,
         raw=raw,
         excluded_index=excluded_index,
+        guard=guard,
     )
     return result

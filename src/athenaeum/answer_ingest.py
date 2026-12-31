@@ -85,11 +85,19 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
+from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.sidecar_blocks import (
     one_line,
     outside_fences,
 )
 from athenaeum.storage import local
+from athenaeum.stricter_note import (
+    LabelRefusedError,
+    keep_pointers,
+    label_rule,
+    labels_differ,
+    takes_unlabelled,
+)
 from athenaeum.triage_settled import HELD_MESSAGE, held_by
 
 log = logging.getLogger(__name__)
@@ -925,6 +933,19 @@ def _writeback_source(
         if not member_paths:
             return 0
 
+        # athenaeum#4490: an answer has no label, so it is not written onto a page that
+        # takes no unlabelled text; and no edit may carry text between pages whose labels
+        # differ.
+        if pq.compiled_page or _parse_verdict(answer_text)[0] not in ENACTING_ACTIONS:
+            rule = label_rule(config, roots[0].parent)
+            if not all(takes_unlabelled(p, rule) for p in member_paths):
+                raise LabelRefusedError(
+                    "a page of this answer has a label that takes no unlabelled text "
+                    "(privacy.labels)"
+                )
+            if labels_differ(member_paths, rule):
+                client = None
+
         # Issue athenaeum#2519: a contradiction question with a stored
         # compiled-page target writes back DIRECTLY to that page. It names
         # exactly one file, not an a/b member PAIR, so none of the
@@ -1021,6 +1042,7 @@ def _writeback_source(
                 if proposed:
                     edited = 0
                     for path, new_body in proposed.items():
+                        new_body = keep_pointers(dict(source_pairs).get(path), new_body)
                         meta = path_to_meta.get(path, {})
                         text_out = (
                             render_frontmatter(meta) + "\n" + new_body if meta else new_body
@@ -1076,7 +1098,7 @@ def _writeback_source(
             else:
                 log.warning("answers: source kept changing, not annotated: %s", path)
         return edited
-    except storage.HeldPublicWrite:
+    except (storage.HeldPublicWrite, LabelRefusedError):
         raise
     except Exception:
         log.exception("answers: source write-back failed for entity=%s", pq.entity)
@@ -1290,6 +1312,8 @@ def _writeback_compiled_page_once(
             answer_body, [(page_path, body)], passages, client, config, usage=usage
         )
         new_body = proposed.get(page_path)
+        if new_body is not None:
+            new_body = keep_pointers(body, new_body)
         if new_body is not None and new_body != body:
             write_text(
                 page_path,
@@ -2474,6 +2498,9 @@ def ingest_answers(
             if deleted_before and existing_state == "held":
                 deleted_before, unsure = False, "the file this answer deletes is missing"
         acts_on_files = writeback_class in ("source", "reingest")
+        # athenaeum#4490: a question about a stricter note names the note's card, not a
+        # file. Its note is never "gone", and its answer goes nowhere without the label.
+        kept_off = acts_on_files and pq.source.startswith(QUESTION_PREFIX)
         if acts_on_files and existing_state != "waived" and answer_body(pq):
             refs = _block_source_refs(pq)
             if writeback_class == "reingest":
@@ -2491,6 +2518,7 @@ def ingest_answers(
             and existing_state != "waived"
             and not foreign
             and not stranded
+            and not kept_off
         ):
             reingest_outcome = _apply_reingest_answer(
                 pq,
@@ -2516,6 +2544,14 @@ def ingest_answers(
             will_hold, dead_hold = True, unsure
         elif foreign is not None:
             will_hold, dead_hold = True, foreign
+        elif kept_off and existing_state != "waived" and answer_body(pq):
+            if _is_dismissal(answer_body(pq)):
+                lost_outcome = "closed", "the answer asks for no change"
+            else:
+                will_hold, dead_hold = True, (
+                    "the note has a stricter label, so this answer is not written or "
+                    "re-submitted without it; put what it says on the note's page by hand"
+                )
         elif writeback_class == "source" and existing_state != "waived":
             hold_body = answer_body(pq)
             hold_refs = _block_source_refs(pq)
@@ -3038,7 +3074,7 @@ def ingest_answers(
                         usage=usage,
                         redirects=redirects,
                     )
-                except storage.HeldPublicWrite as exc:
+                except (storage.HeldPublicWrite, LabelRefusedError) as exc:
                     not_written = one_line(str(exc))
             if report is not None:
                 report.files_written += edited

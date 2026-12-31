@@ -37,6 +37,7 @@ wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wa2-models,tests/evals/test_label_pairs_eval_stub.py
 wa2-models,tests/evals/test_late_people_eval.py
 wx-shared,tests/evals/test_live_eval_markers.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
@@ -982,6 +983,10 @@ wb19-sync-federation,tests/test_store_smudge_filter.py
 wx-shared,tests/test_store_support.py
 wx-shared,tests/test_store_sync_read.py
 wx-shared,tests/test_store_sync_write.py
+wb10-merge-dedupe,tests/test_stricter_note.py
+wa2-models,tests/test_stricter_note_page_rules.py
+wb12-page-recompile,tests/test_stricter_note_recompile.py
+wx-shared,tests/test_stricter_raw_served.py
 wb13-page-structure,tests/test_structured_upsert.py
 wb15-raw-recovery,tests/test_stuck_ledger_retired_entries.py
 wb15-raw-recovery,tests/test_stuck_ledger_versioned_write.py

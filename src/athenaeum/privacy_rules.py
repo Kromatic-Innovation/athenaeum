@@ -25,6 +25,7 @@ from typing import Any
 import yaml
 
 from athenaeum.config_core import StorageConfigError
+from athenaeum.page_labels import STRICTER_NOTE, parse_labels
 from athenaeum.schemas import WikiBase
 from athenaeum.sensitivity import (
     SensitivityConfigError,
@@ -163,7 +164,7 @@ _ADAPTER_IDS = frozenset(
 )
 #: Digits only, or one word with a letter in it: 415-555-0134 is neither.
 _ID_RE = re.compile(r"[0-9]+|(?=.*[^\W\d_])[^\s@+()\[\]{}<>]+")
-_RESERVED_NAMES = frozenset({"stricter-note"})
+_RESERVED_NAMES = frozenset({STRICTER_NOTE})
 _NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 _RULE_KEYS = ("name", "description", "detectors", "select", "to")
 _DESTINATION_KEYS = ("field", "page_type", "store")
@@ -363,12 +364,15 @@ def _label_key_of(block: dict[str, Any]) -> str:
         return DEFAULT_LABEL_KEY
     if not isinstance(labels, dict):
         raise PrivacyRuleError(f"privacy.labels must be a mapping, got {type(labels).__name__}.")
-    unknown = sorted(str(k) for k in labels if k != "key")
+    ordering = {"order", "unlabelled", "private_part"}  # athenaeum#4490
+    unknown = sorted(str(k) for k in labels if k != "key" and k not in ordering)
     if unknown:
         raise PrivacyRuleError(
-            f"privacy.labels has {unknown}. It takes 'key' only: this version does not support "
-            "an order of labels yet. Remove the rest; nothing was moved."
+            f"privacy.labels has {unknown}. It takes key, order, unlabelled and private_part. "
+            "Remove the rest; nothing was moved."
         )
+    if "key" not in labels and ordering & set(labels):
+        return DEFAULT_LABEL_KEY
     key = _text(labels.get("key"))
     if key is None:
         raise PrivacyRuleError(
@@ -557,6 +561,7 @@ def page_rules(config: dict[str, Any] | None) -> PageRules:
 
 def _parse_all(block: dict[str, Any]) -> tuple[PrivacyRule | PageRule, ...]:
     _label_key_of(block)
+    parse_labels(block)  # athenaeum#4490: a bad label rule is refused by both readers
     raw = block.get("rules")
     if raw is None:
         return ()

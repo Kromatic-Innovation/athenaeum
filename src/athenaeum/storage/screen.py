@@ -58,6 +58,7 @@ from athenaeum.intake_settings import (
     resolve_raw_file_max_bytes,
 )
 from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter, render_frontmatter
+from athenaeum.page_labels import held_back, labelled
 from athenaeum.privacy_rules import PageRule, PageRules, label_key, page_rules
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
@@ -226,6 +227,8 @@ def rules_configured(config: dict[str, Any] | None) -> bool:
             return True
     except ValueError:
         return True
+    if labelled(config):  # athenaeum#4490: a stricter note is never committed in raw/
+        return True
     try:
         return bool(configured_routes(config) or page_rules(config))
     except StorageConfigError:
@@ -277,7 +280,11 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
 
 
 def needs_processing(
-    meta: Mapping[str, Any], whole: frozenset[str], labels: PageRules = PageRules()
+    meta: Mapping[str, Any],
+    whole: frozenset[str],
+    labels: PageRules = PageRules(),
+    *,
+    stricter: bool = False,
 ) -> bool:
     """A raw that cannot be screened without being processed.
 
@@ -285,6 +292,8 @@ def needs_processing(
     declared page type and a file whose declared type is one of those page types. The same
     holds for the label where a privacy rule picks pages by label (athenaeum#4486).
     """
+    if stricter:  # athenaeum#4490, :func:`athenaeum.page_labels.held_back`
+        return True
     if labels.label_may_select(meta):
         return True
     if not whole:
@@ -862,6 +871,8 @@ class RawScreening:
     def hold(self) -> Callable[[Path, list[str]], list[str]]:
         """The whole-directory-commit hold the git backend consults (athenaeum#3178)."""
 
+        switch = hold_requested(self.config)
+
         def held(repo: Path, rel_paths: list[str]) -> list[str]:
             ledger = self.load()
             out: list[str] = []
@@ -876,8 +887,12 @@ class RawScreening:
                     data: bytes | None = path.read_bytes()
                 except OSError:
                     data = None
+                # athenaeum#4490: a stricter note is held whatever the switch says.
+                stricter = data is None or held_back(self.config, data.decode("utf-8", "replace"))
                 state = ledger.get(rel, {}).get("state")
-                if state == STATE_HELD or self.is_unadopted(name, data, ledger):
+                if labelled(self.config) and stricter and self.in_scope(name):
+                    out.append(rel)
+                elif switch and (state == STATE_HELD or self.is_unadopted(name, data, ledger)):
                     out.append(rel)
             return out
 

@@ -230,10 +230,16 @@ def test_a_bad_rule_is_refused_by_load_config(
     assert isinstance(caught.value, StorageConfigError)
 
 
+def test_a_labels_block_with_an_order_alone_is_refused(tmp_path: Path) -> None:
+    cfg = _cfg()
+    cfg["privacy"]["labels"] = {"order": ["open"]}
+    with pytest.raises(StorageConfigError, match="needs order, unlabelled and private_part"):
+        _load(tmp_path, cfg)
+
+
 @pytest.mark.parametrize(
     ("labels", "message"),
     [
-        ({"key": "access", "order": ["open"]}, "does not support an order of labels yet"),
         ({"key": ""}, "needs a key"),
         ({}, "needs a key"),
         (["access"], "must be a mapping"),

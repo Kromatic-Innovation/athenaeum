@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.page_labels import STRICTER_NOTE
 from athenaeum.privacy_rules import PrivacyRule, active_rules, default_rule, detect
 from athenaeum.storage.attribution_files import mark_cards
 from athenaeum.storage.backend import BackendError, ConflictError, Key
@@ -611,3 +612,66 @@ def carry_put_back(
             type(exc).__name__,
         )
         return 0
+
+
+def note_card_text(
+    store: Any, config: dict[str, Any] | None, *, location: str, record_id: str
+) -> str | None:
+    """The note the card *record_id* of *location* holds, as read back; ``None`` when
+    there is no such card or it cannot be read as one."""
+    dest = location_destination(store, config, location=location)
+    raw = dir_view(dest.root).pages.read(f"{VAULT_RECORD_DIR}/{STRICTER_NOTE}/{record_id}.md")
+    if raw is None:
+        return None
+    card = card_from(raw.decode("utf-8", "replace"), STRICTER_NOTE)
+    return None if card is None else card.value
+
+
+def keep_note_card(
+    store: Any,
+    config: dict[str, Any] | None,
+    *,
+    location: str,
+    record_id: str,
+    text: str,
+    page: str = "",
+) -> str:
+    """Write the card of a note kept off a looser page in *location*; the pointer to it.
+
+    A card that is there gains *page*; one that would not change is not written.
+    """
+    dest = location_destination(store, config, location=location)
+    name = f"{VAULT_RECORD_DIR}/{STRICTER_NOTE}/{record_id}.md"
+    pages = dir_view(dest.root).pages
+    for wait in _waits():
+        meta = pages.meta(name)  # the version first, so that it is never newer than the text
+        raw = pages.read(name)
+        old = None if raw is None else card_from(raw.decode("utf-8"), STRICTER_NOTE)
+        carriers = old.pages if old is not None else ()
+        if page and page not in carriers:
+            carriers = (*carriers, page)
+        card = Card(
+            record_id=record_id,
+            rule=STRICTER_NOTE,
+            rule_field="note",
+            state=STATE_MATCHED,
+            pages=carriers,
+            value=text,
+        )
+        if card == old:
+            break
+        home = store.directory()
+        if location == EXCLUDED.name and not chosen_by(STRICTER_NOTE, config, dest.root, home):
+            require_usable_config_file(home)
+            mark_cards(dest.root, STRICTER_NOTE)  # out of a commit made by hand
+        # Over the version that was read: a page another process added is not lost.
+        version = None if meta is None else meta.version
+        try:
+            put_record(dest, name, card.render(text), expect=version)
+        except ConflictError:
+            wait()
+            continue
+        break
+    else:
+        raise ConflictError("the card of a note kept off a page kept changing")
+    return card.pointer

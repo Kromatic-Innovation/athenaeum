@@ -647,6 +647,12 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     return meta, body
 
 
+def frontmatter_block(text: str) -> str | None:
+    """The text between the fences *text* opens with; ``None`` when it has no such pair."""
+    m = _FM_RE.match(text)
+    return m.group(1) if m else None
+
+
 class UnreadableFrontmatterError(ValueError):
     """Text that opens with ``---`` but has no readable frontmatter block (athenaeum#4151).
 
@@ -1762,6 +1768,9 @@ class RawFile:
     max_content_bytes: int | None = None
     #: Hash of the bytes as first read. Compiling rewrites ``_content``, never this.
     _read_hash: str | None = field(default=None, repr=False, compare=False)
+    #: What this note may join (athenaeum#4490,
+    #: :class:`athenaeum.stricter_note.NoteGuard`), set when the note is read.
+    note_guard: Any = field(default=None, repr=False, compare=False)
 
     @property
     def content(self) -> str:
@@ -2036,6 +2045,9 @@ class WikiEntity:
     # destination store is resolved; ``filename`` is then ``<uid>.md`` with no
     # slug of the name. Default ``False`` keeps ``<uid>-<slug>.md``.
     opaque_filename: bool = field(default=False, repr=False, compare=False)
+    # A label under a configured ``privacy.labels.key`` other than ``access``, which a new
+    # page made from a stricter note gets before its place is chosen (athenaeum#4490).
+    page_label: tuple[str, str] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Lazy import: only this one call needs the vocabulary, and
@@ -2143,6 +2155,8 @@ class WikiEntity:
             meta["claimed_scope"] = self.claimed_scope
         if self.subject is not None:
             meta["subject"] = self.subject
+        if self.page_label is not None:
+            meta[self.page_label[0]] = self.page_label[1]
         return render_frontmatter(meta) + "\n" + self.body
 
 
