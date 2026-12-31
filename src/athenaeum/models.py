@@ -624,13 +624,21 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     values (hence ``object``). Callers that need narrower types should
     validate the fields they depend on — the schema is intentionally
     open so non-core frontmatter keys round-trip cleanly.
+
+    Text between two ``---`` lines that is no set of fields (a sentence, a list, a
+    number) is the writer's text: no metadata, and it stays in the body
+    (athenaeum#4543).
     """
     m = _FM_RE.match(text)
     if not m:
         return {}, text
     try:
-        meta = _safe_load_frontmatter(m.group(1)) or {}
+        meta = _safe_load_frontmatter(m.group(1))
     except yaml.YAMLError:
+        return {}, text
+    if meta is None:  # an empty block, or one with only a comment
+        meta = {}
+    elif not isinstance(meta, dict):
         return {}, text
     # Coerce identity fields at the YAML boundary. PyYAML loads bare
     # all-decimal hex uids (e.g. ``19052``) and unquoted numeric names
@@ -638,11 +646,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     # filename rendering) expects ``str``. Fixing it here keeps the
     # on-disk dict consistent with the model and removes the need for
     # int-coercion shims further down.
-    if isinstance(meta, dict):
-        for _k in ("uid", "type", "name"):
-            _v = meta.get(_k)
-            if isinstance(_v, int) and not isinstance(_v, bool):
-                meta[_k] = str(_v)
+    for _k in ("uid", "type", "name"):
+        _v = meta.get(_k)
+        if isinstance(_v, int) and not isinstance(_v, bool):
+            meta[_k] = str(_v)
     body = text[m.end() :]
     return meta, body
 
@@ -695,7 +702,9 @@ def aliases_of(meta: Mapping[str, object]) -> list[str]:
     ]
 
 
-def _construct_selective_mapping(block: str, wanted: frozenset[str]) -> dict[str, object]:
+def _construct_selective_mapping(
+    block: str, wanted: frozenset[str]
+) -> dict[str, object] | None:
     """Compose *block* with ``_C_SAFE_LOADER`` and construct only *wanted* keys.
 
     Issue athenaeum#2178 option 1: ``CParser`` (the libyaml-backed scanner+parser,
@@ -719,16 +728,17 @@ def _construct_selective_mapping(block: str, wanted: frozenset[str]) -> dict[str
     practice never uses YAML merge keys, but this keeps the two parsers
     behaviorally identical on the keys they share rather than assuming it).
 
-    Returns ``{}`` for a non-mapping document (a page whose frontmatter block
-    is a bare scalar or list) -- same "nothing to select" shape callers of
-    :func:`parse_frontmatter_selective` already treat as empty.
+    Returns ``{}`` for an empty document, and ``None`` for one that is no mapping (a
+    bare scalar or list): that block is text, not frontmatter.
     """
     assert _C_SAFE_LOADER is not None
     loader = _C_SAFE_LOADER(block)
     try:
         node = loader.get_single_node()
-        if node is None or not isinstance(node, yaml.MappingNode):
+        if node is None or node.tag == "tag:yaml.org,2002:null":
             return {}
+        if not isinstance(node, yaml.MappingNode):
+            return None
         loader.flatten_mapping(node)
         result: dict[str, object] = {}
         for key_node, value_node in node.value:
@@ -791,9 +801,11 @@ def parse_frontmatter_selective(
 
     def _fallback_full_parse() -> dict[str, object] | None:
         try:
-            full = _pure_safe_load(block) or {}
+            full = _pure_safe_load(block)
         except yaml.YAMLError:
             return None
+        if full is None:
+            return {}
         if not isinstance(full, dict):
             return None
         return {k: v for k, v in full.items() if k in wanted}
