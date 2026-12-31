@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from athenaeum import page_names
 from athenaeum.answers import PendingQuestion, parse_pending_questions
 from athenaeum.page_names import name_mark, public_name, was_shortened, with_cut_values
 from athenaeum.privacy_decide import UndecidedText
@@ -993,7 +995,7 @@ def test_a_page_uid_is_looked_up_as_it_was_made(root: Path) -> None:
     made = repeatable_id(store, config, "uid", said)
 
     def looked(*pages: str) -> str:
-        return page_uid(said, pages.__contains__, store=store, config=config, page_type="person")
+        return page_uid(said, pages.__contains__, store=store, config=config)
 
     assert looked(made) == made
     assert looked(said, made) == said  # the uid as it is said comes first
@@ -1068,26 +1070,189 @@ def test_a_flagged_uid_whose_page_went_private_starts_no_public_page(
     assert pages(root) == []
 
 
+def _desk_codes(
+    monkeypatch: pytest.MonkeyPatch, pattern: str = r"zz-[a-z]+-desk"
+) -> dict[str, Any]:
+    """A value rule of the operator's own, so that it can be removed."""
+    from tests.test_privacy_decide import _register, _rule
+
+    _register(monkeypatch, "desk-code", pattern)
+    return _rule("desk", ["desk-code"])
+
+
 @TRANSPORTS
-@pytest.mark.parametrize("fault", ["detector", "key"])
-def test_a_note_whose_page_cannot_be_looked_for_is_kept(
-    root: Path, monkeypatch: pytest.MonkeyPatch, fault: str, batch: bool
+@pytest.mark.parametrize(
+    "today",
+    ["flagged", "listed before", "listed after", "rule removed", "digits alone", "like our own"],
+)
+@pytest.mark.parametrize("store_is", ["there", "away"])
+@pytest.mark.parametrize("name", ["Moss Works", "Lichen Trading"], ids=["same", "other"])
+def test_a_note_for_a_private_page_starts_no_public_page_whatever_is_flagged_today(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    today: str,
+    store_is: str,
+    name: str,
+    batch: bool,
 ) -> None:
-    from athenaeum import page_names
+    from tests.test_page_rules import LABEL_RULE, VAULT_ADAPTER, config, move
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    vault = {"vault": {**VAULT_ADAPTER["vault"], "surface_root": str(disk)}}
+    rules = [LABEL_RULE]
+    uid = SAID_UID
+    if today == "rule removed":
+        rules.append(_desk_codes(monkeypatch))
+        uid = "zz-moss-desk"
+    elif today == "like our own":  # flagged, and in the form athenaeum gives a uid
+        rules.append(_desk_codes(monkeypatch, r"a1b2c3d4"))
+        uid = "a1b2c3d4"
+    elif today == "digits alone":
+        uid = "4155550134"  # a phone number: never replaced, so the page keeps it
+    cfg = config(*rules, adapters=vault, history="none")
+    root = seed(tmp_path / "vault-kb", cfg, pages={})
+    allowed = root / "wiki" / "_pii-allowlist.yml"
+    entry = f"- value: {uid}\n  reason: the desk\n"
+    if today == "listed before":
+        allowed.write_text(entry, encoding="utf-8")
+    note(root, 0, page(json.dumps(uid), "person", "Moss Works", "First."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    (made,) = pages(root)
+    assert made.name.startswith(uid) == (today in ("listed before", "digits alone"))
+    text = made.read_text(encoding="utf-8")
+    made.write_text(text.replace("type: person\n", "type: person\naccess: personal\n"), "utf-8")
+    move(root)
+    assert pages(root) == []
+    if today == "listed after":
+        allowed.write_text(entry, encoding="utf-8")
+    elif today == "rule removed":
+        cfg = config(LABEL_RULE, adapters=vault, history="none")
+        (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    if store_is == "away":
+        disk.rename(tmp_path / "unplugged")
+    later = page(json.dumps(uid), "person", name, "zzlater.")
+    note(root, 1, later.replace("type: person\n", "type: person\naccess: internal\n"))
+
+    for _ in range(2):
+        assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    assert pages(root) == []
+    assert [p for p in (root / "raw").rglob("*.md") if "zzlater" in p.read_text("utf-8")]
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("today", ["listed after", "rule removed"])
+def test_with_the_key_in_the_private_store_and_that_store_away_the_note_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, today: str, batch: bool
+) -> None:
+    from tests.test_page_rules import LABEL_RULE, VAULT_ADAPTER, config, move
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    vault = {"vault": {**VAULT_ADAPTER["vault"], "surface_root": str(disk)}}
+    stored = {**MAPPED["storage"], "adapters": vault}
+    rules = [LABEL_RULE]
+    uid = SAID_UID
+    if today == "rule removed":
+        rules.append(_desk_codes(monkeypatch))
+        uid = "zz-moss-desk"
+    root = seed(tmp_path / "vault-kb", config(*rules, **stored), pages={})
+    note(root, 0, page(json.dumps(uid), "person", "Moss Works", "First."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    (made,) = pages(root)
+    assert (disk / "_attribution" / "_key").is_file()
+    text = made.read_text(encoding="utf-8")
+    made.write_text(text.replace("type: person\n", "type: person\naccess: personal\n"), "utf-8")
+    move(root)
+    assert pages(root) == []
+    if today == "listed after":
+        entry = f"- value: {uid}\n  reason: the desk\n"
+        (root / "wiki" / "_pii-allowlist.yml").write_text(entry, encoding="utf-8")
+    else:
+        changed = config(LABEL_RULE, **stored)
+        (root / "athenaeum.yaml").write_text(yaml.safe_dump(changed), encoding="utf-8")
+    disk.rename(tmp_path / "unplugged")
+    later = page(json.dumps(uid), "person", "Lichen Trading", "zzlater.")
+    note(root, 1, later.replace("type: person\n", "type: person\naccess: internal\n"))
+
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+
+    assert pages(root) == []
+    assert [p for p in (root / "raw").rglob("*.md") if "zzlater" in p.read_text("utf-8")]
+
+
+@TRANSPORTS
+def test_an_uid_with_no_page_anywhere_makes_its_page_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    from tests.test_page_rules import LABEL_RULE, config, move
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = seed(tmp_path / "vault-kb", config(LABEL_RULE), pages={})
+    _made_page(root, monkeypatch, "person", batch).unlink()  # the store has its key
+    move(root)
+    note(root, 1, page("crm-moss-7", "person", "Lichen Trading", "Second."))
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    assert [p.name for p in pages(root)] == ["crm-moss-7-lichen-trading.md"]
+    assert not list((root / "raw").rglob("*.md"))
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("named", [True, False], ids=["named", "no-name"])
+def test_a_flagged_uid_note_is_kept_when_the_key_cannot_be_read(
+    root: Path, monkeypatch: pytest.MonkeyPatch, named: bool, batch: bool
+) -> None:
+    from athenaeum import storage
 
     made = _made_page(root, monkeypatch, "company", batch)
     before = made.read_bytes()
-    note(root, 1, page(json.dumps(SAID_UID), "company", "Moss Works", "Second."))
+    text = page(json.dumps(SAID_UID), "company", "Moss Works", "Second.")
+    note(root, 1, text if named else text.replace("name: Moss Works\n", ""))
 
     def refuses(*_args: Any, **_kwargs: Any) -> Any:
+        raise storage.AttributionKeyError(root / "key", "it cannot be read")
+
+    def no_key(*_args: Any, **_kwargs: Any) -> Any:
         raise UndecidedText("no")
 
     with monkeypatch.context() as patch:
-        patch.setattr(page_names, "repeatable_id" if fault == "key" else "flagged_spans", refuses)
+        patch.setattr(page_names, "stored_key_of", refuses)
+        patch.setattr(page_names, "repeatable_id", no_key)
         compile_store(root, Model({}), patch, batch=batch)
 
     assert pages(root) == [made] and made.read_bytes() == before
     assert len(list((root / "raw").rglob("*.md"))) == 1
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("private", [True, False], ids=["private-place", "none"])
+def test_with_a_key_that_cannot_be_read_a_note_waits_where_a_page_could_be_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private: bool, batch: bool
+) -> None:
+    from athenaeum import storage
+    from tests.test_page_rules import LABEL_RULE, config
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    cfg = config(*([LABEL_RULE] if private else []))
+    root = seed(tmp_path / "vault-kb", cfg, pages={})
+    note(root, 0, page("crm-moss-7", "person", "Moss Works", "First."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    note(root, 1, page("crm-fern-8", "person", "Fern Press", "Second."))
+
+    def refuses(*_args: Any) -> Any:
+        raise storage.AttributionKeyError(root / "key", "it cannot be read")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(page_names, "stored_key_of", refuses)
+        compile_store(root, Model({}), patch, batch=batch)
+
+    assert len(pages(root)) == (1 if private else 2)
+    assert len(list((root / "raw").rglob("*.md"))) == (1 if private else 0)
 
 
 @TRANSPORTS

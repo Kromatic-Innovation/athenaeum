@@ -23,13 +23,21 @@ from athenaeum.models import slugify
 from athenaeum.pii_attribution import AttributionContext, value_key_secret_of
 from athenaeum.privacy_decide import awake_rules, flagged_spans, undecided
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     AccessDenied,
+    AttributionKeyError,
     ClearsUnreadable,
     ConflictError,
+    PrivateStoreAway,
     StorageFacade,
+    ValueKey,
+    key_store_is_away,
     open_value_key,
+    private_page_with,
     root_config,
     stored_allowlist,
+    stored_key_of,
+    whole_page_stores,
 )
 
 log = logging.getLogger(__name__)
@@ -61,6 +69,7 @@ _LINK = re.compile(r"\[\[([^\[\]|#]+)")
 #: How long a mark is; every name with one ends in it, as does the file name.
 _MARK_WIDTH = 8
 _MARKED_FILE = re.compile(rf"(?:^|-)[0-9a-f]{{{_MARK_WIDTH}}}\.md$")
+
 
 _LOCK = threading.Lock()
 _COUNT = [0]
@@ -150,6 +159,10 @@ def repeatable_id(
     key = open_value_key(lambda: value_key_secret_of(store, config))
     if key is None:
         raise undecided("the key for the name of a page cannot be used")
+    return _id_under(key, *about)
+
+
+def _id_under(key: ValueKey, *about: object) -> str:
     return key.exact("\0".join(["page", *map(str, about)]))[:16]
 
 
@@ -159,24 +172,66 @@ def page_uid(
     *,
     store: StorageFacade,
     config: dict[str, Any] | None,
-    page_type: str | None,
     location: str | None = None,
+    private_too: bool = False,
 ) -> str:
     """The uid of the page a note that says *uid* means (athenaeum#4490).
 
     A note taken in as a page with a flagged ``uid`` got a made one (:func:`repeatable_id`),
-    which a later note does not say. *uid* itself comes first. Every lookup of a page by a
-    note's uid goes through here.
+    which a later note does not say. The made one is looked for whether or not the value is
+    flagged today: it may have been listed, or its rule changed. It follows from *uid* and the
+    store's key alone, and nothing is made by looking. Every lookup of a page by a note's uid
+    goes through here.
+
+    *has_page* asks the public index. With *private_too* the pages a rule sent to a private
+    store are asked too, those of the made uid before any other.
+
+    Raises:
+        PrivateStoreAway: with *private_too*, whether a private store has the page cannot be
+            told: the key cannot be read where there is a place for private pages, or is not
+            the key is in a private store that is away.
+        UndecidedText: the key cannot be read and *uid* is flagged today.
     """
-    if not uid or re.fullmatch(r"[0-9]+", uid) or has_page(uid):
+    # Digits alone are another system's identifier and are never replaced (tier0_passthrough).
+    if not uid or re.fullmatch(r"[0-9]+", uid):
+        return uid
+    if not private_too and has_page(uid):
         return uid
     config = config if config is not None else root_config(store)
-    found = flagged_spans(awake_rules(config), uid, page_type, config)
-    if found.failed:
-        raise undecided("a privacy detector failed, so the note's page was not looked for")
-    if not found.spans:
+    private_too = private_too and location in (None, DEFAULT_ADAPTER_NAME)
+
+    def kept(wanted: str) -> bool:
+        if not private_too:
+            return False
+        try:
+            return private_page_with(store, config, wanted) is not None
+        except AccessDenied:
+            return False  # such a caller starts no page at all (:func:`place_of_new_page`)
+
+    if private_too and key_store_is_away(store, config):
+        raise PrivateStoreAway(
+            "the private store that holds the store's key is away, so whether the note's "
+            "page is in it is not known"
+        )
+    try:
+        secret = stored_key_of(store, config)
+    except (AttributionKeyError, AccessDenied):
+        if private_too and whole_page_stores(store, config):
+            raise PrivateStoreAway(
+                "the store's key cannot be read, so whether the note's page is in a private "
+                "store is not known"
+            ) from None
+        found = flagged_spans(awake_rules(config), uid, None, config)
+        if found.failed or found.spans:
+            raise undecided("the key cannot be read, so the note's page was not looked for")
         return uid
-    made = repeatable_id(store, config, "uid", uid)
+    if secret is None:  # no key was ever made, so no uid was
+        return uid
+    made = _id_under(ValueKey(secret), "uid", uid)
+    if kept(made):
+        return made
+    if has_page(uid) or kept(uid):
+        return uid
     return made if has_page(made) else uid
 
 

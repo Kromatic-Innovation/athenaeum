@@ -662,4 +662,4 @@ def test_a_run_over_a_wiki_it_cannot_read_says_so_in_one_line(
     finally:
         (root / "wiki").chmod(0o755)
     said = capsys.readouterr().err
-    assert "cannot be read" in said and "Traceback" not in said
+    assert "a file or folder athenaeum needs cannot be read" in said and "Traceback" not in said

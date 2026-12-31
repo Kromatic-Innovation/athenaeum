@@ -338,9 +338,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise
     except PermissionError:
         # No file name: one may carry a value.
-        root = (args.knowledge_root or Path("~/knowledge")).expanduser()
         print(
-            f"error: the run stopped: a file or folder under {root} cannot be read or "
+            "error: the run stopped: a file or folder athenaeum needs cannot be read or "
             "written by this account",
             file=sys.stderr,
         )

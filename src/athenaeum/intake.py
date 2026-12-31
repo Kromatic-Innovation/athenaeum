@@ -1940,14 +1940,17 @@ def tier0_passthrough(
         target_root = wiki_dir
     # A page made for this uid while it was flagged is its page also after the address
     # was listed (athenaeum#4490).
-    made_for = page_uid(
-        uid,
-        lambda wanted: (target_registry or index).get_by_uid(wanted) is not None,
-        store=store,
-        config=storage.store_config(store),
-        page_type=etype,
-        location=location,
-    )
+    try:
+        made_for = page_uid(
+            uid,
+            lambda wanted: (target_registry or index).get_by_uid(wanted) is not None,
+            store=store,
+            config=storage.store_config(store),
+            location=location,
+            private_too=True,
+        )
+    except storage.ReadOnlySurfaceError:
+        return None  # kept by the step that keeps notes of private pages
     if made_for != uid:
         return None
     private = None

@@ -1070,7 +1070,6 @@ def process_one(
             lambda wanted: index.get_by_uid(wanted) is not None,
             store=store,
             config=config,
-            page_type=str(raw_meta.get("type", "") or "") or None,
             location=wiki_location,
         )
         bound_path = index.get_by_uid(uid_bind_value)

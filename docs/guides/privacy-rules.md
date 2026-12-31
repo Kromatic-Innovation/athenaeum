@@ -405,7 +405,10 @@ the same way, unless they are those of a page that `wiki/_index.md` names, which
 stricter label is not. A merge leaves a `[[link]]` or a markdown link to such a page as it is. A `uid` of digits alone is an identifier and stays; one
 that a rule flags as an address, or as a phone number written with `+`, spaces, brackets, dots or
 hyphens, is replaced by a made one, because it starts the file name. A later note that says the
-old `uid` finds the page again. A link that uses the old `uid` does not.
+old `uid` finds the page again, also after its rule was changed or the address was listed. A link
+that uses the old `uid` does not. The made `uid` follows from the old one and the store's key, so
+keep that key file, `_attribution/_key` in your private location, in your backup: without it,
+notes with an address as `uid` can start a new page.
 
 A shortened name never leads to another page: two notes that name different people "Ann Reed" and
 a number get two pages, and so do two notes about the same one. No later note joins such a page by
@@ -807,7 +810,8 @@ The list is made at the end of each run and holds no names, only hashes. It is i
 cache directory, in `storage_moves/`. **If you clear the cache while the location is away, this
 machine no longer knows which pages are there, and a note can start a public page for one of
 them.** The next run with the location connected makes the list again. When the list is damaged,
-notes wait until every location your rules name is there. When you have deleted the folder
+cannot be read, or something that is no regular file stands in its place, notes wait until every
+location your rules name is there. When you have deleted the folder
 `whole-pages/` for good, make an empty one, or those notes wait for ever. Another machine that
 never had the location has no such list.
 

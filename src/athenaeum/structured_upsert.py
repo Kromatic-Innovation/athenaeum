@@ -492,14 +492,11 @@ def kept_for_private_store(
         if meta:
             uid = page_uid(
                 uid,
-                lambda wanted: (
-                    index.get_by_uid(wanted) is not None
-                    or storage.private_page_with(store, config, wanted) is not None
-                ),
+                lambda wanted: index.get_by_uid(wanted) is not None,
                 store=store,
                 config=config,
-                page_type=str(meta.get("type") or "") or None,
                 location=location,
+                private_too=True,
             )
             if uid:
                 meta["uid"] = uid
@@ -561,7 +558,6 @@ def tier0_structured_upsert(
         lambda wanted: index.get_by_uid(wanted) is not None,
         store=store,
         config=config,
-        page_type=etype or None,
         location=location,
     )
     if uid:

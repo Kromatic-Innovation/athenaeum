@@ -97,7 +97,6 @@ def _pinned(
         has_page,
         store=store,
         config=config,
-        page_type=str(meta.get("type", "") or "") or None,
         location=location,
     )
 

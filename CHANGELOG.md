@@ -367,10 +367,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
-- `athenaeum run` that has no right to a file or folder of the knowledge folder ends with one
+- `athenaeum run` that has no right to a file or folder it needs ends with one
   line and exit 1, not a traceback. `doctor` warns when something that is no file stands in
   place of `wiki/_pii-allowlist.yml`. A later note finds the page made for a flagged `uid` also
-  after that address was put on the allowlist (athenaeum#4490).
+  after that address was put on the allowlist or its rule was changed, and that page counts also
+  when it has left the wiki for a private store, so no public page is started. Where there is a
+  place for private pages and the store's key cannot be read, a note with a `uid` of another
+  system waits. A list of private places that cannot
+  be read, or is no regular file, is taken as damaged: the notes that may need it wait, and the
+  run does not stop (athenaeum#4490).
 
 - **A note nothing is made from leaves a trace in batch mode too** (athenaeum#4542). In `--batch-mode` a note the classifier assigned to nothing was deleted without a row in the drop ledger, so `athenaeum drops restore` could not find it, a note with a stricter label also got no card, and `librarian.drop_action: quarantine` was not applied. Both ways of running now write the same row and card. Also, the synchronous run checks whether a label changed before it checks a page for held values, as batch does, so a page that is not written records no hold.
 - A do-not-email mark counts on whichever contact record of a person it is. Versions up to 0.39.1
