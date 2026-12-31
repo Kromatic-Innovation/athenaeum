@@ -467,6 +467,11 @@ _WHERE_TO_READ = (
     "The list of open decisions with include_sensitive=true shows the value, and what a model "
     "took it for if it said so."
 )
+#: The allowlist is synced, so it lets nothing back on a page.
+_ALLOWLIST = (
+    "An entry in wiki/_pii-allowlist.yml counts for later notes only and does not answer this: "
+    "answer `not private` as well."
+)
 
 
 def _single_words(
@@ -493,7 +498,8 @@ def _single_words(
             "Answer `reject`: no rule is added. This value stays private.\n"
             "Answer `not private`: no rule is added, and the value may stand on this page. "
             "That is written down now; the value itself is not back on the page yet.\n"
-            f"Without an answer no rule is added and the value stays private.{listed}",
+            f"{_ALLOWLIST}\n"
+        f"Without an answer no rule is added and the value stays private.{listed}",
             f"withheld field, {page}",
         )
     kind = f"rule {one.cards.rule}, {_field_words(one, config)}"
@@ -505,6 +511,7 @@ def _single_words(
         "Answer `private`: the value stays off this page, and nobody asks again.\n"
         "Answer `not private`: the value may stand on this page. That is written down now; "
         "the value itself is not back on the page yet.\n"
+        f"{_ALLOWLIST}\n"
         f"Without an answer the value stays private.{listed}",
         f"withheld value, {page}",
     )
@@ -641,6 +648,7 @@ def _group_words(
         f"Answer `not private`: these {len(ones)} may stand on this page. That is written "
         "down now; the values themselves are not back on the page yet.\n"
         "Answer `one by one`: you get a question for each value.\n"
+        f"{_ALLOWLIST}\n"
         f"Without an answer the values stay private. (list {_list_mark(key, ones)})",
         page,
     )

@@ -161,8 +161,8 @@ Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a 
 hash of the value, never the value. It holds for that page only, and it goes along when
 the page is merged into another or split into sub-pages. A value listed in
 `wiki/_pii-allowlist.yml` is cleared on every page for as long as the entry is there, also when
-the librarian called it private before. A pointer that is already on a page stays, and so does
-the question about it; the value is kept when a note brings it in again. Only a person's answer or entry makes such a row, apart
+the librarian called it private before. The entry counts for later notes only: a pointer that is
+already on a page stays, and so does the question about it. Answer that one `not private` as well. Only a person's answer or entry makes such a row, apart
 from the page's own name. A row that says a model wrote it counts for nothing. If the file is
 damaged, no clear in it counts until it is repaired, so values are held back, not published.
 

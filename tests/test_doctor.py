@@ -254,6 +254,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "removed_config_keys",
         "placement_conflicts",
         "trust_policy",
+        "privacy_questions",
         "unmarked_vault_locations",
         "undeclared_vault_data",
         "storage_history",
@@ -272,6 +273,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
     }
     failed = [r for r in results if r.status == "fail"]
     assert not failed, failed
+    assert next(r for r in results if r.name == "privacy_questions").status == "ok"
     assert doctor.exit_code(results) == 0
 
 
