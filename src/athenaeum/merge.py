@@ -126,15 +126,19 @@ from athenaeum.models import (
     parse_supersedes,
     render_frontmatter,
     safe_source_ref,
+    slugify,
     validity_bound_str,
 )
 from athenaeum.pii_attribution import AttributionContext, build_attribution_context
 from athenaeum.privacy_decide import (
+    PublicName,
     UndecidedText,
     held_memory,
+    public_name,
     remember_held,
     settle_parts,
     starting,
+    with_cut_values,
 )
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.run_settings import resolve_heartbeat_interval
@@ -296,6 +300,8 @@ class MergedWikiEntry:
     # Not rendered into wiki frontmatter; kept off the public docstring in
     # render_merged_entry by only touching ``sources``/``origin_scopes``.
     resolved_members: list[AutoMemoryFile] = field(default_factory=list)
+    #: The names of members that are not shown, because a flagged value is in them.
+    hidden_names: frozenset[str] = frozenset()
 
     @property
     def filename(self) -> str:
@@ -1307,7 +1313,9 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
         "origin_scopes": list(entry.origin_scopes),
         "sources": list(entry.sources),
     }
-    aliases = [n for n in entry.member_names if n != entry.topic_slug]
+    aliases = [
+        n for n in entry.member_names if n != entry.topic_slug and n not in entry.hidden_names
+    ]
     if aliases:
         meta["aliases"] = aliases
     # Issue athenaeum#261: mark the entry as a retired-on-move long-term memory.
@@ -1671,6 +1679,22 @@ def merge_clusters_to_wiki(
                 continue
             kept.append(entry)
         entries = kept
+
+    for entry in entries:
+        # The name of a memory's page has no value nobody cleared either (athenaeum#4000).
+        def public(name: str, entry: MergedWikiEntry = entry) -> PublicName:
+            return public_name(
+                name, store=store, config=resolved_config, page_type="auto-memory"
+            )
+
+        try:
+            named = public(entry.topic_slug)
+            if named.cut:
+                entry.topic_slug = slugify(named.name)
+                entry.body = with_cut_values(entry.body, named.cut)
+            entry.hidden_names = frozenset(n for n in entry.member_names if public(n).cut)
+        except UndecidedText:
+            pass  # the same detector holds the page when it is written
 
     # Topic-slug collisions: if two clusters derive the same slug, suffix
     # each after the first with a short cluster_id tail so filenames stay

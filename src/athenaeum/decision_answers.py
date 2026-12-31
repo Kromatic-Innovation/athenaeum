@@ -1358,7 +1358,8 @@ class LiveQueue:
             state_digest_for,
             template_presentation,
         )
-        from athenaeum.decision_presentations import load_presentations, stored_presentation
+        from athenaeum.decision_presentations import load_presentations
+        from athenaeum.decisions import stored_framing
 
         if self._stale:
             self._views.clear()
@@ -1370,7 +1371,7 @@ class LiveQueue:
             item = self._view(with_proposal).get((decision_type, decision_id))
             if item is None:
                 continue
-            presentation = stored_presentation(stored, decision_id, state_digest_for(item))
+            presentation = stored_framing(stored, item)
             if remote:
                 item = self._view(with_proposal, remote).get((decision_type, decision_id))
                 if item is None:

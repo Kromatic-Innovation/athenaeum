@@ -176,7 +176,7 @@ from athenaeum.page_description import (
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
-from athenaeum.privacy_decide import settle_text
+from athenaeum.privacy_decide import public_line, public_name, settle_text, with_cut_values
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
     UNTRUSTED_DATA_CLAUSE,
@@ -2239,6 +2239,31 @@ class CreateNameGateOutcome:
     folded: tuple[str, ...] = ()
 
 
+def _with_public_name(
+    c: ClassifiedEntity, index: "EntityIndex | None", config: dict[str, Any] | None
+) -> ClassifiedEntity:
+    """*c* without the flagged values nobody cleared in its name (athenaeum#4000).
+
+    Not when a page has that very name: that one keeps it, and the note is for it. What was
+    cut is said in the observations, so that the page still gets it, behind a pointer.
+    """
+    if index is None or index.store is None or index.lookup(c.name) is not None:
+        return c
+    named = public_name(
+        c.name,
+        store=index.store,
+        config=config,
+        page_type=c.entity_type or None,
+        location=index.location,
+    )
+    if not named.cut:
+        return c
+    observations = c.observations
+    if observations.strip():
+        observations = with_cut_values(observations, named.cut)
+    return replace(c, name=named.name, observations=observations, cut_from_name=named.cut)
+
+
 def gate_create_name_classifications(
     classified: list[ClassifiedEntity],
     raw_ref: str,
@@ -2410,6 +2435,7 @@ def gate_create_name_classifications(
                 continue
             kept.append(c)
             continue
+        c = _with_public_name(c, index, config)
         try:
             validate_create_name(
                 c.name,
@@ -5632,6 +5658,18 @@ def tier3_entity_from_response(
             "before any page content was emitted"
         )
     entity = tier3_entity_from_text(action, text, usage=usage, config=config)
+    cut = action.cut_from_name
+    if not cut and attribution_context is not None and attribution_context.store is not None:
+        # A batch an older version sent off still has the name as it was.
+        named = public_name(
+            entity.name,
+            store=attribution_context.store,
+            config=attribution_context.config,
+            page_type=entity.type or None,
+            location=attribution_context.location,
+        )
+        entity.name, cut = named.name, named.cut
+    entity.body = with_cut_values(entity.body, cut)
     if _not_for_the_wiki(entity, config, attribution_context):
         return entity
     scrubbed_body = _scrub_prose_compile_body(
@@ -5644,6 +5682,10 @@ def tier3_entity_from_response(
     )
     if scrubbed_body is not None:
         entity.body = scrubbed_body
+    if attribution_context is not None and entity.description:
+        entity.description = public_line(
+            entity.description, entity.body, context=attribution_context, page_type=entity.type
+        )
     return entity
 
 

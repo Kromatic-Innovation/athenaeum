@@ -9,7 +9,8 @@ addresses, phone numbers and street addresses in what athenaeum writes on a page
 
 | | Up to 0.39.1 | From 0.40 |
 | --- | --- | --- |
-| Email address or phone number on a page the librarian writes | Cut out with nothing in its place, also a shop's own number | Moved to a private record, with a pointer where it stood |
+| Email address or phone number on a page the librarian writes | Cut out with nothing in its place, also a shop's own number, and kept in a private suspect file (`athenaeum attribution`) | Moved to a private record, with a pointer where it stood |
+| One of them in the name of a new page | Stayed in the name, the file name and the index | Cut out of the name; in the text a pointer |
 | The same in a note that is taken in as it is | Stayed on the page | Moved in the same way |
 | Street address | Stayed on the page | Moved in the same way |
 | A value listed in `wiki/_pii-allowlist.yml` | Cut out by the librarian as well | Stays on the page |
@@ -22,7 +23,9 @@ answer the value stays private, and nothing else waits for you.
 To get fewer questions, list what you know to be public, such as your own switchboard, in
 `wiki/_pii-allowlist.yml` before the first run.
 
-Pages you have already are not touched by the upgrade, and nobody asks about them.
+Pages you have already are not touched by the upgrade, and nobody asks about them. But when the
+librarian next merges something into one of them, it goes over the whole text, so the values that
+stood there before leave too, each with a question.
 `athenaeum privacy settle --all --dry-run` counts the flagged values on them. Without `--dry-run`
 it takes every value off that you have not cleared, so expect up to one question for each value it
 counted, less those the model calls private and those that are asked about together. See

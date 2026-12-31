@@ -133,6 +133,8 @@ _SOURCE = "privacy:"
 _FIELD_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 #: The name of a field that may be shown; that of one inside another has dots.
 _SHOWN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
+#: The fingerprint of a question.
+_MARK = re.compile(r"[0-9a-f]{16}")
 _HIDDEN_PAGE = "a page whose name is not shown"
 #: More undecided values of one rule than this on one page are one question.
 _MOST_SINGLE = 3
@@ -575,7 +577,8 @@ def _shows(
         return False
     description = _FORMER.sub("", question.description)
     shown = (question.question, description, question.entity)
-    wanted = question_as_read(*_words(question, ones, key, config))
+    asked, text, entity = question_as_read(*_words(question, ones, key, config))
+    wanted = (asked, _FORMER.sub("", text), entity)  # a page can be called that
     return all(a.split() == b.split() for a, b in zip(shown, wanted, strict=True))
 
 
@@ -881,21 +884,23 @@ def _raise_due(
     return raised
 
 
-def unasked_count(store: StorageFacade, config: dict[str, Any] | None) -> int:
-    """How many values wait for the owner behind a pointer on a page while no question in the
-    queue is about them. Reads only. A run leaves none."""
+def unasked_count(store: StorageFacade, config: dict[str, Any] | None) -> tuple[int, int]:
+    """How many values wait behind a pointer on a page while no question in the queue is about
+    them, and how many wait for the next run to read an answer that is in the queue file.
+    Reads only. A run leaves none of the first."""
     pointers = _Pointers(store, config)
-    in_queue = {question.fingerprint for question in _privacy_questions(store)}
-    count = 0
+    in_queue = {q.fingerprint: q.answered for q in _privacy_questions(store)}
+    count = unread = 0
     for _, card in _every_card(store, config):
         for ref, status in card.statuses.items():
             if not _undecided(status) or status.startswith(WAITING):
                 continue
             if status.startswith(ASKED) and status.removeprefix(ASKED) in in_queue:
+                unread += in_queue[status.removeprefix(ASKED)]
                 continue
             pages = pointers.carriers(card.record_id, [ref])
             count += any(not page.retired for page in pages.values())
-    return count
+    return count, unread
 
 
 def _asked_now(store: StorageFacade, config: dict[str, Any] | None) -> set[str]:
@@ -937,6 +942,11 @@ def settle_question(
         if settled_before(store, config, question):
             return "applied", JOINED
         return "refused", "the value is still to be decided about"
+    if not _MARK.fullmatch(question.fingerprint):
+        return "stale", (
+            "the question has lost its fingerprint line, so nobody knows which value it is about. "
+            "Delete it from wiki/_pending_questions.md; the next run asks again"
+        )
     verdict = read_privacy_verdict(question.conflict_type, answer)
     if verdict is None:
         words = privacy_verdicts(question.conflict_type)
@@ -985,6 +995,8 @@ def settled_before(
     """Whether no value waits for the answer to *question* any more, as far as the records
     can be read. Its text may have been changed, so this gives no right to anything."""
     asked = f"{ASKED}{question.fingerprint}"
+    if not _MARK.fullmatch(question.fingerprint):
+        return False
     try:
         every = list(every_cards(store, config, _key_or_none_needed(store, config)))
         return any(cards.any() for cards in every) and not any(

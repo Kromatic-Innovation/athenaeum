@@ -1182,8 +1182,8 @@ _QUESTION_FRAMING: dict[str, dict[str, Any]] = {
             "it was."
         ),
         "rationale": (
-            "A model could not tell whether the value is what the privacy rule describes. "
-            "Only a person may say that it can be public."
+            "A privacy rule flagged the value, and no model may decide that it can stay on the "
+            "page. Only a person may say that it can be public."
         ),
         "job": "Decide whether a value the librarian took off a page is private.",
     },
@@ -1197,8 +1197,8 @@ _QUESTION_FRAMING: dict[str, dict[str, Any]] = {
             "they were."
         ),
         "rationale": (
-            "A model could not tell whether the values are what the privacy rule describes. "
-            "Only a person may say that they can be public."
+            "A privacy rule flagged the values, and no model may decide that they can stay on "
+            "the page. Only a person may say that they can be public."
         ),
         "job": "Decide whether values the librarian took off a page are private.",
     },

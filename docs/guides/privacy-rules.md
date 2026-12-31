@@ -2,12 +2,12 @@
 
 # Privacy rules
 
-A privacy rule says what one kind of private information is and the one place it
-goes. When the librarian compiles a page, it looks at each value a rule's detectors
-flag. What the rule describes goes to its private place, and so does what nobody has decided
-about: **a model takes values off a page, and only you let one stay**. `to.in` is not about matches: it
-applies to the named frontmatter field of new notes. A rule with `select` is about
-[whole pages](#keep-whole-pages-in-a-private-store).
+A privacy rule says what one kind of private information is and the one place it goes. When the
+librarian compiles a page, it looks at each value a rule's detectors flag. What the rule describes
+goes to its private place, and so does what nobody has decided about: **a model takes values off a
+page, and only you let one stay**. `to.in` is not about matches: it applies to the named
+frontmatter field of new notes. A rule with `select` is about [whole
+pages](#keep-whole-pages-in-a-private-store).
 
 ## Write a rule
 
@@ -70,8 +70,7 @@ description and the page. Each value ends as one of these:
   shows the value to a caller who may read that place. A caller who may not gets
   `[sensitive:contact-details — value withheld]`, the same text for every value.
 - **clear**: you said that it may stay, by an answer or an entry in
-  `wiki/_pii-allowlist.yml`. It stays on the page. So does an address that is the page's own
-  name.
+  `wiki/_pii-allowlist.yml`. It stays on the page.
 - **unsure**: everything else, also what the librarian finds harmless. The value leaves the
   page as a match does, with a pointer, and you are asked. It stays private until you answer.
   See [When nobody is sure](#when-nobody-is-sure).
@@ -157,22 +156,22 @@ A **matched** email address or number whose owner is not clear is also set aside
 about is not: it has its record, and the question below. Suspects from before stay as they
 are, and the `attribution` commands work on them as before.
 
-Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed
-hash of the value, never the value. It holds for that page only, and it goes along when
-the page is merged into another or split into sub-pages. A value listed in
-`wiki/_pii-allowlist.yml` is cleared on every page for as long as the entry is there, also when
-the librarian called it private before. The entry counts for later notes only: a pointer that is
-already on a page stays, and so does the question about it. Answer that one `not private` as well. Only a person's answer or entry makes such a row, apart
-from the page's own name. A row that says a model wrote it counts for nothing. If the file is
-damaged, no clear in it counts until it is repaired, so values are held back, not published.
+Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed hash of the
+value, never the value. It holds for that page only, and it goes along when the page is merged
+into another or split into sub-pages. A value listed in `wiki/_pii-allowlist.yml` is cleared on
+every page for as long as the entry is there, also when the librarian called it private before.
+The entry counts for later notes only: a pointer that is already on a page stays, and so does the
+question about it. Answer that one `not private` as well. Only a person's answer or entry makes
+such a row. A row that says a model wrote it counts for nothing. If the file is damaged, no clear
+in it counts until it is repaired, so values are held back, not published.
 
 The librarian makes one model call for a compiled text that has flagged values without a
 decision, and none for any other. That is one call for a page.
 
 The librarian answers "private", or that it is not sure. When it finds that the page shows a
 value to be something else, such as the shop's telephone number, that counts as not sure too. It
-then says in a few words what it takes the value for and copies the words of the page that say
-so. You see both with the question. athenaeum checks only that these words are on the page. No
+then names the words of the page that show it, and you see them with the question. athenaeum
+checks only that they are on the page, and blanks every other flagged value in them. No
 setting lets a model decide that a value may stay: when that was tried, no question and no model
 was good enough at it (`tests/evals/README.md` has the results).
 
@@ -192,12 +191,13 @@ but it is checked, as the next section says.
 ## When nobody is sure
 
 A flagged value that nobody has decided about is private from the same compile on. When the
-librarian does not call it private, you get one question for it on each page, in the same queue as the others (`athenaeum decisions list`). It names
-the page, the rule and the kind of value, never the value; `read_entity` with
-`include_sensitive=true` shows that. `athenaeum decisions list --include-sensitive` shows the
-value too and, when the librarian took it for something harmless, what for: "A model's view, not
-checked: the page seems to say it is the shop's telephone number", with the words of the page.
-It is a hint and can be wrong. Who may not read the value sees neither. The answers:
+librarian does not call it private, you get one question for it on each page, in the same queue as
+the others (`athenaeum decisions list`). It names the page, the rule and the kind of value, never
+the value; `read_entity` with `include_sensitive=true` shows that. `athenaeum decisions list
+--include-sensitive` shows the value too and, when the librarian took it for something harmless,
+the words that made it think so: `The page's words, chosen by a model and checked by nobody:
+"..."`. They are a hint and can be wrong or put there by somebody. Who may not read the value sees
+neither. The answers:
 
 - `private`: the value stays off this page and nobody asks again, also when an allowlist entry
   covers it.
@@ -227,8 +227,8 @@ The questions, their text included, are read from `wiki/_pending_questions.md`, 
 with your store. So before `not private` or `approve` counts, athenaeum works out from its private
 records and your pages what the question has to say and compares every word. If anything differs,
 your answer is refused as `stale`, nothing is written down, and the question is put right; read it
-again. The values and the model's view beside a question come from the private records, not from
-that file.
+again. The values and the words of the page beside a question come from the private records, not
+from that file.
 
 Without an answer the value stays private, for good. No model is asked about it any more.
 Only a person can answer: an agent, triage and a client over HTTP cannot.
@@ -271,6 +271,24 @@ written down, and the question is open for the new page. `private` counts wherev
 When no model answered, you are not asked yet. Later runs ask a model again. Only replies that
 could not be used count, not failed calls or limits, and after three of them the question goes
 to you. `athenaeum privacy holds` says how many values wait for a model and how many for you.
+
+### Names of pages
+
+A page's name is its file name too, and it stands in the index and in links, where no pointer can.
+So a flagged value is cut out of a name before a page is made, whether the librarian names it, a
+note brings the name or you rename a page: "Home of Ann: +1 415 555 0134" becomes "Home of Ann".
+When less than two words are left, the page gets a name like "Unnamed company 3f9a2c41". The last
+part is made from the value with your store's key and does not tell it; notes that name the same
+thing the same way meet on one page. In the text and heading of the page the value leaves a
+pointer, and you get the usual question. A value that was only in the name is put at the end of the
+text for that.
+
+After `not private` the value is back in the text and the heading, not in the name. To have it in
+the name, list it in `wiki/_pii-allowlist.yml` and rename the page:
+
+    athenaeum entity rename --uid <uid> --name "Home of Ann: +1 415 555 0134" --apply
+
+Only the allowlist lets a value into a name. Pages you have already keep the names they have.
 
 ### Frontmatter fields
 
@@ -340,9 +358,6 @@ it had, and what it was to be written from stays where it is.
   grows to 20 hours, so a nightly run finds it due; an auto-memory page is tried on each
   nightly run. `athenaeum privacy holds` then also names the note itself, but an auto-memory
   page not when its name may have a flagged value in it.
-- When the librarian decided and the decision could not be written down, it is asked twice
-  more, and after that once every 20 hours or more. The log and `athenaeum privacy holds`
-  (`decision-not-recorded`) say so.
 - When another page of the same note was written, that page gets the note again on each
   try. So a try that failed for one of these reasons is made three times at most; then the
   note is set aside as any that keeps failing, until you edit it. A change that decides
@@ -354,13 +369,13 @@ it had, and what it was to be written from stays where it is.
 - A rename, a split or a merge stops before it changes a page.
 - An undo that would bring such a value back restores nothing.
 
-A value that is already in the text of a page does not hold a later change to that page.
-It does hold the page when its text would go to a new page, as in a rename that changes the
-file name. `athenaeum privacy settle <uid>` has the librarian decide about the values on a
-page that is already there, and `athenaeum privacy settle --all` about every page. Both ask
-the model, and **every flagged value that you have not cleared leaves the page**, with a question
-for you when the model does not call it private. When it
-does not answer, the page is left as it is. With `--dry-run` they count the values and write nothing.
+A value that is already in the text of a page does not hold a later change to that page. It does
+hold the page when its text would go to a new page, as in a rename that changes the file name.
+`athenaeum privacy settle <uid>` has the librarian decide about the values on a page that is
+already there, and `athenaeum privacy settle --all` about every page. Both ask the model, and
+**every flagged value that you have not cleared leaves the page**, with a question for you when
+the model does not call it private. When it does not answer, the page is left as it is. With
+`--dry-run` they count the values and write nothing.
 
 A page you have had for a long time can be held in this way after an upgrade, because newer
 versions find more ways to write a phone number. Nothing on the page has changed. Run
@@ -383,19 +398,18 @@ What is not checked:
 
 - The frontmatter, and the lists of questions and merges. Only the text under the
   frontmatter is.
-- File names. A page called `ann-example-com.md` is written.
-- An address or a number that is the page's own name. It may also stand in the text of that
-  page, because its name shows it already.
+- File names. A page called `ann-example-com.md` is written, when its name is not one the rules
+  flag, or when it was made in another way than the ones [above](#names-of-pages).
 - Pages set aside, such as the copies in `wiki/_type_rejected/`. Search does not show them.
 - Pages that arrive by git, through a pull or a sync.
 
 ## Values that are not kept at all
 
 A `storage.routes` entry with `to: []` stores a field nowhere. A flagged value whose field is
-stored nowhere for that page is **discarded**: it is cut before the model is asked,
-nothing keeps it, nobody is asked about it, and the run summary counts it. A page the
-librarian writes is not held for it; one written in another way is. One such rule is enough, also when another rule that flags the
-same value keeps it, and an entry for `page_type: "*"` covers pages with no `type:` too.
+stored nowhere for that page is **discarded**: it is cut before the model is asked, nothing keeps
+it, nobody is asked about it, and the run summary counts it. A page the librarian writes is not
+held for it; one written in another way is. One such rule is enough, also when another rule that
+flags the same value keeps it, and an entry for `page_type: "*"` covers pages with no `type:` too.
 
 ```yaml
 privacy:
@@ -528,18 +542,17 @@ outside it is not: another machine then sees the page leave `wiki/`, and does no
 A later note about a page that has moved does not change the page, and does not start a second
 one: the note stays in `raw/`. A note with the page's `uid` in its frontmatter is recognised
 without a model call. Any other is recognised by the name or alias the model reads in it, which
-takes model calls. After three tries a note is left until you change it. A note that also
-changed a public page is left after the first, so its text is not added there twice. **If you
-edit that note it is tried again, and adds its public text again.** Add its private part to the
-private page yourself and delete the note.
-`athenaeum doctor` counts the notes that are left, in live and batch mode. A note sent out in a batch before the page
-moved is asked about again when it may be about that page. A note that calls the page's subject by a
-name the page does not have can start a new public page. A merge or a correction that would
-start a public copy is refused. With such pages, or a rule for them, a merge that makes a new
-page with a `uid` can be approved only by someone who may read every private location: anyone
-else gets one and the same refusal, whether there is a private page with that `uid` or not.
-Someone who may add notes or approve merges can still notice that no public page appears for a
-name or `uid`, and guess that there is a private one.
+takes model calls. After three tries a note is left until you change it. A note that also changed
+a public page is left after the first, so its text is not added there twice. **If you edit that
+note it is tried again, and adds its public text again.** Add its private part to the private page
+yourself and delete the note. `athenaeum doctor` counts the notes that are left, in live and batch
+mode. A note sent out in a batch before the page moved is asked about again when it may be about
+that page. A note that calls the page's subject by a name the page does not have can start a new
+public page. A merge or a correction that would start a public copy is refused. With such pages,
+or a rule for them, a merge that makes a new page with a `uid` can be approved only by someone who
+may read every private location: anyone else gets one and the same refusal, whether there is a
+private page with that `uid` or not. Someone who may add notes or approve merges can still notice
+that no public page appears for a name or `uid`, and guess that there is a private one.
 
 athenaeum does not commit a note in `raw/` that a rule may pick:
 
@@ -642,10 +655,10 @@ A `storage.routes` entry with `sensitivity_class` (with
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
 the same. From 0.42.0, routing values on a pattern match is refused.
 
-**Do not remove a class route yet.** Rules act on the text of pages, and on the fields new
-notes bring along. A class route also covers raw notes, the fields of pages that are there
-and the lists of questions and merges. Keep the route until a release says rules cover those too. `in:` already applies to
-the named frontmatter field of new notes.
+**Do not remove a class route yet.** Rules act on the text of pages, and on the fields new notes
+bring along. A class route also covers raw notes, the fields of pages that are there and the lists
+of questions and merges. Keep the route until a release says rules cover those too. `in:` already
+applies to the named frontmatter field of new notes.
 
 When you switch, set the class's action to `"off"`, with the quotes. Without them
 YAML reads `off` as false, which is refused:

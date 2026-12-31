@@ -71,10 +71,8 @@ from athenaeum.provider import (
 from athenaeum.storage import (
     ASKED,
     BY_ALLOWLIST,
-    BY_NAME_FIELD,
     DECISIONS,
     DEFAULT_ADAPTER_NAME,
-    NOT_RECORDED,
     NUMBER_FIELD,
     STATE_BESIDE,
     STATE_MATCHED,
@@ -87,7 +85,6 @@ from athenaeum.storage import (
     AccessDenied,
     Cards,
     Checked,
-    Clear,
     Clears,
     ClearsUnreadable,
     ConflictError,
@@ -98,7 +95,6 @@ from athenaeum.storage import (
     Span,
     ValueKey,
     allowed_values,
-    append_clears,
     field_destination,
     flagged_spans,
     is_sensitive,
@@ -111,6 +107,7 @@ from athenaeum.storage import (
     recent_holds,
     reconcile_allowlist,
     rule_revision,
+    stored_allowlist,
 )
 
 if TYPE_CHECKING:
@@ -131,8 +128,11 @@ __all__ = [
     "deciding",
     "held_memory",
     "parse_decision",
+    "public_line",
+    "public_name",
     "remember_held",
     "settle_note",
+    "with_cut_values",
     "settle_parts",
     "settle_text",
     "starting",
@@ -156,7 +156,7 @@ _WINDOW_CHARS = 400
 _TEXT_MAX_CHARS = 12_000
 _VALUES_MAX_CHARS = 8_000
 #: The longest words about a value the owner is shown: the model's own, and the page's.
-_AS_MAX_CHARS, _WORDS_MAX_CHARS = 120, 400
+_WORDS_MAX_CHARS = 400
 #: How the letters of a script that puts spaces between words are named.
 _SPACED_SCRIPTS = (
     "LATIN ", "GREEK ", "CYRILLIC ", "ARMENIAN ", "GEORGIAN ", "HEBREW ", "ARABIC ",
@@ -244,10 +244,9 @@ class _Decider:
     #: be decided about at all.
     missed: str = ""
     failed: bool = False
-    #: Since :func:`starting`: whether a recorded decision could not be read, or one that was
-    #: made not be written down, so that a value is undecided for no reason of its own.
+    #: Since :func:`starting`: whether a recorded decision could not be read, so that a value
+    #: is undecided for no reason of its own.
     unread: bool = False
-    unwritten: bool = False
     #: The damaged cards this run has warned about.
     warned: set[str] = field(default_factory=set)
 
@@ -293,7 +292,7 @@ def starting() -> None:
     decider = _DECIDER.get()
     if decider is not None:
         decider.missed, decider.failed = "", False
-        decider.unread = decider.unwritten = False
+        decider.unread = False
 
 
 def was_held() -> tuple[Checked, ...]:
@@ -304,17 +303,13 @@ def was_held() -> tuple[Checked, ...]:
     return (*recent_holds(), *unread)
 
 
-def remember_held(
-    memory: HeldMemory, *, subject: str, digest: str | None, written: bool = False
-) -> bool:
+def remember_held(memory: HeldMemory, *, subject: str, digest: str | None) -> bool:
     """Let *memory* know what :func:`was_held` for *subject*, made from bytes with the
     SHA-256 *digest*.
 
     ``False``, and nothing is remembered, when it is to be tried again without a change:
     nobody answered the question about its values, or a detector or a record of a decision
-    failed. Such a failure may be over next time. Where a decision could not be written down,
-    each try costs a question, so that is remembered for a while, but not when another page
-    of the note was *written*: it would get the note again.
+    failed. Such a failure may be over next time.
     """
     decider = _DECIDER.get()
     found = was_held()
@@ -324,15 +319,9 @@ def remember_held(
         memory.report(subject, UNREADABLE, found, counted=True)
     elif decider.unread:
         memory.report(subject, DECISIONS, found, counted=False)
-    elif decider.unwritten:
-        memory.report(subject, NOT_RECORDED, found, counted=False)
     if digest is None or decider.missed == NO_REPLY or decider.unread:
         return False
-    if decider.unwritten and written:
-        return False
-    return memory.remember(
-        subject, digest, found, answered=not decider.missed, recorded=not decider.unwritten
-    )
+    return memory.remember(subject, digest, found, answered=not decider.missed)
 
 
 # ---------------------------------------------------------------------------
@@ -485,24 +474,38 @@ def _plain(given: Any, limit: int) -> str:
     return text if len(text) <= limit else ""
 
 
-def _seems(entry: Mapping[str, Any], excerpt: str, others: Iterable[str]) -> str:
-    """What a "clear" says about its value, when the words it gives are in *excerpt*, the
-    text the model was sent. Without *others*, the other flagged values: whoever may read
-    this one may not read those."""
-    said = _plain(entry.get("as"), _AS_MAX_CHARS)
+def _seems(
+    entry: Mapping[str, Any], excerpt: str, own: Flagged, rules: Sequence[PrivacyRule]
+) -> str:
+    """The words of the page a "clear" gives for the value *own*, when they are in *excerpt*,
+    the text the model was sent. Nothing the model says itself is kept.
+
+    Every other flagged value is blanked, in any spelling, and what is left of one that the
+    words cut in two: whoever may read this value may not read those.
+    """
     words = _plain(entry.get("because"), _WORDS_MAX_CHARS)
-    if not said or not words or words not in " ".join(excerpt.split()):
+    text = " ".join(excerpt.split())
+    starts = [m.start() for m in re.finditer(re.escape(words), text)] if words else []
+    blank = [False] * len(words)
+    for whole, at in [(words, 0), *((text, start) for start in starts)]:
+        for span in flagged_spans(rules, whole, None, None).spans:
+            if _norm(whole[span.start : span.end]) != own.norm:
+                for i in range(max(span.start - at, 0), min(span.end - at, len(words))):
+                    blank[i] = True
+    if not starts:
         return ""
-    for other in sorted(others, key=len, reverse=True):
-        said, words = (re.sub(re.escape(other), "[...]", t, flags=re.I) for t in (said, words))
-    return f'{said} ("{words}")'
+    marked = "".join("\0" if gone else c for c, gone in zip(words, blank, strict=True))
+    return re.sub("\0+", "[...]", marked)
 
 
 def parse_decision(
-    text: str, asked: Iterable[Flagged], excerpt: str = "", flagged: Iterable[Flagged] = ()
+    text: str,
+    asked: Iterable[Flagged],
+    excerpt: str = "",
+    rules: Sequence[PrivacyRule] = (),
 ) -> dict[str, Answer]:
-    """``{id: Answer}`` from the model's reply about *asked*, which were in *excerpt*, as may
-    others have been that are *flagged*.
+    """``{id: Answer}`` from the model's reply about *asked*, which *rules* flagged in
+    *excerpt*.
 
     The reply must hold exactly one JSON object. An entry counts only when it names an id
     that was asked with the rule it was asked for. An id with two different answers, or also
@@ -522,9 +525,7 @@ def parse_decision(
             if entry.get("decision") == MATCH:
                 answer = Answer(MATCH)
             elif entry.get("decision") == CLEAR:
-                own = items[item_id].norm
-                others = {i.value for i in (*items.values(), *flagged) if i.norm != own}
-                answer = Answer(UNSURE, _seems(entry, excerpt, others))
+                answer = Answer(UNSURE, _seems(entry, excerpt, items[item_id], rules))
         seen[item_id].add(answer)
     return {
         item_id: next(iter(answers)) if len(answers) == 1 else Answer(UNSURE)
@@ -591,11 +592,9 @@ def decide_values(
     config: dict[str, Any] | None,
     usage: TokenUsage | None,
     missed: Callable[[str], None] = lambda why: None,
-    flagged: Iterable[Flagged] = (),
 ) -> dict[str, Answer]:
     """Ask the model about *items*, in one call. ``{id: Answer}``; never raises.
 
-    *flagged* are all the flagged values of *text*, when *items* are not.
     *missed* is told when there is no answer: :data:`NO_REPLY` or :data:`BAD_REPLY`.
 
     An id that is not in the answer was not decided about: a call failed, a reply could
@@ -626,7 +625,7 @@ def decide_values(
     )
     if reply is None:
         return {}
-    answers = parse_decision(reply, listed, excerpt, flagged)
+    answers = parse_decision(reply, listed, excerpt, tuple(rules.values()))
     return {ids[new]: answer for new, answer in answers.items()}
 
 
@@ -978,29 +977,6 @@ class _Page:
         whole = gone and len(gone) == len(card.pages) and card.state == STATE_MATCHED
         return STATE_MATCHED if whole else None
 
-    def clear_of(self, item: Flagged, *, by: str) -> Clear:
-        return Clear(
-            page=self.uid,
-            rule=item.rule,
-            rev=rule_revision(self.rules[item.rule]),
-            key=self.key.of(item.value),
-            by=by,
-        )
-
-    def record(self, rows: Sequence[Clear]) -> bool:
-        """Write *rows*; ``False`` when they could not be written, so do not count."""
-        try:
-            append_clears(self.store, rows, location=self.context.location)
-        except AccessDenied:
-            raise
-        except (OSError, ConflictError) as exc:
-            log.warning("privacy: clears could not be recorded (%s)", type(exc).__name__)
-            decider = _DECIDER.get()
-            if decider is not None:
-                decider.unwritten = True
-            return False
-        return True
-
 
 def _could_not_read() -> None:
     decider = _DECIDER.get()
@@ -1126,18 +1102,11 @@ def _decide(
     decided = _recorded(page, items)
     if page.clears is None:
         return {i.id: decided.get(i.id, f"{WAITING}0") for i in items}, {}, frozenset()
-    named = set(pii.name_field_pii_values({"name": page.name})) if page.name else set()
-    rows: dict[str, Clear] = {}
     for item in items:
         slot = (page.uid, item.rule, page.key.of(item.value))
         if decided.get(item.id) == CLEAR or page.clears.kept_private(*slot):
             continue
-        if item.value in named:
-            decided[item.id] = CLEAR
-            row = page.clear_of(item, by=BY_NAME_FIELD)
-            if page.clears.last(*row.slot) != row:
-                rows[item.id] = row
-        elif pii.allowlist_matches(item.value, patterns):
+        if pii.allowlist_matches(item.value, patterns):
             decided[item.id] = CLEAR  # a pattern has no one value a row could name
     # What one rule matched is off the page, whatever another rule would say of it.
     matched = {i.norm for i in items if decided.get(i.id) == MATCH}
@@ -1161,7 +1130,6 @@ def _decide(
             config=decider.config,
             usage=decider.usage,
             missed=why.append,
-            flagged=items,
         )
         if why:
             decider.missed = why[-1]
@@ -1169,8 +1137,6 @@ def _decide(
             no_answer = f"{WAITING}1"
         decided |= {item_id: answer.decision for item_id, answer in answers.items()}
         seems = {item_id: answer.seems for item_id, answer in answers.items()}
-    if rows and not page.record(list(rows.values())):
-        decided |= dict.fromkeys(rows, f"{WAITING}0")
     return {i.id: decided.get(i.id, no_answer) for i in items}, seems, asked
 
 
@@ -1578,6 +1544,137 @@ def settle_note(
         if after != before:
             changed = _with_leaf(changed, path, after)
     return changed, text
+
+
+# ---------------------------------------------------------------------------
+# The name of a page
+# ---------------------------------------------------------------------------
+
+#: Small words that say nothing at the end of a name something was cut from.
+_LEFT_OVER = re.compile(
+    r"(?:[\s\-\u2013\u2014:;,.|/&@#(\[<\"'_]"
+    r"|\b(?:a|an|and|at|by|for|from|in|is|of|on|or|the|to|via|with))+$",
+    re.IGNORECASE,
+)
+_WORD = re.compile(r"[^\W\d_]{2,}")
+
+
+@dataclass(frozen=True)
+class PublicName:
+    """A name a page may have. ``cut`` are the values that were in it."""
+
+    name: str
+    cut: tuple[str, ...] = ()
+
+
+def public_name(
+    name: str,
+    *,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    page_type: str | None,
+    location: str | None = None,
+) -> PublicName:
+    """*name* without the flagged values in it, for a page that is made or renamed.
+
+    A name is the file name too, and stands in the index and in links, where no pointer can.
+    Only the allowlist lets a value stay in it (athenaeum#4000). When less than two words are
+    left, a keyed mark of what was cut follows them, or the kind of page: two notes that name
+    the same thing the same way meet on one page, and two different things do not.
+
+    Raises:
+        UndecidedText: a detector failed, or the mark cannot be made.
+    """
+    left, cut = _without_values(
+        name, store=store, config=config, page_type=page_type, location=location
+    )
+    if not cut:
+        return PublicName(name)
+    if len(_WORD.findall(left)) < 2:
+        key = open_value_key(lambda: pii_attribution.value_key_secret_of(store, config))
+        if key is None:
+            raise UndecidedText("the key for the name of a page cannot be used")
+        mark = key.of("\0".join(sorted(map(_one_spelling, cut))))[:8]
+        kind = "page" if page_type in (None, "", "auto-memory") else str(page_type)
+        left = f"{left or f'Unnamed {kind}'} {mark}"
+    log.info("privacy: %d value(s) left out of the name of a page", len(cut))
+    return PublicName(left, cut)
+
+
+def _one_spelling(value: str) -> str:
+    """*value* so that two ways to write one address or number are the same."""
+    digits = re.sub(r"\D", "", value)
+    if len(digits) >= 7 and not re.search(r"[^\W\d_]", value):
+        return digits[-10:]
+    return _norm(value)
+
+
+def _without_values(
+    text: str,
+    *,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    page_type: str | None,
+    location: str | None,
+    keep: str = "",
+) -> tuple[str, tuple[str, ...]]:
+    """*text*, one line, without its flagged values, and those values. One on the allowlist
+    stays, and so does one that is in *keep*, a text that was settled."""
+    found = flagged_spans(awake_rules(config), text, page_type, config)
+    if found.failed:
+        raise UndecidedText("a detector failed")
+    if not found.spans:
+        return text, ()
+    try:
+        patterns = stored_allowlist(store, location=location)[0]
+    except AccessDenied:
+        raise
+    except (OSError, ConflictError) as exc:
+        log.warning("privacy: the allowlist cannot be used: %s", type(exc).__name__)
+        patterns = []
+    gone = [False] * len(text)
+    cut: list[str] = []
+    for span in sorted(found.spans, key=lambda s: (s.start, -s.end)):
+        value = text[span.start : span.end]
+        if pii.allowlist_matches(value, patterns) or (keep and value in keep):
+            continue
+        if span.dropped is None and not all(gone[span.start : span.end]):
+            cut.append(value)
+        gone[span.start : span.end] = [True] * (span.end - span.start)
+    if not any(gone):
+        return text, ()
+    left = "".join("\0" if out else c for c, out in zip(text, gone, strict=True))
+    left = re.sub(r"[(\[<\"']?\0+[)\]>\"']?", " ", left)
+    left = re.sub(r"\s+([,.;:!?])", r"\1", " ".join(left.split()))
+    left = re.sub(r"([,;:|/])(?:\s*[,;:|/])+", r"\1", left)
+    left = _LEFT_OVER.sub("", left).lstrip(" -\u2013\u2014:;,.|/&@#)]>\"'_")
+    return left, tuple(dict.fromkeys(cut)) or ("",)
+
+
+def with_cut_values(body: str, cut: Iterable[str]) -> str:
+    """*body* with the values *cut* from the page's name that are not in it: they are decided
+    about with the text, and their pointers have a place."""
+    lost = [value for value in cut if value and value not in body]
+    if not lost:
+        return body
+    return f"{body.rstrip()}\n\nIts name had this in it: {'; '.join(lost)}\n"
+
+
+def public_line(
+    line: str, settled: str, *, context: AttributionContext, page_type: str | None
+) -> str:
+    """*line*, a summary of a page, without the flagged values that are not in its *settled*
+    text either."""
+    assert context.store is not None
+    left, cut = _without_values(
+        line,
+        store=context.store,
+        config=context.config,
+        page_type=page_type,
+        location=context.location,
+        keep=settled,
+    )
+    return left if cut else line
 
 
 def _as_one_text(

@@ -60,7 +60,14 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
 from athenaeum.entity_index_cache import entity_index_for_uid, locate_entity_page
-from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
+from athenaeum.models import (
+    EntityIndex,
+    parse_frontmatter,
+    render_frontmatter,
+    resolve_page_type,
+    slugify,
+)
+from athenaeum.privacy_decide import public_name
 from athenaeum.storage import (
     ANY,
     AccessDenied,
@@ -68,6 +75,7 @@ from athenaeum.storage import (
     ConflictError,
     append_file,
     dir_view,
+    load_config,
     local,
     read_file,
     require_writable_paths,
@@ -119,6 +127,8 @@ class RenamePreview:
     # :func:`build_rename_preview` and not a constructor field (the signature is frozen):
     # :func:`apply_rename` writes only over that version. ``None`` for a hand-built preview.
     _source_version = None
+    # How many flagged values were left out of the name that was asked for (athenaeum#4000).
+    _cut = 0
 
 
 @dataclass
@@ -237,7 +247,15 @@ def build_rename_preview(
             error=f"{page_path.name} has no parseable frontmatter",
         )
 
-    old_name = str(meta.get("name", "") or "").strip()
+    old_name, cut = str(meta.get("name", "") or "").strip(), 0
+    if old_name != new_name:  # a page keeps the name it has
+        named = public_name(
+            new_name,
+            store=store,
+            config=load_config(store.directory()),
+            page_type=resolve_page_type(meta) or None,
+        )
+        new_name, cut = named.name, len(named.cut)
 
     if old_name == new_name:
         return RenamePreview(
@@ -284,6 +302,7 @@ def build_rename_preview(
         aliases_to_add=aliases_to_add,
         rewritten_text=rewritten_text,
     )
+    preview._cut = cut
     preview._source_version = None if page_meta is None else page_meta.version
     return preview
 

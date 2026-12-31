@@ -103,7 +103,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry, PersonRegistryEntry
-from athenaeum.privacy_decide import settle_note
+from athenaeum.privacy_decide import public_name, settle_note, with_cut_values
 from athenaeum.recovery_yield import evaluate as evaluate_recovery_yield
 from athenaeum.recovery_yield import resolve_threshold as resolve_recovery_yield_threshold
 from athenaeum.recovery_yield import write_state as write_recovery_yield_state
@@ -1934,6 +1934,20 @@ def tier0_passthrough(
             return None
     if private is not None:
         target_root, target_registry = private.root, None
+    else:
+        named = [name, str(meta.get("preferred_name") or "")]
+        for field, given in zip(("name", "preferred_name"), named, strict=True):
+            public = public_name(
+                given,
+                store=store,
+                config=storage.store_config(store),
+                page_type=etype,
+                location=location,
+            )
+            if public.cut:
+                meta[field] = public.name
+                body = with_cut_values(body, public.cut)
+        name = str(meta["name"]).strip()
 
     # athenaeum#3316: `intake_format` is the engine's own key; drop exactly it.
     meta.pop(INTAKE_FORMAT_KEY, None)

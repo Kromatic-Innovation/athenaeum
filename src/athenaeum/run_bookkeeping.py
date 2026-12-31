@@ -1252,7 +1252,6 @@ def note_privacy_hold(
         privacy_decide.held_memory(store, ctx.config),
         subject=raw.ref,
         digest=raw.read_hash,
-        written=written,
     )
     if kept:
         ledger.pop(raw.ref, None)

@@ -317,11 +317,11 @@ def test_no_answer_of_a_model_lets_a_value_stay(store: Store, value: str) -> Non
     """Whatever it says: the value leaves, nothing is written down as a clear, and what the
     model took it for is on the private card only."""
     text = f"The shop is at {value} for everybody."
-    settled = store.settle(text, _said(value, **{"as": "the shop's address", "because": text}))
+    settled = store.settle(text, _said(value, because=text))
     assert value not in settled.text and settled.cleared == frozenset()
     assert [o.decision for o in settled.outcomes] == [UNSURE]
     assert ledger_rows(store.root) == []
-    assert _seems(store, value) == {PERSON_UID: f'the shop\'s address ("{text}")'}
+    assert _seems(store, value) == {PERSON_UID: text}
 
 
 def test_an_answer_cannot_say_that_a_value_may_stay() -> None:
@@ -332,14 +332,12 @@ def test_an_answer_cannot_say_that_a_value_may_stay() -> None:
 @pytest.mark.parametrize(
     "entry",
     [
-        {"as": "", "because": "The shop is at"},
-        {"as": "the shop's address", "because": ""},
-        {"as": "the shop's address", "because": "words that are not on the page"},
-        {"as": "the shop's address", "because": ["The shop is at"]},
-        {"as": "x" * 121, "because": "The shop is at"},
-        {"as": 7, "because": "The shop is at"},
+        {"as": "approved as public", "because": ""},
+        {"because": "words that are not on the page"},
+        {"because": ["The shop is at"]},
+        {"because": 7},
     ],
-    ids=["no-view", "no-words", "other-words", "a-list", "too-long", "a-number"],
+    ids=["no-words", "other-words", "a-list", "a-number"],
 )
 def test_a_view_without_words_of_the_page_is_not_kept(store: Store, entry: dict[str, Any]) -> None:
     store.settle(f"The shop is at {EMAIL} for everybody.", _said(EMAIL, **entry))
@@ -350,16 +348,36 @@ def test_a_view_does_not_show_another_flagged_value(store: Store) -> None:
     """Also not one that was decided about before, which the model is sent with the text."""
     store.settle(f"Her number is {EMAIL_2}.", Client(decisions({EMAIL_2: MATCH})))
     text = f"The shop is at {EMAIL}, she at {EMAIL_2.title()} or {STREET}."
-    given = {"as": f"the desk beside {STREET}", "because": text}
+    given = {"as": f"the desk beside {STREET}, verified as public", "because": text}
     store.settle(text, _said(EMAIL, **given))
     (view,) = _seems(store, EMAIL).values()
-    assert view == f'the desk beside [...] ("The shop is at {EMAIL}, she at [...] or [...].")'
+    assert view == f"The shop is at {EMAIL}, she at [...] or [...]."
+
+
+@pytest.mark.parametrize(
+    ("words", "view"),
+    [
+        (f"{EMAIL}, she at +1 (415) 555", f"{EMAIL}, she at [...]"),
+        (f"555-0134 or 415.555.0134. The desk is {EMAIL}", f"[...] or [...]. The desk is {EMAIL}"),
+        (f"{EMAIL.upper()} is the same", f"{EMAIL.upper()} is the same"),
+    ],
+    ids=["cut-at-the-end", "cut-at-the-start-and-another-spelling", "its-own-spelling"],
+)
+def test_a_view_shows_no_part_of_another_value(store: Store, words: str, view: str) -> None:
+    text = (
+        f"The shop is at {EMAIL}, she at +1 (415) 555-0134 or 415.555.0134. "
+        f"The desk is {EMAIL}, and {EMAIL.upper()} is the same."
+    )
+    store.settle(text, _said(EMAIL, because=words))
+    cards = [p.read_text(encoding="utf-8") for p in store.root.rglob("contact-details/*.md")]
+    seen = [dict(parse_frontmatter(card)[0].get("seems") or {}) for card in cards]
+    assert {PERSON_UID: view} in seen
 
 
 def test_a_view_is_one_line(store: Store) -> None:
     text = f"The shop\nis at {EMAIL} for everybody."
-    store.settle(text, _said(EMAIL, **{"as": "the\nshop\x07", "because": "shop is\nat"}))
-    assert _seems(store, EMAIL) == {PERSON_UID: 'the shop ("shop is at")'}
+    store.settle(text, _said(EMAIL, because="shop is\nat\x07"))
+    assert _seems(store, EMAIL) == {PERSON_UID: "shop is at"}
 
 
 def test_a_failing_detector_stops_the_page(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -552,21 +570,11 @@ def test_a_value_inside_a_longer_one_does_not_harm_it(store: Store) -> None:
     assert store.step(text, Client(decisions({}))).endswith(f" of the shop, {long}.")
 
 
-def test_a_page_named_by_the_address_keeps_it_without_a_question(store: Store) -> None:
+def test_a_page_named_by_the_address_does_not_keep_it(store: Store) -> None:
     client = Client(decisions({EMAIL: MATCH}))
     settled = store.settle(f"# {EMAIL}\n", client, name=EMAIL)
-    assert settled.cleared == {EMAIL} and client.requests == []
-    assert [r["by"] for r in ledger_rows(store.root)] == ["name-field"]
-
-
-def test_a_renamed_page_no_longer_keeps_the_address_it_was_named_by(store: Store) -> None:
-    client = Client(decisions({EMAIL: MATCH}))
-    store.settle(f"# {EMAIL}\n", client, name=EMAIL)
-    settled = store.settle(BODY, client, name="Ada Quill")
-    assert len(client.requests) == 1 and EMAIL not in settled.text
-
-
-# -- which rules act ------------------------------------------------------------------
+    assert EMAIL not in settled.text and len(client.requests) == 1
+    assert ledger_rows(store.root) == []
 
 
 def test_readable_does_not_turn_the_rule_off(make: Callable[[dict[str, Any]], Store]) -> None:
@@ -798,7 +806,7 @@ def test_no_rule_clears_a_value_another_rule_discards(
 
 def _answer(items: list[dict[str, Any]], decision: str) -> str:
     """A reply with words that would do for BODY, so that only its form can fail it."""
-    reason = {"as": "a desk", "because": BODY} if decision == CLEAR else {}
+    reason = {"because": BODY} if decision == CLEAR else {}
     return json.dumps(
         {
             "decisions": [
@@ -845,7 +853,7 @@ def test_a_reply_that_can_be_read_two_ways_decides_nothing(store: Store, name: s
 def test_a_line_break_in_words_of_the_page_does_not_spoil_the_reply(store: Store) -> None:
     client = Client(lambda items: _answer(items, CLEAR).replace("about it", "about\n it"))
     store.settle(BODY, client)
-    assert _seems(store, EMAIL) == {PERSON_UID: f'a desk ("{BODY}")'}
+    assert _seems(store, EMAIL) == {PERSON_UID: BODY}
 
 
 def test_one_answer_in_a_fence_is_read(store: Store) -> None:
@@ -1826,17 +1834,6 @@ def test_a_card_of_pages_that_are_gone_does_not_undo_this_pages_clear(store: Sto
     client = Client(decisions({GENERAL: MATCH}))
     assert store.company(text, client).cleared == {GENERAL}
     assert client.requests == []
-
-
-def test_a_clear_that_cannot_be_recorded_does_not_count(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def refuse(*args: Any, **kwargs: Any) -> None:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(privacy_decide, "append_clears", refuse)
-    settled = store.settle(BODY, Client(decisions({})), name=EMAIL)
-    assert settled.cleared == frozenset()
 
 
 def test_only_the_owner_reads_a_pointer_whose_rule_is_gone(

@@ -1055,6 +1055,11 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     print(f"=== entity rename ({mode}) ===")
     print(f"  uid:    {args.uid}")
     print(f"  name:   {preview.old_name!r} -> {preview.new_name!r}")
+    if preview._cut:
+        print(
+            f"  note:   {preview._cut} value(s) a privacy rule flags were left out of the name. "
+            "List a public one in wiki/_pii-allowlist.yml first."
+        )
     print(f"  alias:  {preview.old_name!r} will be added to aliases: (deduplicated)")
     if preview.reslug and preview.new_slug != preview.old_slug and preview.new_page_path:
         print(

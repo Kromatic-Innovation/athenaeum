@@ -246,10 +246,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   page it was on, without the value in it. `private` keeps it off the page and is not asked
   again; `not private` is recorded, and the value may stand on that page (putting it back is
   athenaeum#4001). Without an answer it stays private. When the librarian took the value for
-  something harmless, `athenaeum decisions list --include-sensitive` says what for, with the
-  words of the page, as a hint nobody checked. List what you know to be public in
+  something harmless, `athenaeum decisions list --include-sensitive` shows the words of the page
+  it went by, as a hint nobody checked. List what you know to be public in
   `wiki/_pii-allowlist.yml`, and it is not asked about. See
   [When nobody is sure](docs/guides/privacy-rules.md#when-nobody-is-sure) (athenaeum#4000).
+- A flagged value nobody has cleared is also cut out of the name of a new or renamed page, and so
+  out of its file name and the index; only an entry in `wiki/_pii-allowlist.yml` lets it stay
+  there. The summary line of a page and the names of memory pages are treated the same way. Pages
+  that exist keep their names. See
+  [Names of pages](docs/guides/privacy-rules.md#names-of-pages) (athenaeum#4000).
 - While no model has answered, a model is asked again on later runs and you are not;
   `athenaeum privacy holds` counts both. A value whose question is gone from the queue is asked
   about again, unless your answer stands. `athenaeum doctor` counts the values that wait without

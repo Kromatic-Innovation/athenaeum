@@ -23,7 +23,6 @@ from athenaeum.storage.backend import NotFoundError
 from athenaeum.storage.clears import (
     ANY_PAGE,
     BY_ALLOWLIST,
-    BY_NAME_FIELD,
     BY_OPERATOR,
     CLEARS_FILENAME,
     OUTCOME_REVOKED,
@@ -301,7 +300,7 @@ def test_text_that_only_looks_like_a_pointer_or_touches_one_is_held(
         {"outcome": OUTCOME_REVOKED},
         {"by": BY_ALLOWLIST},
         {"by": BY_ALLOWLIST, "page": ANY_PAGE},
-        {"by": BY_NAME_FIELD},
+        {"by": "name-field"},
     ],
     ids=str,
 )
@@ -380,12 +379,10 @@ def test_a_not_pii_verdict_holds_for_its_own_page(store: Store) -> None:
         store.put(f"Write to {EMAIL}.", "bbbb0002-other.md", uid="bbbb0002")
 
 
-def test_a_page_named_by_an_address_keeps_it_only_while_it_has_that_name(store: Store) -> None:
-    store.clear(EMAIL, by=BY_NAME_FIELD)
+def test_a_page_named_by_an_address_is_held_like_any_other(store: Store) -> None:
+    store.clear(EMAIL, by="name-field")
     with pytest.raises(HeldPublicWrite):
-        store.put(f"Write to {EMAIL}.")
-    store.put(f"Write to {EMAIL}.", name=EMAIL)
-    assert EMAIL in (store.read() or "")
+        store.put(f"Write to {EMAIL}.", name=EMAIL)
 
 
 def test_raw_cannot_set_pii_true_to_pass(store: Store) -> None:
