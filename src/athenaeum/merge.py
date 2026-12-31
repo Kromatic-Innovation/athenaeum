@@ -473,6 +473,10 @@ def _make_names_public(
     for path, clean in files.items():
         if clean.count:
             entry.body = entry.body.replace(f"/{Path(path).name}`", "`")
+            entry.expiry_notes = [
+                ExpiryNote(note.header.replace(f"/{Path(path).name}`", "`"), note.until)
+                for note in entry.expiry_notes
+            ]
     if not named and (own.count or any(clean.count for clean in files.values())):
         left = [f"{clean.left}.md" if clean.count else path for path, clean in files.items()]
         slug = public(derive_topic_slug(left, entry.shown_id)).left
@@ -934,7 +938,8 @@ def _page_sections(body: str) -> dict[str, list[str]]:
         text = re.sub(r"(?m)^(?:\[\^[^\[\]\n]*\]:|#).*$|\[\^[^\[\]\n]*\]", "", text)
         text = re.sub(r"\[\[[^\[\]\n]*\]\]", "[[]]", text)  # a fold elsewhere repoints links
         paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", text))
-        sections[header.rstrip()] = [p for p in paragraphs if p]
+        # Memories whose file names were cut out share one heading.
+        sections.setdefault(header.rstrip(), []).extend(p for p in paragraphs if p)
     return sections
 
 

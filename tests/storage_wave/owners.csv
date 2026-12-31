@@ -507,6 +507,7 @@ wb14-intake,tests/test_example_adapter.py
 wb27-cli-ledgers,tests/test_example_export_adapters.py
 wb08-corrections,tests/test_example_field_stewards.py
 wb27-cli-ledgers,tests/test_exit_codes_doc_parity.py
+wx-shared,tests/test_expiry_of_flagged_names.py
 wa1-config,tests/test_extra_intake_roots_join.py
 wx-shared,tests/test_extract_release_notes.py
 wb18-relevance-rules,tests/test_field_constraints.py
