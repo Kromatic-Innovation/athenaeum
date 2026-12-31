@@ -240,25 +240,19 @@ class _Pointers:
         return _Page(ref, title, page_type, body, retired, location, name), text
 
     @functools.cached_property
-    def _by_ref(self) -> dict[str, tuple[str, str]]:
-        """The location and the name of every page, by what a status calls it."""
-        found: dict[str, tuple[str, str]] = {}
+    def _every_page(self) -> tuple[dict[str, dict[str, _Page]], dict[str, tuple[str, str]]]:
+        """Of one reading of all pages: those with the pointer to a card, and the location and
+        name of each page by what a status calls it."""
+        pointed: dict[str, dict[str, _Page]] = {}
+        by_ref: dict[str, tuple[str, str]] = {}
         for location, name in self._names:
             read = self._read(location, name)
             if read is not None:
-                found.setdefault(read[0].ref, (location, name))
-        return found
-
-    @functools.cached_property
-    def _all(self) -> dict[str, dict[str, _Page]]:
-        found: dict[str, dict[str, _Page]] = {}
-        for location, name in self._names:
-            read = self._read(location, name)
-            if read is not None:
+                by_ref.setdefault(read[0].ref, (location, name))
                 # A long pointer in the frontmatter is folded over two lines.
                 for pointer in pointer_pattern().finditer(" ".join(read[1].split())):
-                    found.setdefault(pointer.group(2), {})[read[0].ref] = read[0]
-        return found
+                    pointed.setdefault(pointer.group(2), {})[read[0].ref] = read[0]
+        return pointed, by_ref
 
     def named(self, ref: str) -> _Page | None:
         """The page *ref*, with the pointer or not, when its file has the usual name."""
@@ -270,9 +264,11 @@ class _Pointers:
 
     def page(self, ref: str) -> _Page | None:
         """The page *ref*, with the pointer or not."""
-        at = self._by_ref.get(ref)
-        read = None if at is None else self._read(*at)
-        return None if read is None else read[0]
+        found = self.named(ref)
+        if found is None and (at := self._every_page[1].get(ref)) is not None:
+            read = self._read(*at)
+            found = None if read is None else read[0]
+        return found
 
     def carriers(self, record_id: str, expected: Iterable[str]) -> dict[str, _Page]:
         """The pages with the pointer to *record_id*: *expected* if they have it, else all."""
@@ -284,7 +280,7 @@ class _Pointers:
                     found[ref] = read[0]
                     break
             else:
-                return self._all.get(record_id, {})
+                return self._every_page[0].get(record_id, {})
         return found
 
 

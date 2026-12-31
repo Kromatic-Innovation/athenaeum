@@ -139,9 +139,9 @@ class PointedTo:
     """Which objects of any location have the pointer to a card.
 
     Reads everything once and keeps that for the values of one answer, because a store has
-    many pages. A process that withholds a value again meanwhile says so on its card first,
-    and then the card has changed and does not go. A list of answered questions does not
-    count, because no text goes from it to a page.
+    many pages. A process that withholds a value again meanwhile says so on its card first, and
+    a card that names another page does not go (:meth:`~.cards.Cards.let_go`). A list of
+    answered questions does not count, because no text goes from it to a page.
     """
 
     _POINTER = re.compile(rb"\[%s:([^:\]\s]+):([^:\]\s]+)" % POINTER_PREFIX.encode())
@@ -275,5 +275,8 @@ def _try(
     keep = bool(with_others) or others.others(card, but={(location, name), own})
     cards.let_go(txn, card.record_id, page, keep=keep, needs=(step,))
     txn.commit()
-    others.off(card, name, location)
+    if POINTER_RE.search(value):  # it came to the page with the value
+        others.forget()
+    else:
+        others.off(card, name, location)
     return BACK

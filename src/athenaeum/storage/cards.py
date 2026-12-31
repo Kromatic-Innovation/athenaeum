@@ -360,6 +360,8 @@ class Cards:
     ) -> None:
         """Stage in *txn* that *page* is off the card, and unless *keep* that the card goes.
 
+        A card that has a status for another page never goes: a value may have been withheld
+        there since the caller looked.
         The index says so of a card that goes, first, so that it is not looked for as lost.
         Neither happens unless the steps *needs*, which put the value on the page, were done.
         The contact record a card may name stays as it is.
@@ -369,6 +371,8 @@ class Cards:
         found, raw = backend.stat(key), backend.read(key)
         card = card_from(raw.decode("utf-8"), self._rule.name)
         if found is None or card is None:
+            raise ConflictError(f"{key} changed")
+        if not keep and set(card.statuses) - {page}:
             raise ConflictError(f"{key} changed")
         if not keep:
             index = Key("pages", f"{self._folder}/{_INDEX_FILENAME}")

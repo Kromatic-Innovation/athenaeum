@@ -762,6 +762,64 @@ def test_one_answer_reads_the_pages_once(
     assert left.stem in text_of(root, FERN)
 
 
+def test_a_value_withheld_elsewhere_while_the_pages_are_read_keeps_its_record(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process puts it on the card first, and then writes its page."""
+    asked = asked_about(root, monkeypatch)
+    real, left = restore_value.PointedTo.others, [1]
+
+    def withheld_first(self: Any, card: Any, **kwargs: Any) -> bool:
+        if left:
+            left.pop()
+            with opened(root) as store:
+                config = load_config(root)
+                rule = next(iter(active_rules(config)))
+                cards = Cards(store, config, rule, stored_key(store, config), field=None)
+                cards.put(EMAIL, page="bbbb0002", rule_field="emails", state="unsure")
+        return real(self, card, **kwargs)
+
+    monkeypatch.setattr(restore_value.PointedTo, "others", withheld_first)
+    assert "back on the page" in answer(root, asked, "not private").message
+    assert left == [] and EMAIL in text_of(root, PAGE)
+    (card,) = cards_of(root)
+    text = card.read_text(encoding="utf-8")
+    assert "bbbb0002" in text and UID not in text and EMAIL in text
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_value_with_a_pointer_in_it_and_that_pointers_value_go_back_together(
+    root: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    """No record is left behind, whichever goes first."""
+    _answered_but_busy(root, monkeypatch)
+    text = text_of(root, PAGE)
+    pointer = text.partition("Write to ")[2].partition(" on week")[0]
+    said = "put-back-said"
+    with opened(root) as store:
+        config = load_config(root)
+        rule = next(iter(active_rules(config)))
+        cards = Cards(store, config, rule, stored_key(store, config), field=None)
+        whole = cards.put(
+            f"Write to {pointer}", page=UID, rule_field="contact_details", state="unsure"
+        )
+        cards.set_statuses(whole.record_id, {UID: said})
+        path = root / "wiki" / PAGE
+        path.write_text(text.replace(f"Write to {pointer}", whole.pointer), encoding="utf-8")
+        row = ledger_rows(root)[-1]
+        key = stored_key(store, config).of(f"Write to {pointer}")
+        ledger = root / "wiki" / "_privacy_clears.jsonl"
+        ledger.write_text(
+            ledger.read_text(encoding="utf-8") + json.dumps({**row, "key": key}) + "\n"
+        )
+        if reverse:
+            real = Cards.with_open_ones
+            monkeypatch.setattr(Cards, "with_open_ones", lambda self: list(real(self))[::-1])
+        for _ in range(2):
+            put_back(store, config)
+    assert f"Write to {EMAIL} on" in text_of(root, PAGE) and cards_of(root) == []
+
+
 def test_a_question_that_stayed_open_after_the_value_went_back_can_be_closed(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
