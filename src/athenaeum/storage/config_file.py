@@ -106,7 +106,6 @@ _STORAGE_KEYS = (
     "history",
     "intake_roots",
     "mapping",
-    "pii_scan_exclude",
     "routes",
     "rules",
     "runlock",

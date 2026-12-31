@@ -3387,9 +3387,18 @@ def has_settings_record(root: Path | str) -> bool:
 def write_settings_record(root: Path | str) -> None:
     """Write :data:`SETTINGS_RECORD` at *root* once; a store without a ``wiki/`` has none."""
     path = Path(root) / SETTINGS_RECORD
-    if path.parent.parent.is_dir() and not path.is_file():
-        path.parent.mkdir(exist_ok=True)
-        _write_atomic(path, _SETTINGS_RECORD_TEXT.encode("utf-8"), private=False, guard=None)
+    if not path.parent.parent.is_dir() or path.is_file():
+        return
+    path.parent.mkdir(exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o644)
+    except FileExistsError:
+        return
+    try:
+        os.write(fd, _SETTINGS_RECORD_TEXT.encode("utf-8"))
+    finally:
+        os.close(fd)
 
 
 def is_config_marker(root: Path | str) -> bool:
