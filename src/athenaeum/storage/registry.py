@@ -1418,8 +1418,8 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="config",
         anchor="knowledge-root",
         path="wiki/_store/settings-seen",
-        names=("_store/settings-seen",),
-        owners=("local.py:SETTINGS_RECORD",),
+        names=("_store/settings-seen", "wiki/_store/settings-seen"),
+        owners=("storage/local.py:SETTINGS_RECORD_RELPATH",),
     ),
     ArtifactDeclaration(
         name="store-review-criteria",

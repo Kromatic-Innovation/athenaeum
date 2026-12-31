@@ -570,6 +570,9 @@ NEVER_DEFAULTS = frozenset({local.NOT_UTF8, BAD_VALUE})
 
 #: Top-level sections that are a set of fields: anything else in their place would be read
 #: as no settings at all (athenaeum#4552).
+#: The key a message names for going on with the default settings (athenaeum#4552).
+HARMLESS_SETTING = "auto_recall: true"
+
 _SECTIONS = ("storage", "privacy", "access", "serve", "recall", "librarian", "spend", "llm")
 
 

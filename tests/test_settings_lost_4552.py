@@ -203,3 +203,13 @@ def test_a_build_on_settings_that_cannot_be_used_keeps_the_old_index(tmp_path: P
     assert _indexed(root, cache) == before
     with pytest.raises(ConfigFileError):
         _indexed(root, tmp_path / "other-cache")
+
+
+def test_a_dry_run_writes_no_record(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS))
+
+    main(["run", "--dry-run", "--path", str(root)])
+    main(["doctor", "--path", str(root)])
+
+    assert not (root / _RECORD).exists()

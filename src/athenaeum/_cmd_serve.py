@@ -424,7 +424,7 @@ def _serve(args: argparse.Namespace) -> int:
         fetch_discovery_document,
         resolve_audit_log_file,
     )
-    from athenaeum.config_core import UnusableConfig, resolve_cache_dir
+    from athenaeum.config_core import HARMLESS_SETTING, UnusableConfig, resolve_cache_dir
     from athenaeum.mcp_server import create_server
     from athenaeum.recall_settings import resolve_search_backend
     from athenaeum.remote_policy import RemotePolicyError, build_remote_policy
@@ -448,7 +448,6 @@ def _serve(args: argparse.Namespace) -> int:
         resolve_serve_transport,
     )
     from athenaeum.storage import load_config
-    from athenaeum.storage.config_file import HARMLESS_SETTING
     from athenaeum.storage_settings import resolve_screening
 
     # Issue athenaeum#540 (M25): the MCP server process previously configured NO logging

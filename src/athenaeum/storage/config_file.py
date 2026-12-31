@@ -16,7 +16,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config_core import ConfigFileError, refusal_text, settings_in_text
+from athenaeum.config_core import HARMLESS_SETTING, ConfigFileError, refusal_text, settings_in_text
 from athenaeum.storage import local
 from athenaeum.storage.backends.gitexec import run_git
 
@@ -33,9 +33,6 @@ __all__ = [
 #: the file it was about.
 _PROBLEMS: dict[str, tuple[tuple[int, ...], str | None]] = {}
 
-
-#: A key that changes nothing, for the owner who wants the defaults.
-HARMLESS_SETTING = "auto_recall: true"
 
 
 def _committed_settings(root: Path | str) -> str | None:
