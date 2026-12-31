@@ -205,6 +205,92 @@ def test_a_file_time_never_moves_the_date(tmp_path: Path, touched: datetime) -> 
     assert _compile(tmp_path, [A], date(2026, 6, 28)) == "2026-06-11"
 
 
+def _weekly(root: Path, text: str, written: int = 1) -> None:
+    _note(root, A, _mid(written), bucket="weekly", text=text)
+
+
+def test_a_memory_edited_each_week_stays(tmp_path: Path) -> None:
+    for day, until in ((1, "2026-06-08"), (6, "2026-06-13"), (12, "2026-06-19")):
+        _weekly(tmp_path, f"The Zephyr list as of the {day}th.")
+        assert _compile(tmp_path, [A], date(2026, 6, day)) == until
+
+    assert _compile(tmp_path, [A], date(2026, 6, 19)) == "2026-06-19"
+    assert _compile(tmp_path, [A], date(2026, 6, 25)) == "2026-06-19"
+
+
+@pytest.mark.parametrize(
+    "first, later",
+    [
+        ("Ship it.\n\nTest it.", "Ship it."),  # a paragraph taken out
+        ("Ship it.", "Ship it.\n\nTest it."),
+    ],
+)
+def test_adding_or_removing_a_paragraph_is_an_edit(tmp_path: Path, first: str, later: str) -> None:
+    _weekly(tmp_path, first)
+    _compile(tmp_path, [A], date(2026, 6, 1))
+    _weekly(tmp_path, later)
+
+    assert _compile(tmp_path, [A], date(2026, 6, 6)) == "2026-06-13"
+
+
+def test_ten_compiles_of_unchanged_notes_move_nothing(tmp_path: Path) -> None:
+    _weekly(tmp_path, "# Zephyr\n\nShip it on [Tuesday](https://example.com).\n\n- one\n- two")
+    _note(tmp_path, B, _mid(1), bucket="weekly", text="Test it.")
+    names = [A, B]
+
+    for day in range(1, 11):
+        assert _compile(tmp_path, names[:: 1 if day % 2 else -1], date(2026, 6, day)) == (
+            "2026-06-08"
+        ), day
+
+
+@pytest.mark.parametrize(
+    "old, new, edited",
+    [
+        ("Ring 555-010-0177 now.", "Ring [sensitive:pii:ab12 - withheld] now.", False),
+        ("Ring [sensitive:pii:ab12 - withheld] now.", "Ring 555-010-0177 now.", False),
+        ("Ship it.[^src-1]", "Ship it.[^src-2]\n\n[^src-2]: a note", False),
+        ("Ship it.\n\n<!-- checked -->", "## Plan\n\nShip   it.", False),
+        ("Ship it on Monday.", "Ship it on Tuesday.", True),
+    ],
+)
+def test_what_counts_as_an_edit(old: str, new: str, edited: bool) -> None:
+    head = "## From `scope/feedback_a.md`\n\n"
+
+    assert bool(merge_mod._edited_sections(head + old, head + new)) is edited
+
+
+@pytest.mark.parametrize("mode", [["--merge-only"], [], ["--batch-mode"]])
+def test_a_run_counts_an_edit_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: list[str]
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "invalid")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(librarian, "_full_compile_is_due", lambda *_a, **_k: True)
+    root = tmp_path / "knowledge"
+    init_knowledge_dir(root)
+    _weekly(root, "The Zephyr list.")
+    _cluster(root, [A])
+    parser = argparse.ArgumentParser()
+    add_run_subparser(parser.add_subparsers())
+    args = ["run", "--knowledge-root", str(root), "--no-live-session-guard", *mode]
+
+    for day, until, text in (
+        (1, "2026-06-08", ""),
+        (3, "2026-06-08", ""),
+        (6, "2026-06-13", "The Zephyr list, longer."),
+        (9, "2026-06-13", ""),
+        (12, "2026-06-19", "The Zephyr list, longer still."),
+        (20, "2026-06-19", ""),
+    ):
+        if text:
+            _weekly(root, text)
+        _DAY[0] = date(2026, 6, day)
+        assert cmd_run(parser.parse_args(args)) == 0
+        meta, _ = parse_frontmatter(_page(root).read_text(encoding="utf-8"))
+        assert str(meta["valid_until"]) == until, day
+
+
 def test_nothing_on_a_page_tests_a_guess_at_a_number_in_a_note(tmp_path: Path) -> None:
     pages = []
     for digit in "78":

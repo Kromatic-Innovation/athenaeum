@@ -856,27 +856,68 @@ def _latest_until(notes: Iterable[ExpiryNote], horizon: int, today: date) -> str
     return max((note.until or undated for note in notes), default="")
 
 
-def _is_listed(header: str, headers: list[str]) -> bool:
-    """Whether a page with the section *headers* had the member *header* stands for."""
-    for shown in headers:
-        if shown == header:
-            return True
-        if "[" in shown:  # a withheld part of the name stands as a marker
-            parts = re.split(r"\[[^\[\]]*\]", shown)
-            if re.fullmatch(".+?".join(map(re.escape, parts)), header):
+_SECTION_START = "## From `"
+# What stands where a privacy rule took a value out.
+_STAND_IN_RE = re.compile(r"\[sensitive:[^\[\]]*\]")
+
+
+def _page_sections(body: str) -> dict[str, list[str]]:
+    """The paragraphs of each member's section of *body*, by the section's header."""
+    sections: dict[str, list[str]] = {}
+    for chunk in re.split(rf"(?m)^(?={_SECTION_START})", body):
+        if not chunk.startswith(_SECTION_START):
+            continue
+        header, _, text = chunk.partition("\n")
+        # Footnote definitions and comments end at their line; a heading is one line.
+        text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+        text = re.sub(r"(?m)^(?:\[\^[^\]]*\]:|#).*$|\[\^[^\]]*\]", "", text)
+        paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", text))
+        sections[header.rstrip()] = [p for p in paragraphs if p]
+    return sections
+
+
+def _same(one: str, other: str) -> bool:
+    """Whether two texts differ only in what stands in for a withheld value."""
+    if one == other:
+        return True
+    for marked, plain in ((one, other), (other, one)):
+        if _STAND_IN_RE.search(marked):
+            pattern = ".+?".join(map(re.escape, _STAND_IN_RE.split(marked)))
+            if re.fullmatch(pattern, plain):
                 return True
     return False
+
+
+def _edited_sections(old: str, new: str) -> set[str]:
+    """The headers in *new* whose note has no section in *old*, or other text there.
+
+    A paragraph that only moved, to another section or another place, is no edit.
+    """
+    before, after = _page_sections(old), _page_sections(new)
+    all_before = [p for paragraphs in before.values() for p in paragraphs]
+    all_after = [p for paragraphs in after.values() for p in paragraphs]
+    edited = set()
+    for header, paragraphs in after.items():
+        shown = next((h for h in before if _same(h, header)), None)
+        if (
+            shown is None
+            or any(not any(_same(p, q) for q in all_before) for p in paragraphs)
+            or any(not any(_same(p, q) for q in all_after) for p in before[shown])
+        ):
+            edited.add(header)
+    return edited
 
 
 def _settle_expiry(entry: MergedWikiEntry, view: Any, config: dict[str, Any] | None) -> None:
     """Set ``valid_until`` of *entry* with the page it replaces taken into account.
 
     - An undated note counts from the compile that first gives it a section on the
-      page, never from a file time (athenaeum#4538). After that the page's own date
-      stands for it: nothing is recorded about a note, so nothing on a page lets a
-      reader test a guess at one (athenaeum#4000).
+      page, or changes the text of that section, never from a file time
+      (athenaeum#4538). Otherwise the page's own date stands for it: nothing is
+      recorded about a note, so nothing on a page lets a reader test a guess at one
+      (athenaeum#4000). *entry* must hold the text as it will be written.
     - A date on the page that this pass did not write is the owner's. It stays, and only
-      a note that is new to the page can move it later.
+      a note that is new to the page or edited can move it later.
     - A page with a member that has no end loses a date this pass wrote.
     """
     if not entry.expiry_horizon:
@@ -889,13 +930,8 @@ def _settle_expiry(entry: MergedWikiEntry, view: Any, config: dict[str, Any] | N
     kept = parse_valid_until(meta)
     # A page from before the record was kept.
     unrecorded = raw is not None and "valid_until_derived" not in meta
-    listed = [line for line in body.splitlines() if line.startswith("## From `")]
-    shown = entry.body.splitlines()
-    new = [
-        note
-        for note in entry.expiry_notes
-        if note.header in shown and not _is_listed(note.header, listed)
-    ]
+    edited = _edited_sections(body, entry.body)
+    new = [note for note in entry.expiry_notes if note.header in edited]
 
     latest = _latest_until(entry.expiry_notes, horizon, today)
     fresh = _latest_until(new, horizon, today)
@@ -1817,10 +1853,7 @@ def merge_clusters_to_wiki(
             slug_counts[base] = 1
 
     wiki_root = out_wiki_root if out_wiki_root is not None else knowledge_path / "wiki"
-    if as_of is None:  # a rewound compile derives its own dates
-        existing_pages = dir_view(wiki_root)
-        for entry in entries:
-            _settle_expiry(entry, existing_pages, resolved_config)
+    existing_pages = dir_view(wiki_root)
 
     # Issue athenaeum#462 / athenaeum#1256: write the deterministic C3 merge
     # output to disk. This used to be the FIRST of two writes -- the page was
@@ -1873,6 +1906,8 @@ def merge_clusters_to_wiki(
             try:
                 if out_wiki_root is None:
                     settle_entry(entry, store, attribution)
+                if as_of is None:  # a rewound compile derives its own dates
+                    _settle_expiry(entry, existing_pages, resolved_config)
                 text = render_merged_entry(entry)
                 page_path = _route_merged_entry_write(
                     entry,
@@ -1922,6 +1957,8 @@ def merge_clusters_to_wiki(
 
     if dry_run:
         for entry in entries:
+            if as_of is None:
+                _settle_expiry(entry, existing_pages, resolved_config)
             log.info(
                 "  [DRY RUN] merge %s → wiki/%s (%d source(s))",
                 entry.cluster_id,
