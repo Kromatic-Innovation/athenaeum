@@ -9,9 +9,10 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import embedding, models
+from athenaeum import embedding, intake, models
 from athenaeum.librarian import run
 from athenaeum.models import parse_frontmatter, parse_frontmatter_selective
+from athenaeum.storage import RunLock
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -94,3 +95,26 @@ def test_the_note_is_compiled_and_a_page_like_it_is_read(
     assert not list((root / "raw").rglob("*.md"))
     assert any(block in request for request in asked)  # the model was shown the text
     assert odd.read_text(encoding="utf-8") == _note(block)
+
+
+@pytest.mark.parametrize(
+    "block, stamped",
+    [
+        ("Just a sentence between two lines", False),
+        ("- one\n- two", False),
+        ("42", False),
+        ("Mail: Bo\nand a line that breaks the YAML: [", False),
+        ("name: a note", True),
+    ],
+)
+def test_no_session_key_is_written_into_text(tmp_path: Path, block: str, stamped: bool) -> None:
+    note = tmp_path / "raw" / "auto-memory" / "scope" / "feedback_a.md"
+    note.parent.mkdir(parents=True)
+    note.write_bytes(_note(block).encode("utf-8"))
+
+    with RunLock(tmp_path) as lock:
+        wrote = intake.persist_recovered_origin_session_id(note, "0123-abcd", lock=lock)
+
+    expected = _note(f"{block}\noriginSessionId: 0123-abcd") if stamped else _note(block)
+    assert wrote is stamped
+    assert note.read_bytes() == expected.encode("utf-8")
