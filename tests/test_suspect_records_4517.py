@@ -412,7 +412,7 @@ def test_a_placement_on_the_wrong_person_can_be_corrected(
     capsys.readouterr()
     assert place(root, suspect, "own") == 1
     said = capsys.readouterr()
-    assert f"The contact record of {JOE_UID} has this value: take it off there" in said.err
+    assert f"The contact record of {JOE_UID} has this value. Take it off there" in said.err
     assert VALUE not in said.err + said.out
     change(_contact(root))
     compile_store(root, Model({}), monkeypatch)
@@ -422,6 +422,106 @@ def test_a_placement_on_the_wrong_person_can_be_corrected(
     (copy,) = copies(root, VALUE)
     assert pii.uid_on_record(root / copy) == PERSON_UID
     assert through_the_pointer(root) == VALUE
+
+
+JOE_PAGE = f"{JOE_UID}-joe-brown.md"
+BOB_UID = "aaaa0005"
+BOB_PAGE = f"{BOB_UID}-bob-green.md"
+
+
+def merge(root: Path, gone: str, into: str) -> None:
+    """The owner approves that the page *gone* is folded into the page *into*."""
+    from athenaeum.merge_resolution import resolve_merge
+    from athenaeum.pending_merges import parse_pending_merges
+
+    fold = ["--into", into, "--source", gone, "--rationale", "one person", "--apply"]
+    assert main(["decisions", "propose-fold", *fold, "--path", str(root)]) == 0
+    queue = root / "wiki" / "_pending_merges.md"
+    with opened(root) as store:
+        (waits,) = [m for m in parse_pending_merges(queue) if not m.resolved]
+        assert resolve_merge(queue, waits.id, "approve", store=store)["ok"]
+
+
+@pytest.mark.parametrize("merges", [1, 2])
+@pytest.mark.parametrize("first", ["placed", "waits"])
+def test_placing_after_the_person_was_merged_into_another(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    first: str,
+    merges: int,
+) -> None:
+    """It lands on the person who stayed, once, or is there; nobody is told to take it off."""
+    (root / "wiki" / BOB_PAGE).write_text(page(BOB_UID, "person", "Bob Green"), encoding="utf-8")
+    suspect = met(root, monkeypatch)
+    if first == "placed":
+        assert place(root, suspect, "own") == 0
+    merge(root, PERSON_PAGE, JOE_PAGE)
+    stayed = JOE_UID
+    if merges == 2:
+        merge(root, JOE_PAGE, BOB_PAGE)
+        stayed = BOB_UID
+    for _ in range(2):
+        compile_store(root, Model({}), monkeypatch)
+    said = []
+    for _ in range(2):
+        capsys.readouterr()
+        assert place(root, suspect, "own") == 0
+        read = capsys.readouterr()
+        said.append(read.out)
+        assert "ake it off" not in read.out + read.err and VALUE not in read.out + read.err
+    there = f"{PERSON_UID} was merged into {stayed}, whose contact record has the value already"
+    assert [there in text for text in said] == [first == "placed", True]
+    for other in suspects(root):  # a merge parks the value for the one who stays as well
+        assert place(root, other, "own") == 0
+    (live,) = [name for name in copies(root, VALUE) if not name.endswith(".retired")]
+    assert pii.uid_on_record(root / live) == stayed
+    assert shown(root, suspect, capsys)["value"] == VALUE and _settled(root) == 0
+
+
+def test_placing_after_that_merge_was_undone(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The value is on Joe's contact record, and Ada is somebody else again."""
+    suspect = met(root, monkeypatch)
+    merge(root, PERSON_PAGE, JOE_PAGE)
+    assert place(root, suspect, "own") == 0
+    undo = ["decisions", "unfold", PERSON_PAGE.removesuffix(".md"), "--apply"]
+    assert main([*undo, "--path", str(root)]) == 0
+    capsys.readouterr()
+    assert place(root, suspect, "own") == 1
+    assert "Take it off there" in capsys.readouterr().err
+    _taken_off(_contact(root))
+    assert place(root, suspect, "own") == 0
+    (copy,) = copies(root, VALUE)
+    assert pii.uid_on_record(root / copy) == PERSON_UID
+
+
+def test_a_merge_that_leads_nowhere_places_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suspect = met(root, monkeypatch)
+    merge(root, PERSON_PAGE, JOE_PAGE)
+    (root / "wiki" / JOE_PAGE).unlink()
+    before = copies(root, VALUE)
+    capsys.readouterr()
+    assert place(root, suspect, "own") == 1
+    assert "cannot be told" in capsys.readouterr().err and copies(root, VALUE) == before
+
+
+def test_no_advice_when_the_suspect_would_lose_the_value(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The value is on two contact records, by hand, and in no private record."""
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, "own") == 0
+    contact = _contact(root)
+    text = contact.read_text(encoding="utf-8").replace(PERSON_UID, JOE_UID)
+    contact.with_name("contact-joe.md").write_text(text, encoding="utf-8")
+    capsys.readouterr()
+    assert place(root, suspect, "own") == 1
+    said = capsys.readouterr().err
+    assert f"The contact record of {JOE_UID} has this value" in said and "Take it" not in said
 
 
 def test_the_owner_erases_a_value_that_was_placed_on_somebody_else(

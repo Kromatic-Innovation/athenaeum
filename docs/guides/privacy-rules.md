@@ -178,12 +178,15 @@ not private. `athenaeum attribution place` puts the value on a contact record. W
 one of the person it was parked for, the private record then names it, and when the value is
 taken off there later, the suspect and older pointers do not lead to it any more: `athenaeum
 attribution show` says so, and `place` refuses. When it is the contact record of somebody else,
-the private record keeps the value. If that was a mistake, take the value off that contact
+the private record keeps the value. For a page that is no person, such as a company, this is
+always the case, so the value then stays in two private places. If the person was merged into
+another one since, `--as own` means the person who stayed. If a placement was a mistake, take the value off that contact
 record and run `place` again with the right answer. To erase such a value for good, take it off
 the contact record and also delete the private record whose name is in the `record` line of the
 suspect file; `athenaeum attribution show` prints the path of that file. A contact record that a
 merge or a repair retired is kept beside the others with the ending `.retired`, with what was on
-it; delete that file too when a value has to go. Suspects from before are changed by the next runs, at most 500 in one run.
+it; delete that file too when a value has to go. A note in `raw/` may hold the value as well.
+Suspects from before are changed by the next runs, at most 500 in one run.
 `athenaeum doctor` counts the ones that are left in its `attribution_files` row.
 
 Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed hash of the

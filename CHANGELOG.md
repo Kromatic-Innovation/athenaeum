@@ -333,8 +333,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   and holds no value. `athenaeum attribution show` and `place` work as before. Each run changes at
   most 500 suspect files from earlier versions, and `athenaeum doctor` counts the ones that are
   left. A value placed on the wrong person can be placed again after you take it off that contact
-  record, and `place` says so. With an `athenaeum.yaml` that lost its settings, both commands give
-  that as the reason instead of "no parked suspect" (athenaeum#4517).
+  record, and `place` says so. After a merge, `place --as own` means the person who stayed. With
+  an `athenaeum.yaml` that lost its settings, both commands give that as the reason instead of "no
+  parked suspect" (athenaeum#4517).
 - Frontmatter fields a note brings along are checked against the privacy rules too, each text
   and number in them on its own. One that is private, or not clear, leaves a pointer, and the
   rest of the field stays. When a setting names a private location for such values, the first

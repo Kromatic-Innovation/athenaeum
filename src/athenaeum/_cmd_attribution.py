@@ -111,6 +111,8 @@ from athenaeum.storage import read_file as _read_file
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from athenaeum.models import EntityIndex
+    from athenaeum.pii import ContactPlacement
     from athenaeum.storage import RunLock, StorageFacade
 
 
@@ -465,6 +467,64 @@ class _NothingFiled(Exception):
     """The merge proposer queued nothing for this placement (athenaeum#4154)."""
 
 
+def _page_meta(index: "EntityIndex", uid: str) -> dict[str, Any] | None:
+    from athenaeum import pii
+
+    page = index.get_by_uid(uid)
+    return None if page is None else pii.read_bounce_record(page)
+
+
+def _name_of(index: "EntityIndex", uid: str) -> str:
+    return str((_page_meta(index, uid) or {}).get("name") or "").strip() or uid
+
+
+def _merged_into(store: StorageFacade, index: "EntityIndex", uid: str) -> str:
+    """Who *uid* is now, when a merge took its page away; ``""`` when none did.
+
+    Raises:
+        _NothingFiled: a merge did, and it leads to no page or to more than one.
+    """
+    from athenaeum.contact_record_repair import who_stayed
+    from athenaeum.models import is_tombstone
+
+    meta = _page_meta(index, uid)
+    if meta is not None and not is_tombstone(meta):
+        return ""
+    ends = who_stayed(store, uid)
+    if ends is None:
+        return ""
+    if len(ends) != 1:
+        raise _NothingFiled(
+            f"not placed: {uid} was merged into another page, and which one it is now cannot "
+            "be told. Name the person with `--as other:<uid>`"
+        )
+    return next(iter(ends))
+
+
+def _there_already(context: Any, suspect: Any, stayed: str) -> "ContactPlacement | None":
+    """The placement on *stayed*, into whom the target was merged, when that contact record
+    has the value; ``None`` when it does not, or nobody was merged."""
+    from athenaeum import pii, pii_attribution
+
+    held_in = (
+        pii_attribution.already_placed(context, suspect.value, stayed) if stayed else None
+    )
+    if held_in is None:
+        return None
+    return pii.ContactPlacement(
+        outcome=pii.PLACEMENT_FILED,
+        verdict="own",
+        path=_root_path(context.contacts_place) / held_in.record,
+        placed_uid=stayed,
+        field=held_in.field,
+        usage_class=pii.USAGE_CLASS_UNCLASSIFIED,
+        detail=(
+            f"{suspect.target_uid} was merged into {stayed}, whose contact record has the "
+            "value already. Nothing is to be done."
+        ),
+    )
+
+
 def _cmd_place(args: argparse.Namespace) -> int:
     from athenaeum import pii, pii_attribution
     from athenaeum.clock import now_iso
@@ -537,6 +597,16 @@ def _cmd_place(args: argparse.Namespace) -> int:
         store, config, entity_index=index, contacts_root=contacts_place
     )
 
+    target_uid, target_name, stayed = suspect.target_uid, suspect.target_name, ""
+    if verdict in _RECHECK_BYPASS_VERDICTS and index is not None:
+        try:
+            stayed = _merged_into(store, index, target_uid)
+        except _NothingFiled as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if stayed:
+            target_uid, target_name = stayed, _name_of(index, stayed)
+
     # Design §7.2's re-check. For the two forms design §9.4's rollback covers
     # (`own`, `alias`) it is run HERE and only REPORTED, because the human IS
     # the authority the deterministic checks escalated to (design §8.1) and
@@ -549,8 +619,8 @@ def _cmd_place(args: argparse.Namespace) -> int:
     if verdict in _RECHECK_BYPASS_VERDICTS:
         recheck = pii_attribution.check_contact_attribution(
             suspect.value,
-            target_uid=suspect.target_uid,
-            target_name=suspect.target_name,
+            target_uid=target_uid,
+            target_name=target_name,
             target_type=None,
             source_ref=suspect.source_ref,
             writer=pii_attribution.WRITER_RE_ATTRIBUTION,
@@ -560,7 +630,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
             print(
                 f"note: the deterministic checks still say "
                 f"{recheck.disposition!r} for this value on "
-                f"{suspect.target_uid} "
+                f"{target_uid} "
                 f"({', '.join(c.check_id for c in recheck.checks) or 'no checks'}); "
                 "filing anyway, because a human answer is the authority those "
                 "checks escalate to, and design §9.4 makes this the documented "
@@ -576,12 +646,15 @@ def _cmd_place(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        placement = pii.place_contact_value(
+        if suspect.merged_into and not stayed:  # the merge was undone
+            pii_attribution.settle_suspect(context, suspect.suspect_id, None)
+        there = _there_already(context, suspect, stayed) if verdict == "own" else None
+        placement = there or pii.place_contact_value(
             contacts_place,
             suspect.value,
             verdict=verdict,
-            target_uid=suspect.target_uid,
-            target_name=suspect.target_name,
+            target_uid=target_uid,
+            target_name=target_name,
             owner_uid=owner_uid,
             owner_name=owner_name,
             alias_relation=alias_relation,
@@ -610,7 +683,9 @@ def _cmd_place(args: argparse.Namespace) -> int:
             ),
         )
         if placement.path is not None:
-            pii_attribution.settle_suspect(context, suspect.suspect_id, placement.placed_uid)
+            pii_attribution.settle_suspect(
+                context, suspect.suspect_id, placement.placed_uid, stayed
+            )
     except _NothingFiled as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -671,8 +746,15 @@ def _cmd_place(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    # Only when the suspect does not lose the value that way.
+    advice = (
+        ". Take it off there, then place it again"
+        if placement.write_outcome == pii.OBSERVED_CONTACT_OTHER_ENTITY
+        and pii_attribution.suspect_has_value(context, suspect.suspect_id)
+        else ""
+    )
     print(
-        f"error: the answer was not filed ({placement.outcome}): {placement.detail}",
+        f"error: the answer was not filed ({placement.outcome}): {placement.detail}{advice}",
         file=sys.stderr,
     )
     return 1

@@ -187,7 +187,7 @@ def _suspect_from_before(root: Path) -> None:
     _suspect(root)
     (path,) = (root / "excluded" / "_attribution" / "suspects").glob("*.md")
     text = path.read_text(encoding="utf-8")
-    before = "---\nvalue: x@example.org\nplaced_on: uid-a\n"
+    before = "---\nvalue: x@example.org\nplaced_on: uid-a\nmerged_into: uid-a\n"
     path.write_text(text.replace("---\n", before, 1), encoding="utf-8")
 
 

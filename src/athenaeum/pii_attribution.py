@@ -3157,7 +3157,11 @@ def record_attribution_memo(
 #: dependency. What :func:`park_suspect` genuinely must know is this list of
 #: key NAMES -- not the judgement's shape, which stays this section's
 #: business.
-_SUSPECT_CARRIED_FORWARD_KEYS: tuple[str, ...] = ("judgement", suspect_records.PLACED_FIELD)
+_SUSPECT_CARRIED_FORWARD_KEYS: tuple[str, ...] = (
+    "judgement",
+    suspect_records.PLACED_FIELD,
+    suspect_records.PERSON_FIELD,
+)
 
 #: Discriminator on the attribution-log rows this section appends. A row
 #: WITHOUT a ``kind`` key is a :func:`log_attribution_verdict` row -- the
@@ -3236,6 +3240,8 @@ class ParkedSuspect:
     candidates: tuple[str, ...]
     shadow: bool
     judgement: dict[str, Any] | None = None
+    #: The person who stayed when the target was merged into another before it was placed.
+    merged_into: str = ""
 
 
 #: Gives the value of a suspect from its frontmatter (:func:`athenaeum.suspect_records.reader`).
@@ -3284,6 +3290,7 @@ def _parked_suspect_from_path(
         candidates=tuple(str(c) for c in (meta.get("candidates") or [])),
         shadow=bool(meta.get("shadow", True)),
         judgement=judgement if isinstance(judgement, dict) else None,
+        merged_into=str(meta.get(suspect_records.PERSON_FIELD) or ""),
     )
 
 
@@ -3372,35 +3379,56 @@ def suspect_value_reader(context: AttributionContext) -> SuspectReader:
 SUSPECTS_CHANGED_PER_RUN = 500
 
 
-def settle_suspect(context: AttributionContext, suspect_id: str, placed_on: str | None) -> None:
+def settle_suspect(
+    context: AttributionContext, suspect_id: str, placed_on: str | None, person: str = ""
+) -> None:
     """After a suspect was placed on the contact record of *placed_on*: write that down, and
-    leave one copy of its value. A failure stops nothing, the next run does it."""
+    leave one copy of its value. A failure stops nothing, the next run does it.
+
+    *person* is who stayed when the target was merged into another. Without *placed_on* only
+    that is written down."""
     path = suspect_path_for_id(context.private_root, suspect_id)
 
     def plan(text: str | None) -> str | None:
         meta, body = parse_frontmatter(text or "")
-        if text is None or not meta or meta.get(suspect_records.PLACED_FIELD) == placed_on:
+        if text is None or not meta:
             return None
-        placed = {**meta, suspect_records.PLACED_FIELD: placed_on}
-        return render_frontmatter(placed) + "\n" + body.lstrip("\n")
+        said = {k: v for k, v in meta.items() if k != suspect_records.PERSON_FIELD}
+        if placed_on:
+            said[suspect_records.PLACED_FIELD] = placed_on
+        if person:
+            said[suspect_records.PERSON_FIELD] = person
+        return None if said == meta else render_frontmatter(said) + "\n" + body.lstrip("\n")
 
     try:
-        if placed_on:
-            _read_modify_write(path, plan)
+        _read_modify_write(path, plan)
     except (*_READ_ERRORS, ConflictError, ValueError) as exc:
         log.warning("attribution: where a value went is not noted (%s)", type(exc).__name__)
         return
     _settle_file(path, replace(_records(context), index=None))
 
 
+def suspect_has_value(context: AttributionContext, suspect_id: str) -> bool:
+    """Whether the value of a suspect is kept for it, whatever a contact record loses."""
+    text = _read_text_at(suspect_path_for_id(context.private_root, suspect_id))
+    return _records(context).holds(parse_frontmatter(text or "")[0])
+
+
+def already_placed(
+    context: AttributionContext, value: str, person: str
+) -> storage.HeldIn | None:
+    """The contact record of *person* that has *value* now."""
+    return _records(context).on_a_contact(value, {person})
+
+
 def _needed_by_others(path: Path, owner: str) -> bool:
-    """Whether another suspect with the value of the one at *path* was parked for somebody else
-    than *owner*, and is not placed on that person. Such a one cannot rely on *owner*'s record."""
+    """Whether another suspect with the value of the one at *path* is for somebody else than
+    *owner*, and is not placed on that person. Such a one cannot rely on *owner*'s record."""
     value_key = path.name.partition("-")[0]
     for listed in dir_view(path.parent).files.list(recursive=False, pattern=f"{value_key}-*.md"):
         if listed.key.name != path.name:
             meta, _ = parse_frontmatter(_read_text_at(path.parent / listed.key.name) or "")
-            if suspect_records.is_open(meta) and meta.get("target_uid") != owner:
+            if suspect_records.is_open(meta) and suspect_records.person_of(meta) != owner:
                 return True
     return False
 

@@ -3904,15 +3904,12 @@ def _is_phone_value(value: str) -> bool:
 
 
 def _declined(write: ObservedContactWrite, placed_uid: str) -> str:
-    """Why nothing was filed and what to do about it, without the value."""
+    """Why nothing was filed, without the value."""
     said = f"the record write primitive declined ({write.outcome}); nothing filed"
     others = ", ".join(uid for uid in write.uids if uid != placed_uid)
     if write.outcome != OBSERVED_CONTACT_OTHER_ENTITY or not others:
         return said
-    return (
-        f"{said}. The contact record of {others} has this value: take it off there, then "
-        "place it again"
-    )
+    return f"{said}. The contact record of {others} has this value"
 
 
 def place_contact_value(
@@ -4791,6 +4788,7 @@ OWN_RECORD_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
                 "updated_at",
                 "judgement",
                 "placed_on",
+                "merged_into",
             }
         ),
     ),

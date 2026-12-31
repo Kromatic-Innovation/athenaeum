@@ -41,7 +41,16 @@ from athenaeum.storage import (
     pointers_in,
 )
 
-__all__ = ["PLACED_FIELD", "RECORD_FIELD", "Records", "is_open", "reader", "refer"]
+__all__ = [
+    "PERSON_FIELD",
+    "PLACED_FIELD",
+    "RECORD_FIELD",
+    "Records",
+    "is_open",
+    "person_of",
+    "reader",
+    "refer",
+]
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +58,9 @@ log = logging.getLogger(__name__)
 RECORD_FIELD = "record"
 #: The field with the uid whose contact record the value was placed on.
 PLACED_FIELD = "placed_on"
+#: The field with the uid of the person who stayed, when the one the value was parked for was
+#: merged into another before it was placed.
+PERSON_FIELD = "merged_into"
 #: What a record can fail with that is no reason to stop a run.
 _ERRORS = (BackendError, StorageConfigError, OSError, ValueError)
 
@@ -153,7 +165,7 @@ class Records:
         When the private record names the contact record of somebody else, it takes the value
         back, unless the suspect is settled, which it is when its person has the value. An
         earlier version did that, or a suspect that was parked at the same moment."""
-        owner = str(meta.get("target_uid") or "")
+        owner = person_of(meta)
         if self.store is None or not owner or RECORD_FIELD not in meta:
             return False
         self._known = self._known or _all(self.store, self.config)
@@ -175,6 +187,18 @@ class Records:
                     return taken
                 return cards.leave_to(record_id, held_in) or taken
         return False
+
+    def holds(self, meta: Mapping[str, Any]) -> bool:
+        """Whether the suspect *meta*, or its private record, has the value itself, so that it
+        is not lost when a contact record loses it."""
+        if RECORD_FIELD not in meta or self.store is None:
+            return bool(meta.get("value"))
+        self._known = self._known or _all(self.store, self.config)
+        return any(
+            cards.rule == name and (card := cards.card(record_id)) and card.value is not None
+            for name, record_id in pointers_in(str(meta[RECORD_FIELD]))
+            for cards in self._known
+        )
 
     def on_a_contact(
         self, value: str, owners: set[str], leaving: Path | None = None
@@ -203,10 +227,15 @@ class Records:
         return self._open[name]
 
 
+def person_of(meta: Mapping[str, Any]) -> str:
+    """The uid of the person the value was parked for, or of the one who stayed after a merge."""
+    return str(meta.get(PERSON_FIELD) or meta.get("target_uid") or "")
+
+
 def is_open(meta: Mapping[str, Any]) -> bool:
     """Whether the suspect *meta* was not placed on the person it was parked for: it waits, or
     it is on the contact record of somebody else, where it may be by mistake."""
-    return not meta.get(PLACED_FIELD) or meta[PLACED_FIELD] != meta.get("target_uid")
+    return not meta.get(PLACED_FIELD) or str(meta[PLACED_FIELD]) != person_of(meta)
 
 
 def _field(value: str) -> str:
