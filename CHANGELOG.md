@@ -358,6 +358,25 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Fixed
 
 - **A note nothing is made from leaves a trace in batch mode too** (athenaeum#4542). In `--batch-mode` a note the classifier assigned to nothing was deleted without a row in the drop ledger, so `athenaeum drops restore` could not find it, a note with a stricter label also got no card, and `librarian.drop_action: quarantine` was not applied. Both ways of running now write the same row and card. Also, the synchronous run checks whether a label changed before it checks a page for held values, as batch does, so a page that is not written records no hold.
+- A do-not-email mark counts on whichever contact record of a person it is. Versions up to 0.39.1
+  read the first of several records only, so a mark on another one was not seen until a nightly run
+  had copied it to the page. `read_entity`, recall and `athenaeum query` with private fields, and
+  the calls adapters use now read all records of the person, with their addresses, numbers and
+  bounce marks. When one of them cannot be read, the answer is that the person is not to be mailed,
+  and why. `athenaeum doctor` names whose mark was not seen, in the row `do_not_email_marks`
+  (athenaeum#4550).
+- A contact record is only ever the one of the person its `uid` names. A new record whose file name
+  is taken by somebody else gets another name, where versions 0.22.43 to 0.39.1 wrote into that
+  file and changed its `uid`. This holds for every command that makes a contact record. Two runs
+  that file one address under `emails` for two people at the same moment give it to the first one
+  only. `athenaeum storage migrate-pii --rename-name-email` no longer
+  replaces a page or a contact record of somebody with the new name, and no longer removes a page
+  whose file name differs from the new one in capitals only. `migrate-pii` refuses when the contact
+  record in its way cannot be read, and keeps the text below the fields of one it adds to.
+  `athenaeum doctor` names the
+  people whose contact record may be under somebody else, in the row `contact_record_owner`. See
+  [A contact record under the wrong
+  person](docs/guides/troubleshooting.md#a-contact-record-under-the-wrong-person) (athenaeum#4545).
 - A `daily` or `weekly` memory with no start date no longer gets a later expiry each
   time a run writes its page again. It counts from the compile that first put it on the
   page or last changed its text there, and the page's `valid_until` then stands for it;

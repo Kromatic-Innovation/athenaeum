@@ -1119,8 +1119,8 @@ def _run_rename_slice(
     if report.residual:
         print(
             f"NOTE: {report.residual} page(s) have an ambiguous local-part "
-            "(role address, +tag, initial-blob, or numeric/opaque) and were "
-            "left unrenamed — manual naming required, per issue athenaeum#505's "
+            "(role address, +tag, initial-blob, or numeric/opaque), or the name of another "
+            "page, and were left unrenamed — manual naming required, per issue athenaeum#505's "
             "fallback (never guess)."
         )
         if getattr(args, "list_deferred", False):

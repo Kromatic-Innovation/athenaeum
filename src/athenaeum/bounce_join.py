@@ -73,11 +73,14 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import (
+    ExcludedRecordIndex,
     identifiers_on_record,
     is_bounced_identifier,
-    iter_contact_records,
+    normalize_identifier,
     read_bounce_record,
+    read_person_records,
     resolve_contact_record,
+    resolve_contact_records,
 )
 from athenaeum.storage import BackendKeyError, local, read_file
 from athenaeum.storage_migrate import iter_entity_pages
@@ -256,9 +259,10 @@ def join_identifier(
     if person is None:
         return BounceJoin(identifier=identifier)
 
-    meta = read_bounce_record(person)
-    marked = is_bounced_identifier(meta, identifier, as_of)
-    uid = _uid_of(meta)
+    uid = _uid_of(read_bounce_record(person))
+    # athenaeum#4550: the mark can be on another record that lists the address.
+    listing = read_person_records(resolve_contact_records(contacts_root, identifier, filing=True))
+    marked = is_bounced_identifier(listing, identifier, as_of)
     if uid is None:
         return BounceJoin(
             identifier=identifier, person_record=person, pii_marked=marked
@@ -341,9 +345,9 @@ def deliverability_for_page(
     direction P6 dictates: the consumer holds a wiki page, and the pii mark
     reaches it here.
 
-    Returns one :class:`Deliverability` per address the person record lists,
-    in record order. A page with no ``uid``, or a ``uid`` no person record
-    carries, returns ``[]`` — a consumer learns "nothing is recorded about
+    Returns one :class:`Deliverability` per address the person's records list
+    (athenaeum#4550: all of them), in record order. A page with no ``uid``, or a
+    ``uid`` no person record carries, returns ``[]`` — a consumer learns "nothing is recorded about
     this page's addresses", which is different from "its addresses are
     deliverable" only in that there is nothing to report either way.
     """
@@ -353,18 +357,12 @@ def deliverability_for_page(
     if uid is None:
         return []
 
-    record = next(
-        (
-            path
-            for path in iter_contact_records(contacts_root)
-            if _uid_of(read_bounce_record(path)) == uid
-        ),
-        None,
-    )
-    if record is None:
-        return []
-
-    meta = read_bounce_record(record)
+    records = ExcludedRecordIndex(contacts_root, filing=True).records_of(uid)
+    meta = read_person_records(records)  # a mark on any of them counts for the address
+    first: dict[str, tuple[str, Path]] = {}
+    for record in records:
+        for identifier in identifiers_on_record(read_bounce_record(record)):
+            first.setdefault(normalize_identifier(identifier), (identifier, record))
     return [
         Deliverability(
             identifier=identifier,
@@ -373,7 +371,7 @@ def deliverability_for_page(
             person_record=record,
             wiki_page=page,
         )
-        for identifier in identifiers_on_record(meta)
+        for identifier, record in first.values()
     ]
 
 

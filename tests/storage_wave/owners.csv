@@ -241,6 +241,7 @@ wb19-sync-federation,tests/test_access_writers.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py
 wa1-config,tests/test_adaptive_thinking.py
 wa1-config,tests/test_address_entity_resolution_1126.py
+wb17-recall-surfaces,tests/test_all_contact_records_4550.py
 wb08-corrections,tests/test_alt_email_targets.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
@@ -378,6 +379,7 @@ wb02-pii,tests/test_contact_classification.py
 wb02-pii,tests/test_contact_collision_logging.py
 wb17-recall-surfaces,tests/test_contact_index_cache.py
 wb11-fold-repair,tests/test_contact_record_fold.py
+wb11-fold-repair,tests/test_contact_record_owner_4545.py
 wb21-storage-ops,tests/test_contact_surface_lint.py
 wb08-corrections,tests/test_contact_sync_ruleset.py
 wa2-models,tests/test_contact_value_placement.py
