@@ -1622,7 +1622,9 @@ def _without_values(
     stays, and so does one that is in *keep*, a text that was settled."""
     found = flagged_spans(awake_rules(config), text, page_type, config)
     if found.failed:
-        raise UndecidedText("a detector failed")
+        if (decider := _DECIDER.get()) is not None:
+            decider.failed = True
+        raise UndecidedText("a privacy detector failed, so the page got no name")
     if not found.spans:
         return text, ()
     try:

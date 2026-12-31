@@ -67,7 +67,7 @@ from athenaeum.models import (
     resolve_page_type,
     slugify,
 )
-from athenaeum.privacy_decide import public_name
+from athenaeum.privacy_decide import UndecidedText, public_name
 from athenaeum.storage import (
     ANY,
     AccessDenied,
@@ -249,12 +249,17 @@ def build_rename_preview(
 
     old_name, cut = str(meta.get("name", "") or "").strip(), 0
     if old_name != new_name:  # a page keeps the name it has
-        named = public_name(
-            new_name,
-            store=store,
-            config=load_config(store.directory()),
-            page_type=resolve_page_type(meta) or None,
-        )
+        try:
+            named = public_name(
+                new_name,
+                store=store,
+                config=load_config(store.directory()),
+                page_type=resolve_page_type(meta) or None,
+            )
+        except UndecidedText as exc:
+            return RenamePreview(
+                uid=uid, page_path=page_path, old_name=old_name, new_name=new_name, error=str(exc)
+            )
         new_name, cut = named.name, len(named.cut)
 
     if old_name == new_name:
