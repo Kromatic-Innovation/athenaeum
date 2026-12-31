@@ -202,6 +202,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- **A drop's excerpt follows the privacy rules like a page does (athenaeum#4490).** A marker
+  stands for each flagged value that the allowlist does not name, in the excerpt and the reason
+  of a row in `wiki/_drops.jsonl`.
+- **An allowlist entry that cannot be used is named (athenaeum#4490):** `athenaeum doctor` and
+  the run give its line number, never its value.
 - `athenaeum privacy scrub` takes email addresses and phone numbers off pages compiled
   before the check before a write, and keeps each one off the wiki. It asks no model and
   counts only unless `--apply` is given. It leaves what you said is not
@@ -336,6 +341,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- **Privacy rules, small things (athenaeum#4490).** `git@host:path` and `ssh name@host` are no
+  email addresses; a street at the end of a sentence is flagged without the full stop; a merge
+  leaves a link to an existing page as it is; a flagged `uid` names no file; a rename rebuilds
+  `wiki/_index.md` and names the markdown links that keep the old name; the hold message, the
+  questions and `attribution_files` say what to do and count values only.
 - **A note nothing is made from leaves a trace in batch mode too** (athenaeum#4542). In `--batch-mode` a note the classifier assigned to nothing was deleted without a row in the drop ledger, so `athenaeum drops restore` could not find it, a note with a stricter label also got no card, and `librarian.drop_action: quarantine` was not applied. Both ways of running now write the same row and card. Also, the synchronous run checks whether a label changed before it checks a page for held values, as batch does, so a page that is not written records no hold.
 - A `daily` or `weekly` memory with no start date no longer gets a later expiry each
   time a run writes its page again. It counts from the compile that first put it on the

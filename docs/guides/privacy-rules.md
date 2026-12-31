@@ -89,11 +89,15 @@ Chinese, Japanese, Thai, Korean and similar text does not show where a word ends
 next to such a character the value leaves as well. Text that no detector flags anywhere
 on the page stays, unless it lies inside something that leaves.
 
-A known cost: a street-address pattern also matches ordinary text. "The 1989 Tiananmen
-Square protests" loses "1989 Tiananmen Square" to a pointer while nobody can decide about
-it, for example in a run without a model. Nothing is lost: the pointer's record holds the
-exact text, `include_sensitive=true` shows it, and when you answer that it is
-[not private](#when-nobody-is-sure) it goes back.
+A known cost: the patterns also match ordinary text. Withheld as phone numbers are, among
+others, order and tracking numbers and other ids of ten to fifteen digits (also with dashes,
+as in `112-3456789-1234567`), times given in seconds (such as `1767225600`) and some ids
+inside a web address or a line of code (`.../orders/415-555-0134`, `x = 4155550134`).
+Withheld as street addresses are words such as "2024 Wall Street", or "1989 Tiananmen Square" in "the 1989 Tiananmen
+Square protests". Nothing is lost: the pointer's record holds the exact text and
+`include_sensitive=true` shows it. Answer [not private](#when-nobody-is-sure) once and it
+goes back on that page; list it in `wiki/_pii-allowlist.yml` to keep it on every page from
+then on.
 
 A matched email address or phone number is filed on the person's contact record when a
 setting keeps that field off the page and it is clear whose it is. In every other case
@@ -165,6 +169,32 @@ question about it. Answer that one `not private` as well. Only a person's answer
 such a row. A row that says a model wrote it counts for nothing. If the file is damaged, no clear
 in it counts until it is repaired, so values are held back, not published.
 
+The allowlist is a YAML list. Each entry names one `value`, written as it stands in your notes,
+or one `pattern`, a regular expression that must match a whole value. `reason` is for you and can
+be left out:
+
+```yaml
+- value: hello@example.com
+  reason: our public desk
+- value: "+1 415 555 0100"
+- pattern: "[^@]+@example\\.invalid"
+```
+
+The file is a list, and every entry needs a `reason`. An entry that cannot be used clears
+nothing. `athenaeum doctor` gives its line number, and so does a run that has a flagged value to
+compare with it; neither shows a value.
+
+A command is not an address: `git@github.com`, `git@host:team/code` and `ssh deploy@host` are
+not flagged. A street at the end of a sentence is flagged without the full stop.
+
+A drop's excerpt in `wiki/_drops.jsonl` follows the privacy rules like a page does: a marker
+stands for each flagged value that the allowlist does not name. `athenaeum drops restore` gets
+the whole note from the copy kept for undo.
+
+Values are compared as they are written. `+1 415 555 0134`, `(415) 555-0134`, `415-555-0134` and
+`4155550134` are four values: each gets its own pointer and its own question, and an answer or a
+`value` entry for one does not cover the others. A `pattern` can cover them all.
+
 The librarian makes one model call for a compiled text that has flagged values without a
 decision, and none for any other. That is one call for a page.
 
@@ -187,6 +217,26 @@ its model. Without it the call uses the built-in small model,
 This applies to pages the librarian compiles from notes, to notes that are taken in as
 they are, and to auto-memory pages. A page written in any other way is not decided about,
 but it is checked, as the next section says.
+
+## Raw notes in git
+
+Without a setting that asks for it, athenaeum commits the notes in `raw/` as they were written,
+before it reads them, and what is committed stays in the history of the store. What a run does
+with a flagged value changes pages, not that history. A `storage.routes` entry or
+`sensitivity.routing.enabled` screens what it names out of a note before the note is committed,
+and a [label rule](#keep-a-stricter-note-off-a-looser-page) keeps a stricter note out of git. To
+keep all raw notes out, add `raw/` to the `.gitignore` of the store. None of this removes what
+is committed already.
+
+## A page titled with a first name alone
+
+Such a person page takes a note only where the first name stands on its own. The name is read as
+part of somebody else's when it lies inside a longer name or alias athenaeum already knows, or
+when a capitalised word that can be a name stands beside it on the same line, as in
+`Alex Longname`. This does not catch a surname set off by punctuation, as in `Longname, Alex` or
+`Alex (Longname)`, and in text written all in capitals or all in lower case only a longer name
+that is already known counts. Such a note can still reach the page. The words beside a name are
+mostly English.
 
 ## When nobody is sure
 
@@ -333,7 +383,9 @@ id and tells nothing of the value. For a memory page, whose id is that of a grou
 made with your store's key, and the names of the note files leave the headings of that page. In
 the text and the heading the value leaves a pointer, and you get the usual question. A value that
 was only in the name is put at the end of the text for that. File names in links are cleaned in
-the same way, unless they are those of a page you have.
+the same way, unless they are those of a page you have. A merge leaves a `[[link]]` or a
+markdown link to such a page as it is. A `uid` in a note that a rule flags is replaced by a
+made one, because it starts the file name.
 
 A shortened name never leads to another page: two notes that name different people "Ann Reed" and
 a number get two pages, and so do two notes about the same one. No later note joins such a page by
@@ -369,8 +421,9 @@ number; the other items of a list, such as the rest of `tags` or `aliases`, stay
 **What no detector flags is not noticed**, whatever the name of the field says.
 
 Not looked at are the names of fields (a question says so when a name shows the value too),
-fields a setting already keeps elsewhere, and those that belong on every page (`name`, `type`,
-`uid`, ...) or that athenaeum reads itself: ids, times, sources and marks. These are
+fields a setting already keeps elsewhere, and those that belong on every page (`name`,
+`preferred_name`, `type`, `uid`, `access`, `linkedin`, `linkedin_url`, `google_contact`,
+`google_contact_kromatic`, `handles_verified`, ...) or that athenaeum reads itself: ids, times, sources and marks. These are
 `asserter`, `audience`, `audit_findings`, `audit_version`, `basis`, `bucket`, `claim_kind`,
 `cluster_id`, `data_class`, `deprecated`, `disposition`, `do_not_email`, `ephemeral`,
 `folded_into`, `last_audited`, `memory_type`, `merge_rejected_with`, `merged_from`,
