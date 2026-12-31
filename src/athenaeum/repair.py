@@ -1037,7 +1037,7 @@ def find_board_retellings(
     too. Raising *min_sources*, or leaving such pages out, before flagging is
     the operator's call.
     """
-    from athenaeum.models import parse_frontmatter
+    from athenaeum.models import non_mapping_block_body, parse_frontmatter
     from athenaeum.page_relations import is_inactive_relation_target
 
     wiki_path = store.directory("wiki", location=location)
@@ -1070,7 +1070,7 @@ def find_board_retellings(
                 report.errors.append((path, f"read_error: {exc}"))
                 break
             meta, body = parse_frontmatter(text)
-            if not isinstance(meta, dict) or is_inactive_relation_target(meta):
+            if non_mapping_block_body(text) is not None or is_inactive_relation_target(meta):
                 unlist()
                 break
             n = count_marker_citations(body, marker)

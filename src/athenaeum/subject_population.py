@@ -156,7 +156,13 @@ from athenaeum.entity_resolution import (
     SubjectPage,
     resolve_same_subject,
 )
-from athenaeum.models import _FM_RE, AutoMemoryFile, parse_frontmatter, render_frontmatter
+from athenaeum.models import (
+    _FM_RE,
+    AutoMemoryFile,
+    has_unreadable_frontmatter,
+    parse_frontmatter,
+    render_frontmatter,
+)
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -928,7 +934,7 @@ def insert_subject(text: str, subject: str) -> str | None:
     look numeric is still quoted correctly.
     """
     match = _FM_RE.match(text)
-    if match is None:
+    if match is None or has_unreadable_frontmatter(text):
         return None
     end = match.end(1)
     newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"

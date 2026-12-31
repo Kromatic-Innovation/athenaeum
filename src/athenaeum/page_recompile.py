@@ -77,6 +77,7 @@ from athenaeum.footnote_markers import (
 from athenaeum.models import (
     _FM_RE,
     _safe_load_frontmatter,
+    non_mapping_block_body,
     parse_frontmatter,
     validity_bound_str,
 )
@@ -232,7 +233,7 @@ def classify_page_text(
     cannot arise here).
     """
     meta, body = parse_frontmatter(text)
-    if not isinstance(meta, dict):
+    if non_mapping_block_body(text) is not None:
         # Frontmatter block present but not a mapping (e.g. a bare YAML
         # list between the ``---`` fences) -- cannot check needs_split,
         # uid, or the inactive-page predicate, so this page is reported
