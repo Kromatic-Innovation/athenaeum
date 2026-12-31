@@ -26,6 +26,7 @@ kind (section 5): a page by :func:`athenaeum.page_merge.merge_page`, the pending
 merges list by :func:`athenaeum.record_merge.merge_records`, a regenerated file
 by taking the remote side (the compile regenerates it), and **everything else
 keeps the remote version and is reported held** -- every file under ``_store/``
+(but the settings record, athenaeum#4552, which keeps the names of both sides)
 and any path nothing has a rule for. A contested page unit also keeps the
 remote value (``merge_page`` does that). Nothing here calls a model. The held
 list is returned and written into the merge commit (section 6.3), and each held
@@ -664,7 +665,7 @@ def _integrate_at(repo: Repository, tip: str, cfg: SyncSettings) -> IntegrateRes
 def _classify(path: str, roots: tuple[PageRoot, ...]) -> tuple[str, PageRoot | None]:
     """The kind of file *path* is (design note §5): page, record, derived, store or unregistered."""
     pure = PurePosixPath(path)
-    if f"/{path}".endswith(f"/{storage_local.SETTINGS_RECORD_RELPATH}"):
+    if f"/{path}".endswith("/_store/settings-seen"):  # wiki/ or a page root at the top
         return "settings-record", None
     if "_store" in pure.parts[:-1]:
         return "store", None

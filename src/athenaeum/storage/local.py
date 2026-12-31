@@ -3427,6 +3427,11 @@ def _settings_record_bytes(sections: frozenset[str]) -> bytes:
     return f"{_SETTINGS_RECORD_TEXT}{_SETTINGS_RECORD_SECTIONS} {named}\n".encode()
 
 
+def settings_record_names(data: bytes) -> frozenset[str]:
+    """The section names a record with these bytes stands for."""
+    return _recorded_sections(data.decode("utf-8", "replace")) or _ALL_MARKING_SECTIONS
+
+
 def merge_settings_records(*sides: bytes | None) -> bytes | None:
     """The record a merge of two changed records leaves: the union, never fewer names."""
     present = [side for side in sides if side is not None]

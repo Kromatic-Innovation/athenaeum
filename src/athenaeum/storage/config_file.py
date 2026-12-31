@@ -35,6 +35,7 @@ from athenaeum.storage.backends.gitexec import GitCommandError, run_git
 __all__ = [
     "config_file_problem",
     "no_settings_record",
+    "settings_record_set_aside",
     "settings_notes",
     "note_settings",
     "read_settings",
@@ -249,6 +250,38 @@ def note_settings(root: Path | str) -> None:
         return
     if stamp is not None:
         _NOTED[str(root)] = stamp
+
+
+@contextmanager
+def settings_record_set_aside(root: Path | str) -> Iterator[None]:
+    """Around a pull: an uncommitted record must not stop it (every machine uses the one
+    file name), so it is taken out of the way and its names are added to what arrives."""
+    path = Path(root) / local.SETTINGS_RECORD_RELPATH
+    saved: bytes | None = None
+    try:
+        relpath = local.SETTINGS_RECORD_RELPATH
+        if (Path(root) / ".git").exists() and path.is_file():
+            status = run_git(root, "status", "--porcelain", "--", relpath, check=False, text=True)
+            if status.stdout.strip():
+                saved = path.read_bytes()
+                held = run_git(root, "cat-file", "-e", f"HEAD:{relpath}", check=False, text=True)
+                if held.returncode == 0:
+                    run_git(root, "checkout", "-q", "HEAD", "--", relpath, check=False, text=True)
+                else:
+                    drop = ["rm", "-q", "--cached", "--ignore-unmatch", "--", relpath]
+                    run_git(root, *drop, check=False, text=True)
+                    path.unlink()
+    except (OSError, GitCommandError) as exc:
+        _LOG.warning("%s: the record of the settings stays as it is (%s)", root, type(exc).__name__)
+    try:
+        yield
+    finally:
+        if saved is not None:
+            try:
+                local.write_settings_record(root, local.settings_record_names(saved))
+            except OSError as exc:
+                _LOG.warning("%s: could not record that this store has settings (%s)", root,
+                             type(exc).__name__)
 
 
 def settings_notes(root: Path | str) -> list[str]:

@@ -20,7 +20,7 @@ versions of the file and from the record `wiki/_store/settings-seen`, which hold
 of those sections and nothing else. It is written with the first page written
 after you upgraded and committed with that page. Limit: a store that has only taken
 `remember` notes since then has no record; what you committed still counts. A store with neither,
-such as one that never committed the file and has not written since you upgraded, gets the
+such as one that never committed the file and has not written a page since you upgraded, gets the
 defaults; `athenaeum doctor` warns about an empty file there. A page that a new rule makes
 private leaves the search index at the next ordinary `athenaeum reindex`.
 

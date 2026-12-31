@@ -435,6 +435,7 @@ __all__ = [
     "read_attribution_key",
     "require_usable_config_file",
     "no_settings_record",
+    "settings_record_set_aside",
     "settings_notes",
 ]
 
@@ -682,6 +683,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "require_usable_config_file": ("athenaeum.storage.config_file", ""),
     "settings_notes": ("athenaeum.storage.config_file", ""),
     "no_settings_record": ("athenaeum.storage.config_file", ""),
+    "settings_record_set_aside": ("athenaeum.storage.config_file", ""),
     # athenaeum#3526: the generic placement entry points and the places they issue.
     **dict.fromkeys(
         (

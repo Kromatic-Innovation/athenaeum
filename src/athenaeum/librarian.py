@@ -807,35 +807,36 @@ def _maybe_pull_before_run(
     knowledge_root = root_arg(store, "knowledge_root")
     if not pull_before_run or dry_run:
         return
-    # athenaeum#2935: a repository whose store declares ``sync.mode: integrate``
-    # (and this install has not narrowed) is synced by the integrate sequence
-    # instead of ``git pull --ff-only``; every other repository is unchanged.
-    integrated = (
-        _integrate_before_compile(store, config, surface_sync)
-        if surface_sync is not None
-        else set()
-    )
-    if (
-        _own_repository(knowledge_root) is not None
-        and resolved_path(knowledge_root) not in integrated
-    ):
-        git_pull(
-            knowledge_root,
-            remote=resolve_push_remote(config),
-            branch=resolve_push_branch(config),
+    with _storage.settings_record_set_aside(knowledge_root):
+        # athenaeum#2935: a repository whose store declares ``sync.mode: integrate``
+        # (and this install has not narrowed) is synced by the integrate sequence
+        # instead of ``git pull --ff-only``; every other repository is unchanged.
+        integrated = (
+            _integrate_before_compile(store, config, surface_sync)
+            if surface_sync is not None
+            else set()
         )
-    if surface_sync is None:
-        return
-    for repo, surfaces in _surface_sync_repos(
-        store, config, surface_sync
-    ).items():
-        if resolved_path(repo) in integrated:
-            continue
-        # branch=None: a surface repo syncs its OWN current branch/upstream.
-        # ``librarian.push_branch`` names the knowledge repo's branch and must
-        # not be forced onto a separate repository (PR athenaeum#2672 review).
-        ok = git_pull(repo, remote=resolve_push_remote(config), branch=None)
-        surface_sync.record(surfaces, "pull", "ok" if ok else "failed")
+        if (
+            _own_repository(knowledge_root) is not None
+            and resolved_path(knowledge_root) not in integrated
+        ):
+            git_pull(
+                knowledge_root,
+                remote=resolve_push_remote(config),
+                branch=resolve_push_branch(config),
+            )
+        if surface_sync is None:
+            return
+        for repo, surfaces in _surface_sync_repos(
+            store, config, surface_sync
+        ).items():
+            if resolved_path(repo) in integrated:
+                continue
+            # branch=None: a surface repo syncs its OWN current branch/upstream.
+            # ``librarian.push_branch`` names the knowledge repo's branch and must
+            # not be forced onto a separate repository (PR athenaeum#2672 review).
+            ok = git_pull(repo, remote=resolve_push_remote(config), branch=None)
+            surface_sync.record(surfaces, "pull", "ok" if ok else "failed")
 
 
 def _maybe_push_after_run(*args: Any, **kwargs: Any) -> None:

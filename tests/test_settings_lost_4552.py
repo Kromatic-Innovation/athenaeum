@@ -751,7 +751,8 @@ def test_two_machines_with_a_record_merge_to_the_union() -> None:
     merged = storage.local.merge_settings_records(mine, theirs)
     assert merged is not None
     assert merged.decode().splitlines()[-1] == "sections: access privacy storage"
-    assert sync_integrate._classify(_RECORD, ())[0] == "settings-record"
+    for path in (_RECORD, "_store/settings-seen"):
+        assert sync_integrate._classify(path, ())[0] == "settings-record"
 
 
 def test_one_old_version_that_cannot_be_shown_keeps_the_others(
@@ -792,3 +793,81 @@ def test_every_section_cut_and_committed_still_stops(
     reason = _unusable(root) or ""
 
     assert f"`{section}:` is there and empty" in reason and f"checkout {good}" in reason
+
+
+def _record_of(root: Path, names: str) -> None:
+    (root / "wiki" / "_store").mkdir(exist_ok=True)
+    (root / _RECORD).write_text(f"sections: {names}\n", encoding="utf-8")
+
+
+def _two_machines(tmp_path: Path) -> tuple[Path, Path]:
+    a = _store(tmp_path, _HARMLESS, committed=True)
+    _git(a, "branch", "-M", "main")
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(a), str(bare)], check=True)
+    _git(a, "remote", "add", "origin", str(bare))
+    b = tmp_path / "b"
+    subprocess.run(["git", "clone", "-q", str(bare), str(b)], check=True)
+    for root in (a, b):
+        _git(root, "config", "user.name", "t")
+        _git(root, "config", "user.email", "t@example.com")
+    (a / "wiki").mkdir(exist_ok=True)
+    (b / "wiki").mkdir(exist_ok=True)
+    return a, b
+
+
+def _commit_and_push(root: Path, *, push: bool) -> None:
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "record")
+    if push:
+        _git(root, "push", "-q", "origin", "main")
+
+
+def test_a_sync_of_two_committed_records_keeps_both_names(tmp_path: Path) -> None:
+    a, b = _two_machines(tmp_path)
+    _record_of(a, "privacy")
+    _commit_and_push(a, push=True)
+    _record_of(b, "storage")
+    _commit_and_push(b, push=False)
+
+    result = sync_integrate.integrate_remote(b, "main", sync_integrate.SyncSettings())
+
+    assert result.status == "merged", result
+    assert storage.local.settings_record(b) == {"privacy", "storage"}
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_an_uncommitted_record_does_not_stop_a_pull(
+    tmp_path: Path, tracked: bool, monkeypatch: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    a, b = _two_machines(tmp_path)
+    if tracked:
+        _record_of(a, "access")
+        _commit_and_push(a, push=True)
+        _git(b, "pull", "-q", "--ff-only")
+    _record_of(a, "privacy access")
+    _commit_and_push(a, push=True)
+    _record_of(b, "storage access")
+
+    with storage.settings_record_set_aside(b):
+        _git(b, "pull", "-q", "--ff-only", "--autostash")
+
+    assert _git(b, "rev-parse", "HEAD") == _git(a, "rev-parse", "HEAD")
+    assert storage.local.settings_record(b) == {"privacy", "storage", "access"}
+    assert _git(b, "diff", "--name-only", "--diff-filter=U") == ""
+
+
+def test_a_run_with_pull_takes_in_the_other_machines_record(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    a, b = _two_machines(tmp_path)
+    _record_of(a, "privacy")
+    _commit_and_push(a, push=True)
+    _record_of(b, "storage")
+
+    assert main(["run", "--pull", "--path", str(b)]) == 0
+
+    assert storage.local.settings_record(b) == {"privacy", "storage"}
+    assert _git(a, "rev-parse", "HEAD").strip() in _git(b, "rev-list", "HEAD")
