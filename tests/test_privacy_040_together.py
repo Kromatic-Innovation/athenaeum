@@ -12,18 +12,20 @@ import pytest
 from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import cards as storage_cards
+from athenaeum.storage.hold_net import hold_rows
 from athenaeum.storage.withheld import card_from
 from tests.privacy_support import (
     COMPANY_PAGE,
     COMPANY_UID,
     MAPPED,
     compile_store,
+    leave_undecided_in_the_text,
     note,
     page,
     seed,
     text_of,
 )
-from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
+from tests.test_batch_mode import _FakeClient, _open_stores  # noqa: F401  (autouse)
 from tests.test_privacy_questions import EMAIL as HELD
 from tests.test_privacy_questions import TRANSPORTS, answer, merged, questions
 from tests.test_stricter_note import (
@@ -168,3 +170,28 @@ def test_a_note_about_somebody_else_leaves_a_shortened_first_name_page(
     compile_store(root, model, monkeypatch, batch=batch)
 
     assert shortened.read_text() == before
+
+
+@TRANSPORTS
+def test_a_page_not_written_for_a_changed_label_holds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = seed(tmp_path / "k", LABELLED, pages={COMPANY_PAGE: _company()})
+    note(root, 0, "Larkspur Press moved.\n")
+    leave_undecided_in_the_text(monkeypatch)
+    model = merged(HELD, "Larkspur Press")
+    real = model.respond
+
+    def labelled_meanwhile(params: dict[str, Any]) -> str:
+        reply = real(params)
+        if "## Existing page content" in params["messages"][0]["content"]:
+            (root / "wiki" / COMPANY_PAGE).write_text(_company("access: confidential\n"))
+        return reply
+
+    model.client = _FakeClient(labelled_meanwhile)
+
+    compile_store(root, model, monkeypatch, batch=batch)
+
+    assert text_of(root, COMPANY_PAGE) == _company("access: confidential\n")
+    assert list((root / "raw").rglob("*.md"))
+    assert not hold_rows()

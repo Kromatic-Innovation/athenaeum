@@ -436,6 +436,9 @@ def _apply_tier3_results(
             log.warning("  Refused (read-only surface): %s", _ro_refusal)
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
             continue
+        if guard is not None and not guard.may_write(_update_path, _update_content):
+            _retain_on_label_change(result, raw, _update_path)
+            continue
         _held = hold_counts()
         if not admit_page_write(
             _wres.store, _update_path, _update_content, index=index, config=config,
@@ -444,9 +447,6 @@ def _apply_tier3_results(
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
             result.refused_otherwise |= hold_counts() == _held
-            continue
-        if guard is not None and not guard.may_write(_update_path, _update_content):
-            _retain_on_label_change(result, raw, _update_path)
             continue
         if guard is not None:
             _on_page = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
