@@ -1988,7 +1988,8 @@ class ExcludedRecordIndex:
         # athenaeum#4550: :func:`named_for` of each record without a uid it can answer with.
         self._named: dict[Path, str] = {}
         self._by_name: dict[str, list[Path]] = {}
-        self._broken_text: dict[Path, str] = {}
+        #: The text of each broken record, and the addresses and numbers in it.
+        self._broken_text: dict[Path, tuple[str, set[str]]] = {}
         self._unreadable: list[Path] = []
         self._loaded = False
 
@@ -2170,9 +2171,14 @@ class ExcludedRecordIndex:
             return []
         found = self.all_by_uid(wanted)
         found += [path for path in self.named_after(wanted) if path not in found]
-        if not self.named_after("") and not self._unreadable:
+        if not self._by_name.get("") and not self._unreadable:
             return found
-        listed = [v for path in found for v in identifiers_on_record(read_bounce_record(path))]
+        listed: list[str] = []
+        for path in found:
+            if path in self._keys_of:  # read by this index
+                listed += [key for by_uid, key in self._keys_of[path] if not by_uid]
+            else:
+                listed += identifiers_on_record(read_bounce_record(path))
         return found + [path for path in self.broken_about(wanted, listed) if path not in found]
 
     def broken_about(self, uid: str, identifiers: Iterable[str] = ()) -> list[Path]:
@@ -2182,15 +2188,14 @@ class ExcludedRecordIndex:
         wanted = {normalize_identifier(value) for value in identifiers} - {""}
         word = re.compile(rf"(?<![\w-]){re.escape(uid)}(?![\w-])") if uid else None
         found = []
-        for path in [*self.named_after(""), *self._unreadable]:
-            text = self._broken_text.get(path)
-            if text is None:
+        for path in [*self._by_name.get("", ()), *self._unreadable]:
+            if path not in self._broken_text:
                 data = dir_view(path.parent).pages.read(path.name) or b""
                 text = data.decode("utf-8", "replace").replace("\0", "")
-                self._broken_text[path] = text
-            if (word is not None and (word.search(text) or path.stem == uid)) or (
-                wanted and wanted & _values_in(text)
-            ):
+                self._broken_text[path] = text, _values_in(text)
+            text, values = self._broken_text[path]
+            named = word is not None and (word.search(text) or path.stem == uid)
+            if (named or wanted & values) and _present(path):
                 found.append(path)
         return found
 

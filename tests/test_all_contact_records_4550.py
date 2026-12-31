@@ -344,6 +344,18 @@ def test_many_reads_scan_the_folder_once(root: Path, monkeypatch: pytest.MonkeyP
     assert len(found) == 50 and len(scans) == 1
 
 
+def test_a_broken_record_is_searched_once(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    three(root, "none")
+    (root / "vault" / "b-more.md").write_text(BROKEN, encoding="utf-8")
+    searched: list[str] = []
+    real = pii._values_in
+    monkeypatch.setattr(pii, "_values_in", lambda text: searched.append(text) or real(text))
+    index = pii.ExcludedRecordIndex(root / "vault")
+    assert [len(index.records_of(PERSON_UID)) for _ in range(50)] == [4] * 50
+    assert index.broken_about("", ADDRESSES) == []
+    assert len(searched) == 1
+
+
 def test_a_run_puts_a_mark_of_any_record_on_the_page(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -252,7 +252,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - A do-not-email mark counts on whichever contact record of a person it is. Versions up to 0.39.1
   read the first of several records only, so a mark on another one was not seen until a nightly run
-  had copied it to the page. `read_entity`, recall and `athenaeum query` with private fields, and
+  had copied it to the page. `read_entity`, `athenaeum recall --include-sensitive` and
   the calls adapters use now read all records of the person, with their addresses, numbers and
   bounce marks. When one of them cannot be read, the answer is that the person is not to be mailed,
   and why. `athenaeum doctor` names whose mark was not seen, in the row `do_not_email_marks`
