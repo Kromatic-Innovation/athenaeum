@@ -59,6 +59,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _no_history_declared,
+    _refuse_unusable_config,
     _resolve_knowledge_root,
 )
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
@@ -759,6 +760,9 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=args.json)
+    if unusable is not None:
+        return unusable
     store = facade_for(knowledge_root, config)
     if not args.apply:
         plan = storage_move.plan_ruled_pages(config, store)

@@ -25,6 +25,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _refuse_external_wiki_root,
+    _refuse_unusable_config,
     exit_when_compile_disabled,
     wiki_root_location,
 )
@@ -276,6 +277,13 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         print("error: pass --find or --apply", file=sys.stderr)
         return 2
 
+    if args.apply:
+        from athenaeum.storage import load_config
+
+        unusable = _refuse_unusable_config(load_config(wiki_root.parent))
+        if unusable is not None:
+            return unusable
+
     if args.find:
         if not _local_storage.probe(wiki_root).is_dir:
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
@@ -461,6 +469,9 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         return 1
 
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config)
+    if unusable is not None:
+        return unusable
     # athenaeum#3857: the verdict effects run under the store; athenaeum#3919: the
     # comparator is handed it.
     store = facade_for(knowledge_root, config)
