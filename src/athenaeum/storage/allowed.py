@@ -96,6 +96,11 @@ def stored_allowlist(
     name = f"wiki/{ALLOWLIST_FILENAME}"
     try:
         if store.config.meta(name, location=location) is None:
+            there = local.probe(
+                store.directory("wiki", location=location) / ALLOWLIST_FILENAME
+            )
+            if there.exists or there.is_symlink:
+                raise AllowlistUnreadable(f"{name} is not a file that can be read")
             return [], []
         data = store.config.read(name, location=location)
     except AccessDenied:

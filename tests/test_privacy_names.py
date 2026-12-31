@@ -1088,3 +1088,20 @@ def test_a_note_whose_page_cannot_be_looked_for_is_kept(
 
     assert pages(root) == [made] and made.read_bytes() == before
     assert len(list((root / "raw").rglob("*.md"))) == 1
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("name", ["Moss Works", "Lichen Trading"], ids=["same", "other"])
+@pytest.mark.parametrize("page_type", ["person", "company"])
+def test_an_address_listed_after_its_page_was_made_starts_no_second_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch, page_type: str, name: str, batch: bool
+) -> None:
+    made = _made_page(root, monkeypatch, page_type, batch)
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- value: {SAID_UID}\n  reason: the desk\n", encoding="utf-8"
+    )
+    note(root, 1, page(json.dumps(SAID_UID), page_type, name, "Second."))
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    assert pages(root) == [made]

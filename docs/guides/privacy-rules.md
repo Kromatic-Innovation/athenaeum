@@ -286,7 +286,9 @@ again. The values and the words of the page beside a question come from the priv
 from that file.
 
 A `wiki/_pii-allowlist.yml` that may be there and cannot be read counts for nothing: what a rule
-flags is withheld, and nothing that was cleared is taken back. `athenaeum doctor` says so.
+flags is withheld, and nothing that was cleared is taken back. A value it allowed can leave a
+page that is merged into meanwhile. Answer its question to put it back. `athenaeum doctor` says
+so.
 
 Without an answer the value stays private, for good. No model is asked about it any more.
 Only a person can answer `not private` or `approve`: an agent, triage and a client over HTTP

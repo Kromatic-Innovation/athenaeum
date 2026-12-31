@@ -104,6 +104,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.page_names import (
+    page_uid,
     public_links,
     public_name,
     repeatable_id,
@@ -1937,6 +1938,18 @@ def tier0_passthrough(
         if index.get_by_uid(uid) is not None:
             return None
         target_root = wiki_dir
+    # A page made for this uid while it was flagged is its page also after the address
+    # was listed (athenaeum#4490).
+    made_for = page_uid(
+        uid,
+        lambda wanted: (target_registry or index).get_by_uid(wanted) is not None,
+        store=store,
+        config=storage.store_config(store),
+        page_type=etype,
+        location=location,
+    )
+    if made_for != uid:
+        return None
     private = None
     if location in (None, storage.DEFAULT_ADAPTER_NAME):
         try:

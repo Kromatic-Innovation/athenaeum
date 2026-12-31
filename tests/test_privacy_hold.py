@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import access, doctor, storage
+from athenaeum import access, cli, doctor, storage
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding, settle_text
 from athenaeum.storage import filestore, keep_local, load_config
@@ -639,3 +639,27 @@ def test_a_field_with_a_value_that_is_not_listed_leaves_as_a_whole(
     head, body = made.read_text(encoding="utf-8").split("# Fern Co")
     assert listed not in head and other not in head and "[sensitive:" in head
     assert f"Reach {listed}" in body
+
+
+@pytest.mark.parametrize("how", ["folder", "broken link"])
+def test_no_file_in_place_of_the_allowlist_is_said(tmp_path: Path, how: str) -> None:
+    root = seed(tmp_path / "k", {})
+    at = root / "wiki" / "_pii-allowlist.yml"
+    at.mkdir() if how == "folder" else at.symlink_to(root / "nowhere")
+    with opened(root) as store:
+        checked = doctor.check_allowlist(store)
+    assert checked.status == "warn"
+
+
+@pytest.mark.parametrize("mode", [0, 0o400], ids=["000", "400"])
+def test_a_run_over_a_wiki_it_cannot_read_says_so_in_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: int
+) -> None:
+    root = seed(tmp_path / "k", {})
+    (root / "wiki").chmod(mode)
+    try:
+        assert cli.main(["run", "--path", str(root)]) == 1
+    finally:
+        (root / "wiki").chmod(0o755)
+    said = capsys.readouterr().err
+    assert "cannot be read" in said and "Traceback" not in said
