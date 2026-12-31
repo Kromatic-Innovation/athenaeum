@@ -3375,9 +3375,11 @@ def has_config(root: Path | str) -> bool:
 #: section (athenaeum#4552). It holds that and nothing about what they said.
 SETTINGS_RECORD_RELPATH = "wiki/_store/settings-seen"
 _SETTINGS_RECORD_TEXT = (
-    "This store has had settings in athenaeum.yaml with a `storage` or `privacy` section.\n"
-    "While this file is here, an empty or missing athenaeum.yaml stops every write.\n"
+    "This store has had settings of its own in athenaeum.yaml.\n"
+    "While this file is here, an empty or missing athenaeum.yaml stops every write, and so\n"
+    "does an empty one of the sections named below.\n"
 )
+_SETTINGS_RECORD_SECTIONS = "sections:"
 
 
 def history_stamp(root: Path | str) -> tuple[int, int] | None:
@@ -3396,19 +3398,32 @@ def has_settings_record(root: Path | str) -> bool:
         return False  # a folder that cannot be looked at: doctor and the page checks say so
 
 
-def write_settings_record(root: Path | str) -> None:
-    """Write the record at *root* once; a store without a ``wiki/`` has none."""
+def settings_record_sections(root: Path | str) -> frozenset[str]:
+    """The names of the sections the record at *root* says had content."""
+    try:
+        text = (Path(root) / SETTINGS_RECORD_RELPATH).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    for line in text.splitlines():
+        if line.startswith(_SETTINGS_RECORD_SECTIONS):
+            return frozenset(line[len(_SETTINGS_RECORD_SECTIONS) :].split())
+    return frozenset()
+
+
+def write_settings_record(root: Path | str, sections: frozenset[str]) -> None:
+    """Write the record at *root*, or add *sections* to it. It holds their names and
+    nothing about what they said. A store without a ``wiki/`` has none."""
     path = Path(root) / SETTINGS_RECORD_RELPATH
-    if not path.parent.parent.is_dir() or has_settings_record(root):
+    known = settings_record_sections(root)
+    if not path.parent.parent.is_dir() or (has_settings_record(root) and sections <= known):
         return
     path.parent.mkdir(exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
     try:
-        fd = os.open(path, flags, 0o644)
-    except FileExistsError:
-        return
-    try:
-        os.write(fd, _SETTINGS_RECORD_TEXT.encode("utf-8"))
+        named = " ".join(sorted(known | sections))
+        text = f"{_SETTINGS_RECORD_TEXT}{_SETTINGS_RECORD_SECTIONS} {named}\n"
+        os.write(fd, text.encode("utf-8"))
     finally:
         os.close(fd)
 

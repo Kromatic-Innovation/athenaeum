@@ -55,15 +55,21 @@ _MARKING = ("storage", "privacy", "access")
 _WRITTEN_BY_ATHENAEUM = frozenset({"history", "intake_roots"})
 
 #: The last :func:`_committed_settings` of a root, and the history it was read from.
-_COMMITTED: dict[str, tuple[tuple[int, int], str | None]] = {}
+_COMMITTED: dict[str, tuple[tuple[int, int], tuple[str | None, frozenset[str]]]] = {}
+#: Roots whose history could not be read the last time it was asked: nothing learned
+#: from such a read is kept.
+_UNREAD: set[str] = set()
+#: The settings file of a root that :func:`note_settings` has already dealt with.
+_NOTED: dict[str, tuple[int, ...]] = {}
 
 _UNRECORDED: ContextVar[bool] = ContextVar("athenaeum_no_settings_record", default=False)
 
 
-def _marks(settings: dict[str, Any]) -> bool:
-    """Whether *settings* mark their store (athenaeum#4552): a ``storage``, ``privacy`` or
-    ``access`` section with content the owner set. One rule for the record and for a
-    committed version."""
+def _marked(settings: dict[str, Any]) -> frozenset[str]:
+    """The sections that mark a store (athenaeum#4552): ``storage``, ``privacy`` and
+    ``access`` with content the owner set. One rule for the record and for a committed
+    version."""
+    names = set()
     for name in _MARKING:
         section = settings.get(name)
         if isinstance(section, dict) and any(
@@ -71,11 +77,12 @@ def _marks(settings: dict[str, Any]) -> bool:
             for key, value in section.items()
             if name != "storage" or key not in _WRITTEN_BY_ATHENAEUM
         ):
-            return True
-    return False
+            names.add(name)
+    return frozenset(names)
 
 
-def _read_history(root: Path | str) -> str | None:
+def _read_history(root: Path | str) -> tuple[str | None, frozenset[str]]:
+    _UNREAD.discard(str(root))
     try:
         log = run_git(
             root, "log", "-n", "20", "--format=%H", "--", "athenaeum.yaml", check=False, text=True
@@ -84,49 +91,60 @@ def _read_history(root: Path | str) -> str | None:
             raise OSError(log.stderr.strip())
         for commit in log.stdout.split():
             shown = run_git(root, "show", f"{commit}:./athenaeum.yaml", check=False, text=True)
-            if shown.returncode == 0 and _marks(settings_in_text(shown.stdout)[0]):
-                return commit
+            names = _marked(settings_in_text(shown.stdout)[0]) if shown.returncode == 0 else None
+            if names:
+                return commit, names
     except (OSError, GitCommandError, UnicodeDecodeError):
+        _UNREAD.add(str(root))
         _LOG.warning(
             "%s: the git history of athenaeum.yaml could not be read, so it cannot say "
             "whether this store had settings",
             root,
         )
-    return None
+    return None, frozenset()
 
 
-def _committed_settings(root: Path | str) -> str | None:
-    """The newest commit of the store at *root* whose ``athenaeum.yaml`` marks it. Read
-    once, until the history moves."""
+def _committed_settings(root: Path | str) -> tuple[str | None, frozenset[str]]:
+    """The newest commit of the store at *root* whose ``athenaeum.yaml`` marks it, and
+    the sections that do. Read once, until the history moves; a failed read is not kept."""
     if not (Path(root) / ".git").exists():
-        return None
+        return None, frozenset()
     stamp = local.history_stamp(root)
     known = _COMMITTED.get(str(root))
     if stamp is not None and known is not None and known[0] == stamp:
         return known[1]
-    commit = _read_history(root)
-    if stamp is not None:
-        _COMMITTED[str(root)] = (stamp, commit)
-    return commit
+    found = _read_history(root)
+    if stamp is not None and str(root) not in _UNREAD:
+        _COMMITTED[str(root)] = (stamp, found)
+    return found
 
 
 def _lost_settings(root: Path | str, text: str | None) -> str | None:
-    """Why a file that sets nothing, is not there, or has an empty ``storage:``,
-    ``privacy:`` or ``access:`` cannot be used in a store that had settings; ``None``
-    otherwise."""
+    """Why the file cannot be used in a store that had settings: it is not there, sets
+    nothing, or has an empty section that had content before. ``None`` otherwise."""
     bare: list[str] = []
+    settings: dict[str, Any] = {}
     if text is not None:
         settings, why = settings_in_text(text)
         if why is not None:
             return None
         bare = [name for name in _MARKING if name in settings and settings[name] is None]
-        if settings and not bare:
+        # what a run of an older version leaves in an emptied file
+        left_over = settings == {"storage": {"intake_roots": []}}
+        if settings and not bare and not left_over:
             return None
-    commit = _committed_settings(root)
-    if commit is None and not local.has_settings_record(root):
-        return None
-    if bare:
-        what = f"its `{bare[0]}:` is there and empty, as in a file that was cut short"
+    else:
+        left_over = False
+    commit, had = _committed_settings(root)
+    if commit is None:
+        if not local.has_settings_record(root):
+            return None
+        had = local.settings_record_sections(root)
+    lost = [name for name in bare if name in had]
+    if bare and not lost and not left_over and set(settings) - set(bare):
+        return None  # an empty section that never had content, beside real settings
+    if lost:
+        what = f"its `{lost[0]}:` is there and empty, as in a file that was cut short"
         other = f"replace the file with `{HARMLESS_SETTING}`"
     else:
         what = "it is gone" if text is None else "it is empty"
@@ -137,10 +155,13 @@ def _lost_settings(root: Path | str, text: str | None) -> str | None:
         else f"Restore it with `git -C {shlex.quote(str(root))} checkout "
         f"{commit[:12]} -- athenaeum.yaml`"
     )
+    on_purpose = ""
+    if lost and set(settings) - set(bare):  # else deleting it would leave an empty file
+        on_purpose = f", or delete the line `{lost[0]}:` if you left it empty on purpose"
     return (
         f"{what}, and this store had settings. {restore}, or {other} to go on with the "
         "default settings (what `athenaeum init` wrote, such as the spending limits, is "
-        "then gone)"
+        f"then gone){on_purpose}"
     )
 
 
@@ -165,13 +186,17 @@ def no_settings_record() -> Iterator[None]:
 def note_settings(root: Path | str) -> None:
     """Record that the store at *root* has settings an empty file would lose. Called on
     the way to a write, so a dry run or a read-only command records nothing."""
-    if _UNRECORDED.get() or local.has_settings_record(root):
+    if _UNRECORDED.get():
+        return
+    stamp = local.config_stamp(root)
+    if stamp is not None and _NOTED.get(str(root)) == stamp and local.has_settings_record(root):
         return
     text = local.read_config_checked(root)[0]
-    if text is None or not _marks(settings_in_text(text)[0]):
+    names = frozenset() if text is None else _marked(settings_in_text(text)[0])
+    if not names:
         return
     try:
-        local.write_settings_record(root)
+        local.write_settings_record(root, names)
     except OSError as exc:
         _LOG.warning(
             "%s: could not record that this store has settings (%s); an emptied "
@@ -179,6 +204,9 @@ def note_settings(root: Path | str) -> None:
             root,
             type(exc).__name__,
         )
+        return
+    if stamp is not None:
+        _NOTED[str(root)] = stamp
 
 
 def settings_notes(root: Path | str) -> list[str]:
@@ -227,11 +255,12 @@ def config_file_problem(root: Path | str) -> str | None:
     known = _PROBLEMS.get(str(root))
     if stamp is not None and known is not None and known[0] == stamp:
         return known[1]
+    _UNREAD.discard(str(root))
     text, why = read_settings(root)
     if text is not None:
         why = why or settings_in_text(text)[1]
     answer = refusal_text(root, why)
-    if stamp is not None and text is not None:
+    if stamp is not None and text is not None and str(root) not in _UNREAD:
         _PROBLEMS[str(root)] = (stamp, answer)
     return answer
 

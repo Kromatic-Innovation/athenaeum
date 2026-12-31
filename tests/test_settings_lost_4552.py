@@ -321,7 +321,7 @@ def test_a_file_cut_after_a_section_name_stops_a_run(
     assert main(["run", "--path", str(root)]) != 0
     assert note.exists() and list((root / "wiki").rglob("*.md")) == []
 
-    assert "there and empty" in "".join(capsys.readouterr())
+    assert "had settings" in "".join(capsys.readouterr())
     assert (root / "athenaeum.yaml").read_text(encoding="utf-8") == cut
     assert _git(root, "rev-parse", "HEAD") == head
 
@@ -490,3 +490,126 @@ def test_a_read_through_the_store_writes_no_record(tmp_path: Path) -> None:
     store.undecided_values("plain.md", (root / "wiki" / "plain.md").read_bytes())
 
     assert not (root / _RECORD).exists()
+
+
+_RULE = {"name": "r", "select": {"page_type": "concept"}, "to": {"store": "mine"}}
+_SECTION = {"privacy": {"rules": [_RULE]}, "access": {"default": "deny"}}
+
+
+# without the mapping of _SETTINGS, which `run` refuses without its storage.routes
+_STORE_ONLY = {"storage": {"adapters": {"mine": _private("mine")}}}
+
+
+def _with(section: str) -> str:
+    return yaml.safe_dump({**_STORE_ONLY, section: _SECTION[section]})
+
+
+def _commented_out(section: str) -> str:
+    return yaml.safe_dump(_STORE_ONLY) + f"{section}:\n  # nothing here for now\n"
+
+
+def _untracked(root: Path) -> None:
+    """A repository, as `run` wants one, whose history never held athenaeum.yaml."""
+    _git(root, "init", "-q")
+    _git(root, "commit", "-q", "-m", "empty", "--allow-empty")
+
+
+def _three_commands(root: Path, monkeypatch: Any, capsys: Any) -> list[tuple[int, str]]:
+    """``run``, ``reindex`` and an HTTP server that is never really started."""
+    monkeypatch.setattr("fastmcp.FastMCP.run", lambda *_a, **_k: None)
+    found = []
+    for command in (["run"], ["reindex"], ["serve", "--transport", "http"]):
+        code = main([*command, "--path", str(root)])
+        found.append((code, "".join(capsys.readouterr())))
+    return found
+
+
+@pytest.mark.parametrize("state", ["new", "committed", "record"])
+@pytest.mark.parametrize("section", ["privacy", "access"])
+def test_an_empty_section_that_never_had_content_stops_nothing(
+    tmp_path: Path, section: str, state: str, monkeypatch: Any, capsys: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = _store(tmp_path, _commented_out(section), committed=state == "committed")
+    if state != "committed":
+        _untracked(root)
+    if state == "record":
+        _write(root)
+        assert (root / _RECORD).exists()
+
+    for code, said in _three_commands(root, monkeypatch, capsys):
+        assert code == 0, said
+        assert "had settings" not in said
+
+
+@pytest.mark.parametrize("state", ["committed", "record"])
+@pytest.mark.parametrize("section", ["privacy", "access"])
+def test_rules_commented_out_on_purpose_are_asked_about_once(
+    tmp_path: Path, section: str, state: str, monkeypatch: Any, capsys: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = _store(tmp_path, _with(section), committed=state == "committed")
+    if state == "record":
+        _untracked(root)
+        _write(root)
+        record = (root / _RECORD).read_text(encoding="utf-8")
+        assert f"sections: {' '.join(sorted(['storage', section]))}" in record
+        assert "mine" not in record and "concept" not in record
+    (root / "athenaeum.yaml").write_text(_commented_out(section), encoding="utf-8")
+
+    for code, said in _three_commands(root, monkeypatch, capsys):
+        assert code != 0, said
+        assert f"delete the line `{section}:` if you left it empty on purpose" in said
+
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(_STORE_ONLY), encoding="utf-8")
+    for code, said in _three_commands(root, monkeypatch, capsys):
+        assert code == 0, said
+
+
+def test_an_only_section_is_not_told_to_be_deleted(tmp_path: Path) -> None:
+    root = _store(tmp_path, yaml.safe_dump({"privacy": _SECTION["privacy"]}), committed=True)
+    (root / "athenaeum.yaml").write_text("privacy:\n", encoding="utf-8")
+
+    reason = _unusable(root) or ""
+
+    assert _HARMLESS.strip() in reason and "delete the line" not in reason
+
+
+def test_a_history_read_that_failed_once_is_asked_again(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+    _lose(root, "empty")
+    real = storage.config_file.run_git
+    failures = [True]
+
+    def slow_once(*args: Any, **kwargs: Any) -> Any:
+        if failures:
+            failures.pop()
+            raise GitTimeoutError(1.0, ["git", "log"], None, None, argv=["git", "log"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(storage.config_file, "run_git", slow_once)
+
+    assert _unusable(root) is None
+    assert "had settings" in (_unusable(root) or "")
+
+
+_LEFT_OVER = "storage:\n  intake_roots: []\n"
+
+
+def test_what_an_older_run_leaves_in_an_emptied_file_is_the_empty_file(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = _store(tmp_path, yaml.safe_dump(_STORE_ONLY), committed=True)
+    (root / "athenaeum.yaml").write_text(_LEFT_OVER, encoding="utf-8")
+
+    assert main(["run", "--path", str(root)]) != 0
+    assert "had settings" in "".join(capsys.readouterr())
+
+    (root / "athenaeum.yaml").write_text(_HARMLESS + _LEFT_OVER, encoding="utf-8")
+    for _ in range(2):
+        assert main(["run", "--path", str(root)]) == 0
+
+
+def test_what_an_older_run_leaves_stops_no_store_without_settings(tmp_path: Path) -> None:
+    assert _unusable(_store(tmp_path, _LEFT_OVER, committed=True)) is None
