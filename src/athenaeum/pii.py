@@ -4958,8 +4958,8 @@ def person_records(
     record that cannot be read and may be theirs is among them. *index*:
     one already built over *contacts_root*; else the surface is scanned once.
 
-    Looked up as the owner, and each record *index* names is read to compare its uid. A reader that reads
-    under its own right takes :meth:`ExcludedRecordIndex.records_of`.
+    Looked up as the owner, and each record *index* names is read to compare its uid. A
+    reader that reads under its own right takes :meth:`ExcludedRecordIndex.records_of`.
     """
     with internal_listing():
         if index is None:
