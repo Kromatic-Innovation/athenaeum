@@ -29,7 +29,12 @@ from athenaeum.storage import (
     record_destination,
 )
 
-__all__ = ["ContactRecordReport", "check_contact_record_owners", "marks_not_seen_before"]
+__all__ = [
+    "ContactRecordReport",
+    "MarksReport",
+    "check_contact_record_owners",
+    "check_marks",
+]
 
 _LABEL_END = " — contact record"
 
@@ -100,23 +105,80 @@ def check_contact_record_owners(
     return ContactRecordReport(len(records), pairs, other_name, unread)
 
 
-def marks_not_seen_before(store: StorageFacade, config: dict[str, Any] | None) -> list[str]:
-    """The people whose do-not-email mark versions up to 0.39.1 did not see, by their pages
-    (athenaeum#4550): it is on another contact record than the first, and not on the page."""
+@dataclass(frozen=True)
+class MarksReport:
+    """What :func:`check_marks` found. People are named by their pages."""
+
+    #: Their mark is on another contact record than the first, and not on the page: versions up
+    #: to 0.39.1 did not see it (athenaeum#4550).
+    not_seen: list[str]
+    #: Not marked, and a record that was marked was folded into theirs: versions up to 0.39.1
+    #: carried its addresses and not its mark (athenaeum#4556).
+    lost: list[str]
+    #: How many retired records do not say whether they were marked, or into whose they went.
+    unjudged: int
+    #: How many contact records cannot be opened or are not text.
+    unread: int
+
+
+def check_marks(store: StorageFacade, config: dict[str, Any] | None) -> MarksReport:
+    """The do-not-email marks versions up to 0.39.1 did not see, or lost. Read-only."""
     root = record_destination(store, config, page_type=pii.PII_ENTITY_CLASS).root
     pages = load_entity_index(store, reader=store.content_reader())
-    index, found = pii.ExcludedRecordIndex(root), []
+    index = pii.TolerantRecordIndex(root)
+
+    def state(uid: str) -> bool | None:
+        """Whether *uid* is marked; ``None`` when a record or the page says that they are not,
+        in so many words, or when one that may be theirs cannot be read."""
+        page = _meta(pages, uid)
+        try:
+            records = [pii.read_bounce_record(path) for path in index.records_of(uid)]
+            joined = pii.read_person_records(index.records_of(uid))
+        except (OSError, ValueError):
+            return None
+        if pii.do_not_email_state(joined, page).marked:
+            return True
+        said = any(meta.get(pii.DO_NOT_EMAIL_FIELD) is not None for meta in [page, *records])
+        return None if said else False
+
+    not_seen = set()
     for uid in [*index.uids(), *(uid for uid, _, _ in pages.uid_pages())]:
-        records = index.records_of(uid)
-        if uid in found or not records or pages.get_by_uid(uid) is None:
+        if pages.get_by_uid(uid) is None or not state(uid):
             continue
-        first = pii.read_bounce_record(records[0])
+        first = pii.read_bounce_record(index.records_of(uid)[0]) if index.records_of(uid) else {}
         before = first if first.get("uid") else None
-        if pii.do_not_email_state(before, _meta(pages, uid)).marked:
+        if not pii.do_not_email_state(before, _meta(pages, uid)).marked:
+            not_seen.add(uid)
+
+    went: dict[str, set[str]] = {}
+    marked, unjudged = [], 0
+    for meta in pii.retired_contact_records(root):
+        uid, into = (str(meta.get(k) or "").strip() for k in ("uid", "folded_into"))
+        mark = pii.do_not_email_state(meta).marked
+        if not meta or (mark and not into and not meta.get(pii.RETIRED_AT_FIELD)):
+            unjudged += 1  # broken, or the fold was stopped before it wrote where it went
+        elif into:
+            went.setdefault(uid, set()).add(into)
+            marked += [into] if mark else []
+    lost, seen = set(), set()
+    while marked:
+        uid = marked.pop()
+        if uid in seen:
             continue
-        if pii.do_not_email_state(pii.read_person_records(records)).marked:
-            found.append(uid)
-    return sorted(_shown(pages, uid) for uid in found)
+        seen.add(uid)
+        # Who stayed can have been merged into another one since. A copy of their own record
+        # that was put away names themselves.
+        later = went.get(uid, set()) - {uid}
+        if later and not index.records_of(uid):
+            marked += later
+        elif state(uid) is False and (index.records_of(uid) or pages.get_by_uid(uid) is not None):
+            lost.add(uid)
+    return MarksReport(
+        not_seen=sorted(_shown(pages, uid) for uid in not_seen),
+        lost=sorted(_shown(pages, uid) for uid in lost),
+        unjudged=unjudged,
+        unread=len(index.unreadable()),
+    )
 
 
 def _stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:

@@ -82,8 +82,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import contact_patterns, pii, pii_attribution, storage
+from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.request_context import REMOTE_CALL
 from athenaeum.storage import (
+    AccessDenied,
     ConflictError,
     DirView,
     dir_view,
@@ -307,6 +310,153 @@ def prune_orphan_fact_entries(meta: Mapping[str, Any]) -> tuple[dict[str, Any], 
     return pruned, dropped
 
 
+# ---------------------------------------------------------------------------
+# What a record says besides addresses and their facts (athenaeum#4556)
+# ---------------------------------------------------------------------------
+
+#: The text athenaeum writes below the fields of a contact record it makes.
+_GENERATED_TEXT = re.compile(
+    r"^(?:Archival contact data|Contact record (?:for|minted)) .*?"
+    r"not embedded, recalled, or merge-eligible\.(?: The origin page retains durable "
+    r"identifiers only\.)?",
+    re.MULTILINE,
+)
+
+#: Fields that are about the record itself, or that :func:`merge_contact_values` carries.
+#: ``name`` is the title of the record: the heading of what is kept says it.
+_NOT_THE_OWNERS: frozenset[str] = (
+    pii.EXCLUDED_RECORD_BOOKKEEPING_FIELDS
+    | {"name", "contact_of", "field_sources", *FOLD_FIELDS, *_PER_IDENTIFIER_FACT_FIELDS}
+) - {pii.RECORD_SECTIONS_FIELD}
+
+
+def _own_text(body: str) -> str:
+    """The text of a record that athenaeum did not write itself."""
+    return _GENERATED_TEXT.sub("", body).strip()
+
+
+def _has_text(body: str, text: str) -> bool:
+    return f"\n{text}\n" in f"\n{body.strip()}\n"
+
+
+def _join_field(name: str, there: Any, more: Any) -> tuple[Any, Any]:
+    """``(what the field says now, what of *more* has no place in it)``."""
+    if there is None or more is None or there == more:
+        return (more if there is None else there), None
+    if name == pii.DO_NOT_EMAIL_FIELD:
+        marked = [pii.do_not_email_state({name: value}).marked for value in (there, more)]
+        if not marked[1]:
+            return there, None
+        return (there, more) if marked[0] else (more, None)
+    if isinstance(there, Mapping) and isinstance(more, Mapping):
+        joined, left = dict(there), {}
+        for key, value in more.items():
+            joined[key], rest = _join_field("", there.get(key), value)
+            if rest is not None:
+                left[key] = rest
+        return joined, left or None
+    if isinstance(there, list) and isinstance(more, list):
+        return [*there, *(item for item in more if item not in there)], None
+    return there, more
+
+
+def carry_the_rest(
+    keep: Mapping[str, Any],
+    keep_body: str,
+    absorbed: Mapping[str, Any],
+    absorbed_body: str,
+    *,
+    absorbed_uid: str = "",
+) -> tuple[dict[str, Any], str, bool]:
+    """``(fields, text, whether anything was added)`` of *keep* with what *absorbed* says
+    besides its addresses and their facts (athenaeum#4556).
+
+    A do-not-email mark on either counts, an end of an address on either ends it, private
+    sections and the owner's own fields are joined. Where both have a value for one field,
+    *keep*'s stays, and the other one goes below the fields with the absorbed record's own
+    text, under a heading that says whose record it is from. The heading does not name the
+    file, which is named after an address. Nothing is added twice, so a fold that was stopped
+    before the absorbed record was retired can run again.
+    """
+    merged = dict(keep)
+    left: dict[str, Any] = {}
+    for name, value in pii.close_as_entry(dict(absorbed)).items():
+        if name == "reason":
+            # At the top of a record it is the reason of that record's own end.
+            left[name] = value
+        elif name not in _NOT_THE_OWNERS:
+            merged[name], rest = _join_field(name, keep.get(name), value)
+            if rest is not None:
+                left[name] = rest
+    origins = absorbed.get("field_sources")
+    for name, entries in (origins if isinstance(origins, Mapping) else {}).items():
+        sources = merged.get("field_sources") or {}
+        if name in merged and name not in {*_NOT_THE_OWNERS, *sources, *keep}:
+            merged["field_sources"] = {**sources, name: entries}
+    ends, unplaced = _ends_to_carry(merged, absorbed)
+    if ends:
+        merged[pii.IDENTIFIER_VALIDITY_FIELD] = ends
+    if unplaced:
+        left[pii.IDENTIFIER_VALIDITY_FIELD] = unplaced
+    fields = render_frontmatter(left).strip().removeprefix("---").removesuffix("---").strip()
+    blocks = [f"```yaml\n{fields}\n```" if left else "", _own_text(absorbed_body)]
+    new = [block for block in blocks if block and not _has_text(keep_body, block)]
+    body = keep_body
+    if new:
+        whose = str(absorbed.get("uid") or absorbed_uid).strip()
+        heading = f"## From the contact record of {whose}, folded on {now_iso()[:10]}"
+        body = "\n\n".join([keep_body.rstrip(), heading, *new])
+        body = body.lstrip("\n") + "\n"
+    return merged, body, bool(new) or merged != dict(keep)
+
+
+def _ends_to_carry(
+    merged: Mapping[str, Any], absorbed: Mapping[str, Any]
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """``(the validity entries of *merged* with the ends *absorbed* has, the ends that have no
+    place there)``. The first is empty when nothing changes.
+
+    An address either record has ended is ended. Of two ends the one *merged* has stays,
+    unless only the other one is over. The own ``identifier`` of *absorbed* can be an address
+    neither record lists; one that it lists and the fold held back is with its suspect.
+    """
+
+    def ends(meta: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        entries = _fact_entries(pii.close_as_entry(dict(meta)), pii.IDENTIFIER_VALIDITY_FIELD)
+        dated = (e for e in reversed(entries) if e.get("valid_until") is not None)
+        return {_fact_identifier(entry): entry for entry in dated}
+
+    def is_over(entry: Mapping[str, Any]) -> bool:
+        return pii.valid_until_expired(dict(entry), None)
+
+    listed, there = _identifier_keys(merged), ends(merged)
+    own = contact_patterns.normalize_identifier(str(absorbed.get("identifier") or ""))
+    carried: dict[str, dict[str, Any]] = {}
+    left: list[dict[str, Any]] = []
+    for key, end in ends(absorbed).items():
+        mine = there.get(key)
+        if key not in listed:
+            left += [end] if key == own and key not in _identifier_keys(absorbed) else []
+        elif mine is None:
+            carried[key] = end
+        elif not _same_fact(mine, end):
+            if is_over(end) and not is_over(mine):
+                carried[key], end = end, mine
+            left.append(end)
+    entries = _fact_entries(merged, pii.IDENTIFIER_VALIDITY_FIELD)
+    kept = [entry for entry in entries if _fact_identifier(entry) not in carried]
+    return ([*kept, *carried.values()] if carried else []), left
+
+
+def says_nothing_more(
+    copy: Mapping[str, Any], copy_body: str, keep: Mapping[str, Any], keep_body: str
+) -> bool:
+    """:func:`holds_nothing_more`, and nothing :func:`carry_the_rest` would add either."""
+    if not holds_nothing_more(copy, keep):
+        return False
+    return not carry_the_rest(keep, keep_body, copy, copy_body)[2]
+
+
 def holds_nothing_more(copy: Mapping[str, Any], keep: Mapping[str, Any]) -> bool:
     """True when every value and per-address fact on *copy* is already on *keep*.
 
@@ -331,6 +481,21 @@ def holds_nothing_more(copy: Mapping[str, Any], keep: Mapping[str, Any]) -> bool
         if extra:
             return False
     return True
+
+
+def _own_end_as_entry(
+    canonical: Mapping[str, Any], absorbed: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """*canonical* with the end at its top as an entry of its address (athenaeum#4556).
+
+    A reader takes an entry before the top, so an open entry of *absorbed* for the same
+    address would open it. Left at the top when neither record lists the address: an entry
+    for such an address is an orphan and is pruned.
+    """
+    own = contact_patterns.normalize_identifier(str(canonical.get("identifier") or ""))
+    if own not in _identifier_keys(canonical, absorbed):
+        return canonical
+    return pii.close_as_entry(dict(canonical))
 
 
 def merge_contact_values(
@@ -386,6 +551,7 @@ def merge_contact_values(
     *attribution_context* (the default) skips the seam and returns an empty
     verdicts tuple, so every existing caller is byte-identical.
     """
+    canonical = _own_end_as_entry(canonical, absorbed)
     merged = dict(canonical)
     added: dict[str, int] = {}
     missing = missing_values(absorbed, canonical)
@@ -600,7 +766,7 @@ def fold_duplicate_record(
         keep_text, keep_version = _read_record(dir_view(root), keep_path)
         copy_text, _copy_version = _read_record(dir_view(root), copy_path)
         keep_meta, keep_body = parse_frontmatter(keep_text)
-        copy_meta, _ = parse_frontmatter(copy_text)
+        copy_meta, copy_body = parse_frontmatter(copy_text)
         keep_meta = keep_meta if isinstance(keep_meta, dict) else {}
         copy_meta = copy_meta if isinstance(copy_meta, dict) else {}
         reason = duplicate_needs_review(copy_meta, keep_meta)
@@ -608,17 +774,20 @@ def fold_duplicate_record(
             summary.errors.append(f"duplicate needs review ({reason})")
             return summary
         merged, added, facts, reconciled = merge_duplicate_record(keep_meta, copy_meta)
+        merged, body, more = carry_the_rest(
+            merged, keep_body, copy_meta, copy_body, absorbed_uid=uid
+        )
         summary.copies_folded = 1
         summary.values_added = added
         summary.facts_carried = facts
         summary.classifications_reconciled = reconciled
-        if dry_run or not (added or facts or reconciled):
+        if dry_run or not (added or facts or reconciled or more):
             break
         view, name = _record_view(dir_view(root), keep_path)
         try:
             view.pages.put(
                 name,
-                (render_frontmatter(merged) + "\n" + keep_body).encode("utf-8"),
+                (render_frontmatter(merged) + "\n" + body).encode("utf-8"),
                 expect=keep_version,
             )
             break
@@ -700,6 +869,8 @@ class _CanonicalPlan:
 def _plan_canonical_fold(
     root_view: DirView,
     absorbed_meta: dict[str, Any],
+    absorbed_body: str,
+    absorbed_uid: str,
     *,
     canonical_uid: str,
     index: pii.ExcludedRecordIndex,
@@ -747,6 +918,9 @@ def _plan_canonical_fold(
         target_uid=canonical_uid,
         target_name=canonical_name if isinstance(canonical_name, str) else None,
     )
+    merged, body, more = carry_the_rest(
+        merged, canonical_body, absorbed_meta, absorbed_body, absorbed_uid=absorbed_uid
+    )
     # A record found by its file name `<uid>.md` can be without a uid (athenaeum#4545).
     unnamed = not str(canonical_meta.get("uid") or "").strip()
     if unnamed:
@@ -757,13 +931,13 @@ def _plan_canonical_fold(
         path=canonical_path,
         version=version,
         merged=merged,
-        body=canonical_body,
+        body=body,
         canonical_name=canonical_name,
         added=added,
         facts=facts,
         verdicts=list(verdicts),
         minted=minted,
-        changed=bool(added or facts) or (unnamed and not minted),
+        changed=bool(added or facts or more) or (unnamed and not minted),
     )
 
 
@@ -799,13 +973,15 @@ def fold_contact_record(
     require_writable_paths([root], root.parent, op="contact-record fold")
     summary = ContactFoldSummary()
     absorbed_text, _absorbed_version = _read_record(dir_view(root), absorbed_path)
-    absorbed_meta, _ = parse_frontmatter(absorbed_text)
+    absorbed_meta, absorbed_body = parse_frontmatter(absorbed_text)
     absorbed_meta = absorbed_meta if isinstance(absorbed_meta, dict) else {}
 
     for attempt in range(_MAX_RETRIES):
         plan = _plan_canonical_fold(
             dir_view(root),
             absorbed_meta,
+            absorbed_body,
+            str(absorbed_meta.get("uid") or absorbed_path.stem),
             canonical_uid=canonical_uid,
             index=index,
             dry_run=dry_run,
@@ -889,13 +1065,16 @@ def fold_absorbed_contact_records(
     root = contacts_directory(contacts_root)
     if not local.probe(root).is_dir:
         return summary
-    idx = index if index is not None else pii.ExcludedRecordIndex(root)
+    idx = index if index is not None else pii.TolerantRecordIndex(root)
     for absorbed_uid, canonical_uid in absorbed_to_canonical:
         absorbed = str(absorbed_uid or "").strip()
         canonical = str(canonical_uid or "").strip()
         if not absorbed or not canonical or absorbed == canonical:
             continue
-        for path in [p for p in idx.all_by_uid(absorbed) if local.probe(p).exists]:
+        unreadable = records_no_fold_can_read(idx, [absorbed])
+        if unreadable:
+            summary.errors.append(f"{len(unreadable)} {_UNREADABLE}")
+        for path in [p for p in idx.records_of(absorbed) if p not in unreadable]:
             try:
                 summary.add(
                     fold_contact_record(
@@ -915,6 +1094,74 @@ def fold_absorbed_contact_records(
                     exc,
                 )
     return summary
+
+
+_UNREADABLE = (
+    "contact record(s) that may be the absorbed person's cannot be read, and were not folded"
+)
+
+
+def records_no_fold_can_read(index: pii.ExcludedRecordIndex, uids: Iterable[str]) -> list[Path]:
+    """The records that are or may be of one of *uids* and cannot be read: a do-not-email mark
+    in one would be lost with the fold. One that cannot be opened may be anybody's. The log
+    names them."""
+    found = list(index.unopened()) if isinstance(index, pii.TolerantRecordIndex) else []
+    for uid in uids:
+        for path in index.records_of(uid):
+            try:
+                readable = not pii.is_broken_record(path, pii.read_bounce_record(path))
+            except AccessDenied:
+                raise
+            except (OSError, ValueError):
+                readable = False
+            if not readable and path not in found:
+                found.append(path)
+    for path in found:
+        log.warning("contact record %s cannot be read; repair it", path.name)
+    return found
+
+
+def refuse_unreadable_contacts(
+    store: StorageFacade, absorbed_pages: Iterable[Mapping[str, Any]]
+) -> str | None:
+    """Why the pages with the fields *absorbed_pages* cannot be merged into another one now:
+    a contact record of theirs cannot be read (athenaeum#4556). ``None`` when nothing is in
+    the way. Asked before the merge writes anything."""
+    from athenaeum.models import resolve_page_type
+    from athenaeum.storage import load_config
+
+    config = load_config(store.directory())
+    uids = [
+        str(meta.get("uid") or "").strip()
+        for meta in absorbed_pages
+        if _joins_contact_surface(resolve_page_type(dict(meta)), config)
+    ]
+    dest = resolve_contacts_destination(store, config) if any(uids) else None
+    if dest is None or not local.probe(dest.root).is_dir:
+        return None
+    index = pii.TolerantRecordIndex(dest.root)
+    unreadable = records_no_fold_can_read(index, [uid for uid in uids if uid])
+    if not unreadable:
+        return None
+    unopened = {path: why for path, why in index.unopened().items() if path in unreadable}
+    said = []
+    if closed := len(unopened):
+        # Over HTTP no folder of the server is named.
+        where = "the private location" if REMOTE_CALL.get() else str(dest.root)
+        reasons = ", ".join(sorted(set(unopened.values())))
+        said.append(
+            f"{closed} file(s) in {where} cannot be opened ({reasons}), so nobody knows whose "
+            "contact records they are"
+        )
+    if broken := len(unreadable) - closed:
+        said.append(
+            f"{broken} contact record(s) that are or may be of the person who would be merged "
+            "away cannot be read"
+        )
+    return (
+        f"{'; '.join(said)}. A do-not-email mark in one would be lost. Repair them (the log "
+        "names the files), then approve again. Nothing was merged"
+    )
 
 
 def contacts_directory(where: storage.Destination | Path) -> Path:
@@ -1099,10 +1346,13 @@ def settle_removed_uid_records(
     wanted = str(uid or "").strip()
     if not wanted:
         return summary
-    paths = [p for p in index.all_by_uid(wanted) if local.probe(p).exists]
+    unreadable = records_no_fold_can_read(index, [wanted])
+    paths = [p for p in index.records_of(wanted) if p not in unreadable]
+    successor = str(successor_uid or "").strip() or None
+    if unreadable and successor is not None:
+        summary.errors.append(f"{len(unreadable)} {_UNREADABLE}")
     if not paths:
         return summary
-    successor = str(successor_uid or "").strip() or None
     for path in paths:
         try:
             if successor is not None:
@@ -1171,7 +1421,7 @@ def settle_removed_uid_records_after_removal(
             wanted,
             successor_uid=successor_uid,
             reason=reason,
-            index=pii.ExcludedRecordIndex(contacts_directory(root)),
+            index=pii.TolerantRecordIndex(contacts_directory(root)),
             dry_run=dry_run,
         )
     except Exception as exc:  # noqa: BLE001 — must never fail the removal

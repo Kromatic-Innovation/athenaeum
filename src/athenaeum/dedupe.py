@@ -1120,12 +1120,12 @@ def _opted_out(record: dict[str, Any] | None, page: dict[str, Any] | None = None
 def _record_opted_out(contact_index: Any, uid: str) -> bool:
     """Whether a contact record of *uid* carries a do-not-email mark.
 
-    The contact-record fold carries addresses, not this mark, so the merge puts it on
-    the surviving page, where every reader looks first.
+    The contact-record fold carries the mark too, but it runs after the merge and may fail:
+    on the surviving page every reader sees it at once.
     """
     if contact_index is None:
         return False
-    for path in contact_index.all_by_uid(uid):
+    for path in contact_index.records_of(uid):
         if local.probe(path).exists and _opted_out(parse_frontmatter(_read_page(path)[1])[0]):
             return True
     return False
@@ -2254,9 +2254,9 @@ def merge_duplicate_persons(
     report = MergeReport(dry_run=not apply)
     contact_index = None
     if contacts_root is not None and local.probe(Path(contacts_root)).is_dir:
-        from athenaeum.pii import ExcludedRecordIndex
+        from athenaeum.pii import TolerantRecordIndex
 
-        contact_index = ExcludedRecordIndex(Path(contacts_root))
+        contact_index = TolerantRecordIndex(Path(contacts_root))
 
     # Issue athenaeum#2210 (Seer PR review): this is the real entry point
     # `dedupe persons --apply` uses to fold contact records, and it was
@@ -2393,6 +2393,15 @@ def merge_duplicate_persons(
             if _ro_refusal is not None:
                 report.errors.append(f"{pair.absorbed_uid}: {_ro_refusal}")
                 continue
+            if contact_index is not None:
+                from athenaeum.contact_record_fold import records_no_fold_can_read
+
+                if unread := records_no_fold_can_read(contact_index, [pair.absorbed_uid]):
+                    report.errors.append(
+                        f"{pair.absorbed_uid}: not merged, {len(unread)} contact record(s) that "
+                        "may be theirs cannot be read (the log names them)"
+                    )
+                    continue
             try:
                 for path in (cpath, apath):
                     report.references_rewritten += run.settle(path)

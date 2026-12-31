@@ -15,7 +15,6 @@ the caller may not read (issue athenaeum#885).
 
 from __future__ import annotations
 
-import contextvars as _contextvars
 import functools
 import json
 import logging
@@ -64,6 +63,7 @@ from athenaeum.recall_settings import (
     resolve_recall_relevance_floor,
     resolve_recall_sub_pages_cap,
 )
+from athenaeum.request_context import REMOTE_CALL
 from athenaeum.search import tokenize_keyword_query
 from athenaeum.storage import (
     BackendKeyError,
@@ -227,12 +227,6 @@ def required_store(store: object, function: str) -> storage.StorageFacade:
 
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
-
-#: Whether the tool call in progress came over HTTP.
-REMOTE_CALL: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
-    "athenaeum_remote_call", default=False
-)
-
 
 def failure_detail(exc: BaseException) -> str:
     """``": <exc>"`` for a local caller, ``""`` for a remote one (athenaeum#4229)."""
