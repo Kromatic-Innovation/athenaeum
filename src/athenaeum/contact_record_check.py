@@ -64,6 +64,9 @@ def check_contact_record_owners(
         except Exception:  # noqa: BLE001 - one bad file must not end the report
             unread += 1
             continue
+        if not meta:
+            unread += 1  # its fields do not parse, or it has none
+            continue
         held = meta.get("held_in")
         if isinstance(held, Mapping):
             named = (str(held.get(part) or "") for part in ("uid", "record", "key"))

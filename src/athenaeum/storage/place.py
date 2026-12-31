@@ -58,7 +58,9 @@ from athenaeum.request_context import AccessDenied
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.local import cache_root, probe
+from athenaeum.storage.paths import PathRefused, names_within
 from athenaeum.storage.routing import (
+    DEFAULT_ADAPTER_NAME,
     WHOLE_PAGES_DIR,
     PrivateStoreAway,
     ReadOnlySurfaceError,
@@ -235,6 +237,42 @@ def location_destination(
         StorageConfigError: *location* is not a configured location.
     """
     return _issue(location, _adapter_root(location, config, _knowledge_path(store)))
+
+
+def in_the_pages_that_are_read(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    folder: Path,
+    *,
+    location: str | None = None,
+) -> bool:
+    """Whether a page in *folder* may be named on a page of the wiki.
+
+    No, for a folder in a private location, one that is sensitive or not searchable, also
+    where that location lies inside the wiki or inside a searchable one. Else it has to be
+    in the wiki or in a searchable location. Decided by the settings, so a location whose
+    folder is not there yet counts too.
+    """
+    home = _knowledge_path(store)
+    wiki = _adapter_root(location or DEFAULT_ADAPTER_NAME, config, home)
+    read: list[Path] = [wiki]
+    private: list[Path] = []
+    for name, adapter in available_adapters(config).items():
+        if name == DEFAULT_ADAPTER_NAME:
+            continue
+        kept = not adapter.corpus_policy.embedded or adapter.sensitive
+        (private if kept else read).append(adapter.resolve_root(home))
+    # Containment is by identity (``storage.paths``): a symlink or another spelling of a
+    # folder is that folder, and one that is not there yet is matched by its names.
+    try:
+        inside = names_within(folder, [*read, *private])
+        for root, names in zip(private, inside[len(read) :]):
+            # A private location around the wiki itself says nothing about its pages.
+            if names is not None and names_within(wiki, [root])[0] is None:
+                return False
+    except PathRefused:
+        return False
+    return any(names is not None for names in inside[: len(read)])
 
 
 def location_root(

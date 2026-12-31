@@ -456,10 +456,13 @@ def test_doctor_is_quiet_after_the_repair_the_guide_describes(root: Path) -> Non
     assert _row(root).status == "warn"
 
 
-def test_doctor_counts_a_record_with_a_value_yaml_refuses(root: Path) -> None:
+def test_doctor_goes_on_after_a_record_yaml_refuses(root: Path) -> None:
     (root / "vault").mkdir(exist_ok=True)
-    (root / "vault" / "contact-x.md").write_text("---\nuid: !!bool x\n---\n", encoding="utf-8")
-    assert "1 could not be read" in _row(root).detail
+    text = f"---\nuid: {JOE}\npii: true\nname: Joe Brown\nnote: !!bool x\n---\n"
+    (root / "vault" / "contact-x.md").write_text(text, encoding="utf-8")
+    (root / "vault" / "contact-y.md").write_text(UNREADABLE["yaml"], encoding="utf-8")
+    row = _row(root)
+    assert "1 contact record(s) checked; 1 could not be read" in row.detail
 
 
 def test_doctor_takes_a_new_name_of_a_page_for_nothing_else(root: Path) -> None:

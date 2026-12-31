@@ -252,12 +252,33 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - A contact record is only ever the one of the person its `uid` names. A new record whose file name
   is taken by somebody else gets another name, where versions 0.22.43 to 0.39.1 wrote into that
-  file and changed its `uid`. This holds for every command that makes a contact record, also when
-  two run at the same moment. `athenaeum storage migrate-pii --rename-name-email` no longer
+  file and changed its `uid`. This holds for every command that makes a contact record. Two runs
+  that file one address under `emails` for two people at the same moment give it to the first one
+  only. `athenaeum storage migrate-pii --rename-name-email` no longer
   replaces a page or a contact record of somebody with the new name. `athenaeum doctor` names the
   people whose contact record may be under somebody else, in the row `contact_record_owner`. See
   [A contact record under the wrong
   person](docs/guides/troubleshooting.md#a-contact-record-under-the-wrong-person) (athenaeum#4545).
+- A `daily` or `weekly` memory with no start date no longer gets a later expiry each
+  time a run writes its page again. It counts from the compile that first put it on the
+  page or last changed its text there, and the page's `valid_until` then stands for it;
+  file times are no longer read. A timestamp in a file name is now read as the local day
+  of its instant.
+- A page no longer takes the expiry of one memory when another on it has no bucket and
+  no `valid_until`, and folding two pages no longer gives the result an expiry or a
+  bucket that only one of them had (athenaeum#4541).
+- The latest date among the memories of the winning bucket now counts, and a
+  `valid_until` you write or remove on a compiled page stays until a memory new to the
+  page lasts longer.
+- A note with only text between two `---` lines at its start (a sentence, a list, a
+  number) is compiled again instead of stopping the run. The text stays in the note's
+  body, and no `originSessionId` is written into it (athenaeum#4543).
+- A date or number YAML cannot build (`due: 2026-13-45`) stays text instead of stopping
+  the run. The source label of a dropped file is written where it can be read
+  (athenaeum#4543).
+- A recompile whose shared page goes to a private store plans no link to it and says so in
+  its result (`shared-page-not-linked`), where it reported `attach-refused` after a plan
+  that looked fine (athenaeum#4535).
 - Counts by day were off by one for some hours of each day, west of UTC in the evening
   and east of it in the morning: `athenaeum status` (nights since page-recompile
   progress, plans applied in the last 7 days), the age of a waiting decision, and the

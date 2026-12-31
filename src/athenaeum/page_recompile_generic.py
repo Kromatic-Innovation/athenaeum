@@ -26,7 +26,7 @@ from typing import Any
 
 from athenaeum.frontmatter_edit import set_frontmatter_scalar
 from athenaeum.generic_headings import is_generic_heading_name
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
 from athenaeum.page_recompile import NEEDS_SPLIT_KEY, decode_page_text
 from athenaeum.page_relations import is_inactive_relation_target
 from athenaeum.storage import dir_view
@@ -92,7 +92,7 @@ def flag_generic_heading_pages(pages: list[GenericHeadingPage]) -> int:
         if raw is None:
             continue
         text = decode_page_text(raw)
-        if not text.startswith("---\n"):
+        if not text.startswith("---\n") or has_unreadable_frontmatter(text):
             continue
         end = text.find("\n---\n", 4)
         if end == -1:

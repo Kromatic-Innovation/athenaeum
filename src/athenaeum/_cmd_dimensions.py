@@ -28,7 +28,7 @@ from athenaeum.storage import local as _local_storage
 
 
 def _read_meta(path: Path) -> dict[str, object] | None:
-    from athenaeum.models import parse_frontmatter
+    from athenaeum.models import non_mapping_block_body, parse_frontmatter
 
     try:
         raw = read_file(path)
@@ -39,7 +39,7 @@ def _read_meta(path: Path) -> dict[str, object] | None:
         print(f"error: cannot read {path}: {exc}", file=sys.stderr)
         return None
     meta, _ = parse_frontmatter(text)
-    if not isinstance(meta, dict):
+    if non_mapping_block_body(text) is not None:
         print(f"error: {path} has no parseable frontmatter", file=sys.stderr)
         return None
     return meta

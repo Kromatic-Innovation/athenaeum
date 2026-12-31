@@ -576,12 +576,43 @@ def _too_deep_for_c(block: str) -> bool:
     return flow + column > _MAX_C_DEPTH
 
 
+def _as_text_on_failure(construct: Any) -> Any:
+    def build(loader: Any, node: Any) -> Any:
+        try:
+            return construct(loader, node)
+        except Exception:  # noqa: BLE001 - PyYAML raises many types on a bad value
+            return loader.construct_scalar(node)
+
+    return build
+
+
+def _frontmatter_loader(base: Any) -> Any:
+    """*base*, reading a value YAML cannot build as its text (athenaeum#4543).
+
+    ``due: 2026-13-45``, ``!!int ''`` or a number of thousands of digits is one
+    mistyped value: the other fields count, and no run stops over it.
+    """
+    loader: Any = type(f"Frontmatter{base.__name__}", (base,), {})
+    for kind in ("bool", "int", "float", "timestamp"):
+        tag = f"tag:yaml.org,2002:{kind}"
+        loader.add_constructor(tag, _as_text_on_failure(base.yaml_constructors[tag]))
+    return loader
+
+
+_TEXT_SAFE_LOADER = _frontmatter_loader(yaml.SafeLoader)
+_TEXT_C_SAFE_LOADER: Any = _frontmatter_loader(_C_SAFE_LOADER) if _C_SAFE_LOADER else None
+
+
 def _pure_safe_load(block: str) -> Any:
     """``yaml.safe_load``, with nesting past the interpreter's limit as a ``YAMLError``."""
     try:
-        return yaml.safe_load(block)
+        return yaml.load(block, Loader=_TEXT_SAFE_LOADER)
     except RecursionError as exc:
         raise yaml.YAMLError("nested too deeply to read") from exc
+    except yaml.YAMLError:
+        raise
+    except Exception as exc:  # anything else YAML could not build
+        raise yaml.YAMLError(f"cannot be read ({type(exc).__name__})") from exc
 
 
 def _safe_load_frontmatter(block: str) -> Any:
@@ -610,9 +641,10 @@ def _safe_load_frontmatter(block: str) -> Any:
     """
     if _C_SAFE_LOADER is not None and not _too_deep_for_c(block):
         try:
-            return yaml.load(block, Loader=_C_SAFE_LOADER)
-        # Some constructors recurse in Python, such as a long chain of merge keys.
-        except (yaml.YAMLError, RecursionError):
+            return yaml.load(block, Loader=_TEXT_C_SAFE_LOADER)
+        # Some constructors recurse in Python, such as a long chain of merge keys,
+        # and some raise their own types: the pure-Python loader has the last word.
+        except Exception:  # noqa: BLE001
             pass
     return _pure_safe_load(block)
 
@@ -624,13 +656,21 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     values (hence ``object``). Callers that need narrower types should
     validate the fields they depend on — the schema is intentionally
     open so non-core frontmatter keys round-trip cleanly.
+
+    Text between two ``---`` lines that is no set of fields (a sentence, a list, a
+    number) is the writer's text: no metadata, and it stays in the body
+    (athenaeum#4543).
     """
     m = _FM_RE.match(text)
     if not m:
         return {}, text
     try:
-        meta = _safe_load_frontmatter(m.group(1)) or {}
+        meta = _safe_load_frontmatter(m.group(1))
     except yaml.YAMLError:
+        return {}, text
+    if meta is None:  # an empty block, or one with only a comment
+        meta = {}
+    elif not isinstance(meta, dict):
         return {}, text
     # Coerce identity fields at the YAML boundary. PyYAML loads bare
     # all-decimal hex uids (e.g. ``19052``) and unquoted numeric names
@@ -638,11 +678,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
     # filename rendering) expects ``str``. Fixing it here keeps the
     # on-disk dict consistent with the model and removes the need for
     # int-coercion shims further down.
-    if isinstance(meta, dict):
-        for _k in ("uid", "type", "name"):
-            _v = meta.get(_k)
-            if isinstance(_v, int) and not isinstance(_v, bool):
-                meta[_k] = str(_v)
+    for _k in ("uid", "type", "name"):
+        _v = meta.get(_k)
+        if isinstance(_v, int) and not isinstance(_v, bool):
+            meta[_k] = str(_v)
     body = text[m.end() :]
     return meta, body
 
@@ -667,6 +706,24 @@ def has_unreadable_frontmatter(text: str) -> bool:
     except yaml.YAMLError:
         return True
     return not (meta is None or isinstance(meta, dict))
+
+
+def non_mapping_block_body(text: str) -> str | None:
+    """The text after a block that loads and is no set of fields, else ``None``.
+
+    Such a block is a sentence, a list or a number. An empty value of one of those
+    kinds (``[]``, ``0``) counts as an empty block, and broken YAML is not meant here.
+    """
+    m = _FM_RE.match(text)
+    if not m:
+        return None
+    try:
+        meta = _safe_load_frontmatter(m.group(1))
+    except yaml.YAMLError:
+        return None
+    if not meta or isinstance(meta, dict):
+        return None
+    return text[m.end() :]
 
 
 def has_stacked_frontmatter(text: str) -> bool:
@@ -695,7 +752,9 @@ def aliases_of(meta: Mapping[str, object]) -> list[str]:
     ]
 
 
-def _construct_selective_mapping(block: str, wanted: frozenset[str]) -> dict[str, object]:
+def _construct_selective_mapping(
+    block: str, wanted: frozenset[str]
+) -> dict[str, object] | None:
     """Compose *block* with ``_C_SAFE_LOADER`` and construct only *wanted* keys.
 
     Issue athenaeum#2178 option 1: ``CParser`` (the libyaml-backed scanner+parser,
@@ -719,16 +778,17 @@ def _construct_selective_mapping(block: str, wanted: frozenset[str]) -> dict[str
     practice never uses YAML merge keys, but this keeps the two parsers
     behaviorally identical on the keys they share rather than assuming it).
 
-    Returns ``{}`` for a non-mapping document (a page whose frontmatter block
-    is a bare scalar or list) -- same "nothing to select" shape callers of
-    :func:`parse_frontmatter_selective` already treat as empty.
+    Returns ``{}`` for an empty document, and ``None`` for one that is no mapping (a
+    bare scalar or list): that block is text, not frontmatter.
     """
     assert _C_SAFE_LOADER is not None
-    loader = _C_SAFE_LOADER(block)
+    loader = _TEXT_C_SAFE_LOADER(block)
     try:
         node = loader.get_single_node()
-        if node is None or not isinstance(node, yaml.MappingNode):
+        if node is None or node.tag == "tag:yaml.org,2002:null":
             return {}
+        if not isinstance(node, yaml.MappingNode):
+            return None
         loader.flatten_mapping(node)
         result: dict[str, object] = {}
         for key_node, value_node in node.value:
@@ -791,9 +851,11 @@ def parse_frontmatter_selective(
 
     def _fallback_full_parse() -> dict[str, object] | None:
         try:
-            full = _pure_safe_load(block) or {}
+            full = _pure_safe_load(block)
         except yaml.YAMLError:
             return None
+        if full is None:
+            return {}
         if not isinstance(full, dict):
             return None
         return {k: v for k, v in full.items() if k in wanted}
@@ -804,7 +866,7 @@ def parse_frontmatter_selective(
     else:
         try:
             meta = _construct_selective_mapping(block, wanted)
-        except (yaml.YAMLError, RecursionError):
+        except Exception:  # noqa: BLE001 - as in _safe_load_frontmatter
             meta = _fallback_full_parse()
     if meta is None:
         return {}, text
@@ -1381,6 +1443,21 @@ def validity_windows_disjoint(
 # (read-time, for a value already on disk — e.g. a hand-edited page) stays
 # fail-open like every other reader in this module.
 MEMORY_BUCKETS: frozenset[str] = frozenset({"daily", "weekly", "durable"})
+
+
+#: Durability ORDER over :data:`MEMORY_BUCKETS`, least to
+#: most durable. Used ONLY to fold several memories or pages down to one page-level
+#: bucket; it is not a validity concept.
+#:
+#: ``daily`` < ``weekly`` < ``durable`` is the ordering the bucket names
+#: already imply, and most-durable-wins is the only safe direction: the fold
+#: decides how long the COMPILED page lives, so a single transient member
+#: must not be able to put an expiry on a cluster that also holds a durable
+#: claim (the pre-athenaeum#1840 first-non-empty-member-wins fold could, purely
+#: as an artifact of cluster-row member order). The converse direction is
+#: harmless — an over-long horizon only means the sweep looks at the page
+#: later, whereas an over-short one deletes a durable fact.
+BUCKET_DURABILITY: dict[str, int] = {"daily": 1, "weekly": 2, "durable": 3}
 
 
 def coerce_bucket(value: object) -> str:
