@@ -208,7 +208,7 @@ def discard_marker(sensitivity_class: str) -> str:
 
 
 def withheld_marker(sensitivity_class: str) -> str:
-    """What a reader is shown in place of a value that has no pointer. Never stored."""
+    """What a reader is shown in place of a value that has no pointer. Never stored on a page."""
     return f"[{POINTER_PREFIX}:{sensitivity_class} — value withheld]"
 
 

@@ -79,9 +79,11 @@ the caller passes. Imported by :mod:`athenaeum.librarian` (L4) and
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -93,6 +95,7 @@ from athenaeum.contact_patterns import (
 )
 from athenaeum.page_labels import QUESTION_PREFIX, WITHHELD, labels_of, split_note_card
 from athenaeum.pii import (
+    allowlist_matches,
     find_inline_phones,
     is_service_address,
     mask_contact_address,
@@ -199,7 +202,12 @@ def quarantine_name(raw_ref: str) -> str:
     return f"{DROP_QUARANTINE_DIRNAME}/{raw_ref}"
 
 
-def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
+def safe_excerpt(
+    content: str,
+    max_chars: int = DROP_EXCERPT_MAX_CHARS,
+    *,
+    withhold: Callable[[str], str] | None = None,
+) -> str:
     """Build a drop-ledger-safe excerpt of *content*.
 
     Reuses the existing contact-address detectors
@@ -214,6 +222,9 @@ def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
     character count of visible content.
     """
     text = (content or "").strip()
+    # The privacy rules' step first; a value it leaves is masked as above.
+    if withhold is not None:
+        text = withhold(text)
     for email in find_inline_emails(text):
         if is_service_address(email):
             continue
@@ -223,6 +234,47 @@ def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
     if len(text) > max_chars:
         text = text[:max_chars]
     return text
+
+
+def _without_flagged(store: Any, text: str) -> str:
+    """*text* with a fixed marker for each value a privacy rule flags and nobody cleared.
+
+    A row is about no page, so only the allowlist clears a value. Reads only.
+    """
+    from athenaeum import storage
+    from athenaeum.privacy_rules import awake_rules
+
+    config = storage.root_config(store)
+    found = storage.flagged_spans(awake_rules(config), text, None, config)
+    if found.failed:
+        return storage.withheld_marker("privacy")
+    if not found.spans:
+        return text
+    entries = storage.stored_allowlist(store)[0]
+    held: list[tuple[int, int, str]] = []
+    for span in sorted(found.spans, key=lambda s: (s.start, -s.end)):
+        value = text[span.start : span.end]
+        if is_service_address(value) or allowlist_matches(value, entries):
+            continue
+        if held and span.start < held[-1][1]:
+            held[-1] = (held[-1][0], max(held[-1][1], span.end), held[-1][2])
+        else:
+            held.append((span.start, span.end, span.rule or "contact-details"))
+    for start, end, rule in reversed(held):
+        text = text[:start] + storage.withheld_marker(rule) + text[end:]
+    return text
+
+
+def _withheld(store: Any, shorten: Callable[..., str], text: str) -> str:
+    """*text* of a row, shortened. A log row stops no run: when its values cannot be told,
+    the row says so and holds no text."""
+    try:
+        return shorten(text, withhold=functools.partial(_without_flagged, store))
+    except Exception as exc:  # noqa: BLE001 -- the text is left out, whatever failed
+        log.warning("drops: text was left out (%s)", type(exc).__name__)
+        from athenaeum.storage import withheld_marker
+
+        return withheld_marker("privacy")
 
 
 def record_drop(
@@ -255,8 +307,8 @@ def record_drop(
         run_id=run_id,
         raw_ref=raw_ref,
         stage=stage,
-        reason=reason,
-        excerpt=safe_excerpt(content),
+        reason=_withheld(store, lambda t, withhold: withhold(t), reason) if reason else reason,
+        excerpt=_withheld(store, safe_excerpt, content),
     )
     line = json.dumps(record.to_dict(), sort_keys=True)
     store.ledgers.append(DROP_LEDGER_FILENAME, (line + "\n").encode("utf-8"), whole_lines=True)

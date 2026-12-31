@@ -2568,6 +2568,22 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
     ]
 
 
+def check_allowlist(store: StorageFacade) -> CheckResult:
+    """Whether every entry of ``wiki/_pii-allowlist.yml`` can be used."""
+    from athenaeum.storage import unusable_allowlist_lines
+
+    lines = unusable_allowlist_lines(store)
+    if not lines:
+        return CheckResult("allowlist", "ok", "every entry can be used")
+    listed = ", ".join(map(str, lines))
+    return CheckResult(
+        "allowlist",
+        "warn",
+        f"{len(lines)} entry(ies) of wiki/_pii-allowlist.yml clear nothing: line {listed}",
+        fix="each entry is '- value:' or '- pattern:', with a 'reason:'",
+    )
+
+
 def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
     """Whether every withheld value that waits for the owner has a question (athenaeum#4000)."""
     from athenaeum.privacy_questions import short_names, unasked_count
@@ -4032,6 +4048,7 @@ def run_checks(
         *check_unlooked_contact_values(config),
         *check_sleeping_privacy_rules(config),
         *check_privacy_holds(resolved_cache_dir),
+        _refusable("allowlist", lambda: check_allowlist(store)),
         _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
