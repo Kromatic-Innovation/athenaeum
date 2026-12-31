@@ -223,6 +223,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
     names = {r.name for r in results}
     # AC1: every named link is reported.
     assert names == {
+        "allowlist",
         "package_version",
         "interpreter",
         "spend_limits",

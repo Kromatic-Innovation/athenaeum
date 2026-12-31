@@ -2572,7 +2572,10 @@ def check_allowlist(store: StorageFacade) -> CheckResult:
     """Whether every entry of ``wiki/_pii-allowlist.yml`` can be used."""
     from athenaeum.storage import unusable_allowlist_lines
 
-    lines = unusable_allowlist_lines(store)
+    try:
+        lines = unusable_allowlist_lines(store)
+    except (local.LocalRefusal, BackendKeyError):
+        return CheckResult("allowlist", "warn", "wiki/_pii-allowlist.yml cannot be read here")
     if not lines:
         return CheckResult("allowlist", "ok", "every entry can be used")
     listed = ", ".join(map(str, lines))
