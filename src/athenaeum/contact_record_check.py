@@ -29,7 +29,12 @@ from athenaeum.storage import (
     record_destination,
 )
 
-__all__ = ["ContactRecordReport", "check_contact_record_owners", "marks_not_seen_before"]
+__all__ = [
+    "ContactRecordReport",
+    "check_contact_record_owners",
+    "marks_lost_in_a_fold",
+    "marks_not_seen_before",
+]
 
 _LABEL_END = " — contact record"
 
@@ -116,6 +121,34 @@ def marks_not_seen_before(store: StorageFacade, config: dict[str, Any] | None) -
             continue
         if pii.do_not_email_state(pii.read_person_records(records)).marked:
             found.append(uid)
+    return sorted(_shown(pages, uid) for uid in found)
+
+
+def marks_lost_in_a_fold(store: StorageFacade, config: dict[str, Any] | None) -> list[str]:
+    """The people who are not marked as not to be mailed, and into whose contact record one
+    that was marked was folded, by their pages. Versions up to 0.39.1 carried the addresses of
+    such a record and not its mark (athenaeum#4556)."""
+    root = record_destination(store, config, page_type=pii.PII_ENTITY_CLASS).root
+    pages = load_entity_index(store, reader=store.content_reader())
+    index, went, marked = pii.ExcludedRecordIndex(root), {}, []
+    for meta in pii.retired_contact_records(root):
+        uid, into = (str(meta.get(k) or "").strip() for k in ("uid", "folded_into"))
+        if into:
+            went[uid] = into
+            if pii.do_not_email_state(meta).marked:
+                marked.append(into)
+    found: set[str] = set()
+    for uid in marked:
+        seen = {uid}
+        # The person who stayed can have been merged into another one since.
+        while not index.records_of(uid) and went.get(uid) not in (None, *seen):
+            uid = went[uid]
+            seen.add(uid)
+        records = pii.read_person_records(index.records_of(uid))
+        if not records and pages.get_by_uid(uid) is None:
+            continue  # nobody is there any more
+        if not pii.do_not_email_state(records, _meta(pages, uid)).marked:
+            found.add(uid)
     return sorted(_shown(pages, uid) for uid in found)
 
 

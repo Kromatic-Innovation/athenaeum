@@ -511,6 +511,7 @@ wx-shared,tests/test_fix_hint_paths.py
 wx-shared,tests/test_floors_ci_wiring.py
 wb04-pending-merges,tests/test_fold_bodyless_page_4151.py
 wb11-fold-repair,tests/test_fold_graph_lint.py
+wb04-pending-merges,tests/test_fold_keeps_all_4556.py
 wb06-answers,tests/test_fold_question_answers.py
 wb29-uncovered-modules,tests/test_fold_stub_3619.py
 wb04-pending-merges,tests/test_fold_stub_canonical_and_stale_widen_2514.py

@@ -1119,8 +1119,8 @@ def _opted_out(record: dict[str, Any] | None, page: dict[str, Any] | None = None
 def _record_opted_out(contact_index: Any, uid: str) -> bool:
     """Whether a contact record of *uid* carries a do-not-email mark.
 
-    The contact-record fold carries addresses, not this mark, so the merge puts it on
-    the surviving page, where every reader looks first.
+    The contact-record fold carries the mark too, but it runs after the merge and may fail:
+    on the surviving page every reader sees it at once.
     """
     if contact_index is None:
         return False
