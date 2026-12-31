@@ -37,6 +37,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _iso_date,
+    _refuse_unusable_config,
     exit_when_compile_disabled,
     lock_held_exit,
 )
@@ -672,6 +673,10 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    # An index built on the defaults holds what the settings leave out.
+    unusable = _refuse_unusable_config(cfg)
+    if unusable is not None:
+        return unusable
     # athenaeum#3919: the pull and the index builds read the root's store, opened from
     # its settings (athenaeum#4109); one that cannot be opened stops the command.
     store = facade_for(knowledge_root, cfg)

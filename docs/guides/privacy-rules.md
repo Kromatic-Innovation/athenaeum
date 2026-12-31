@@ -10,6 +10,13 @@ applies to the named frontmatter field of new notes. A rule with `select` is abo
 
 ## Write a rule
 
+The rules live in your settings, so a store that had settings does not go on without them:
+an empty or missing `athenaeum.yaml` stops every write. It is known from the last committed
+version of the file, or from the record `wiki/_store/settings-seen`. A store with neither,
+such as one that never committed the file and has not written since you upgraded, gets the
+defaults; `athenaeum doctor` warns about an empty file there. A page that a new rule makes
+private leaves the search index at the next ordinary `athenaeum reindex`.
+
 Put rules in `athenaeum.yaml`:
 
 ```yaml

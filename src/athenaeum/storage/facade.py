@@ -98,7 +98,7 @@ from athenaeum.storage.backends.files import (
 )
 from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
-from athenaeum.storage.config_file import require_usable_config_file
+from athenaeum.storage.config_file import note_settings, require_usable_config_file
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
     Discard,
@@ -2952,6 +2952,7 @@ class StorageFacade:
                 f"{self._config.reason} when this process started. It can be used now, but "
                 "this process still has the default settings; start it again to write"
             )
+        note_settings(self._knowledge_root)
 
     def read_refusal(self, location: str | None = None) -> str | None:
         """Why the ambient caller may not read *location* (the default one), or ``None``.

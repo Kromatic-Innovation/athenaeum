@@ -90,6 +90,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The server does not start without its settings. In a store that had settings, an empty
+  or missing `athenaeum.yaml` stops every write, `run`, `reindex` and `serve --transport
+  http`; the message says how to restore it, or which key to write to go on with the
+  defaults. A store that never had settings goes on as before (athenaeum#4552).
+- A section such as `storage: 7` that is not a set of fields is refused like broken YAML.
+  `athenaeum doctor` and the session start warn about an empty file and a misspelt
+  `storage:` key (athenaeum#4552).
+- `athenaeum reindex` and every other index build stop when the settings cannot be used;
+  the old index stays in use (athenaeum#4552).
 - `ingest-merges`, `ingest-answers`, `reresolve-questions`, `access migrate`,
   `dedupe persons --apply` and `decay-sweep --apply` exit 1 and say on stderr that
   `athenaeum.yaml` cannot be used, where they did nothing and exited 0

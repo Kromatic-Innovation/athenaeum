@@ -821,7 +821,8 @@ def config_file_warning() -> str:
             f"athenaeum: {exc}. Nothing is compiled, written to the store or committed "
             "until it is fixed; run `athenaeum doctor`."
         )
-    return ""
+    notes = storage.settings_notes(_knowledge_root())
+    return "\n".join(f"athenaeum: {note}." for note in notes)
 
 
 def cmd_index_check(_args: argparse.Namespace) -> int:

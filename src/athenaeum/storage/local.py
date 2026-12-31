@@ -3371,6 +3371,27 @@ def has_config(root: Path | str) -> bool:
     return os.path.isfile(_locate(_config_kind(), root=root))
 
 
+#: Under the knowledge root: this store has had settings with a ``storage`` or ``privacy``
+#: section (athenaeum#4552). It holds that and nothing about what they said.
+SETTINGS_RECORD = "wiki/_store/settings-seen"
+_SETTINGS_RECORD_TEXT = (
+    "This store has had settings in athenaeum.yaml with a `storage` or `privacy` section.\n"
+    "While this file is here, an empty or missing athenaeum.yaml stops every write.\n"
+)
+
+
+def has_settings_record(root: Path | str) -> bool:
+    return (Path(root) / SETTINGS_RECORD).is_file()
+
+
+def write_settings_record(root: Path | str) -> None:
+    """Write :data:`SETTINGS_RECORD` at *root* once; a store without a ``wiki/`` has none."""
+    path = Path(root) / SETTINGS_RECORD
+    if path.parent.parent.is_dir() and not path.is_file():
+        path.parent.mkdir(exist_ok=True)
+        _write_atomic(path, _SETTINGS_RECORD_TEXT.encode("utf-8"), private=False, guard=None)
+
+
 def is_config_marker(root: Path | str) -> bool:
     """Whether ``athenaeum.yaml`` at *root* is exactly the marker a store opening wrote;
     ``False`` for anything that cannot be read as that file (a directory of that name)."""

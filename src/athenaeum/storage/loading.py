@@ -45,7 +45,8 @@ from athenaeum.models import (
 from athenaeum.pass_memo import once
 from athenaeum.privacy_rules import PrivacyRuleError
 from athenaeum.spend_settings import check_spend_per_day_needs_ledger
-from athenaeum.storage import local, paths
+from athenaeum.storage import paths
+from athenaeum.storage.config_file import read_settings
 from athenaeum.storage.wiki_dir import dir_view, in_memory, scan_checks
 from athenaeum.storage_settings import resolve_privacy_rules
 
@@ -87,15 +88,15 @@ def load_config(
     if knowledge_root is None:
         knowledge_root = Path.home() / "knowledge"
 
-    text, unread = local.read_config_checked(knowledge_root)
+    text, unread = read_settings(knowledge_root)
     from_memory = False
-    if text is None and unread is None:
+    if text is None:
         # athenaeum#3221: the root of a store kept in memory holds no file; its
         # configuration is the one the live store was opened with.
         facade = sys.modules.get("athenaeum.storage.facade")
         opened_with = None if facade is None else facade._memory_config(knowledge_root)
         if opened_with is not None:
-            text = yaml.safe_dump(opened_with, sort_keys=False)
+            text, unread = yaml.safe_dump(opened_with, sort_keys=False), None
             from_memory = True
 
     # One answer pass reads the same file many times over.
