@@ -21,6 +21,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _iso_date,
+    _refuse_unusable_config,
     rebuild_recall_index,
 )
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
@@ -92,6 +93,10 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    if args.apply:
+        unusable = _refuse_unusable_config(cfg)
+        if unusable is not None:
+            return unusable
     # The report is read-only, but it opens the store all the same: an invalid storage
     # configuration stops it (athenaeum#4109).
     store = facade_for(knowledge_root, cfg)

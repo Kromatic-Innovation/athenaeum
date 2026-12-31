@@ -47,6 +47,7 @@ from typing import Any, TextIO
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
+    _refuse_unusable_config,
     _resolve_knowledge_root,
     _resolve_wiki_root,
 )
@@ -857,7 +858,12 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     # already opened one for its first read (``content_reader_for``); this makes
     # that explicit. ``facade_for`` never creates the root.
     knowledge_root = _resolve_knowledge_root(args)
-    store = facade_for(knowledge_root, load_config(knowledge_root))
+    settings = load_config(knowledge_root)
+    if sub in ("scan-retractions", "revalidate", "recompare", "scrub-pii"):
+        unusable = _refuse_unusable_config(settings, as_json=args.json)
+        if unusable is not None:
+            return unusable
+    store = facade_for(knowledge_root, settings)
 
     if sub == "scan-retractions":
         return _cmd_scan_retractions(args)

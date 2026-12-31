@@ -93,6 +93,7 @@ from athenaeum.pii import (
     PiiAllowlistEntry,
     allowlist_reason,
     coerce_pii_allowlist,
+    free_record_path,
     is_pii_class_excluded,
     is_service_address,
     name_field_pii_values,
@@ -159,6 +160,10 @@ def _classified_values(
 #: the dry-run diff. The archived value is preserved verbatim on the excluded
 #: contact record, so nothing is lost.
 INLINE_REDACTION_MARKER = "[contact redacted → excluded surface]"
+
+
+#: The ``field`` of the conflict with a record whose fields cannot be read.
+UNREADABLE_RECORD = "all fields"
 
 
 @dataclass(frozen=True)
@@ -770,12 +775,16 @@ def plan_pii_migration(
     excluded_record_conflicts: tuple[ExcludedRecordConflict, ...] = ()
     if existing_raw is not None:
         existing_text = existing_raw.decode("utf-8")
-        existing_meta, _existing_body = parse_frontmatter(existing_text)
+        existing_meta, existing_body = parse_frontmatter(existing_text)
         if not isinstance(existing_meta, dict):
             existing_meta = {}
         merged_record, conflicts = _merge_excluded_record(existing_meta, new_record)
+        if not existing_meta and existing_text.strip():
+            # Nobody knows whose it is, and no undo copy is kept of it (athenaeum#4545).
+            conflicts = [ExcludedRecordConflict(UNREADABLE_RECORD, None, None)]
         excluded_record_conflicts = tuple(conflicts)
-        excluded_page_text = render_frontmatter(merged_record) + "\n" + _excluded_record_body(meta)
+        kept_body = existing_body.lstrip("\n") or _excluded_record_body(meta)
+        excluded_page_text = render_frontmatter(merged_record) + "\n" + kept_body
     else:
         excluded_page_text = render_frontmatter(new_record) + "\n" + _excluded_record_body(meta)
 
@@ -869,6 +878,8 @@ class NameEmailRenamePlan:
     #: Human-readable reason the page was deferred (e.g. "role address",
     #: "numeric/opaque local-part"). ``""`` when confident.
     deferred_reason: str = ""
+    #: The page of the new name has the same ``uid`` and other text, so both pages stay.
+    two_pages: bool = False
 
 
 def _name_email_deferred_reason(email: str) -> str:
@@ -889,6 +900,21 @@ def _name_email_deferred_reason(email: str) -> str:
     if any(ch.isdigit() for ch in local):
         return "numeric or opaque local-part"
     return "ambiguous local-part (initial-blob or too short to name confidently)"
+
+
+def _is_page_of(data: bytes, uid: object) -> bool:
+    """Whether the page with the text *data* has the uid *uid*."""
+    meta, _ = parse_frontmatter(data.decode("utf-8", "replace"))
+    there = str(meta.get("uid") or "").strip() if isinstance(meta, dict) else ""
+    return there != "" and there == str(uid or "").strip()
+
+
+def _same_but_for_the_date(data: bytes, text: str) -> bool:
+    """Whether *data* is the page *text*, whatever day stands in its ``updated``."""
+    pages = [parse_frontmatter(t) for t in (data.decode("utf-8", "replace"), text)]
+    (one, one_body), (two, two_body) = pages
+    without = [{k: v for k, v in meta.items() if k != "updated"} for meta in (one, two)]
+    return without[0] == without[1] and one_body.strip() == two_body.strip()
 
 
 def plan_name_email_rename(
@@ -920,7 +946,7 @@ def plan_name_email_rename(
     used as the rename source, matching :data:`~athenaeum.pii.NAME_FIELDS`
     order — a page is renamed once, not twice.
     """
-    from athenaeum.merge_resolution import add_aliases_to_frontmatter
+    from athenaeum.merge_resolution import add_aliases_to_frontmatter, same_file
     from athenaeum.models import slugify
     from athenaeum.pii import NAME_FIELDS, derive_display_name_from_email
 
@@ -965,6 +991,19 @@ def plan_name_email_rename(
     new_slug = slugify(display_name)
     new_filename = f"{new_slug}.md"
     new_page_path = page_path.with_name(new_filename)
+    if same_file(new_page_path, page_path):
+        new_page_path = page_path  # another spelling of the name it has: written in place
+    there_now = read_file(new_page_path) if new_page_path != page_path else None
+    # A rename that was stopped halfway has made the new page and not removed the old one.
+    if there_now is not None and not _is_page_of(there_now, meta.get("uid")):
+        # The rename would replace that page, and no undo copy is kept of it.
+        return NameEmailRenamePlan(
+            page_path=page_path,
+            email=email,
+            confident=False,
+            deferred_reason=f"there is a page {new_filename} already; merge the two, or give "
+            "another name",
+        )
 
     old_slug = slugify(page_path.stem)
     local_part = email.split("@", 1)[0]
@@ -978,12 +1017,37 @@ def plan_name_email_rename(
     new_meta = add_aliases_to_frontmatter(new_meta, [old_slug, local_part])
 
     rewritten_page_text = render_frontmatter(new_meta) + "\n" + body
+    if there_now is not None:
+        # Finished only when the new page is what this rename wrote and nobody has changed
+        # either page since: no undo copy is kept of the one that would go.
+        if not _same_but_for_the_date(there_now, rewritten_page_text):
+            return NameEmailRenamePlan(
+                page_path=page_path,
+                email=email,
+                confident=False,
+                deferred_reason=f"{new_filename} has the same uid and other text; both pages "
+                "stay. Bring them together by hand",
+                two_pages=True,
+            )
+        rewritten_page_text = there_now.decode("utf-8")
 
     excluded_root = record_destination(store, config, page_type=PII_ENTITY_CLASS).root
     excluded_page_path = excluded_root / new_filename
-    excluded_page_text = _render_excluded_record(
-        {"uid": meta.get("uid"), "name": display_name}, [email], []
-    )
+    entity = {"uid": meta.get("uid"), "name": display_name}
+    excluded_page_text = _render_excluded_record(entity, [email], [])
+    if is_pii_class_excluded(config):
+        # One of that name can be somebody else's; one of this person is added to.
+        excluded_page_path = free_record_path(
+            excluded_page_path, str(meta.get("uid") or ""), email, damaged=True
+        )
+        existing = read_file(excluded_page_path)
+        if existing is not None:
+            there, there_body = parse_frontmatter(existing.decode("utf-8"))
+            merged, _kept = _merge_excluded_record(
+                there if isinstance(there, dict) else {},
+                _build_excluded_record(entity, [email], []),
+            )
+            excluded_page_text = render_frontmatter(merged) + "\n" + there_body.lstrip("\n")
 
     return NameEmailRenamePlan(
         page_path=page_path,
@@ -1018,6 +1082,15 @@ class NameEmailRenameReport:
     #: Pages left as they are, because the text would take a value nobody cleared to a new
     #: file name (athenaeum#4002).
     held: list[Path] = dataclass_field(default_factory=list)
+    #: Pages left beside a page of the new name with the same ``uid`` and other text, and
+    #: pages that could not be read (athenaeum#4545).
+    two_pages: list[Path] = dataclass_field(default_factory=list)
+    unread: list[Path] = dataclass_field(default_factory=list)
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether a page was not dealt with that the owner has to look at."""
+        return bool(self.held or self.two_pages or self.unread)
 
     def __post_init__(self) -> None:
         if self.renames is None:
@@ -1054,7 +1127,7 @@ def apply_name_email_rename(
     :attr:`NameEmailRenamePlan.confident` first (the CLI/bulk driver never
     calls this on a deferred plan).
     """
-    from athenaeum.merge_resolution import rewrite_inbound_wikilinks
+    from athenaeum.merge_resolution import rewrite_inbound_wikilinks, same_file
     from athenaeum.models import slugify
 
     if not plan.confident or plan.new_page_path is None:
@@ -1076,7 +1149,7 @@ def apply_name_email_rename(
     # page, so the rewrite and the removal of a renamed origin are erasures
     # (athenaeum#3790).
     redact_file(plan.new_page_path, (plan.rewritten_page_text or "").encode("utf-8"))
-    if plan.new_page_path != plan.page_path:
+    if plan.new_page_path != plan.page_path and not same_file(plan.new_page_path, plan.page_path):
         erase_file(plan.page_path)
         if prune:  # the old file name is the address (athenaeum#4241)
             from athenaeum.registry import prune_body_email_index
@@ -1130,11 +1203,14 @@ def bulk_rename_name_email_pages(
                     display_name_override=display_name_override,
                 )
             except (OSError, UnicodeDecodeError):
+                report.unread.append(page_path)
                 continue
             if not plan.email:
                 continue  # not a name-is-an-email page at all
             if not plan.confident:
                 report.residual += 1
+                if plan.two_pages:
+                    report.two_pages.append(page_path)
                 report.deferred.append((page_path, plan.deferred_reason))
                 continue
             if (

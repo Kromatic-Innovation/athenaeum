@@ -35,7 +35,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _refuse_unusable_config,
+    _resolve_knowledge_root,
+)
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import StorageConfigError, StorageFacade, facade_for, load_config
 
@@ -111,6 +116,10 @@ def cmd_access_log_archive(args: argparse.Namespace) -> int:
     """
     from athenaeum.access import archive_status, run_archive
 
+    settings = load_config(args.path.expanduser(), enforce_spend_ledger=False)
+    unusable = _refuse_unusable_config(settings)
+    if unusable is not None:
+        return unusable
     bounds = _ledger_bounds(args)
     try:
         if args.apply:
@@ -327,6 +336,9 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
     from athenaeum.access.migrate import MigrationRefused, apply_migration, plan_migration
 
     knowledge_root = _resolve_knowledge_root(args)
+    unusable = _refuse_unusable_config(load_config(knowledge_root), as_json=args.json)
+    if unusable is not None:
+        return unusable
     store = facade_for(knowledge_root)
     try:
         if not args.apply:

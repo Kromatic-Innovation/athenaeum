@@ -40,6 +40,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _refuse_external_wiki_root,
+    _refuse_unusable_config,
     _resolve_knowledge_root,
     wiki_root_location,
 )
@@ -302,6 +303,12 @@ def cmd_repair(args: argparse.Namespace) -> int:
     )
     if refused_wiki is not None:
         return refused_wiki
+    from athenaeum.storage import load_config
+
+    settings = load_config(_resolve_knowledge_root(args, attr="knowledge_root"))
+    unusable = _refuse_unusable_config(settings)
+    if unusable is not None:
+        return unusable
     # Source-backfill (issue athenaeum#328) reads the scope-indexed auto-memory tree, not
     # the wiki, so it branches BEFORE the wiki_root resolution below.
     if getattr(args, "backfill_sources", False):
