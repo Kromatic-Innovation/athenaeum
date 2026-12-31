@@ -198,6 +198,7 @@ from athenaeum.tiers import (
     late_person_claims,
     late_person_passages,
     left_out_escalations,
+    mark_namesakes,
     note_excerpt,
     note_start,
     parked,
@@ -892,6 +893,9 @@ class _FileState:
     # (the same ``build_person_hints`` the synchronous transport calls).
     # ``None`` on a state rebuilt from a resume handle; recomputed at parse time.
     hint_set: PersonHintSet | None = None
+    #: athenaeum#4513: the uids offered as hints at submit, read back from a
+    #: classify handle. ``None`` on a handle that did not record them.
+    hinted_at_submit: list[str] | None = None
 
 
 @dataclass
@@ -1030,6 +1034,7 @@ def _action_to_json(action: EntityAction) -> dict[str, Any]:
         "access": action.access,
         "existing_uid": action.existing_uid,
         "observations": action.observations,
+        **({"others": list(action.others)} if action.others else {}),
         # Issue athenaeum#2653: a hint-derived action keeps its verify guards
         # (tier-3 presence_only / verify note) across a spilled work document.
         "from_person_hint": action.from_person_hint,
@@ -1056,6 +1061,7 @@ def _action_from_json(raw: Any) -> EntityAction | None:
         access=str(raw.get("access") or ""),
         existing_uid=uid if isinstance(uid, str) else None,
         observations=str(raw.get("observations") or ""),
+        others=tuple(str(n) for n in raw.get("others") or ()),
         # Absent on a work document written before athenaeum#2653: not a hint.
         from_person_hint=raw.get("from_person_hint") is True,
         cut_from_name=tuple(str(v) for v in cut) if isinstance(cut, list) else (),
@@ -1815,6 +1821,7 @@ def process_batch_run(
         t2_records = _ref_records(
             t2_raw_by_cid, {r.custom_id: r.params.get("model") for r in t2_requests}
         )
+        hinted = {st.t2_id: sorted(st.hint_set.uids) for st in states if st.t2_id and st.hint_set}
         try:
             deadline_spill = True
             t2_outcome = execute_batch(
@@ -1832,6 +1839,7 @@ def process_batch_run(
                     knob="classify",
                     cache_dir=effective_cache_dir,
                     config=config,
+                    work={"hinted": hinted},
                 ),
             )
         except BatchExecutionError as exc:
@@ -1928,6 +1936,12 @@ def process_batch_run(
                 config,
                 location=wiki_res.location,
             )
+            # The match pass was re-run too, so a hinted person is taken out of
+            # it again, as at submit (athenaeum#4513): only the people hinted
+            # then, so a page created since is matched.
+            submitted = st.hinted_at_submit
+            offered = st.hint_set.uids if submitted is None else set(submitted)
+            st.matched = [m for m in st.matched if m[1] not in offered]
         _hint_candidates = st.hint_set.candidates or None
         if st.classified is not None:
             # Issue athenaeum#1175: produced synchronously at assembly, already
@@ -2290,6 +2304,7 @@ def process_batch_run(
             )
         if not is_owner_only_raw(parse_frontmatter(st.raw.content)[0]):
             st.actions.extend(past_cap_updates(st.actions, st.hint_set.past_cap))
+        mark_namesakes(st.actions, st.raw.content, index, person_registry)
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
         # page), shared with ``compile_file.process_one``.
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
@@ -3533,6 +3548,15 @@ def _keep_for_moved_page(
     dropped.append(ref)
 
 
+def _recorded_hints(work: dict[str, Any] | None, custom_id: str) -> list[str] | None:
+    """The uids a classify handle recorded as hinted, or ``None`` if unreadable."""
+    hinted = (work or {}).get("hinted")
+    uids = hinted.get(custom_id) if isinstance(hinted, dict) else None
+    if isinstance(uids, list) and all(isinstance(uid, str) for uid in uids):
+        return uids
+    return None
+
+
 def _states_for_classify_handle(
     handle: batch_state.PendingBatch,
     index: EntityIndex,
@@ -3600,6 +3624,7 @@ def _states_for_classify_handle(
         raw._content = flag_self_resolving_claims(raw.content)
         st.matched = tier1_programmatic_match(raw, index, config=config)
         st.t2_id = custom_id
+        st.hinted_at_submit = _recorded_hints(handle.work, custom_id)
         states.append(st)
     return states, dropped
 

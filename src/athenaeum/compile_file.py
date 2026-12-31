@@ -97,6 +97,7 @@ from athenaeum.tiers import (
     join_claims,
     late_person_claims,
     left_out_escalations,
+    mark_namesakes,
     note_excerpt,
     note_start,
     parked,
@@ -1044,6 +1045,7 @@ def process_one(
             )
             _excerpt, _left = note_excerpt(raw.content, bound_name or file_name)
             uid_bound_action.observations = _excerpt
+            mark_namesakes([uid_bound_action], raw.content, index, person_registry)
             uid_left_out = {uid_bound_action.name: _left}
         else:
             # AC2: the uid names no existing page -- fall back to today's
@@ -1448,6 +1450,7 @@ def process_one(
 
         if not _owner_only:
             actions.extend(past_cap_updates(actions, hint_set.past_cap))
+        mark_namesakes(actions, raw.content, index, person_registry)
 
         # Issue athenaeum#2647: a fact landing on an EXISTING page is judged by
         # that page's own type/tags/uid -- the Tier-3 relevance gate, shared

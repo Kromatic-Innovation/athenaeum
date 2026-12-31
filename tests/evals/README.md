@@ -155,6 +155,7 @@ file:line cited per row:
 | Recall | Haiku (`ATHENAEUM_TOPIC_MODEL`) | 48 probes, 12 probe_class × 2 backends = 24 cells | per-cell 0–3, see `_FLOOR_BY_BACKEND_AND_CLASS` | `test_recall_eval.py:241` |
 | Attachment | the whole chain (Haiku + Sonnet) | 5 routing cases | ≥ 4/5 **(expected RED)** | `test_attachment_eval.py:157` |
 | Person-hint | the whole chain (Haiku + Sonnet), person registry ON | 5 person-mention cases | ≥ 4/5 **(expected RED)** | `test_person_hint_eval.py:100` |
+| First name | the whole chain (Haiku + Sonnet), person registry ON | 3 notes about a page titled with a first name only | each case | `test_first_name_eval.py` |
 | Backfill | deferred until athenaeum#328 | — | — | — |
 
 Three corrections from the pre-athenaeum#2231 version of this table, each also

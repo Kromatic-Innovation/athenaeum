@@ -60,6 +60,7 @@ from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import EXIT_LIBRARIAN_REFUSAL, FALLBACK_ACCESS, FALLBACK_TAGS, run
 from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
 from athenaeum.page_settings import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
+from athenaeum.person_registry import PersonRegistry
 from athenaeum.request_context import RequestContext
 from athenaeum.run_settings import librarian_batch_mode
 from athenaeum.schemas import KNOWN_TYPES
@@ -4687,3 +4688,86 @@ class TestThinkingOnlyTruncationBatchTransport:
         assert "**Observation**:" in questions
         assert "Facts about WidgetTrunc." in questions
         assert not (root / "raw" / "sessions" / "20240410T120000Z-aabbccd0.md").exists()
+
+
+class TestFirstNameOfAnotherPersonInBatch:
+    """athenaeum#4511: the batch transport applies the same rule as the single-note one."""
+
+    @pytest.mark.parametrize("registry", [False, True], ids=["tier1", "hint"])
+    def test_full_name_without_a_page_is_offered_as_new(
+        self, tmp_path: Path, content_reader, caplog: pytest.LogCaptureFixture, registry: bool
+    ) -> None:
+        root = _seed_root(tmp_path, "k", ["Alex Other joined. Alex Other leads support.\n"])
+        page = root / "wiki" / "aaaa0001.md"
+        page.write_text(
+            "---\nuid: aaaa0001\ntype: person\nname: Alex\n---\n\nBody.\n", encoding="utf-8"
+        )
+        before = page.read_bytes()
+        client = _FakeClient(lambda params: "[]", allow_sync=False)
+        caplog.set_level(logging.INFO)
+
+        process_batch_run(
+            discover_raw_files(_store_over(root), reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
+            _store_over(root),
+            client,
+            FALLBACK_TYPES,
+            FALLBACK_TAGS,
+            FALLBACK_ACCESS,
+            usage=TokenUsage(),
+            config=None,
+            max_api_calls=100,
+            person_registry=PersonRegistry(root / "wiki") if registry else None,
+        )
+
+        [[request]] = client.batches.submitted
+        prompt = request["params"]["messages"][0]["content"]
+        assert "Alex Other" in prompt
+        assert "aaaa0001" not in prompt
+        skip_list = prompt.partition("## Already matched entities (skip these)")[2]
+        assert "alex" not in skip_list.split("##")[0].lower()
+        assert page.read_bytes() == before
+        assert ("person hint skipped (issue athenaeum#4511)" in caplog.text) == registry
+        assert "not counted (issue athenaeum#4511)" in caplog.text
+
+    def test_a_resumed_collect_applies_it_too(
+        self, tmp_path: Path, content_reader, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        root = _seed_root(tmp_path, "k", ["Alex Other joined. Alex Other leads support.\n"])
+        page = root / "wiki" / "aaaa0001.md"
+        page.write_text(
+            "---\nuid: aaaa0001\ntype: person\nname: Alex\n---\n\nBody.\n", encoding="utf-8"
+        )
+        before = page.read_bytes()
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        client = _FakeClient(lambda params: "[]", allow_sync=False, never_end=True)
+        common: dict[str, Any] = {
+            "usage": TokenUsage(),
+            "config": None,
+            "max_api_calls": 100,
+            "sleep": lambda seconds: None,
+            "cache_dir": cache,
+            "person_registry": PersonRegistry(root / "wiki"),
+        }
+        args = (_store_over(root), client, FALLBACK_TYPES, FALLBACK_TAGS, FALLBACK_ACCESS)
+
+        submitted = process_batch_run(
+            discover_raw_files(_store_over(root), reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
+            *args,
+            deadline=time.monotonic() - 1,
+            **common,
+        )
+        assert submitted.in_flight_refs
+        client.batches._never_end = False
+        caplog.set_level(logging.INFO)
+        collected = collect_pending_batches(
+            wiki_index(root / "wiki", reader=content_reader), *args, **common
+        )
+
+        assert len(collected.collected_refs) == 1
+        assert len(client.batches.submitted) == 1, "no write batch"
+        assert page.read_bytes() == before
+        assert "T1 match" not in caplog.text
+        assert "not counted (issue athenaeum#4511)" in caplog.text

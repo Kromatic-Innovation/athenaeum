@@ -109,6 +109,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `wiki/_pii-allowlist.yml` too (athenaeum#4002).
 - The text of a bounce record no longer repeats its address, which is in the `identifier`
   field (athenaeum#4002).
+- A person page named by one word, such as a first name, is no longer matched,
+  hinted or given long-note passages by that word inside a longer personal name,
+  such as "Alex Longname". Some real mentions beside a capitalised word are now
+  missed. When a note is merged into a person page with a one-word name or alias and
+  also names others with that word, the merge is told their names and to leave out
+  what the note says about them. The classifier is told the same about a person it is
+  offered as a hint. Pages already filled this way are not changed; see
+  `athenaeum correct-notes` (athenaeum#4511).
 - When the librarian compiles a page, it now decides about each email address, phone
   number and street address on it instead of taking out every address and number. A
   general contact address can stay on a company's page; a private one moves to its
@@ -306,6 +314,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `index-check` says so. Before, for a YAML mistake, an unreadable file or a file that is
   not a list of settings, neither said anything while every compile and save was
   refused.
+- A batch run that a later run collects no longer sends a merge request for a
+  person the note was only offered as a hint. It costs one request less, and the
+  page is changed only when the classify result names it (athenaeum#4513).
 - `athenaeum doctor` now warns, in the `attribution_files` row, when a place your
   settings chose holds attribution files or withheld values that git ignores, so they
   are never committed: an edited `.gitignore` block, or a line of your own. It covers

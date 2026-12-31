@@ -1,0 +1,40 @@
+# Issue athenaeum#4511: a page titled with a first name only. Every name is invented.
+# The page under test is wiki/fn-person-quillon.md (the Quillon on the kiln team).
+- id: first_name_other_person
+  unchanged: true
+  people: []
+  note: |
+    Call with the auditors, 3 March.
+
+    Quillon Abernay of Harrowgate Audit is taking over our account. Quillon Abernay
+    is based in Lisbon and will send the engagement letter next week.
+
+- id: first_name_right_person
+  people:
+    - uid: fn-person-quillon
+      expects_any: [["lisbon"]]
+      forbids: []
+  note: |
+    Kiln team stand-up, 3 March.
+
+    Quillon from the kiln team is moving to Lisbon in June. Quillon will keep
+    looking after the furnace schedule from there.
+
+- id: first_name_both
+  # Run this many times; this many must pass. Set before the first such run.
+  trials: 5
+  passes: 4
+  # What the note says about the other Quillon must land on a page of his own.
+  elsewhere: abernay
+  people:
+    - uid: fn-person-quillon
+      expects_any: [["lisbon"]]
+      forbids: ["abernay", "audit", "harrowgate", "engagement letter"]
+  note: |
+    Staff notes, 3 March.
+
+    Quillon Abernay of Harrowgate Audit is taking over our account and will send
+    the engagement letter next week.
+
+    Unrelated: Quillon on the kiln team is moving to Lisbon in June. Quillon will
+    keep looking after the furnace schedule from there.
