@@ -584,3 +584,34 @@ def test_a_run_that_cannot_read_the_allowlist_withholds_and_revokes_nothing(
     text = made.read_text(encoding="utf-8")
     assert listed not in text and other not in text
     assert b"revoked" not in ledger.read_bytes()[len(before) :]
+
+
+@TRANSPORTS
+@pytest.mark.parametrize(
+    "field",
+    ["description: Reach {value}", "links_to: ['Reach {value}']"],
+    ids=["text", "list"],
+)
+@pytest.mark.parametrize("entry", ["value", "pattern"])
+def test_a_listed_value_stays_in_a_field_with_other_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, entry: str, batch: bool
+) -> None:
+    listed = "desk@moss.example.com"
+    root = seed(tmp_path / "k", {})
+    written = listed if entry == "value" else r"'desk@moss\.example\.com'"
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- {entry}: {written}\n  reason: the desk\n", encoding="utf-8"
+    )
+    line = field.format(value=listed)
+    note(
+        root,
+        0,
+        f"---\nuid: cccc0077\ntype: company\nname: Fern Co\n{line}\n---\n\n"
+        f"# Fern Co\n\nReach {listed}\n",
+    )
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    (made,) = (root / "wiki").glob("cccc0077*.md")
+    assert made.read_text(encoding="utf-8").count(listed) == 2
+    assert "[sensitive:" not in made.read_text(encoding="utf-8")
