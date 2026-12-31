@@ -708,9 +708,17 @@ def init_knowledge_dir(path: Path, *, history: str = "git") -> Path:
 
     Returns the resolved *path* for convenience.
     """
-    from athenaeum.storage import HistoryUnavailable, local, open_facade
+    from athenaeum.storage import (
+        HistoryUnavailable,
+        local,
+        open_facade,
+        require_usable_config_file,
+    )
 
     path = local.probe(path.expanduser()).resolved
+    if local.probe(path).is_dir:
+        # refused before anything is made, such as a repository (athenaeum#4552)
+        require_usable_config_file(path)
     try:
         # Opening creates the root and, under history=git, an empty repository when
         # there is none. A failure here (no git binary) has already been undone.

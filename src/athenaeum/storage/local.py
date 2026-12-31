@@ -3380,6 +3380,15 @@ _SETTINGS_RECORD_TEXT = (
 )
 
 
+def history_stamp(root: Path | str) -> tuple[int, int] | None:
+    """What changes when the git history of the store at *root* moves, or ``None``."""
+    try:
+        info = os.stat(Path(root) / ".git" / "logs" / "HEAD")
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
 def has_settings_record(root: Path | str) -> bool:
     return (Path(root) / SETTINGS_RECORD_RELPATH).is_file()
 

@@ -93,7 +93,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The server does not start without its settings. In a store that had settings, an empty
   or missing `athenaeum.yaml` stops every write, `run`, `reindex` and `serve --transport
   http`; the message says how to restore it, or which key to write to go on with the
-  defaults. A store that never had settings goes on as before (athenaeum#4552).
+  defaults. A store that never had settings goes on as before. If you deleted the file on
+  purpose and committed that, this stops you at the first run: write `auto_recall: true`
+  into a new `athenaeum.yaml` to go on (athenaeum#4552).
 - A section such as `storage: 7` that is not a set of fields is refused like broken YAML.
   `athenaeum doctor` and the session start warn about an empty file and a misspelt
   `storage:` key (athenaeum#4552).

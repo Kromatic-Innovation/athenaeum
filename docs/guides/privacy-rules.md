@@ -11,7 +11,10 @@ applies to the named frontmatter field of new notes. A rule with `select` is abo
 ## Write a rule
 
 The rules live in your settings, so a store that had settings does not go on without them:
-an empty or missing `athenaeum.yaml` stops every write. It is known from the last committed
+an empty or missing `athenaeum.yaml` stops every write, and so does a `storage:`, `privacy:`
+or `access:` that is there and empty. A file cut short in the middle of a section cannot be
+told from a complete one. A store had settings when one of those three sections held
+something you set. It is known from the last committed
 version of the file, or from the record `wiki/_store/settings-seen`. A store with neither,
 such as one that never committed the file and has not written since you upgraded, gets the
 defaults; `athenaeum doctor` warns about an empty file there. A page that a new rule makes

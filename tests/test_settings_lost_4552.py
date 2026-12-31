@@ -16,6 +16,7 @@ from athenaeum._cli_shared import _refuse_unusable_config
 from athenaeum.cli import main
 from athenaeum.config_core import ConfigFileError, UnusableConfig
 from athenaeum.search import FTS5Backend, VectorBackend
+from athenaeum.storage.backends.gitexec import GitTimeoutError
 from tests import test_relevance_index_policy_4492 as policy
 
 collection = policy.collection
@@ -288,3 +289,193 @@ def test_the_vector_index_is_kept_on_settings_that_cannot_be_used(
     _vectors(root, tmp_path / "cache")
 
     assert collection.ids == before
+
+
+def _key(monkeypatch: Any, tmp_path: Path) -> None:
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+
+
+_CUT = [
+    "storage:\n",
+    "privacy:\n",
+    "access:\n",
+    "storage:\nadapters:\n  mine: {}\n",
+    "auto_recall: false\nstorage:\n",
+]
+
+
+@pytest.mark.parametrize("cut", _CUT)
+def test_a_file_cut_after_a_section_name_stops_a_run(
+    tmp_path: Path, cut: str, monkeypatch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+    head = _git(root, "rev-parse", "HEAD")
+    (root / "athenaeum.yaml").write_text(cut, encoding="utf-8")
+    note = root / "raw" / "notes" / "n.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("Ada Example, ada@example.com\n", encoding="utf-8")
+
+    assert main(["run", "--path", str(root)]) != 0
+    assert note.exists() and list((root / "wiki").rglob("*.md")) == []
+
+    assert "there and empty" in "".join(capsys.readouterr())
+    assert (root / "athenaeum.yaml").read_text(encoding="utf-8") == cut
+    assert _git(root, "rev-parse", "HEAD") == head
+
+
+def test_an_empty_section_is_only_reported_in_a_store_without_settings(tmp_path: Path) -> None:
+    root = _store(tmp_path, "storage:\n", committed=True)
+
+    assert _unusable(root) is None
+    assert any("`storage:` is there and empty" in n for n in storage.settings_notes(root))
+
+
+def test_a_store_athenaeum_made_and_ran_in_has_no_settings_to_lose(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = tmp_path / "k"
+    assert main(["init", "--path", str(root)]) == 0
+    assert main(["run", "--path", str(root)]) == 0
+    assert not (root / _RECORD).exists()
+
+    (root / "athenaeum.yaml").unlink()
+
+    assert _unusable(root) is None
+    assert main(["run", "--path", str(root)]) == 0
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "auto_recall: false\n",
+        "storage:\n  intake_roots:\n  - {link: raw/x, target: /nowhere/x}\n\n  history: git\n",
+        "privacy:\n  rules: []\n",
+    ],
+)
+def test_what_marks_no_store(tmp_path: Path, settings: str) -> None:
+    root = _store(tmp_path, settings, committed=True)
+    _write(root)
+    assert not (root / _RECORD).exists()
+    _lose(root, "deleted")
+    assert _unusable(root) is None
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_an_access_section_marks_a_store(tmp_path: Path, committed: bool) -> None:
+    root = _store(tmp_path, "access:\n  default: deny\n", committed=committed)
+    storage.config_file.note_settings(root)
+    _lose(root, "deleted")
+    assert "had settings" in (_unusable(root) or "")
+
+
+def test_a_record_that_cannot_be_written_is_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS))
+    folder = root / "wiki" / "_store"
+    folder.mkdir()
+    folder.chmod(0o500)
+    try:
+        _write(root)
+    finally:
+        folder.chmod(0o700)
+    assert "could not record" in caplog.text
+
+
+def test_a_file_where_the_record_folder_goes_is_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS))
+    (root / "wiki" / "_store").write_text("in the way", encoding="utf-8")
+
+    storage.config_file.note_settings(root)
+
+    assert "could not record" in caplog.text
+
+
+@pytest.mark.parametrize("command", [["status"], ["decisions", "list"]])
+def test_a_read_only_command_writes_no_record(
+    tmp_path: Path, command: list[str], monkeypatch: Any
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = tmp_path / "k"
+    assert main(["init", "--path", str(root)]) == 0
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(_SETTINGS), encoding="utf-8")
+
+    assert main([*command, "--path", str(root)]) == 0
+    assert not (root / _RECORD).exists()
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "settings")
+    _lose(root, "empty")
+
+    assert main([*command, "--path", str(root)]) == 0  # a read goes on
+
+
+def test_init_in_a_stopped_store_makes_nothing(tmp_path: Path) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS))
+    _write(root)
+    _lose(root, "empty")
+
+    assert main(["init", "--path", str(root)]) != 0
+
+    assert not (root / ".git").exists()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "no git", "damaged"])
+def test_history_that_cannot_be_read_is_said(
+    tmp_path: Path, failure: str, monkeypatch: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _store(tmp_path, yaml.safe_dump(_SETTINGS), committed=True)
+    _write(root)
+    _lose(root, "empty")
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        if failure == "timeout":
+            raise GitTimeoutError(1.0, ["git", "log"], None, None, argv=["git", "log"])
+        if failure == "no git":
+            raise FileNotFoundError("git")
+        return subprocess.CompletedProcess([], 128, "", "fatal: bad object HEAD")
+
+    monkeypatch.setattr(storage.config_file, "run_git", broken)
+
+    assert "had settings" in (_unusable(root) or "")  # the record still knows
+    assert "history of athenaeum.yaml could not be read" in caplog.text
+
+
+def test_the_history_is_read_once_until_it_moves(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _store(tmp_path, "auto_recall: false\n", committed=True)
+    _lose(root, "deleted")
+    calls: list[str] = []
+    real = storage.config_file.run_git
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args[1])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(storage.config_file, "run_git", counted)
+
+    for _ in range(5):
+        assert _unusable(root) is None
+
+    assert calls.count("log") == 1
+
+
+def test_a_run_goes_on_when_the_record_cannot_be_written(
+    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    _key(monkeypatch, tmp_path)
+    root = tmp_path / "k"
+    assert main(["init", "--path", str(root)]) == 0
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump({"storage": {"adapters": {"mine": _private("mine")}}}), encoding="utf-8")
+    folder = root / "wiki" / "_store"
+    folder.mkdir(exist_ok=True)
+    folder.chmod(0o500)
+    try:
+        assert main(["run", "--path", str(root)]) == 0
+    finally:
+        folder.chmod(0o700)
+    assert "could not record" in caplog.text
