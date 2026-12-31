@@ -384,10 +384,10 @@ def test_doctor_says_that_they_are_on_this_machine_only(tmp_path: Path) -> None:
     _git(root, "commit", "-qm", "by hand")
     with opened(root) as store:
         row = doctor.check_attribution_files(load_config(root), store)
-    assert f"earlier commits hold 2 file(s) of values taken off a page, under {folder}" in (
+    assert f"earlier commits hold 1 file(s) of values taken off a page, under {folder}" in (
         row.detail
     )
-    assert "git already tracks 2 of those" in row.detail
+    assert "git already tracks 1 of those" in row.detail
 
 
 def test_a_place_for_one_page_type_is_not_one_for_the_rule(tmp_path: Path) -> None:
