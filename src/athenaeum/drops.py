@@ -79,19 +79,23 @@ the caller passes. Imported by :mod:`athenaeum.librarian` (L4) and
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.contact_patterns import (
     find_inline_emails,
 )
+from athenaeum.page_labels import QUESTION_PREFIX, WITHHELD, labels_of, split_note_card
 from athenaeum.pii import (
+    allowlist_matches,
     find_inline_phones,
     is_service_address,
     mask_contact_address,
@@ -198,7 +202,12 @@ def quarantine_name(raw_ref: str) -> str:
     return f"{DROP_QUARANTINE_DIRNAME}/{raw_ref}"
 
 
-def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
+def safe_excerpt(
+    content: str,
+    max_chars: int = DROP_EXCERPT_MAX_CHARS,
+    *,
+    withhold: Callable[[str], str] | None = None,
+) -> str:
     """Build a drop-ledger-safe excerpt of *content*.
 
     Reuses the existing contact-address detectors
@@ -213,6 +222,9 @@ def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
     character count of visible content.
     """
     text = (content or "").strip()
+    # The privacy rules' step first; a value it leaves is masked as above.
+    if withhold is not None:
+        text = withhold(text)
     for email in find_inline_emails(text):
         if is_service_address(email):
             continue
@@ -222,6 +234,51 @@ def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
     if len(text) > max_chars:
         text = text[:max_chars]
     return text
+
+
+def _without_flagged(store: Any, text: str) -> str:
+    """*text* with a fixed marker for each value a privacy rule flags and nobody cleared.
+
+    A row is about no page, so only the allowlist clears a value. Reads only.
+    """
+    from athenaeum import storage
+    from athenaeum.privacy_rules import awake_rules
+
+    config = storage.root_config(store)
+    found = storage.flagged_spans(awake_rules(config), text, None, config)
+    if found.failed:
+        return storage.withheld_marker("privacy")
+    if not found.spans:
+        return text
+    try:
+        entries = storage.stored_allowlist(store)[0]
+    except storage.ClearsUnreadable as exc:
+        log.warning("privacy: %s", exc)
+        entries = []  # nothing counts as allowed, so more is withheld
+    held: list[tuple[int, int, str]] = []
+    for span in sorted(found.spans, key=lambda s: (s.start, -s.end)):
+        value = text[span.start : span.end]
+        if is_service_address(value) or allowlist_matches(value, entries):
+            continue
+        if held and span.start < held[-1][1]:
+            held[-1] = (held[-1][0], max(held[-1][1], span.end), held[-1][2])
+        else:
+            held.append((span.start, span.end, span.rule or "contact-details"))
+    for start, end, rule in reversed(held):
+        text = text[:start] + storage.withheld_marker(rule) + text[end:]
+    return text
+
+
+def _withheld(store: Any, shorten: Callable[..., str], text: str) -> str:
+    """*text* of a row, shortened. A log row stops no run: when its values cannot be told,
+    the row says so and holds no text."""
+    try:
+        return shorten(text, withhold=functools.partial(_without_flagged, store))
+    except Exception as exc:  # noqa: BLE001 -- the text is left out, whatever failed
+        log.warning("drops: text was left out (%s)", type(exc).__name__)
+        from athenaeum.storage import withheld_marker
+
+        return withheld_marker("privacy")
 
 
 def record_drop(
@@ -254,8 +311,8 @@ def record_drop(
         run_id=run_id,
         raw_ref=raw_ref,
         stage=stage,
-        reason=reason,
-        excerpt=safe_excerpt(content),
+        reason=_withheld(store, lambda t, withhold: withhold(t), reason) if reason else reason,
+        excerpt=_withheld(store, safe_excerpt, content),
     )
     line = json.dumps(record.to_dict(), sort_keys=True)
     store.ledgers.append(DROP_LEDGER_FILENAME, (line + "\n").encode("utf-8"), whole_lines=True)
@@ -361,6 +418,67 @@ def _entries_not_after_drop(ids: list[str], ts: str) -> list[str]:
     return kept
 
 
+def _card_of(store: Any, listed: str) -> tuple[str, str] | None:
+    """``(note ref, note text)`` from the card the ledger name *listed* stands for, or
+    ``None`` when this caller cannot read it."""
+    from athenaeum import storage
+
+    labels = labels_of(storage.root_config(store))
+    if labels is None:
+        return None
+    pointer = storage.note_pointer(listed.removeprefix(QUESTION_PREFIX))
+    value = store.vault.note_cards([pointer], labels.store).get(pointer)
+    if value is None:
+        return None
+    # The store marks a value it reveals with one invisible character, which is not the note's.
+    name, text = split_note_card(value.removeprefix("\u2063"))
+    ref = PurePosixPath(name)
+    if ref.is_absolute() or ".." in ref.parts or len(ref.parts) < 2:
+        return None
+    return name, text
+
+
+def _restorable(store: Any, raw_ref: str) -> tuple[DropRecord, str, str | None]:
+    """The newest drop row of the note *raw_ref* names, the note's own ref, and the card's
+    text for a stricter note.
+
+    Raises:
+        LookupError: there is no such row, or what it names cannot be told.
+    """
+    if raw_ref.endswith(f"/{WITHHELD}"):
+        raise LookupError(
+            "this drop is of a memory file with a stricter label, so the ledger keeps neither "
+            "its name nor its text. The file was not removed: it is in its memory folder, "
+            "and every run looks at it again"
+        )
+    found: tuple[DropRecord, str, str | None] | None = None
+    unread = False
+    for record in iter_drops(store):
+        if record.raw_ref.startswith(QUESTION_PREFIX):
+            card = _card_of(store, record.raw_ref)
+            if card is None:
+                unread = True
+                if record.raw_ref == raw_ref:
+                    raise LookupError(
+                        f"the card of {raw_ref!r} cannot be read, so which note it is is not "
+                        "known. Nothing was written; run this where the private location "
+                        "can be read"
+                    )
+            elif raw_ref in (record.raw_ref, card[0]):
+                found = (record, card[0], card[1])
+        elif record.raw_ref == raw_ref:
+            found = (record, raw_ref, None)
+    if found is None:
+        more = "; the card of another drop cannot be read, so it may be that one" if unread else ""
+        raise LookupError(f"{raw_ref!r} has no recorded drop in the store's drop ledger{more}")
+    named = PurePosixPath(found[1])
+    if named.is_absolute() or ".." in named.parts:
+        raise LookupError(
+            f"the ledger row of {raw_ref!r} names a place outside raw/. Nothing was written"
+        )
+    return found
+
+
 def restore_drop(
     store: Any, raw_ref: str, *, cache_dir: Path | str | None = None
 ) -> Path:
@@ -383,17 +501,20 @@ def restore_drop(
        "the content is simply gone" outcome, and is what the ledger's own
        AC text asks to be re-queued ("a dropped file's content").
 
+    For a note with a stricter label the ledger names the note's card. *raw_ref* may be
+    that name or the note's own; the card says which note it is, and holds its text for
+    when no other copy is left.
+
     Raises :class:`LookupError` when *raw_ref* was never dropped (nothing to
-    restore). Writes a NEW raw-intake file under
+    restore), and when the card of a stricter note cannot be read; nothing is written
+    then. Writes a NEW raw-intake file under
     ``<store raw>/<raw_ref's source>/`` with a fresh
     ``<timestamp>-<uuid8>.md`` name (the same shape
     :func:`athenaeum.intake.discover_raw_files` expects) — never reuses the
     original filename, so this is unambiguously a re-QUEUE, not an in-place
     undelete. Returns the new file's path.
     """
-    record = find_drop(store, raw_ref)
-    if record is None:
-        raise LookupError(f"{raw_ref!r} has no recorded drop in the store's drop ledger")
+    record, raw_ref, card_text = _restorable(store, raw_ref)
 
     source = raw_ref.split("/", 1)[0]
     raw_dir = store.directory("raw")
@@ -426,7 +547,9 @@ def restore_drop(
         break
     if content is None:
         held = store.quarantine.meta(name) is not None
-        content = store.quarantine.read(name).decode("utf-8") if held else record.excerpt
+        # The excerpt of a stricter note is only the pointer to its card.
+        kept = record.excerpt if card_text is None else card_text
+        content = store.quarantine.read(name).decode("utf-8") if held else kept
     # ``Path.read_text`` / ``write_text`` translated line endings to ``\n``; keep that.
     content = content.replace("\r\n", "\n").replace("\r", "\n")
 

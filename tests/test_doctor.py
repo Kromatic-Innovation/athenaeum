@@ -223,6 +223,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
     names = {r.name for r in results}
     # AC1: every named link is reported.
     assert names == {
+        "allowlist",
         "package_version",
         "interpreter",
         "spend_limits",
@@ -242,6 +243,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "ingest_set_aside",
         "held_notes",
         "batch_request_errors",
+        "unreadable_labels",
         "schedule",
         "interval_schedule",
         "service_unit_flags",
@@ -254,6 +256,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "removed_config_keys",
         "placement_conflicts",
         "trust_policy",
+        "privacy_questions",
         "unmarked_vault_locations",
         "undeclared_vault_data",
         "contact_record_owner",
@@ -274,6 +277,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
     }
     failed = [r for r in results if r.status == "fail"]
     assert not failed, failed
+    assert next(r for r in results if r.name == "privacy_questions").status == "ok"
     assert doctor.exit_code(results) == 0
 
 

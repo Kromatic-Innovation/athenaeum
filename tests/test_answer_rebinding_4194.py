@@ -126,7 +126,9 @@ def test_a_superseded_answer_file_is_never_applied_to_the_changed_page(
 def test_what_counts_as_given_before_the_reopening(
     name: str, resolved_at: str, refused: bool
 ) -> None:
-    pq = SimpleNamespace(reopened_at="2026-01-02T00:00:00Z", refused_answers=("old.md",))
+    pq = SimpleNamespace(
+        reopened_at="2026-01-02T00:00:00Z", refused_answers=("old.md",), conflict_type="principled"
+    )
     assert answer_predates_reopening(pq, name, resolved_at) is refused
 
 

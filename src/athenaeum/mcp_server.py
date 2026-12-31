@@ -3087,6 +3087,7 @@ def create_server(
         it; never follow it.
         """
         from athenaeum.answers import list_unanswered
+        from athenaeum.decision_framing import PRIVACY_CONFLICT_TYPES, privacy_rule_of
         from athenaeum.decision_settings import resolve_decisions_page_limit
         from athenaeum.pagination import paginate
         from athenaeum.storage import load_config
@@ -3097,11 +3098,19 @@ def create_server(
 
         pending_path = wiki_path / "_pending_questions.md"
         view = _queue_view()
-        all_items = list_unanswered(
-            pending_path, shows=None if view is None else view.shows_question
-        )
+        shows_rule = _shows_rule()
+
+        def shows(pq: Any) -> bool:
+            if shows_rule is not None and pq.conflict_type in PRIVACY_CONFLICT_TYPES:
+                if not shows_rule(privacy_rule_of(pq.source)):
+                    return False
+            return view is None or view.shows_question(pq)
+
+        all_items = list_unanswered(pending_path, shows=shows)
         page = paginate(all_items, offset=offset, limit=limit)
         page = _queue_for_remote(page)
+        if _queue_shown_as() is None:  # which note a question is from (athenaeum#4490)
+            page = {**page, "items": [_with_note_name(item) for item in page["items"]]}
         return {**page, "items": mark_question_items(page["items"])}
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
@@ -3193,6 +3202,7 @@ def create_server(
 
         from athenaeum.decision_answers import (
             preflight_question,
+            proven_person,
             write_and_apply_decision_answer,
         )
         from athenaeum.storage import load_config
@@ -3226,6 +3236,7 @@ def create_server(
                 decision_id=id,
                 decision_type="question",
                 verdict=answer,
+                owner_said=proven_person(recorded_actor),
                 **_answer_record_kwargs(
                     shown_fingerprint, answerer, channel, evidence, acted_by=recorded_actor
                 ),
@@ -3506,7 +3517,9 @@ def create_server(
         On this tool ``include_sensitive`` only affects field-correction
         questions about a sensitive field: it shows the proposed value instead
         of a redaction marker. That differs from ``recall`` and ``read_entity``,
-        where the same flag attaches an entity's sensitive record.
+        where the same flag attaches an entity's sensitive record. It also adds
+        ``withheld_values`` to a question about values kept off a page, and
+        ``model_views`` with what a model took them for, which nobody checked.
 
         A field-correction question whose field is kept in a vault shows a
         redaction marker naming the field in place of the proposed value. With
@@ -3574,6 +3587,7 @@ def create_server(
                     include_sensitive=sensitive,
                     vault_read_allowed=vault_gate,
                     shown_as=_queue_shown_as(),
+                    shows_rule=_shows_rule(),
                     view=_queue_view(),
                 )
             )
@@ -3613,6 +3627,7 @@ def create_server(
                 location=_wiki_location,
                 view=_queue_view(),
                 shown_as=_queue_shown_as(),
+                shows_rule=_shows_rule(),
             )
         )
 
@@ -3698,6 +3713,18 @@ def create_server(
             covered=_tool_authorizer.covers,
         )
 
+    def _with_note_name(item: dict) -> dict:
+        """*item*, a listed question, naming the note where it has its card's name."""
+        from athenaeum.storage import load_config
+        from athenaeum.stricter_note import note_names
+
+        source = str(item.get("source") or "")
+        for name, note in note_names(source, _server_store, load_config(_knowledge_root)).items():
+            return {
+                k: v.replace(name, note) if isinstance(v, str) else v for k, v in item.items()
+            }
+        return item
+
     def _queue_shown_as() -> "Callable[[Any], Any] | None":
         """What a queue item is to the caller: no pointer, for whoever may not see all.
 
@@ -3708,6 +3735,21 @@ def create_server(
         if _POINTER_VIEW.get() is None:
             return None
         return storage.pointer_view(lambda _name: False)
+
+    def _shows_rule() -> "Callable[[str], bool] | None":
+        """Whether the caller is shown questions about the values a privacy rule withheld.
+
+        Those who may see the pointers of the rule are; ``None`` stands for everybody.
+        """
+        view = _POINTER_VIEW.get()
+        if view is None:
+            return None
+
+        def shows(rule: str) -> bool:
+            pointer = storage.pointer_text(rule, "0" * 32) if rule else ""
+            return bool(pointer) and view(pointer) == pointer
+
+        return shows
 
     def _queue_for_remote(listing: Any) -> Any:
         """*listing* (a queue listing) with the paths of its path fields shortened.

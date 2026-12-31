@@ -129,7 +129,15 @@ from athenaeum.models import (
     parse_valid_until,
     render_frontmatter,
     safe_source_ref,
+    slugify,
     validity_bound_str,
+)
+from athenaeum.page_names import (
+    PublicName,
+    name_mark,
+    public_name,
+    repeatable_id,
+    with_cut_values,
 )
 from athenaeum.pii_attribution import AttributionContext, build_attribution_context
 from athenaeum.privacy_decide import (
@@ -138,6 +146,7 @@ from athenaeum.privacy_decide import (
     remember_held,
     settle_parts,
     starting,
+    undecided,
 )
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.run_settings import resolve_heartbeat_interval
@@ -151,6 +160,12 @@ from athenaeum.storage import (
     placeholder_spans,
     read_file,
     require_writable_paths,
+)
+from athenaeum.stricter_note import (
+    keep_label_and_pointers,
+    label_rule,
+    note_fits_unlabelled,
+    refuses_rewrite,
 )
 
 log = logging.getLogger(__name__)
@@ -319,6 +334,13 @@ class MergedWikiEntry:
     # Not rendered into wiki frontmatter; kept off the public docstring in
     # render_merged_entry by only touching ``sources``/``origin_scopes``.
     resolved_members: list[AutoMemoryFile] = field(default_factory=list)
+    #: The names of members that are not shown, because a flagged value is in them.
+    hidden_names: frozenset[str] = frozenset()
+    #: The cluster id its page shows, when it is not :attr:`cluster_id`. That one is a hash of
+    #: the paths of its notes, so a guess of what is in a path could be checked with it.
+    shown_id: str = ""
+    #: Whether a detector failed on its names, so that it cannot be written now.
+    names_unread: bool = False
 
     @property
     def filename(self) -> str:
@@ -420,6 +442,47 @@ def _slug_tokens_from_filename(filename: str) -> list[str]:
         stem = stem[:-3]
     # Split on non-alnum so ``project_foo_bar`` → foo, bar.
     return [t for t in _TOKEN_RE.findall(stem) if t not in _SLUG_BORING_TOKENS]
+
+
+def _make_names_public(
+    entry: MergedWikiEntry,
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    named: bool,
+) -> None:
+    """Take the flagged values nobody cleared out of the names *entry* shows (athenaeum#4000):
+    the names of its members, and, unless it is *named* already, its own, which is made of
+    the names of their files. When there is one, the id of the cluster the page shows is made
+    with the key of the store, and the names of those files leave its headings."""
+
+    def public(name: str) -> PublicName:
+        return public_name(
+            name, page_id="", store=store, config=config, page_type="auto-memory"
+        )
+
+    names = {name: public(name) for name in entry.member_names}
+    files = {path: public(Path(path).stem.replace("_", " ")) for path in entry.member_paths}
+    own = public(entry.topic_slug)
+    entry.hidden_names = frozenset(name for name, clean in names.items() if clean.count)
+    cleaned = [clean for clean in (*names.values(), *files.values(), own) if clean.count]
+    if not cleaned:
+        return
+    scope = entry.cluster_id.rpartition("-")[0] or "unscoped"
+    entry.shown_id = f"{scope}-{repeatable_id(store, config, 'cluster', entry.cluster_id)[:8]}"
+    for path, clean in files.items():
+        if clean.count:
+            entry.body = entry.body.replace(f"/{Path(path).name}`", "`")
+            entry.expiry_notes = [
+                ExpiryNote(note.header.replace(f"/{Path(path).name}`", "`"), note.until)
+                for note in entry.expiry_notes
+            ]
+    if not named and (own.count or any(clean.count for clean in files.values())):
+        left = [f"{clean.left}.md" if clean.count else path for path, clean in files.items()]
+        slug = public(derive_topic_slug(left, entry.shown_id)).left
+        entry.topic_slug = slugify(f"{slug} {name_mark(entry.shown_id)}")
+    cut = [value for clean in cleaned for value in clean.cut]
+    entry.body = with_cut_values(entry.body, cut, config=config, page_type="auto-memory")
 
 
 def derive_topic_slug(
@@ -875,7 +938,8 @@ def _page_sections(body: str) -> dict[str, list[str]]:
         text = re.sub(r"(?m)^(?:\[\^[^\[\]\n]*\]:|#).*$|\[\^[^\[\]\n]*\]", "", text)
         text = re.sub(r"\[\[[^\[\]\n]*\]\]", "[[]]", text)  # a fold elsewhere repoints links
         paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", text))
-        sections[header.rstrip()] = [p for p in paragraphs if p]
+        # Memories whose file names were cut out share one heading.
+        sections.setdefault(header.rstrip(), []).extend(p for p in paragraphs if p)
     return sections
 
 
@@ -1114,6 +1178,8 @@ def merge_cluster_row(
 
     members: list[tuple[str, AutoMemoryFile]] = []
     resolved_member_paths: list[str] = []
+    rule = label_rule(config)
+    stricter = int(row.get("stricter_members", 0) or 0)  # left out of the report
     for mp in member_paths_raw:
         resolved = resolve_member_path(mp, indexed_roots)
         if resolved is None:
@@ -1122,6 +1188,9 @@ def merge_cluster_row(
                 cluster_id,
                 mp,
             )
+            continue
+        if not note_fits_unlabelled(resolved, rule):  # athenaeum#4490
+            stricter += 1
             continue
         key = str(resolved)
         am = am_by_path.get(key)
@@ -1251,6 +1320,14 @@ def merge_cluster_row(
             continue
         members.append((mp, am))
         resolved_member_paths.append(mp)
+
+    if stricter:
+        log.warning(
+            "cluster %s: %d member(s) have a label stricter than a compiled page takes "
+            "(privacy.labels); left out and kept in raw/",
+            cluster_id,
+            stricter,
+        )
 
     if not members:
         # Either no members resolved, or every resolved member is inactive
@@ -1504,13 +1581,15 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
     meta: dict[str, Any] = {
         "name": entry.topic_slug,
         "type": "auto-memory",
-        "cluster_id": entry.cluster_id,
+        "cluster_id": entry.shown_id or entry.cluster_id,
         "cluster_centroid_score": round(entry.cluster_centroid_score, 4),
         "contradictions_detected": bool(entry.contradictions_detected),
         "origin_scopes": list(entry.origin_scopes),
         "sources": list(entry.sources),
     }
-    aliases = [n for n in entry.member_names if n != entry.topic_slug]
+    aliases = [
+        n for n in entry.member_names if n != entry.topic_slug and n not in entry.hidden_names
+    ]
     if aliases:
         meta["aliases"] = aliases
     # Issue athenaeum#261: mark the entry as a retired-on-move long-term memory.
@@ -1877,6 +1956,19 @@ def merge_clusters_to_wiki(
             kept.append(entry)
         entries = kept
 
+    pages_now = dir_view(out_wiki_root if out_wiki_root is not None else knowledge_path / "wiki")
+    for entry in entries:
+        # A page that exists keeps its name, a new one gets one without a flagged value.
+        try:
+            _make_names_public(
+                entry,
+                store,
+                resolved_config,
+                named=pages_now.files.meta(entry.filename) is not None,
+            )
+        except UndecidedText:
+            entry.names_unread = True
+
     # Topic-slug collisions: if two clusters derive the same slug, suffix
     # each after the first with a short cluster_id tail so filenames stay
     # distinct. Rare but possible when two clusters share dominant tokens.
@@ -1885,7 +1977,8 @@ def merge_clusters_to_wiki(
         base = entry.topic_slug
         if base in slug_counts:
             slug_counts[base] += 1
-            suffix = re.sub(r"[^a-z0-9]+", "-", entry.cluster_id.lower()).strip("-")
+            shown = entry.shown_id or entry.cluster_id
+            suffix = re.sub(r"[^a-z0-9]+", "-", shown.lower()).strip("-")
             entry.topic_slug = (
                 f"{base}-{suffix}" if suffix else f"{base}-{slug_counts[base]}"
             )
@@ -1943,12 +2036,30 @@ def merge_clusters_to_wiki(
                     storage.record_hold(page, on_it, writer="librarian", cache_dir=None)
                 write_heartbeat.tick(entry.cluster_id or "held", error=1)
                 continue
+            existing = wiki_view.root / entry.filename
+            if refuses_rewrite(existing, label_rule(resolved_config)):
+                # athenaeum#4490: a rewrite would give the page text its label does not
+                # take, and drop the label. Left as it is.
+                held += 1
+                held_members += [am.path for am in entry.resolved_members]
+                log.warning(
+                    "merge: %s has a label a compiled page cannot keep (privacy.labels); "
+                    "not rewritten",
+                    entry.filename,
+                )
+                write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
+                continue
             try:
                 if out_wiki_root is None:
                     settle_entry(entry, store, attribution)
+                if entry.names_unread:
+                    raise undecided("a privacy detector failed on a name, so it was not written")
                 if as_of is None:  # a rewound compile derives its own dates
                     _settle_expiry(entry, existing_pages, resolved_config)
-                text = render_merged_entry(entry)
+                # athenaeum#4490: a rewrite keeps the page's label and its pointers.
+                text = keep_label_and_pointers(
+                    existing, render_merged_entry(entry), label_rule(resolved_config)
+                )
                 page_path = _route_merged_entry_write(
                     entry,
                     text,

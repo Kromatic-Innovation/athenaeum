@@ -668,5 +668,12 @@ def _one_place(one: Path, other: Path) -> bool:
 
 
 def _cards(root: Path, listed: Iterable[str]) -> list[str]:
-    """The paths in *listed* of withheld values that stay out of the commits of *root*."""
-    return keep_local.held_paths(root, [rel for rel in listed if keep_local.is_card_path(rel)])
+    """The paths in *listed* of withheld values that stay out of the commits of *root*. The
+    index of a folder holds no value."""
+    values = [
+        rel
+        for rel in listed
+        if keep_local.is_card_path(rel)
+        and not rel.rsplit("/", 1)[-1].lstrip(".").casefold().startswith("_index.jsonl")
+    ]
+    return keep_local.held_paths(root, values)

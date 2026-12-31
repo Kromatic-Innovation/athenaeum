@@ -81,6 +81,7 @@ from athenaeum.storage import (
 )
 from athenaeum.store_boundary import assert_same_surface, locator_for, same_surface
 from athenaeum.store_links import admit_page_write, link_index_for
+from athenaeum.stricter_note import label_rule, labels_differ
 from athenaeum.triage_settled import follow_fold
 
 #: How many times a read-modify-write re-plans against a fresh read when a concurrent
@@ -1931,6 +1932,8 @@ def _perform_merge(
             # as it stood BEFORE this call wrote (never from the merged text, which would
             # carry the old absorbed body a second time) and the absorbed page as it is.
             continue
+        if store is not None:
+            storage.carry_put_back(store, [absorbed_uid], canonical_uid, new_text)
         _add_counts(dropped, plan_dropped)
         _add_counts(not_kept, plan_not_kept)
         record_origins()
@@ -2402,29 +2405,48 @@ def merge_duplicate_persons(
             try:
                 for path in (cpath, apath):
                     report.references_rewritten += run.settle(path)
+                rule = (
+                    label_rule(None, cpath.parent.parent)
+                    if store is None
+                    else label_rule(storage.root_config(store))
+                )
+                if labels_differ([cpath, apath], rule):  # athenaeum#4490
+                    report.errors.append(
+                        f"{pair.absorbed_uid}: the two pages have different labels "
+                        "(privacy.labels), so they are not merged"
+                    )
+                    continue
                 if apply and store is not None and (why := follow_fold(store, [apath], cpath)):
                     report.errors.append(f"{pair.absorbed_uid}: {why}")  # athenaeum#4361
                     continue
-                outcome = _perform_merge(
-                    cpath,
-                    apath,
-                    dry_run=not apply,
-                    google_contact_keys=gc_keys,
-                    strong_identifier_keys=si_keys,
-                    owner=owner,
-                    dropped=pair_dropped,
-                    store=store,
-                    location=location,
-                    pair=pair,
-                    not_kept=pair_not_kept,
-                    origins=origins,
-                    run=run,
-                    link_index=link_index,
-                    record_do_not_email=_record_opted_out(contact_index, pair.absorbed_uid),
-                )
+                shown = [(p.name, _read_page_raw(p)[1]) for p in (cpath, apath)]
+                with storage.shown_openly(*shown):
+                    outcome = _perform_merge(
+                        cpath,
+                        apath,
+                        dry_run=not apply,
+                        google_contact_keys=gc_keys,
+                        strong_identifier_keys=si_keys,
+                        owner=owner,
+                        dropped=pair_dropped,
+                        store=store,
+                        location=location,
+                        pair=pair,
+                        not_kept=pair_not_kept,
+                        origins=origins,
+                        run=run,
+                        link_index=link_index,
+                        record_do_not_email=_record_opted_out(contact_index, pair.absorbed_uid),
+                    )
             except (local.LocalRefusal, AccessDenied, BackendKeyError):
                 raise
-            except (OSError, UnicodeDecodeError, ConflictError, MergeRefused) as exc:
+            except (
+                OSError,
+                UnicodeDecodeError,
+                ConflictError,
+                MergeRefused,
+                storage.HeldPublicWrite,
+            ) as exc:
                 # A pair whose pages keep changing is reported and left for the next run.
                 report.errors.append(f"{pair.absorbed_uid}: {exc}")
                 continue

@@ -16,7 +16,6 @@ from athenaeum.request_context import RequestContext
 from athenaeum.storage.markers import POINTER_RE
 from tests.privacy_support import (
     COMPANY_PAGE,
-    COMPANY_UID,
     GENERAL_EMAIL,
     MAPPED,
     PERSON_PAGE,
@@ -25,6 +24,7 @@ from tests.privacy_support import (
     UNMAPPED,
     VAULT_ADAPTER,
     Model,
+    allow,
     compile_store,
     files_holding,
     ledger_rows,
@@ -41,10 +41,11 @@ TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "bat
 
 
 @TRANSPORTS
-def test_match_moves_the_value_and_clear_leaves_it(
+def test_only_what_a_person_let_stay_stays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
+    allow(root, GENERAL_EMAIL)
     two_notes(root)
     model = two_page_model()
 
@@ -64,11 +65,28 @@ def test_match_moves_the_value_and_clear_leaves_it(
 
     (row,) = ledger_rows(root)
     assert (row["page"], row["rule"], row["outcome"], row["by"]) == (
-        COMPANY_UID,
+        "*",
         "contact-details",
         "clear",
-        "librarian",
+        "allowlist",
     )
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("config", [MAPPED, UNMAPPED], ids=["mapped", "unmapped"])
+def test_a_model_that_clears_everything_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, config: dict[str, Any]
+) -> None:
+    """It does so in the first run and in every later one."""
+    root = seed(tmp_path / "k", config)
+    model = two_page_model(**{PRIVATE_EMAIL: "clear"})
+    for number in range(2):
+        note(root, 2 * number, "Ada Quill gave a personal address today.\n")
+        note(root, 2 * number + 1, "Larkspur Press published its enquiries address.\n")
+        compile_store(root, model, monkeypatch, batch=batch)
+        for value in (PRIVATE_EMAIL, GENERAL_EMAIL):
+            assert files_holding(root / "wiki", value) == set()
+    assert ledger_rows(root) == [] and len(model.asked) == 2
 
 
 @TRANSPORTS
@@ -76,6 +94,7 @@ def test_second_compile_asks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
+    allow(root, GENERAL_EMAIL)
     two_notes(root)
     compile_store(root, two_page_model(), monkeypatch, batch=batch)
     before = ledger_rows(root)
@@ -221,13 +240,14 @@ def test_an_undecided_value_that_starts_with_a_cleared_one_leaves_the_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     root = seed(tmp_path / "k", MAPPED)
+    allow(root, GENERAL_EMAIL)
     two_notes(root)
     model = two_page_model()
     longer = f"{GENERAL_EMAIL}.example"
     model.merge["# Larkspur Press"] = f"Write to {GENERAL_EMAIL} or to {longer} instead."
     compile_store(root, model, monkeypatch, batch=batch)
     company = text_of(root, COMPANY_PAGE)
-    assert f"Write to {GENERAL_EMAIL} or to  instead." in company
+    assert f"Write to {GENERAL_EMAIL} or to  instead." in POINTER_RE.sub("", company)
 
 
 @TRANSPORTS

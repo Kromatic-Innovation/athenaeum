@@ -103,8 +103,16 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
+from athenaeum.page_names import (
+    page_uid,
+    public_links,
+    public_name,
+    repeatable_id,
+    with_cut_values,
+    without_slugs,
+)
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry, PersonRegistryEntry
-from athenaeum.privacy_decide import settle_parts
+from athenaeum.privacy_decide import settle_note
 from athenaeum.recovery_yield import evaluate as evaluate_recovery_yield
 from athenaeum.recovery_yield import resolve_threshold as resolve_recovery_yield_threshold
 from athenaeum.recovery_yield import write_state as write_recovery_yield_state
@@ -1930,6 +1938,21 @@ def tier0_passthrough(
         if index.get_by_uid(uid) is not None:
             return None
         target_root = wiki_dir
+    # A page made for this uid while it was flagged is its page also after the address
+    # was listed (athenaeum#4490).
+    try:
+        made_for = page_uid(
+            uid,
+            lambda wanted: (target_registry or index).get_by_uid(wanted) is not None,
+            store=store,
+            config=storage.store_config(store),
+            location=location,
+            private_too=True,
+        )
+    except storage.ReadOnlySurfaceError:
+        return None  # kept by the step that keeps notes of private pages
+    if made_for != uid:
+        return None
     private = None
     if location in (None, storage.DEFAULT_ADAPTER_NAME):
         try:
@@ -1938,6 +1961,55 @@ def tier0_passthrough(
             return None
     if private is not None:
         target_root, target_registry = private.root, None
+    else:
+        config = storage.store_config(store)
+        cut: list[str] = []
+        # The uid starts the file name, so a flagged value in it is left out like one in a name.
+        named = public_name(
+            uid, page_id=uid, store=store, config=config, page_type=etype, location=location
+        )
+        # Digits alone are another system's identifier, and its joins need it.
+        if named.count and not re.fullmatch(r"[0-9]+", uid):
+            uid = repeatable_id(store, config, "uid", uid)
+            meta["uid"] = uid
+            cut += named.cut
+            registry = target_registry
+            if (registry.get_by_uid(uid) if registry else index.get_by_uid(uid)) is not None:
+                return None
+            if location in (None, storage.DEFAULT_ADAPTER_NAME):
+                try:
+                    if storage.private_page_with(store, config, uid) is not None:
+                        return None  # kept by the step that keeps notes of private pages
+                except storage.ReadOnlySurfaceError:
+                    return None
+        for field in ("name", "preferred_name"):
+            named = public_name(
+                str(meta.get(field) or "").strip(),
+                page_id=uid,
+                store=store,
+                config=config,
+                page_type=etype,
+                location=location,
+            )
+            if named.count:
+                meta[field] = named.name
+                cut += named.cut
+
+        def is_page(target: str) -> bool:
+            return (
+                index.lookup(target) is not None
+                or storage.dir_view(wiki_dir).files.meta(f"{target}.md") is not None
+            )
+
+        for field, value in list(meta.items()):
+            if field not in ("uid", "type", "name", "preferred_name"):
+                meta[field], linked = public_links(
+                    value, cut, store=store, config=config, is_page=is_page, location=location
+                )
+                cut += linked
+        body = re.sub(r"\[\[[^\[\]]+", lambda link: without_slugs(link[0], cut), body)
+        body = with_cut_values(body, cut, config=config, page_type=etype)
+        name = str(meta["name"]).strip()
 
     # athenaeum#3316: `intake_format` is the engine's own key; drop exactly it.
     meta.pop(INTAKE_FORMAT_KEY, None)
@@ -2009,8 +2081,9 @@ def tier0_passthrough(
     # athenaeum#4002: nothing else decides about a flagged value of this text. One that
     # stays undecided holds the page: the write raises and the raw file is kept.
     if private is None:  # a page that starts in a private store is asked about nowhere
-        (body,) = settle_parts(
-            [body],
+        meta, body = settle_note(
+            meta,
+            body,
             store=store,
             page=uid,
             page_type=etype,

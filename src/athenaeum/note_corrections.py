@@ -125,7 +125,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter
 from athenaeum.page_decompose import (
     BULLET_RE,
     Definition,
@@ -138,6 +138,7 @@ from athenaeum.page_decompose import (
     parse_bullets,
     parse_definitions,
 )
+from athenaeum.page_labels import may_join
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
@@ -146,8 +147,10 @@ from athenaeum.storage import (
     load_entity_index,
     local,
     read_file,
+    root_config,
     write_file,
 )
+from athenaeum.stricter_note import label_rule
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -1041,6 +1044,19 @@ def _plan_and_commit(
     resolution = _resolve(envelope, body, index=idx, source_path=source_path)
     if resolution.problems:
         raise NoteCorrectionError("; ".join(resolution.problems))
+
+    rule = label_rule(root_config(store))
+    if rule is not None and any(
+        not may_join(
+            rule.of(render_frontmatter(meta)),
+            rule.of(render_frontmatter(_read_page_versioned(t)[0])),
+            rule.order,
+        )
+        for t in resolution.move_targets.values()
+    ):
+        raise NoteCorrectionError(
+            "a move target's label does not take the source page's text (privacy.labels)"
+        )
 
     raw_bullets, _ = parse_bullets(body)
     raw_by_ordinal = {ordinal: raw for ordinal, raw, _refs in raw_bullets}

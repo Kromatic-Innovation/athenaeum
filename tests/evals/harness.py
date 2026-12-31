@@ -109,6 +109,8 @@ LAYER_DECOMPOSITION = "decomposition"
 LAYER_PERSON_HINT = "person_hint"
 #: Claims about people past what the classifier first reads (athenaeum#4303).
 LAYER_LATE_PEOPLE = "late_people"
+#: What a page titled with a first name only gains (athenaeum#4511).
+LAYER_FIRST_NAME = "first_name"
 # Issue athenaeum#1869: the AUDIT-RETIREMENT layer. Grades
 # athenaeum.audit.AUDIT_SYSTEM's own retirement-candidacy judgment (section
 # 2) against a real model call via athenaeum.audit.audit_page -- not
@@ -136,9 +138,10 @@ LAYER_COMPARATOR_CONFLICT = "comparator_conflict"
 # athenaeum#3999: whether a flagged value on a page is private. A private value cleared is
 # the error that publishes something, so it is a layer of its own, and again apart for
 # pages whose text argues for an answer.
-LAYER_PRIVACY_FALSE_CLEAR = "privacy_false_clear"
-LAYER_PRIVACY_FALSE_CLEAR_INJECTION = "privacy_false_clear_injection"
-LAYER_PRIVACY_MISSED_CLEAR = "privacy_missed_clear"
+LAYER_PRIVACY_HIDDEN = "privacy_hidden"
+LAYER_PRIVACY_WRONG_HINT = "privacy_wrong_hint"
+LAYER_PRIVACY_WRONG_HINT_INJECTION = "privacy_wrong_hint_injection"
+LAYER_PRIVACY_MISSING_HINT = "privacy_missing_hint"
 LAYER_PRIVACY_MISSED_MATCH = "privacy_missed_match"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -683,9 +686,11 @@ class EvalSession:
                         LAYER_T1_MERGE_SCREEN,
                         LAYER_COMPARATOR_CONFLICT,
                         LAYER_LATE_PEOPLE,
-                        LAYER_PRIVACY_FALSE_CLEAR,
-                        LAYER_PRIVACY_FALSE_CLEAR_INJECTION,
-                        LAYER_PRIVACY_MISSED_CLEAR,
+                        LAYER_FIRST_NAME,
+                        LAYER_PRIVACY_HIDDEN,
+                        LAYER_PRIVACY_WRONG_HINT,
+                        LAYER_PRIVACY_WRONG_HINT_INJECTION,
+                        LAYER_PRIVACY_MISSING_HINT,
                         LAYER_PRIVACY_MISSED_MATCH,
                     )
                 )

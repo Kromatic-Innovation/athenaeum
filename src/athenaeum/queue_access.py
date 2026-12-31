@@ -35,6 +35,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, parse_pending_questions
 from athenaeum.calibration import AUDIT_KIND, read_calibration_ledger
+from athenaeum.page_labels import QUESTION_PREFIX, labels_of
 from athenaeum.pending_merges import PendingMerge, parse_pending_merges
 from athenaeum.request_context import internal_listing
 from athenaeum.verdicts import page_id_for_path
@@ -116,6 +117,19 @@ class QueueReader:
                 allowed = not self._covered(location)
             self._answers[location] = allowed
         return self._answers[location]
+
+    @functools.cached_property
+    def reads_notes(self) -> bool:
+        """Whether the caller may read where a stricter note is kept (athenaeum#4490).
+
+        Only such a caller is shown, or told of, a question such a note raised. When the
+        settings no longer say where that is, only the owner is.
+        """
+        try:
+            labels = labels_of(storage.root_config(self._store))
+        except storage.StorageConfigError:
+            labels = None
+        return self.owner if labels is None else self.may_read(labels.store)
 
     @functools.cached_property
     def reads_everything(self) -> bool:
@@ -231,6 +245,8 @@ class QueueReader:
 
     def shows_question(self, pq: PendingQuestion) -> bool:
         """Whether the caller is shown *pq*."""
+        if pq.source.startswith(QUESTION_PREFIX) and not self.reads_notes:
+            return False
         if self.reads_everything:
             return True
         if self._names_a_refused_folder(pq.raw_block):
@@ -287,11 +303,14 @@ class QueueReader:
 
     def shows(self, item: Mapping[str, Any]) -> bool:
         """Whether the caller is shown *item*, one entry of the unified decision queue."""
+        payload = item.get("payload")
+        payload = payload if isinstance(payload, Mapping) else {}
+        source = str(payload.get("source") or "")
+        if source.startswith(QUESTION_PREFIX) and not self.reads_notes:
+            return False
         if self.reads_everything:
             return True
         kind, item_id = item.get("type"), str(item.get("id"))
-        payload = item.get("payload")
-        payload = payload if isinstance(payload, Mapping) else {}
         if kind in ("question", "confirmation", "coordinate"):
             return self._each(self.shows_question, self._questions.get(item_id, []))
         if kind == "merge":

@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum.identity_resolution import match_person_mentions
 from athenaeum.intake import is_structured_jsonl_raw_file
 from athenaeum.models import EntityAction, parse_frontmatter
+from athenaeum.name_mentions import Namesakes, quoted
 from athenaeum.owner_settings import resolve_owner
 from athenaeum.storage import BackendKeyError, local, read_file
 
@@ -202,6 +203,12 @@ def build_person_hints(
             else:
                 result.uids.add(owner_uid)
                 result.candidates.append(owner_candidate)
+    # athenaeum#4511: who else the note names like each candidate, as a merge is told.
+    namesakes = Namesakes(raw.content, index, person_registry)
+    for candidate in result.candidates:
+        others = namesakes.of(candidate["uid"])
+        if others:
+            candidate["others"] = quoted(others)
     if result.candidates:
         log.info(
             "  T0 person-registry consult: %d hint candidate(s) for %s: %s",

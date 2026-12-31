@@ -2,8 +2,8 @@
 """The last check before a page others may read is written (athenaeum#4002).
 
 The detectors of the privacy rules run on the page's body. A value they flag may be
-written when the page there now already has it, when a person said it is not private, or
-when the librarian cleared it for this page (:mod:`athenaeum.storage.clears`). Anything
+written when the page there now already has it, when a person said it is not private
+(:mod:`athenaeum.storage.clears`), or when it is the name of the page. Anything
 else holds the write: :class:`HeldPublicWrite` is raised, the page stays as it was, and
 whoever wrote keeps its source. The check never changes a byte.
 
@@ -27,9 +27,11 @@ import json
 import logging
 import os
 import re
-import time
+import unicodedata
 from collections import Counter, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -37,7 +39,14 @@ from typing import Any, NamedTuple
 from athenaeum.clock import now_iso
 from athenaeum.config_core import ConfigFileError, StorageConfigError
 from athenaeum.contact_patterns import normalize_identifier
-from athenaeum.models import is_dot_page, is_surface_page, parse_frontmatter, resolve_page_type
+from athenaeum.models import (
+    aliases_of,
+    is_dot_page,
+    is_surface_page,
+    parse_frontmatter,
+    resolve_page_type,
+    slugify,
+)
 from athenaeum.privacy_rules import (
     SCRUBBED_DETECTORS,
     PrivacyRule,
@@ -52,16 +61,12 @@ from athenaeum.storage.allowed import (
     allowed_values,
     allowlist_matches,
 )
-from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.files import wiki_class
 from athenaeum.storage.clears import (
     ANY_PAGE,
-    BY_LIBRARIAN,
-    BY_NAME_FIELD,
     BY_OPERATOR,
     CLEARS_FILENAME,
-    OUTCOME_CLEAR,
     OUTCOME_REVOKED,
     Clears,
     ClearsUnreadable,
@@ -69,13 +74,11 @@ from athenaeum.storage.clears import (
     clear_page_ref,
     read_clears,
     rule_revision,
+    stored_key,
 )
-from athenaeum.storage.flagged import flagged_spans
-from athenaeum.storage.routing import available_adapters
-from athenaeum.storage.screen import VAULT_RECORD_DIR, ScreeningError
+from athenaeum.storage.flagged import flagged_spans, page_links
+from athenaeum.storage.screen import ScreeningError
 from athenaeum.storage.value_key import ValueKey
-from athenaeum.storage.wiki_dir import dir_view, in_memory
-from athenaeum.storage.withheld import STATE_MATCHED, card_from, card_location
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
@@ -92,6 +95,7 @@ __all__ = [
     "is_public_page",
     "recent_holds",
     "record_hold",
+    "shown_page",
     "stored_key",
     "uncleared",
 ]
@@ -105,15 +109,11 @@ UNREADABLE = "unreadable"
 #: Stands for the detector beside :data:`UNREADABLE` when it is the recorded decisions that
 #: cannot be read. Its count is 0: the values are counted under their rules.
 DECISIONS = "recorded-decisions"
-#: The same when a decision was made and could not be written down.
-NOT_RECORDED = "decision-not-recorded"
 #: Stands for the rule when a setting stores such a value nowhere.
 STORED_NOWHERE = "stored-nowhere"
 #: Said for a page whose name may have the value in it.
 UNNAMED_PAGE = "(a page whose name is not shown)"
 
-#: The index :mod:`athenaeum.storage.cards` keeps beside the cards of a rule.
-_CARD_INDEX = "_index.jsonl"
 _SAFE_REF = re.compile(r"(?:name:)?[A-Za-z0-9._-]{1,200}\Z")
 #: What reading the records of a decision may raise. A denied read is an ``OSError``.
 READ_ERRORS = (
@@ -182,23 +182,18 @@ class HeldPublicWrite(ScreeningError, OSError):
     Names the page and the rules, never a value. Also an ``OSError``, as
     :class:`~athenaeum.storage.screen.HeldFileError` is: a pass that leaves a page it
     cannot write and goes on must do the same for this one. It has no ``errno``, so it is
-    never taken for a disk that fails.
+    never taken for a disk that fails. *more* is a sentence on what the owner can do here.
     """
 
-    def __init__(self, page: str, held: Sequence[Held]) -> None:
+    def __init__(self, page: str, held: Sequence[Held], more: str = "") -> None:
         self.page = page
         self.held = tuple(held)
-        super().__init__(describe(page, held))
+        super().__init__(". ".join(filter(None, [describe(page, held), more])))
 
 
 def describe(page: str, held: Sequence[Held]) -> str:
     """One sentence on a hold, with the command that settles it."""
     flagged = [h for h in held if h.rule != UNREADABLE]
-    if any(h.detector == NOT_RECORDED for h in held):
-        return (
-            f"page {page} was not written: a decision about a value in it could not be written "
-            "down, so it does not count"
-        )
     if not flagged:
         return f"page {page} was not written: the privacy check could not read what it needs"
     rules = ", ".join(sorted({h.rule for h in flagged}))
@@ -210,10 +205,15 @@ def describe(page: str, held: Sequence[Held]) -> str:
             "The log says which record it is"
         )
     named = page.removeprefix("name:") if page != UNNAMED_PAGE else "--all"
+    renamed = "" if page == UNNAMED_PAGE or page.startswith("name:") else (
+        f". If a value is in its name, 'athenaeum entity rename --uid {page} --name \"...\" "
+        "--reslug --drop-old-name --apply' gives it another"
+    )
     return (
         start + "nobody has decided about them. A page from before may have some too, "
         "because the rules now find more. "
         f"If the page exists, 'athenaeum privacy settle {named}' decides about what is on it"
+        + renamed
     )
 
 
@@ -263,13 +263,83 @@ def _parts(data: bytes) -> tuple[Mapping[str, Any], str] | None:
 def _public_values(
     rules: Sequence[PrivacyRule], stored: bytes | None, config: dict[str, Any] | None
 ) -> set[tuple[bool, str]]:
-    """The flagged values the page has now. Whole values: ``ann@..`` is not in ``joann@..``."""
-    parts = None if stored is None else _parts(stored)
-    if parts is None:
-        return set()
-    meta, body = parts
-    spans = flagged_spans(rules, body, None, config).spans
-    return {_identity(body[s.start : s.end], s.detector) for s in spans}
+    """The flagged values the text of the page has now, and that of a page it is written
+    anew from (:func:`shown_openly`). Whole values: ``ann@..`` is not in ``joann@..``."""
+    texts = [parts[1] for data in (stored,) if data is not None and (parts := _parts(data))]
+    texts += [p[1] for _, data, text in _SHOWN.get() if text and (p := _parts(data))]
+    return {
+        _identity(text[s.start : s.end], s.detector)
+        for text in texts
+        for s in flagged_spans(rules, text, None, config).spans
+    }
+
+
+#: The pages of :func:`shown_openly`: the file name, the page, and whether its text counts.
+_SHOWN: ContextVar[tuple[tuple[str, bytes, bool], ...]] = ContextVar("_SHOWN", default=())
+
+
+@contextmanager
+def shown_openly(*pages: tuple[str, bytes], same_page: bool = False) -> Iterator[None]:
+    """For the writes inside: what others can see already on *pages*, each a file name and a
+    page, is nothing new in the name of another page (athenaeum#4000).
+
+    For a step that takes several pages, as a merge does, or writes a page under another file
+    name. With *same_page* it is that very page, so what its text has is not new in a text.
+    """
+    more = tuple((name, data, same_page) for name, data in pages)
+    token = _SHOWN.set((*_SHOWN.get(), *more))
+    try:
+        yield
+    finally:
+        _SHOWN.reset(token)
+
+
+def _in_a_name(value: str) -> str:
+    """*value* so that it is the same in a name and in the file name made from it."""
+    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", value).casefold())
+    bare = "".join(c for c in text if c.isalnum())
+    return bare[1:] if len(bare) == 11 and bare.isdigit() and bare[0] == "1" else bare
+
+
+def _names_shown_now(
+    rules: Sequence[PrivacyRule], name: str, stored: bytes | None, config: dict[str, Any] | None
+) -> set[str]:
+    """The flagged values others can see now, on the page *name* or one of
+    :func:`shown_openly`."""
+    pages = [(name, stored)] if stored is not None else []
+    pages += [(file, data) for file, data, _ in _SHOWN.get()]
+    found = set()
+    for file, data in pages:
+        if (parts := _parts(data)) is None:
+            continue
+        stem = PurePosixPath(file).name.removesuffix(".md")
+        for text in (parts[1], *_names(parts[0]), *_file_names(parts[0], stem)):
+            spans = flagged_spans(rules, text, None, config).spans
+            found |= {_in_a_name(text[s.start : s.end]) for s in spans}
+    return found
+
+
+#: The fields besides the aliases that others see a page by.
+_NAMES = ("name", "preferred_name", "description")
+
+
+def _names(meta: Mapping[str, Any]) -> tuple[str, ...]:
+    """What others see of a page without opening it: its names, its summary and its aliases."""
+    named = [str(meta.get(key) or "").strip() for key in _NAMES]
+    return tuple(filter(None, dict.fromkeys([*named, *aliases_of(meta)])))
+
+
+def _file_names(meta: Mapping[str, Any], stem: str) -> list[str]:
+    """The file name of a page, with dashes, as a detector knows a number, and in words with
+    capitals, as it knows a street.
+
+    Nothing when it is made from the name, which is looked at as it is: an entry of the
+    allowlist is written like that.
+    """
+    given = stem.removeprefix(f"{str(meta.get('uid') or '').strip()}-")
+    if given == slugify(str(meta.get("name") or "")):
+        return []
+    return [given, given.replace("-", " ").title()]
 
 
 def uncleared(
@@ -292,9 +362,14 @@ def uncleared(
         return Checked(UNNAMED_PAGE, unreadable)
     before = None if stored is None else _parts(stored)
     meta, body = parts
-    if before is not None and before[1] == body:
-        return Checked("", ())
+    same_body = before is not None and before[1] == body
     stem = PurePosixPath(name).name.removesuffix(".md")
+    had = () if before is None else _names(before[0])
+    new_names = [n for n in _names(meta) if n not in had]
+    if before is None:
+        new_names += _file_names(meta, stem)
+    if same_body and not new_names:
+        return Checked("", ())
     uid = str(meta.get("uid") or "").strip()
     # A uid of that form is the name of another page's clears.
     ref = clear_page_ref("" if uid.startswith("name:") else uid, stem)
@@ -304,33 +379,44 @@ def uncleared(
             if routed
             else tuple(rule for rule in active_rules(config) if rule.detectors)
         )
-        flags = flagged_spans(rules, body, resolve_page_type(dict(meta)) or None, config)
-        public = _public_values(rules, stored, config) if flags.spans else set()
+        page_type = resolve_page_type(dict(meta)) or None
+        looked = [] if same_body else [(body, flagged_spans(rules, body, page_type, config))]
+        linked = page_links(store, config, body) if any(f.spans for _, f in looked) else []
+        found = [
+            (t[s.start : s.end], s)
+            for t, flags in looked
+            for s in flags.spans
+            if not any(a <= s.start and s.end <= b for a, b in linked)
+        ]
+        if found:
+            public = _public_values(rules, stored, config)
+            found = [(t, s) for t, s in found if _identity(t, s.detector) not in public]
+        # Each name for itself, and only when this write brings it.
+        named = [(n, flagged_spans(rules, n, page_type, config)) for n in new_names]
+        new = [(n[s.start : s.end], s) for n, flags in named for s in flags.spans]
+        if new:
+            shown = _names_shown_now(rules, name, stored, config)
+            found += [(n, s) for n, s in new if _in_a_name(n) not in shown]
+        looked += named
     except ConfigFileError:
         raise  # no decision about this page: nothing can be written
     except READ_ERRORS:
-        return Checked(_shown(ref, ()), unreadable)
+        return Checked(shown_page(ref, ()), unreadable)
     held: list[Held] = []
-    if flags.failed:
+    if any(flags.failed for _, flags in looked):
         held.append(Held(UNREADABLE, UNREADABLE))
     spellings: dict[tuple[str, str, tuple[bool, str]], list[str]] = {}
-    for span in flags.spans:
-        text = body[span.start : span.end]
+    for text, span in found:
         same = _identity(text, span.detector)
-        if span.rule is not None and span.dropped is None and same not in public:
+        if span.rule is not None and span.dropped is None:
             spellings.setdefault((span.rule, span.detector, same), []).append(text)
     values = [
-        _Value(rule, detector, tuple(dict.fromkeys(texts)))
-        for (rule, detector, _), texts in spellings.items()
+        _Value(rule, detector, tuple(dict.fromkeys(spelled)))
+        for (rule, detector, _), spelled in spellings.items()
     ]
     # A setting stores these nowhere, so no clear lets them stay, of whichever rule.
-    dropped = {
-        same
-        for s in flags.spans
-        if s.dropped is not None
-        and (same := _identity(body[s.start : s.end], s.detector)) not in public
-    }
-    decided = _Decided.load(store, config, rules, ref, meta) if values or dropped else None
+    dropped = {_identity(text, s.detector) for text, s in found if s.dropped is not None}
+    decided = _Decided.load(store, config, rules, ref) if values or dropped else None
     open_values = [
         v
         for v in values
@@ -341,15 +427,13 @@ def uncleared(
         counts[(STORED_NOWHERE, STORED_NOWHERE)] += len(dropped)
     if values and decided is None:
         held.append(Held(UNREADABLE, DECISIONS, 0))
-    elif decided is not None and decided.unreadable:
-        held.append(Held(UNREADABLE, DECISIONS, 0))
     held += [Held(rule, detector, count) for (rule, detector), count in sorted(counts.items())]
-    shown = _shown(ref, (s for v in values for s in v.spellings))
-    state = None if decided is None or not held else decided.state_for(shown)
-    return Checked(shown, tuple(held), state)
+    shown_as = shown_page(ref, (s for v in values for s in v.spellings))
+    state = None if decided is None or not held else decided.state_for(shown_as)
+    return Checked(shown_as, tuple(held), state)
 
 
-def _shown(ref: str, values: Iterable[str]) -> str:
+def shown_page(ref: str, values: Iterable[str]) -> str:
     """*ref* as a report may show it: not when a flagged value may be in it."""
 
     def squeezed(text: str) -> str:
@@ -360,19 +444,6 @@ def _shown(ref: str, values: Iterable[str]) -> str:
     return ref
 
 
-def stored_key(store: StorageFacade, config: dict[str, Any] | None) -> ValueKey | None:
-    """The store's key, or ``None`` when it has none. Read only: none is made, or moved.
-
-    Raises:
-        ValueError: a key is there and cannot be used.
-        AccessDenied: this caller may not read it.
-    """
-    try:
-        secret = stored_attribution_key(store.directory(), config)
-    except AttributionKeyError as exc:
-        log.warning("privacy: %s", exc)
-        raise ValueError("the key cannot be used") from exc
-    return None if secret is None else ValueKey(secret)
 
 
 class _Decided:
@@ -384,7 +455,6 @@ class _Decided:
         config: dict[str, Any] | None,
         rules: Sequence[PrivacyRule],
         ref: str,
-        names: str,
         key: ValueKey,
         clears: Clears,
         allowed: Allowed,
@@ -392,12 +462,8 @@ class _Decided:
     ) -> None:
         self._store, self._config, self._ref = store, config, ref
         self._rules = {rule.name: rule for rule in rules}
-        self._names = names
         self._key, self._clears, self._patterns = key, clears, allowed.patterns
         self._allowed, self._said = allowed, said
-        #: Whether a record could not be read after all, so that the value was held.
-        self.unreadable = False
-        self._cards: dict[tuple[str, str], _CardFolder] = {}
 
     @classmethod
     def load(
@@ -406,16 +472,15 @@ class _Decided:
         config: dict[str, Any] | None,
         rules: Sequence[PrivacyRule],
         ref: str,
-        meta: Mapping[str, Any],
     ) -> _Decided | None:
         """``None`` when any record of a decision cannot be read: then nothing is decided."""
         record = "the key of the value hashes"
         try:
             key = stored_key(store, config)
             record = CLEARS_FILENAME
-            clears = read_clears(store)
+            clears = read_clears(store, key=key)
             if key is None:
-                if any(True for _ in clears):
+                if clears.unsealed:
                     log.warning(
                         "privacy: the key of the value hashes is missing, so the rows of %s "
                         "cannot be used",
@@ -436,15 +501,11 @@ class _Decided:
             why = str(exc) if isinstance(exc, ClearsUnreadable) else type(exc).__name__
             log.warning("privacy: %s cannot be used: %s", record, why)
             return None
-        names = "\n".join(str(meta.get(field) or "") for field in ("name", "preferred_name"))
         with_rows = Clears([*clears, *rows])
-        return cls(store, config, rules, ref, names, key, with_rows, allowed, clears)
+        return cls(store, config, rules, ref, key, with_rows, allowed, clears)
 
     def state_for(self, shown: str) -> str | None:
-        """What was read about the page, hashed (:func:`decisions_state`); ``None`` when a
-        record could not be read."""
-        if self.unreadable:
-            return None
+        """What was read about the page, hashed (:func:`decisions_state`)."""
         return decisions_state(self._config, self._said, self._allowed, shown)
 
     def lets_stay(self, value: _Value) -> bool:
@@ -454,150 +515,9 @@ class _Decided:
         if own is not None and own.by == BY_OPERATOR and own.outcome == OUTCOME_REVOKED:
             return False
         rev = rule_revision(rule)
-        standing = self._clears.standing(*slot, rev)
-        if standing is not None and standing.by != BY_LIBRARIAN:
+        if self._clears.standing(*slot, rev) is not None:
             return True
-        if any(allowlist_matches(s, self._patterns) for s in value.spellings):
-            return True
-        if (
-            own is not None
-            and (own.by, own.outcome, own.rev) == (BY_NAME_FIELD, OUTCOME_CLEAR, rev)
-            and self._is_the_name(rule, value)
-        ):
-            return True
-        return standing is not None and not self._is_withheld(rule, value)
-
-    def _is_the_name(self, rule: PrivacyRule, value: _Value) -> bool:
-        """Whether the page still has *value* as its name, which is what the row rests on."""
-        named = {
-            _identity(self._names[s.start : s.end], s.detector)
-            for s in flagged_spans([rule], self._names, None, self._config).spans
-            if s.rule is not None
-        }
-        return _identity(value.spellings[0], value.detector) in named
-
-    def _is_withheld(self, rule: PrivacyRule, value: _Value) -> bool:
-        """Whether the librarian also matched *value* for this page, as after a merge.
-
-        The decision step then takes it off the page, so a clear does not let it back on.
-        """
-        try:
-            location = card_location(rule, rule.field_of(value.detector), self._config)
-            slot = (location, rule.name)
-            if slot not in self._cards:  # read once for all values of this write
-                root = available_adapters(self._config)[location].resolve_root(
-                    self._store.directory()
-                )
-                self._cards[slot] = _CardFolder(root, rule.name, self._key)
-            by = self._key.exact if value.exact else self._key.of
-            keys = {by(s) for s in value.spellings}
-            return self._cards[slot].holds(keys, self._ref)
-        except ConfigFileError:
-            raise
-        except READ_ERRORS as exc:
-            self.unreadable = True
-            log.warning(
-                "privacy: the withheld values of rule %s cannot be used: %s",
-                rule.name,
-                type(exc).__name__,
-            )
-            return True
-
-
-#: The cards of a folder that its index does not name, as :meth:`_CardFolder._unnamed` last
-#: read them, and what they were read under. Kept while the process runs.
-_UNNAMED: dict[str, tuple[tuple[Any, ...], dict[str, set[str]]]] = {}
-#: How long a folder must be unchanged before a reading of it is kept: two changes in one
-#: tick of a coarse clock look like one.
-_SETTLED_NS = 2_000_000_000
-
-
-class _CardFolder:
-    """The withheld values of one rule in one location, read once for one write.
-
-    The index file is read each time. Listing the folder for the cards it does not name
-    takes long when there are thousands, so that is done again only after the folder, the
-    index or the key has changed. Every way the store writes a card changes the folder.
-    """
-
-    def __init__(self, root: Path, rule: str, key: ValueKey) -> None:
-        self._files, self._rule, self._key = dir_view(root).files, rule, key
-        self._folder = f"{VAULT_RECORD_DIR}/{rule}/"
-        raw = self._files.read(f"{self._folder}{_CARD_INDEX}")
-        named, self._ids = _indexed(raw)
-        found = local.probe(root / self._folder)
-        stamp = (
-            found.mtime_ns,
-            found.ctime_ns,
-            found.ino,
-            hashlib.sha256(raw or b"").digest(),
-            key.exact(""),
-        )
-        slot = str(root / self._folder)
-        kept = _UNNAMED.get(slot)
-        if found.mtime_ns is None or in_memory(root):
-            self._unnamed_pages = self._unnamed(named)
-        elif kept is not None and kept[0] == stamp:
-            self._unnamed_pages = kept[1]
-        else:
-            settled = time.time_ns() - found.mtime_ns > _SETTLED_NS
-            self._unnamed_pages = self._unnamed(named)
-            if settled:
-                _UNNAMED[slot] = (stamp, self._unnamed_pages)
-
-    def _unnamed(self, named: set[str]) -> dict[str, set[str]]:
-        """The pages of each matched card that is not in *named*, by the hash of its value."""
-        pages: dict[str, set[str]] = {}
-        for listed in self._files.list(self._folder, recursive=False, pattern="*.md"):
-            if listed.key.name.removeprefix(self._folder).removesuffix(".md") in named:
-                continue  # the index says what it holds
-            try:
-                text = (self._files.read(listed.key.name) or b"").decode("utf-8")
-                card = card_from(text, self._rule)
-            except ValueError:
-                continue  # as the writer of the cards passes it over
-            if card is None or card.state != STATE_MATCHED:
-                continue
-            if card.held_in is not None:
-                keys = {card.held_in.key}
-            else:
-                value = card.value
-                keys = set() if value is None else {self._key.of(value), self._key.exact(value)}
-            for one in keys:
-                pages.setdefault(one, set()).update(card.pages)
-        return pages
-
-    def holds(self, keys: set[str], page: str) -> bool:
-        """Whether a value with one of *keys* was matched for *page*.
-
-        Raises:
-            ValueError: a card the index names for it is missing or damaged, so nobody knows.
-        """
-        if any(page in self._unnamed_pages.get(key, ()) for key in keys):
-            return True
-        for record_id in {i for key in keys for i in self._ids.get(key, ())}:
-            raw = self._files.read(f"{self._folder}{record_id}.md")
-            card = None if raw is None else card_from(raw.decode("utf-8"), self._rule)
-            if card is None:
-                raise ValueError("a card the index names cannot be read")
-            if card.state == STATE_MATCHED and page in card.pages:
-                return True
-        return False
-
-
-def _indexed(raw: bytes | None) -> tuple[set[str], dict[str, set[str]]]:
-    """The cards the index file names, and which of them it names for each hash.
-
-    None at all when a line is damaged: every card is then read.
-    """
-    try:
-        rows = [json.loads(line) for line in (raw or b"").decode("utf-8").splitlines() if line]
-        ids: dict[str, set[str]] = {}
-        for row in rows:
-            ids.setdefault(str(row["key"]), set()).add(str(row["id"]))
-        return {i for named in ids.values() for i in named}, ids
-    except (ValueError, KeyError, TypeError, RecursionError):
-        return set(), {}
+        return any(allowlist_matches(s, self._patterns) for s in value.spellings)
 
 
 # ---------------------------------------------------------------------------

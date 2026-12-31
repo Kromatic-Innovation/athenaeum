@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -47,6 +47,7 @@ from athenaeum.config_core import resolve_cache_dir
 from athenaeum.models import RawFile
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import NameVectorCache
+from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
 from athenaeum.provider import names_model_access_error
 from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
@@ -56,6 +57,7 @@ from athenaeum.run_settings import (
 )
 from athenaeum.storage import local as _storage_local
 from athenaeum.storage import root_arg
+from athenaeum.stricter_note import must_stay_in_raw
 
 log = logging.getLogger(__name__)
 
@@ -269,6 +271,99 @@ def write_never_ingest_holdouts(
         stuck_ledger_mod.write_never_ingest_holdouts(store, ledger, location)
 
 
+def _is_private(raw: Any) -> bool:
+    """Whether *raw* is stricter than text with no label (athenaeum#4490)."""
+    guard = getattr(raw, "note_guard", None)
+    return guard is not None and guard.restricted
+
+
+def record_unplaced(
+    ctx: Any, raws: list[Any], *, ledger: dict[str, dict[str, Any]] | None = None
+) -> None:
+    """Note the notes whose private card could not be written (athenaeum#4490). Each
+    waits longer every time before the model is asked about it again, and is tried until
+    the private location takes it: nothing counts toward setting it aside. *ledger* is
+    the list the live loop holds; without it the list is read and written here."""
+
+    def wait(entries: dict[str, dict[str, Any]], raw: Any) -> None:
+        problem = getattr(getattr(raw, "note_guard", None), "page_problem", None)
+        if problem in ("refused", "file"):
+            # A page that will not take the line is not the private location being away:
+            # counted like any failure, and the note is set aside in the end.
+            crossed = record_stuck_failure(
+                entries,
+                raw,
+                error=POINTER_REFUSED if problem == "refused" else PAGE_NOT_WRITTEN,
+                action=None,
+                threshold=librarian_stuck_file_threshold(ctx.config),
+                now=ctx.now,
+            )
+            if crossed is not None:
+                surface_newly_stuck(ctx, raw, crossed)
+            return
+        entry = entries.get(raw.ref)
+        earlier = (
+            entry
+            if isinstance(entry, dict) and entry.get("hash") == stuck_content_hash(raw)
+            else {}
+        )
+        failures, waits = int(earlier.get("failures", 0)), int(earlier.get("waits", 0))
+        record_stuck_failure(
+            entries,
+            raw,
+            error=PAGE_NOT_WRITTEN if problem == "full" else "NotPlacedError",
+            action=None,
+            threshold=sys.maxsize,
+            now=ctx.now,
+        )
+        entries[raw.ref] |= {"failures": failures, "waits": waits + 1}
+
+    # Once a run for each note, however often it failed.
+    _record_waiting(ctx, list({raw.ref: raw for raw in raws}.values()), ledger, wait)
+
+
+def record_refused(ctx: Any, raws: list[Any]) -> None:
+    """Count the stricter notes a batch run kept because their new page was refused, as
+    the live loop counts a retained note, so that they are not asked about for ever."""
+
+    def count(entries: dict[str, dict[str, Any]], raw: Any) -> None:
+        crossed = record_stuck_failure(
+            entries,
+            raw,
+            error="new-page-refused",
+            action=None,
+            threshold=librarian_stuck_file_threshold(ctx.config),
+            now=ctx.now,
+        )
+        if crossed is not None:
+            surface_newly_stuck(ctx, raw, crossed)
+
+    # Once a run for each note, however many of its pages were refused.
+    _record_waiting(ctx, list({raw.ref: raw for raw in raws}.values()), None, count)
+
+
+def _record_waiting(
+    ctx: Any,
+    raws: list[Any],
+    ledger: dict[str, dict[str, Any]] | None,
+    record: Callable[[dict[str, dict[str, Any]], Any], None],
+) -> None:
+    if ctx.dry_run or not raws:
+        return
+    wiki = None
+    if ledger is None:
+        wiki = wiki_res_or_none(ctx)
+        if wiki is None:
+            return
+        entries = load_stuck_ledger(wiki.store, location=wiki.location)
+    else:
+        entries = ledger
+    for raw in raws:
+        record(entries, raw)
+    if wiki is not None:
+        write_stuck_ledger(wiki.store, entries, config=ctx.config, location=wiki.location)
+
+
 def record_stuck_failure(
     ledger: dict[str, dict[str, Any]],
     raw: Any,
@@ -313,6 +408,9 @@ def record_stuck_failure(
     described — a caller that stops passing a detail (or a failure that
     genuinely has none) must not leave a mismatched leftover behind.
     """
+    # athenaeum#4490: this list is committed, so it repeats nothing of a stricter note.
+    if _is_private(raw):
+        action, error_detail = None, None
     key = raw.ref
     content_hash = stuck_content_hash(raw)
     now_str = now_iso(now)
@@ -789,6 +887,10 @@ def _record_bound_violation(
     return None
 
 
+#: How long a stricter note that is over a bound waits before it is tried again.
+_STRICTER_RETRY = timedelta(days=7)
+
+
 def _quarantine_and_surface(
     ctx: Any, raw: Any, entry: dict[str, Any], *, bound: str, detail: str
 ) -> bool:
@@ -820,6 +922,17 @@ def _quarantine_and_surface(
     candidate entry) or ``False`` on failure (the caller leaves it in place,
     retry-eligible).
     """
+    if must_stay_in_raw(ctx.config, raw):
+        # athenaeum#4490: quarantine moves a file under wiki/, where it is committed.
+        log.warning(
+            "%s is over a bound and stricter than text with no label: it stays in raw/ "
+            "and is tried again later",
+            raw.ref,
+        )
+        entry["escalated"] = False
+        base = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
+        entry["retry_after"] = (base + _STRICTER_RETRY).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return False
     try:
         wiki_res = run_wiki(ctx)
         raw_res = run_raw(ctx)
@@ -1252,7 +1365,6 @@ def note_privacy_hold(
         privacy_decide.held_memory(store, ctx.config),
         subject=raw.ref,
         digest=raw.read_hash,
-        written=written,
     )
     if kept:
         ledger.pop(raw.ref, None)

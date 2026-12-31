@@ -25,6 +25,7 @@ from athenaeum.storage import (
     dir_view,
     facade_for,
     load_config,
+    local,
     resolve_indexed_surfaces,
     resolve_locator_surfaces,
 )
@@ -115,6 +116,8 @@ def kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         related="related:\n  - uid: recipe-soup\n",
     )
     (_recipes(root) / "README.md").write_text("recipes store\n")
+    # A store in use already holds the record its first write left (athenaeum#4552).
+    local.write_settings_record(root, frozenset({"storage"}))
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "seed")
     _git(_recipes(root), "add", "-A")

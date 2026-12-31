@@ -84,7 +84,11 @@ def _parse(text: str) -> dict[str, dict[str, Any]]:
 def stored_presentation(
     stored: dict[str, dict[str, Any]], item_id: Any, state_digest: str
 ) -> dict[str, Any] | None:
-    """The stored presentation for ``item_id`` iff it was framed at ``state_digest``."""
+    """The stored presentation for ``item_id`` iff it was framed at ``state_digest``.
+
+    Not for a question about a withheld value: use :func:`athenaeum.decisions.stored_framing`,
+    which knows the item.
+    """
     rec = stored.get(item_id) if isinstance(item_id, str) else None
     if rec is not None and rec["state_digest"] == state_digest:
         return rec["presentation"]

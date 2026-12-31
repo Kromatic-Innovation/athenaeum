@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 import athenaeum.storage.registry as _registry
 from athenaeum.config import resolve_access_declared
 from athenaeum.config_core import ConfigFileError, UnusableConfig
+from athenaeum.page_labels import STRICTER_NOTE, held_back, labelled
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -98,7 +99,7 @@ from athenaeum.storage.backends.files import (
 )
 from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
-from athenaeum.storage.config_file import require_usable_config_file
+from athenaeum.storage.config_file import note_settings, require_usable_config_file
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
     Discard,
@@ -621,7 +622,9 @@ def open_store(
         None if config is None else resolve_storage_git_hooks_and_signing(config)
     )
     modes = _checked_modes(namespace_modes)
-    if seed_message is not None and RawScreening(config, root, cache_dir=cache_dir).active:
+    if seed_message is not None and (
+        labelled(config) or RawScreening(config, root, cache_dir=cache_dir).active
+    ):
         raise ValueError(
             "seed_message is refused while raw screening is configured: it would commit "
             "unscreened raw files; open without it and call history(...).seed(message)"
@@ -704,7 +707,7 @@ def open_store(
             intake_roots=intake,
         )
         note_private_root(config, Path(root))
-        if store._screening.active and not has_raw_hold(root):
+        if (store._screening.active or labelled(config)) and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())
@@ -2355,6 +2358,39 @@ class VaultSpace:
             and all(self.may_read(place, caller) for place in places)
         )
 
+    def note_cards(self, pointers: Iterable[str], location: str) -> dict[str, str]:
+        """``{pointer: card text}`` for the kept-off notes of *location* the ambient caller
+        may read (athenaeum#4490).
+
+        A decision or listing read, so the location authorizer decides (:meth:`may_read`,
+        with its audit row) and the class read policy does not. A pipeline caller is never
+        handed a value. Each text is marked as :meth:`resolve` marks one, so that a write
+        refuses it.
+        """
+        facade = self._facade
+        caller = facade._caller()
+        if caller.transport == "system" and caller.system_name in _PIPELINE_SYSTEM_CALLERS:
+            return {}
+        if location not in facade._locations or not self.may_read(location, caller):
+            return {}
+        shown: dict[str, str] = {}
+        for pointer in pointers:
+            match = _screen._POINTER_RE.fullmatch(pointer)
+            if match is None or match.group(1) != STRICTER_NOTE:
+                continue
+            # Read as :meth:`read` reads a record, through this store's own backend and
+            # after its own check: a directory view would ask every store of the folder.
+            try:
+                raw = facade._locations[location].backend.read(
+                    _screen.unowned_record_key(STRICTER_NOTE, match.group(2))
+                )
+            except (OSError, KeyError, ValueError):
+                continue
+            card = _withheld.card_from(raw.decode("utf-8", "replace"), STRICTER_NOTE)
+            if card is not None and card.value is not None:
+                shown[pointer] = _screen.REVEALED_MARK + card.value
+        return shown
+
     def read_check(self) -> VaultReadAsked:
         """A ``vault -> bool`` check for the ambient caller, asking the authorizer once per vault.
 
@@ -2369,13 +2405,8 @@ class VaultSpace:
         record_id: str,
         *,
         authorized: Callable[[str], bool] | None = None,
-        owner: _screen.PageOwner | None = None,
     ) -> str | None:
         """The value of one record, or ``None``.
-
-        With *owner* (the page being read), the record is looked for under that page's
-        key first and then at the unowned location older stores keep it at
-        (athenaeum#3664); either is subject to the same checks below.
 
         The class's ``read_policy`` is always applied (see
         ``open_store(class_read_policy_unrestricted=...)``), then any *authorized* check
@@ -2401,13 +2432,7 @@ class VaultSpace:
             return None
         if authorized is not None and not authorized(sensitivity_class):
             return None
-        keys = []
-        if owner is not None:
-            try:
-                keys.append(_screen.owner_record_key(owner, record_id))
-            except _screen.ScreeningError:
-                pass  # an id the owned layout does not hold: the unowned key only
-        keys.append(_screen.unowned_record_key(sensitivity_class, record_id))
+        key = _screen.unowned_record_key(sensitivity_class, record_id)
         raw = None
         for location in self._read_order(sensitivity_class):
             try:
@@ -2415,14 +2440,11 @@ class VaultSpace:
             except AccessDenied:
                 continue
             backend = facade._locations[location].backend
-            for key in keys:
-                try:
-                    raw = backend.read(key)
-                    break
-                except (OSError, KeyError, ValueError):
-                    continue
-            if raw is not None:
+            try:
+                raw = backend.read(key)
                 break
+            except (OSError, KeyError, ValueError):
+                continue
         if raw is None:
             return None
         try:
@@ -2493,17 +2515,15 @@ class VaultSpace:
         text: str,
         *,
         authorized: Callable[[str], bool] | None = None,
-        owner: _screen.PageOwner | None = None,
     ) -> str:
         """Replace each resolvable pointer in *text* with its value (:meth:`_reveal_pointers`)."""
-        return self._reveal_pointers(text, authorized=authorized, owner=owner)
+        return self._reveal_pointers(text, authorized=authorized)
 
     def _reveal_pointers(
         self,
         text: str,
         *,
         authorized: Callable[[str], bool] | None = None,
-        owner: _screen.PageOwner | None = None,
     ) -> str:
         """Replace each resolvable pointer in *text* with its value; leave the rest.
 
@@ -2516,8 +2536,7 @@ class VaultSpace:
         A pointer that is withheld, missing or mismatched stays exactly as it was, so the
         three cannot be told apart. Each revealed value is prefixed with
         :data:`~athenaeum.storage.screen.REVEALED_MARK`, and a write refuses text that
-        carries it, so revealed text is never stored back. *owner* is the page the text
-        was read from (see :meth:`read`).
+        carries it, so revealed text is never stored back.
         """
 
         left = _NESTED_READS
@@ -2530,7 +2549,7 @@ class VaultSpace:
                     if (name, record_id) in following or left <= 0:
                         return match.group(0)
                     left -= 1
-                value = self.read(name, record_id, authorized=authorized, owner=owner)
+                value = self.read(name, record_id, authorized=authorized)
                 if value is None:
                     return match.group(0)
                 inner = reveal(value, (*following, (name, record_id)))
@@ -2543,26 +2562,36 @@ class VaultSpace:
     def read_page(
         self,
         body: str,
-        frontmatter: Mapping[str, Any] | None,
         *,
         unredacted: bool,
         authorized: Callable[[str], bool] | None = None,
     ) -> str:
-        """The text of the page whose *frontmatter* and *body* a reader holds, redacted or not.
+        """The text of the page whose *body* a reader holds, redacted or not.
 
         A reader never fetches a withheld value itself (athenaeum#3664): it asks for the
         page redacted (*unredacted* false, the body as it is stored, pointers in place) or
         unredacted. Unredacted, this layer puts back each value the ambient caller is
-        allowed to read, finding the record from the page's own type and uid
-        (:func:`~athenaeum.storage.screen.owner_of`) and, for a record not yet moved,
-        from the location older stores use. Every refusal, failure and mismatch leaves the
+        allowed to read. Every refusal, failure and mismatch leaves the
         pointer in place, so the result is never more revealing than :meth:`resolve`.
         """
         if not unredacted:
             return body
-        return self._reveal_pointers(
-            body, authorized=authorized, owner=_screen.owner_of(frontmatter)
-        )
+        return self._reveal_pointers(body, authorized=authorized)
+
+
+    def read_fields(self, frontmatter: Any) -> Any:
+        """*frontmatter*, or any value in one, with each value the caller may read put back.
+
+        For a reader who asked for the page unredacted, like :meth:`read_page` for its text: a
+        pointer can stand for one text of a field (athenaeum#4000).
+        """
+        if isinstance(frontmatter, dict):
+            return {name: self.read_fields(value) for name, value in frontmatter.items()}
+        if isinstance(frontmatter, list):
+            return [self.read_fields(value) for value in frontmatter]
+        if isinstance(frontmatter, str):
+            return self._reveal_pointers(frontmatter)
+        return frontmatter
 
 
 class VaultReadAsked:
@@ -2776,6 +2805,8 @@ class StorageFacade:
         # location decides. A name that is neither, a rule since removed, is for the
         # install's owner (athenaeum#3999).
         owner = caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS
+        if sensitivity_class == STRICTER_NOTE:  # the location's grant decides, as for a rule
+            return True
         return owner or _withheld.rule_named(sensitivity_class, self._config) is not None
 
     def _sensitive(self, location: str) -> bool:
@@ -2941,6 +2972,13 @@ class StorageFacade:
             self._created_marker = _mark_store_root(self._locations)
             self._marker_tried = True
         return allowed
+
+    def _note_page_write(self, namespace: str, name: str) -> None:
+        """After a page was written: record that the store has settings (athenaeum#4552).
+        Made with a page, so it is committed with that page."""
+        hidden = any(part.startswith(("_", ".")) for part in name.split("/"))
+        if namespace == "pages" and name.endswith(".md") and not hidden:
+            note_settings(self._knowledge_root)
 
     def _require_usable_settings(self) -> None:
         """Refuse a write while the store's ``athenaeum.yaml`` cannot be used, and in a
@@ -3172,6 +3210,7 @@ class StorageFacade:
                 )
                 for location, key in targets
             }
+        self._note_page_write(ref.namespace, ref.name)
         if ref.namespace == "raw" and op == "put":
             for location, _ in targets:  # each location is recorded with its own bytes
                 self._mark_adopted(ref, [location], stamped.get(location, data))
@@ -3865,7 +3904,9 @@ class StorageFacade:
             from athenaeum.models import parse_frontmatter
 
             said = parse_frontmatter(text)[0]
-            if _screen.needs_processing(said, screening.whole, screening.labels):
+            if _screen.needs_processing(
+                said, screening.whole, screening.labels, stricter=held_back(self._config, text)
+            ):
                 report.needs_processing.append(item)
                 continue
             ref = Ref("raw", item, None, home)
@@ -4049,10 +4090,13 @@ class StorageFacade:
         if screening.max_bytes and len(data) > screening.max_bytes:
             raise ScreeningError(f"raw:{name} is over the size limit; it stays unadopted")
         try:
-            meta = parse_frontmatter(data.decode("utf-8"))[0]
+            text = data.decode("utf-8")
+            meta = parse_frontmatter(text)[0]
         except UnicodeDecodeError as exc:
             raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
-        if _screen.needs_processing(meta, screening.whole, screening.labels):
+        if _screen.needs_processing(
+            meta, screening.whole, screening.labels, stricter=held_back(self._config, text)
+        ):
             raise ScreeningError(
                 f"raw:{name} cannot be screened without being processed; it stays unadopted"
             )
@@ -4527,9 +4571,15 @@ class StorageFacade:
             gate=gate,
             on_step=on_step,
             screen=lambda location, key, data: self._screen_staged(caller, location, key, data),
-            applied=self._mark_applied_raw,
+            applied=self._after_commit,
             undo=self._undo_copy,
         )
+
+    def _after_commit(self, steps: Sequence[_txn.Step], skipped: Sequence[str]) -> None:
+        self._mark_applied_raw(steps, skipped)
+        for step in steps:
+            if step.kind == "put" and step.label() not in skipped:
+                self._note_page_write(step.key.namespace, step.key.name)
 
     def _screen_staged(self, caller: RequestContext, location: str, key: Key, data: bytes) -> bytes:
         """Screen (and, for raw, stamp) a transaction ``put`` as it is staged.

@@ -104,6 +104,7 @@ from athenaeum import (
     pii,
     pii_attribution,
     privacy_decide,
+    privacy_questions,
     push_state,
     raw_screening,
     run_overrides,
@@ -248,6 +249,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
+from athenaeum.page_names import reset_shortened_names, shortened_names
 from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import (
@@ -305,8 +307,10 @@ from athenaeum.run_bookkeeping import (
     record_kept_notes,
     record_machine_failure,
     record_model_wait,
+    record_refused,
     record_request_errors,
     record_stuck_failure,
+    record_unplaced,
     rekey_content_records,
     set_aside_at_once,
     store_was_away,
@@ -410,6 +414,18 @@ from athenaeum.storage import (
 from athenaeum.storage import local as _storage_local
 from athenaeum.storage_settings import resolve_hold_unscreened_raw
 from athenaeum.store_access_evidence import record_fetch, record_push
+from athenaeum.stricter_note import (
+    WITHHELD,
+    NotPlacedError,
+    card_kept,
+    guard_for,
+    label_rule,
+    ledger_ref,
+    ledger_text,
+    log_failure,
+    note_done,
+    note_fits_unlabelled,
+)
 from athenaeum.structured_upsert import kept_for_private_store
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.tier0_marks import tier0_marks
@@ -807,35 +823,36 @@ def _maybe_pull_before_run(
     knowledge_root = root_arg(store, "knowledge_root")
     if not pull_before_run or dry_run:
         return
-    # athenaeum#2935: a repository whose store declares ``sync.mode: integrate``
-    # (and this install has not narrowed) is synced by the integrate sequence
-    # instead of ``git pull --ff-only``; every other repository is unchanged.
-    integrated = (
-        _integrate_before_compile(store, config, surface_sync)
-        if surface_sync is not None
-        else set()
-    )
-    if (
-        _own_repository(knowledge_root) is not None
-        and resolved_path(knowledge_root) not in integrated
-    ):
-        git_pull(
-            knowledge_root,
-            remote=resolve_push_remote(config),
-            branch=resolve_push_branch(config),
+    with _storage.settings_record_set_aside(knowledge_root):
+        # athenaeum#2935: a repository whose store declares ``sync.mode: integrate``
+        # (and this install has not narrowed) is synced by the integrate sequence
+        # instead of ``git pull --ff-only``; every other repository is unchanged.
+        integrated = (
+            _integrate_before_compile(store, config, surface_sync)
+            if surface_sync is not None
+            else set()
         )
-    if surface_sync is None:
-        return
-    for repo, surfaces in _surface_sync_repos(
-        store, config, surface_sync
-    ).items():
-        if resolved_path(repo) in integrated:
-            continue
-        # branch=None: a surface repo syncs its OWN current branch/upstream.
-        # ``librarian.push_branch`` names the knowledge repo's branch and must
-        # not be forced onto a separate repository (PR athenaeum#2672 review).
-        ok = git_pull(repo, remote=resolve_push_remote(config), branch=None)
-        surface_sync.record(surfaces, "pull", "ok" if ok else "failed")
+        if (
+            _own_repository(knowledge_root) is not None
+            and resolved_path(knowledge_root) not in integrated
+        ):
+            git_pull(
+                knowledge_root,
+                remote=resolve_push_remote(config),
+                branch=resolve_push_branch(config),
+            )
+        if surface_sync is None:
+            return
+        for repo, surfaces in _surface_sync_repos(
+            store, config, surface_sync
+        ).items():
+            if resolved_path(repo) in integrated:
+                continue
+            # branch=None: a surface repo syncs its OWN current branch/upstream.
+            # ``librarian.push_branch`` names the knowledge repo's branch and must
+            # not be forced onto a separate repository (PR athenaeum#2672 review).
+            ok = git_pull(repo, remote=resolve_push_remote(config), branch=None)
+            surface_sync.record(surfaces, "pull", "ok" if ok else "failed")
 
 
 def _maybe_push_after_run(*args: Any, **kwargs: Any) -> None:
@@ -3160,6 +3177,14 @@ class RunContext:
                 self.run_profile.append(("discard", 0.0, {"reason": "completed", **_discards}))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: discard counters skipped: %s", exc)
+        # athenaeum#4000: pages that got a shortened name.
+        try:
+            if _shortened := shortened_names():
+                self.run_profile.append(
+                    ("shortened-names", 0.0, {"reason": "completed", "names": _shortened})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: shortened names skipped: %s", exc)
         # athenaeum#4002: page writes held because of a value nobody cleared.
         try:
             _held_pages = hold_counts()
@@ -7487,8 +7512,22 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.batch_reconciliation = dict(outcome.reconciliation)
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
-    record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
+    # athenaeum#4490: one record for a note; the one for a private store goes first.
+    _unplaced = [r for r in outcome.unplaced if r.ref not in outcome.kept_notes]
+    _done = {r.ref for r in [*_unplaced, *outcome.refused]} | set(outcome.kept_notes)
+    record_request_errors(
+        ctx, outcome.request_errors, [r for r in outcome.collected_refs if r not in _done]
+    )
     record_batch_holds(ctx, outcome.privacy_held)
+    record_unplaced(ctx, _unplaced)
+    record_refused(
+        ctx,
+        [
+            r
+            for r in outcome.refused
+            if r not in outcome.unplaced and r.ref not in outcome.kept_notes
+        ],
+    )
     record_kept_notes(ctx, outcome.kept_notes)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
@@ -7529,6 +7568,18 @@ def _deciding_privacy(ctx: RunContext) -> contextlib.AbstractContextManager[None
     return privacy_decide.deciding(
         ctx.privacy_client, ctx.config, ctx.usage, may_ask=lambda: _may_ask_privacy(ctx)
     )
+
+
+def _run_privacy_review_phase(ctx: RunContext) -> None:
+    """Ask about the withheld values nobody has decided about (athenaeum#4000).
+
+    After every phase that takes a value off a page. Past the run's limits no model is asked,
+    but a question that is due for the owner is still raised.
+    """
+    if ctx.dry_run or ctx.machine_stop is not None:
+        return
+    with _deciding_privacy(ctx):
+        privacy_questions.review(run_knowledge_store(ctx), ctx.config)
 
 
 def _run_entity_tier_phase(ctx: RunContext) -> None:
@@ -8040,16 +8091,29 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             )
                         )
                     } | outcome.kept_notes
+                    # athenaeum#4490: one record for a note; the one for a private store
+                    # goes first.
+                    _unplaced = [r for r in outcome.unplaced if r.ref not in _kept_notes]
+                    _kept = {r.ref for r in [*_unplaced, *outcome.refused]}
                     record_request_errors(
                         ctx,
                         outcome.request_errors,
                         [
                             r.ref
                             for r in ctx.raw_files
-                            if r.ref not in _unfinished and r.ref not in _kept_notes
+                            if r.ref not in _unfinished | _kept and r.ref not in _kept_notes
                         ],
                     )
                     record_batch_holds(ctx, outcome.privacy_held)
+                    record_unplaced(ctx, _unplaced)
+                    record_refused(
+                        ctx,
+                        [
+                            r
+                            for r in outcome.refused
+                            if r not in outcome.unplaced and r.ref not in _kept_notes
+                        ],
+                    )
                     record_kept_notes(ctx, _kept_notes)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished and _raw.ref not in _kept_notes:
@@ -8732,7 +8796,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     "traceback for %s", raw.ref, exc_info=True
                                 )
                             else:
-                                log.exception("Failed to process %s", raw.ref)
+                                log_failure(log, raw)
                             # Issue athenaeum#800: WARNING-level failure reason (file
                             # path + exception type/message), distinct from the
                             # ERROR-level traceback above and from the trailing
@@ -8743,7 +8807,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 ENTITY_FILE_FAILURE_PREFIX,
                                 raw.ref,
                                 type(exc).__name__,
-                                exc,
+                                # athenaeum#4490: a message can carry the note's text.
+                                "(withheld)"
+                                if raw.note_guard is not None and raw.note_guard.restricted
+                                else exc,
                             )
                             entity_heartbeat.tick(raw.ref, error=1)
                             if isinstance(exc, UnreadableClassificationError):
@@ -8767,6 +8834,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 exc, _storage.HeldPublicWrite | privacy_decide.UndecidedText
                             ):
                                 note_privacy_hold(ctx, stuck_ledger, raw)
+                            elif isinstance(exc, NotPlacedError):
+                                # athenaeum#4490: waits, and is never set aside.
+                                record_unplaced(ctx, [raw], ledger=stuck_ledger)
                             elif stuck_ledger_mod.is_machine_failure(exc):
                                 _crossed = record_machine_failure(
                                     stuck_ledger,
@@ -8989,11 +9059,24 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 # row -- see drops.py's module docstring for
                                 # why that duplication is the honest record,
                                 # not noise to suppress.
+                                _ni_text = None
                                 if ctx.drop_log_enabled:
+                                    try:  # athenaeum#4490: no stricter text in the ledger
+                                        _ni_guard = guard_for(
+                                            raw,
+                                            _drops_store,
+                                            ctx.config,
+                                            root=ctx.knowledge_root,
+                                        )
+                                        _ni_text = ledger_text(_ni_guard, raw.content)
+                                        _ni_ref = ledger_ref(_ni_guard, raw.ref)
+                                    except NotPlacedError as exc:
+                                        log.warning("  %s; no ledger row", exc)
+                                if _ni_text is not None:
                                     drops_mod.record_drop(
                                         _drops_store,
-                                        raw_ref=raw.ref,
-                                        content=raw.content,
+                                        raw_ref=_ni_ref,
+                                        content=_ni_text,
                                         stage=drops_mod.DROP_STAGE_NEVER_INGEST,
                                         reason=result.skipped[-1]
                                         if result.skipped
@@ -9050,6 +9133,37 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # raw under ``drop_action: delete`` is unlinked only
                             # after its rows are written (below); a refused row
                             # leaves the raw in place for the next run.
+                            # athenaeum#4490: a ledger row never holds the text of a
+                            # note with a stricter label; it points to the note's card.
+                            # The card is written before the note is moved or removed:
+                            # when it cannot be, the note failed and stays in raw/.
+                            _ledger_guard = None
+                            if ctx.drop_log_enabled and (
+                                _is_drop or getattr(result, "relevance_drops", [])
+                            ):
+                                _ledger_guard = guard_for(
+                                    raw,
+                                    _drops_store,
+                                    ctx.config,
+                                    root=ctx.knowledge_root,
+                                )
+                                try:
+                                    ledger_text(_ledger_guard, "")
+                                except NotPlacedError as exc:
+                                    log.warning("  %s; the note stays in raw/", exc)
+                                    ctx.failed_files.append(raw.ref)
+                                    ctx.note_outcome(raw, "failed", "NotPlacedError")
+                                    record_unplaced(ctx, [raw], ledger=stuck_ledger)
+                                    continue
+                            # athenaeum#4490: no raw file is removed unless its
+                            # card reads back.
+                            if not card_kept(
+                                raw, _drops_store, ctx.config, root=ctx.knowledge_root
+                            ):
+                                ctx.failed_files.append(raw.ref)
+                                ctx.note_outcome(raw, "failed", "NotPlacedError")
+                                record_unplaced(ctx, [raw], ledger=stuck_ledger)
+                                continue
                             _delete_after_rows = _is_drop and ctx.drop_log_enabled
                             _edited = raw.changed_on_disk()
                             if _edited:
@@ -9070,6 +9184,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
                                 )
                                 log.info("  Deleted: %s", raw.path)
+                                note_done(raw)
                             # Issue athenaeum#2644: the covered items of a MIXED
                             # raw (the rest compiled, so ``_is_drop`` is False
                             # for the file) get one ledger row each, through
@@ -9086,19 +9201,20 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 and not result.skipped
                                 and getattr(result, "relevance_drops", [])
                             )
-                            if ctx.drop_log_enabled and not _rel_whole:
+                            _ledger_content = ctx.drop_log_enabled
+                            if _ledger_content and not _rel_whole:
                                 for _rd in getattr(result, "relevance_drops", []):
                                     drops_mod.record_drop(
                                         _drops_store,
-                                        raw_ref=raw.ref,
-                                        content=_rd.excerpt,
+                                        raw_ref=ledger_ref(_ledger_guard, raw.ref),
+                                        content=ledger_text(_ledger_guard, _rd.excerpt),
                                         stage=drops_mod.DROP_STAGE_OTHER,
                                         reason=_rd.reason,
                                         run_id=run_id_var.get(),
                                         now=ctx.now,
                                     )
                                     ctx.total_drops += 1
-                            if _is_drop and ctx.drop_log_enabled and not _edited:
+                            if _is_drop and _ledger_content and not _edited:
                                 _drop_stage = (
                                     drops_mod.DROP_STAGE_OTHER
                                     if result.skipped
@@ -9110,8 +9226,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _drop_reason = result.relevance_drops[-1].reason
                                 drops_mod.record_drop(
                                     _drops_store,
-                                    raw_ref=raw.ref,
-                                    content=raw.content,
+                                    raw_ref=ledger_ref(_ledger_guard, raw.ref),
+                                    content=ledger_text(_ledger_guard, raw.content),
                                     stage=_drop_stage,
                                     reason=_drop_reason,
                                     run_id=run_id_var.get(),
@@ -9123,6 +9239,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
                                 )
                                 log.info("  Deleted: %s", raw.path)
+                                note_done(raw)
                             ctx.processed_count += 1
                             # athenaeum#3178: a raw that could not be screened
                             # without being processed is released by it.
@@ -9873,10 +9990,18 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             )
             if not ctx.dry_run and resolve_drop_log(ctx.config):
                 for _am, _gate in _relevance_refused:
+                    # athenaeum#4490: a stricter memory gets no card, so neither its
+                    # name nor its text is kept.
+                    _am_open = note_fits_unlabelled(
+                        _am.path, label_rule(ctx.config, ctx.knowledge_root)
+                    )
+                    _am_name = _am.path.name if _am_open else WITHHELD
                     drops_mod.record_drop(
                         _storage.facade_for(ctx.knowledge_root, ctx.config),
-                        raw_ref=f"auto-memory/{_am.origin_scope}/{_am.path.name}",
-                        content="\n".join(d.excerpt for d in _gate.drops),
+                        raw_ref=f"auto-memory/{_am.origin_scope}/{_am_name}",
+                        content="\n".join(d.excerpt for d in _gate.drops)
+                        if _am_open
+                        else WITHHELD,
                         stage=drops_mod.DROP_STAGE_OTHER,
                         reason=_gate.reason,
                         run_id=run_id_var.get(),
@@ -11736,6 +11861,7 @@ def _run_pipeline(
     reset_t1_census()
     # athenaeum#3168: the per-rule discard counters are run-scoped, same reasoning.
     reset_discard_counts()
+    reset_shortened_names()
     hold_counts(reset=True)
     reset_blank_identity_pages()
     reset_vault_page_counts()
@@ -11967,7 +12093,9 @@ def _run_pipeline(
     if merge_only:
         # merge_only short-circuits the rest of the pipeline entirely.
         with _deciding_privacy(ctx):  # it writes the auto-memory pages (athenaeum#4002)
-            return _timed_phase(ctx, "merge_only", _run_merge_only_phase)
+            _rc = _timed_phase(ctx, "merge_only", _run_merge_only_phase)
+        _timed_phase(ctx, "privacy_review", _run_privacy_review_phase)
+        return _rc
 
     # Issue athenaeum#461: shared state hoisted above BOTH the entity phase and the
     # auto-memory block. Safe defaults so the finalize return-code logic
@@ -12007,6 +12135,8 @@ def _run_pipeline(
             _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
             return _rc
+
+    _timed_phase(ctx, "privacy_review", _run_privacy_review_phase)
 
     if narrow:
         # Issue athenaeum#3223: nothing after the entity loop touches files the

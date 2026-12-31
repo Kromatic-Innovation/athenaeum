@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import storage
 from athenaeum.answers import split_question_blocks
 from athenaeum.config_core import StorageConfigError, resolve_cache_dir
+from athenaeum.decision_framing import asks_about_values_of
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import split_merge_blocks
 from athenaeum.privacy_rules import PageRules, page_rules
@@ -1256,6 +1257,8 @@ class _Quotes:
                 self._runs.setdefault(size, set()).update(_runs_of(words, size))
 
     def in_text(self, text: str) -> bool:
+        if asks_about_values_of(text, self.page.uid):
+            return True  # it quotes nothing, and says what is on the page
         folded = _folded(_plain(text))
         if not any(name in folded for name in self._names):
             return False

@@ -162,6 +162,7 @@ from athenaeum.models import (
     tombstone_target,
     validity_bound_str,
 )
+from athenaeum.page_names import public_name
 from athenaeum.precedence import source_rank
 from athenaeum.provenance import parse_source
 from athenaeum.registry import (
@@ -196,12 +197,14 @@ from athenaeum.storage import (
     read_file,
     remove_file,
     repository,
+    root_config,
     route_for,
     routes_yaml,
     undo_operation,
     write_file,
 )
 from athenaeum.storage.local import within_folder
+from athenaeum.stricter_note import label_rule, takes_unlabelled
 from athenaeum.trust_graph import (
     INCOMPARABLE,
     OUTRANKED,
@@ -2459,6 +2462,9 @@ def _process_correction_record(
             if _dead_meta(existing_meta) is not None:
                 # Folded, retired or superseded since it was resolved.
                 return _replan()
+            rule = label_rule(root_config(store) if config is None else config)
+            if not takes_unlabelled(entity_path, rule):
+                return _raised("target page's label takes no correction (privacy.labels)")
         _route_for_page(existing_meta.get("type"))
         if discard_rule is not None:
             return _discarded(discard_rule)
@@ -2517,6 +2523,13 @@ def _process_correction_record(
             source=stored_source,
             today=today,
         )
+        created_meta["name"] = public_name(
+            str(created_meta["name"]),
+            page_id=created_meta["uid"],
+            store=store,
+            config=config,
+            page_type=resolution.entity_type,
+        ).name
         try:
             validate_wiki_meta(
                 created_meta, declared_types=valid_types, off_page=off_page_fields(config)
@@ -2553,7 +2566,10 @@ def _process_correction_record(
             if dry_run_pages is not None:
                 dry_run_pages[entity_path] = (existing_meta, existing_body)
         else:
-            _write_text(entity_path, render_frontmatter(created_meta) + "\n")
+            try:
+                _write_text(entity_path, render_frontmatter(created_meta) + "\n")
+            except storage.HeldPublicWrite as exc:
+                return _raised(str(exc))
             # Re-parse the just-written bytes, same discipline every other
             # create path in this repo follows (batch.py/librarian.py):
             # downstream code sees exactly the on-disk bytes, not the
@@ -3127,6 +3143,8 @@ def _process_correction_record(
         )
     except ConflictError:
         return _replan()
+    except storage.HeldPublicWrite as exc:  # a value in a name, the summary or an alias
+        return _result(HELD_FOR_PRIVACY, str(exc))
     note_written(registry_entities, merged_read)
     # Only after the write landed: a conflicted write left no stamp of ours.
     _note_batch_write(

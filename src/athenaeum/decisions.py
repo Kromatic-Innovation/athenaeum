@@ -133,9 +133,12 @@ from athenaeum.calibration import (
     read_calibration_ledger,
 )
 from athenaeum.decision_framing import (
+    PRIVACY_CONFLICT_TYPES,
+    PRIVACY_GROUP_CONFLICT_TYPE,
     STATE_HELD,
     answerable_as,
     frame_decision,
+    privacy_rule_of,
     shown_presentation,
     state_digest_for,
     template_presentation,
@@ -149,6 +152,7 @@ from athenaeum.dimension_proposals import list_pending_dimension_proposals
 from athenaeum.gone_merges import SHORT, GoneMerges
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
+from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
 from athenaeum.pending_merges import (
@@ -384,6 +388,9 @@ class QueueView(Protocol):
 
     @property
     def reads_everything(self) -> bool: ...
+
+    @property
+    def reads_notes(self) -> bool: ...
 
     def shows(self, item: Mapping[str, Any]) -> bool: ...
 
@@ -768,6 +775,14 @@ def coordinate_to_decision(pq: PendingQuestion) -> dict:
     }
 
 
+def _how_many(pq: PendingQuestion) -> str:
+    """The number of values a question about several is about, as its text says."""
+    if pq.conflict_type != PRIVACY_GROUP_CONFLICT_TYPE:
+        return ""
+    number, _, _ = pq.description.partition(" values.")
+    return f" {number} values." if number.isdigit() else ""
+
+
 def question_to_decision(
     pq: PendingQuestion,
     *,
@@ -797,26 +812,30 @@ def question_to_decision(
         return confirmation_to_decision(pq)
     if pq.decision_kind == "coordinate":
         return coordinate_to_decision(pq)
+    # The queue file is synced. Of a question about a withheld value only what an answer is
+    # checked against is shown, so nobody can add words the owner would go by.
+    checked = pq.conflict_type in PRIVACY_CONFLICT_TYPES
+    is_date = re.fullmatch(r"\d{4}-\d\d-\d\d", pq.created_at)
     payload: dict = {
         "entity": pq.entity,
         "source": pq.source,
         "question": pq.question,
         "conflict_type": pq.conflict_type,
         "description": pq.description,
-        "raised_by": pq.raised_by,
+        "raised_by": pq.raised_by if not checked else "",
     }
-    if pq.previous_answer:
+    if pq.previous_answer and not checked:
         payload["previous_answer"] = pq.previous_answer
-    if with_proposal:
+    if with_proposal and not checked:
         payload["proposal"] = _extract_proposal_block(pq.raw_block)
-    subjects = _question_subjects(pq, resolver or SubjectResolver(None))
+    subjects = [] if checked else _question_subjects(pq, resolver or SubjectResolver(None))
     if subjects:
         payload["subjects"] = subjects
     return {
         "type": "question",
         "id": pq.id,
-        "created_at": pq.created_at,
-        "summary": _with_subjects(pq.question, subjects),
+        "created_at": pq.created_at if is_date or not checked else "",
+        "summary": _with_subjects(pq.question, subjects) + _how_many(pq),
         "confidence": None,
         "payload": payload,
     }
@@ -1591,6 +1610,10 @@ def list_pending_decisions(
         include_sensitive=include_sensitive,
         vault_read_allowed=vault_read_allowed,
     )
+    if include_sensitive:
+        _show_withheld_values(
+            page, store, location=location, vault_read_allowed=vault_read_allowed
+        )
     return page
 
 
@@ -1607,6 +1630,7 @@ def _list_pending_decisions_unresolved(
     include_held: bool = False,
     view: QueueView | None = None,
     shown_as: Callable[[Any], Any] | None = None,
+    shows_rule: Callable[[str], bool] | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
     if store is None:
@@ -1620,6 +1644,7 @@ def _list_pending_decisions_unresolved(
         include_held=include_held,
         view=view,
         shown_as=shown_as,
+        shows_rule=shows_rule,
     )
     narrowed = view is not None and not view.reads_everything
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
@@ -1654,7 +1679,7 @@ def _list_pending_decisions_unresolved(
     for d in decisions:
         digest = state_digest_for(d)
         if shown_as is None:
-            known = stored_presentation(stored, d.get("id"), digest)
+            known = stored_framing(stored, d)
         else:
             known = shown_presentation(known_as_shown.get(str(d.get("id"))), d, shown_as)
         presented = known
@@ -1665,7 +1690,7 @@ def _list_pending_decisions_unresolved(
         framed = frame_decision(
             d, max_context_tokens=max_item_context_tokens, stored_presentation=presented
         )
-        if known is None and isinstance(d.get("id"), str):
+        if known is None and isinstance(d.get("id"), str) and not _always_framed_here(d):
             fresh[d["id"]] = {"state_digest": digest, "presentation": framed["presentation"]}
         framed_items.append(framed)
     decisions = framed_items
@@ -1692,15 +1717,15 @@ def _list_pending_decisions_unresolved(
     return [with_quotes(store, d, location=location, pages=page_map) for d in page]
 
 
-def _replace_in_strings(node: object, views: dict[str, str]) -> object:
+def _replace_in_strings(node: object, views: dict[str, str], prefix: str = "vault:") -> object:
     if isinstance(node, str):
         for ref, shown in views.items():
-            node = node.replace(f"vault:{ref}", shown)
+            node = node.replace(f"{prefix}{ref}", shown)
         return node
     if isinstance(node, list):
-        return [_replace_in_strings(x, views) for x in node]
+        return [_replace_in_strings(x, views, prefix) for x in node]
     if isinstance(node, dict):
-        return {k: _replace_in_strings(v, views) for k, v in node.items()}
+        return {k: _replace_in_strings(v, views, prefix) for k, v in node.items()}
     return node
 
 
@@ -1723,6 +1748,7 @@ def _resolve_value_refs(
     """
     from athenaeum.corrections import description_value_views
     from athenaeum.storage import load_config
+    from athenaeum.stricter_note import card_views, note_names, question_card
 
     knowledge_root = store.directory("wiki", location=location).parent
     # The values are read through *store*: the store is the knowledge root, for its
@@ -1733,6 +1759,36 @@ def _resolve_value_refs(
     for position, item in enumerate(items):
         payload = item.get("payload")
         description = payload.get("description") if isinstance(payload, dict) else None
+        source = payload.get("source") if isinstance(payload, dict) else None
+        # athenaeum#4490: by the source, since a listing without pointers has none left.
+        if include_sensitive and isinstance(source, str) and source.startswith(QUESTION_PREFIX):
+            config = config or storage.root_config(store)
+            card = question_card(source, store, config, vault_read_allowed=vault_read_allowed)
+            if card:
+                replaced = _replace_in_strings(item, card, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
+                payload = item.get("payload")
+                description = payload.get("description") if isinstance(payload, dict) else None
+        # A caller of this machine is told which note a question is from.
+        if shown_as is None and isinstance(source, str) and source.startswith(QUESTION_PREFIX):
+            config = config or storage.root_config(store)
+            names = note_names(source, store, config)
+            if names:
+                replaced = _replace_in_strings(item, names, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
+                payload = item.get("payload")
+        if include_sensitive and isinstance(description, str):
+            # athenaeum#4490: the card of a stricter note has the question's details.
+            config = config or load_config(knowledge_root)
+            shown = card_views(
+                description, store, config, vault_read_allowed=vault_read_allowed
+            )
+            if shown:
+                replaced = _replace_in_strings(item, shown, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
         if not isinstance(description, str) or "vault:" not in description:
             continue
         if config is None:
@@ -1750,6 +1806,52 @@ def _resolve_value_refs(
             items[position] = replaced
 
 
+def _show_withheld_values(
+    items: list[dict],
+    store: storage.StorageFacade,
+    *,
+    location: str | None = None,
+    vault_read_allowed: Callable[[str], bool] | None,
+) -> None:
+    """Add to each question about withheld values the values, as ``withheld_values``, and what
+    a model took them for, by value, as ``model_views``.
+
+    On the page being returned only, as :func:`_resolve_value_refs`: the queue never holds
+    one (athenaeum#4000).
+    """
+    from athenaeum.privacy_questions import values_asked_about
+
+    asked = [
+        item
+        for item in items
+        if isinstance(payload := item.get("payload"), dict)
+        and payload.get("conflict_type") in PRIVACY_CONFLICT_TYPES
+    ]
+    if not asked:
+        return
+    config = storage.load_config(store.directory())
+    pending = store.directory("wiki", location=location) / "_pending_questions.md"
+    marks = {q.id: q.fingerprint for q in parse_pending_questions(pending)}
+    for item in asked:
+        mark = marks.get(str(item["id"]))
+        values = values_asked_about(store, config, mark, vault_read_allowed) if mark else {}
+        item["withheld_values"] = list(values)
+        views = {
+            value: f'The page\'s words, chosen by a model and checked by nobody: "{seems}"'
+            for value, seems in values.items()
+            if seems
+        }
+        if views:
+            item["model_views"] = views
+
+
+def _shows_question_of(payload: Any, shows_rule: Callable[[str], bool]) -> bool:
+    if not isinstance(payload, dict):
+        return True
+    kind, source = payload.get("conflict_type"), str(payload.get("source") or "")
+    return kind not in PRIVACY_CONFLICT_TYPES or shows_rule(privacy_rule_of(source))
+
+
 def collect_unframed_decisions(
     store: storage.StorageFacade | None = None,
     *,
@@ -1761,13 +1863,16 @@ def collect_unframed_decisions(
     hide_gone: bool = True,
     view: QueueView | None = None,
     shown_as: Callable[[Any], Any] | None = None,
+    shows_rule: Callable[[str], bool] | None = None,
     read_only: bool = False,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
     *shown_as* is for a remote caller, applied before a text is cut or counted
     (:func:`athenaeum.storage.pointer_view`). Nothing is written then, nor with *read_only*:
-    the stored queue is everybody's.
+    the stored queue is everybody's. *shows_rule* leaves out each question about a value a
+    privacy rule withheld that it answers false for: that there is a question, or how many
+    values it is about, tells whether two values are equal (athenaeum#4000).
 
     The assembly half of :func:`list_pending_decisions`, split out (issue
     athenaeum#2529) so the digest can count and rank the queue without
@@ -1802,6 +1907,8 @@ def collect_unframed_decisions(
             )
         finally:
             _shown_as.reset(token)
+        if shows_rule is not None:
+            built = [d for d in built if _shows_question_of(d.get("payload"), shows_rule)]
         shown: list[dict] = shown_as(built)
         return shown
     narrowed = view is not None and not view.reads_everything
@@ -1839,7 +1946,7 @@ def collect_unframed_decisions(
     migrated = (
         load_migrated_queue(store, location=location) if report.persisted else report.records
     )
-    if view is not None and narrowed:
+    if view is not None and (narrowed or not view.reads_notes):
         migrated = [r for r in migrated if view.shows(r["item"])]
 
     # athenaeum#4154: an item whose every pair names a page that is no longer
@@ -1984,6 +2091,26 @@ def collect_unframed_decisions(
     return [d for d in decisions if d.get("state") != STATE_HELD]
 
 
+def _always_framed_here(item: dict[str, Any]) -> bool:
+    """Whether *item* is a question about a withheld value."""
+    payload = item.get("payload")
+    return isinstance(payload, dict) and payload.get("conflict_type") in PRIVACY_CONFLICT_TYPES
+
+
+def stored_framing(
+    stored: dict[str, dict[str, Any]], item: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The stored presentation of *item* as it is now, ``None`` when there is none.
+
+    Never one of a question about a withheld value (athenaeum#4000): the store of them is a
+    synced file, and whoever can write there could change what "private" and "not private" are
+    called, or recommend one. Such a question is always framed here, from the template.
+    """
+    if _always_framed_here(item):
+        return None
+    return stored_presentation(stored, item.get("id"), state_digest_for(item))
+
+
 def presentations_shown(
     store: storage.StorageFacade,
     stored: dict[str, dict[str, Any]],
@@ -2010,7 +2137,7 @@ def presentations_shown(
     )
     found: dict[str, dict[str, Any]] = {}
     for item in items:
-        known = stored_presentation(stored, item.get("id"), state_digest_for(item))
+        known = stored_framing(stored, item)
         shown = None if known is None else shown_as({"id": item["id"]})["id"]
         if known is not None and isinstance(shown, str):
             found[shown] = known
@@ -2074,6 +2201,7 @@ def list_pending_decisions_page(
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
     shown_as: Callable[[Any], Any] | None = None,
+    shows_rule: Callable[[str], bool] | None = None,
     location: str | None = None,
     view: QueueView | None = None,
 ) -> dict:
@@ -2111,8 +2239,9 @@ def list_pending_decisions_page(
     check of athenaeum#3220 asked and audited -- only for an item the caller
     actually receives.
 
-    *view* is the caller the page is for, and *shown_as* what an item is to a remote one:
-    see :func:`collect_unframed_decisions`.
+    *view* is the caller the page is for, *shown_as* what an item is to a remote one, and
+    *shows_rule* which questions about withheld values that one is shown: see
+    :func:`collect_unframed_decisions`.
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
@@ -2129,6 +2258,7 @@ def list_pending_decisions_page(
         include_held=True,
         view=view,
         shown_as=shown_as,
+        shows_rule=shows_rule,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
     envelope["held"] = sum(d.get("state") == STATE_HELD for d in all_decisions)
@@ -2142,6 +2272,10 @@ def list_pending_decisions_page(
         vault_read_allowed=vault_read_allowed,
         shown_as=shown_as,
     )
+    if include_sensitive:
+        _show_withheld_values(
+            envelope["items"], store, location=location, vault_read_allowed=vault_read_allowed
+        )
     return envelope
 
 
@@ -2487,7 +2621,12 @@ def migrate_legacy_queues(
     persisted = persist
     try:
         if persist:
-            storage.dir_view(wiki_root).files.put(MIGRATED_QUEUE_FILENAME, text.encode("utf-8"))
+            # a read's own copy: it is no sign that the owner's settings are in use
+            with storage.no_settings_record():
+                view = storage.dir_view(wiki_root)
+                view.files.put(MIGRATED_QUEUE_FILENAME, text.encode("utf-8"))
+    except storage.StorageConfigError:
+        persisted = False  # settings that cannot be used stop writes, not this read
     except OSError as exc:
         persisted = False
         if not isinstance(exc, storage.AccessDenied):

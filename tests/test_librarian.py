@@ -1785,7 +1785,6 @@ class TestProcessOneProseCompileScrub:
     ) -> None:
         import json
 
-        from athenaeum import pii_attribution
         from athenaeum.compile_file import process_one
 
         wiki_root = tmp_path / "wiki"
@@ -1855,11 +1854,10 @@ class TestProcessOneProseCompileScrub:
         written = next((wiki_root).glob("*.md")).read_text(encoding="utf-8")
         assert "dana.quill@example.org" not in written
 
-        # Nothing is lost (design §10.2): the removed token was parked.
-        # With no private location configured it goes to `excluded`, never the wiki.
-        suspects_dir = tmp_path / "excluded" / pii_attribution.ATTRIBUTION_SUSPECTS_DIRNAME
+        # Nothing is lost: a pointer stands where the address was (athenaeum#4003), and
+        # nothing was made under the wiki.
+        assert "[sensitive:" in written
         assert not (wiki_root / "_attribution").exists()
-        assert list(suspects_dir.glob("*.md")), "expected the removed token to be parked"
 
 
 # ---------------------------------------------------------------------------

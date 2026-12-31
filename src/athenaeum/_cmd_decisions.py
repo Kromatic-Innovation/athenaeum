@@ -42,7 +42,7 @@ import json
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from athenaeum._cli_shared import (
     _acquire_or_exit,
@@ -67,17 +67,52 @@ from athenaeum._cmd_merges import (
     _cmd_scrub_pii,
     _cmd_unfold,
 )
-from athenaeum.answers import raise_pending_question
+from athenaeum.answers import parse_pending_questions_text, raise_pending_question
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.decision_digest import held_notice
-from athenaeum.decision_framing import STATE_HELD, counted, split_answerable
+from athenaeum.decision_framing import (
+    NOT_PRIVATE_VERDICT,
+    PRIVACY_CONFLICT_TYPES,
+    PRIVACY_VALUE_CONFLICT_TYPE,
+    STATE_HELD,
+    counted,
+    read_privacy_verdict,
+    split_answerable,
+)
 from athenaeum.decision_settings import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import age_days, list_pending_decisions
-from athenaeum.storage import facade_for, load_config, records_root_for_read
+from athenaeum.storage import StorageFacade, facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
+
+#: ``--shown-fingerprint`` for the item as it is now.
+_AS_IT_IS_NOW = "current"
+
+
+def _show_what_is_answered(
+    store: StorageFacade, config: dict, item: dict, out: TextIO
+) -> None:
+    """Print the question an answer to ``current`` is about, with its values now."""
+    from athenaeum.privacy_questions import asked_count
+
+    queue = store.queue.read("_pending_questions.md").decode("utf-8")
+    question = next(q for q in parse_pending_questions_text(queue) if q.id == item["id"])
+    print(f"question: {item['summary']}", file=out)
+    print(f"values now: {asked_count(store, config, question)}", file=out)
+    print("".join(f"{line}\n" for line in _value_lines(item)), end="", file=out)
+
+
+def _value_lines(item: dict) -> list[str]:
+    """The withheld values of a question, each with a model's view of it."""
+    views = item.get("model_views", {})
+    lines = []
+    for value in item.get("withheld_values", ()):
+        lines.append(f"  value: {' '.join(value.split())}")
+        if value in views:
+            lines.append(f"    {views[value]}")
+    return lines
 
 
 def _format_block(decision: dict) -> str:
@@ -89,6 +124,7 @@ def _format_block(decision: dict) -> str:
         f"  id: {decision['id']}",
         f"  question: {decision['summary']}",
     ]
+    lines += _value_lines(decision)
     if decision.get("hold_reason"):
         lines.append(f"  held: {decision.get('hold_reason') or ''}")
     if decision.get("not_offered"):
@@ -567,6 +603,28 @@ _LIST_PARSER: argparse.ArgumentParser | None = None
 #: athenaeum#2532): the terminal this command runs in.
 _REVIEW_CHANNEL_HOST = "cli"
 _REVIEW_CHANNEL_SURFACE = "tty"
+#: What ``decisions answer`` records when it was not run in a terminal, and when it was told
+#: that the owner agreed (``--confirmed-by-owner``).
+_NO_TERMINAL, _CONFIRMED = "no-terminal", "confirmed-by-owner"
+
+
+def _at_a_terminal(args: argparse.Namespace) -> bool:
+    """Whether somebody can type at this command. ``decisions review`` has looked already."""
+    known = getattr(args, "at_a_terminal", None)
+    if known is not None:
+        return bool(known)
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
+def _given_at(args: argparse.Namespace) -> str:
+    """The surface an answer is recorded with. What a caller says of itself counts, but not
+    that there was a terminal."""
+    said = str(getattr(args, "channel_surface", "") or "").strip()
+    if _at_a_terminal(args):
+        return said or _REVIEW_CHANNEL_SURFACE
+    if said and said != _REVIEW_CHANNEL_SURFACE:
+        return said
+    return _CONFIRMED if getattr(args, "confirmed_by_owner", False) else _NO_TERMINAL
 
 
 def _review_ordered_options(presentation: dict) -> list[dict]:
@@ -729,6 +787,7 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
             answerer_kind=None,
             channel_host=_REVIEW_CHANNEL_HOST,
             channel_surface=_REVIEW_CHANNEL_SURFACE,
+            at_a_terminal=True,
             evidence_strength=None,
             evidence_ref=None,
         )
@@ -1105,15 +1164,38 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             headline="has answer-record fields that do not fit",
             errors=["--evidence-ref needs --evidence-strength"],
         )
+    shown_fingerprint = getattr(args, "shown_fingerprint", "") or ""
+    if shown_fingerprint == _AS_IT_IS_NOW:
+        now = facade_for(_resolve_knowledge_root(args))
+        with_values = bool(getattr(args, "include_sensitive", False))
+        listed = list_pending_decisions(now, include_sensitive=with_values)
+        item = next((d for d in listed if d["id"] == args.id), None)
+        payload = {} if item is None else item.get("payload") or {}
+        if item is not None and payload.get("conflict_type") not in PRIVACY_CONFLICT_TYPES:
+            return _answer_refusal(
+                as_json=as_json,
+                decision_id=args.id,
+                decision_type=decision_type,
+                error_code="invalid_answer_record",
+                headline="has answer-record fields that do not fit",
+                errors=[
+                    "--shown-fingerprint current is only for a question about a withheld "
+                    "value; give the fingerprint that `decisions list --json` shows"
+                ],
+            )
+        shown_fingerprint = "" if item is None else str(item.get("fingerprint") or "")
+        if item is not None:
+            settings = load_config(_resolve_knowledge_root(args))
+            _show_what_is_answered(now, settings, item, sys.stderr if as_json else sys.stdout)
     record_kwargs: dict[str, Any] = {
-        "shown_fingerprint": getattr(args, "shown_fingerprint", "") or "",
+        "shown_fingerprint": shown_fingerprint,
         "answerer": (
             {"id": answerer_id, "kind": answerer_kind or "unknown"} if answerer_id else None
         ),
         "channel": surface_channel(
             {
                 "host": getattr(args, "channel_host", "") or "",
-                "surface": getattr(args, "channel_surface", "") or "",
+                "surface": _given_at(args),
             },
             host="cli",
             surface="tty",
@@ -1207,6 +1289,16 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
+    said = read_privacy_verdict(PRIVACY_VALUE_CONFLICT_TYPE, str(parsed["verdict"]))
+    if said == NOT_PRIVATE_VERDICT and (
+        _at_a_terminal(args) or getattr(args, "confirmed_by_owner", False)
+    ):
+        print(
+            "Reading every page before the value goes back. In a large store this takes up to "
+            "half a minute.",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         result = write_and_apply_decision_answer(
             store,
@@ -1230,6 +1322,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             # "unattributed" placeholder when none is named), the channel,
             # the shown fingerprint and the evidence -- built above.
             **record_kwargs,
+            # A program that runs under the owner's account can start this command too.
+            owner_said=_at_a_terminal(args) or bool(getattr(args, "confirmed_by_owner", False)),
             config=config,
         )
     except CoordinateAnswerRefused as exc:
@@ -1452,7 +1546,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
                 action="store_true",
                 help=(
                     "Show the proposed value of a field-correction question whose "
-                    "field is kept in a vault (default: a redaction marker)."
+                    "field is kept in a vault (default: a redaction marker), and the values "
+                    "a privacy question is about (default: left out)."
                 ),
             )
 
@@ -1571,7 +1666,23 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
             "a fingerprint the item no longer has is refused as `stale`. "
             "Without it the answer applies as unverified on a "
             "competence-routed item and is held for re-confirmation on an "
-            "authority-routed one."
+            "authority-routed one. For a question about a withheld value, `current` "
+            "stands for the question as it is now, and prints it."
+        ),
+    )
+    answer_p.add_argument(
+        "--include-sensitive",
+        action="store_true",
+        help="With --shown-fingerprint current, also print the withheld values.",
+    )
+    answer_p.add_argument(
+        "--confirmed-by-owner",
+        action="store_true",
+        help=(
+            "For a script or an agent that runs without a terminal: the owner of the store has "
+            "seen this question about a withheld value and has given this answer. Without a "
+            "terminal, `not private` and `approve` to such a question are refused unless this is "
+            "passed. Never pass it without asking the owner."
         ),
     )
     answer_p.add_argument(
@@ -1597,7 +1708,10 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     answer_p.add_argument(
         "--channel-surface",
         default="",
-        help="The surface on that host (default: tty).",
+        help=(
+            "The surface on that host. Default: `tty` in a terminal, else `no-terminal`, or "
+            "`confirmed-by-owner` with that flag. `tty` counts only when there is a terminal."
+        ),
     )
     answer_p.add_argument(
         "--evidence-strength",

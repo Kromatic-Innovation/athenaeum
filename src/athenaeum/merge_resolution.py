@@ -18,6 +18,7 @@ vector index in :mod:`athenaeum.search`, which the record module may not import.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import hashlib
@@ -26,6 +27,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Literal, ParamSpec
@@ -84,10 +86,12 @@ from athenaeum.models import (
     parse_frontmatter,
     parse_valid_until,
     render_frontmatter,
+    resolve_page_type,
     slugify,
     stamp_tombstone,
     tombstone_target,
 )
+from athenaeum.page_names import public_name
 from athenaeum.page_relations import RelationError, set_relation
 from athenaeum.pending_merges import (
     CHECKBOX_RE,
@@ -114,6 +118,7 @@ from athenaeum.pending_merges import (
     write_or_replan,
     write_text,
 )
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.sidecar_blocks import (
     escape_block_text,
 )
@@ -129,6 +134,7 @@ from athenaeum.store_boundary import (
     assert_same_surface,
     locator_for,
 )
+from athenaeum.stricter_note import keep_pointers, label_as, label_rule, labels_differ
 from athenaeum.undone_folds import (
     ERROR_UNDONE_BEFORE,
     UNDONE_BEFORE_MESSAGE,
@@ -981,7 +987,66 @@ def _hold_refusal(
     }
 
 
-def _held_refusal(exc: storage.HeldPublicWrite) -> dict:
+def _with_public_name(
+    draft: str,
+    before: str,
+    *,
+    page_id: str,
+    store: storage.StorageFacade,
+    location: str | None,
+) -> tuple[str, bool]:
+    """The merged *draft* without a flagged value in its name, and whether one was cut
+    (athenaeum#4000): the owner approved a merge, not what is in the name. A page that is there
+    keeps the name it had *before*.
+
+    Raises:
+        UndecidedText: a privacy detector failed.
+    """
+    meta, body = parse_frontmatter(draft)
+    name = str(meta.get("name") or "").strip() if isinstance(meta, dict) else ""
+    if not name or name == before:
+        return draft, False
+    public = public_name(
+        name,
+        page_id=str(meta.get("uid") or "").strip() or page_id,
+        store=store,
+        config=storage.store_config(store),
+        page_type=resolve_page_type(meta) or None,
+        location=location,
+    )
+    if not public.count:
+        return draft, False
+    return render_frontmatter({**meta, "name": before or public.name}) + body, True
+
+
+def _label_refusal(
+    store: storage.StorageFacade, sources: list[str], target: Path
+) -> dict | None:
+    """Refuse to merge pages whose labels differ (athenaeum#4490). The question stays open."""
+    pages = [Path(s) for s in sources]
+    if not labels_differ([target, *pages], label_rule(storage.root_config(store))):
+        return None
+    return {
+        "ok": False,
+        "error_code": "labels_differ",
+        "message": "the pages have different labels (privacy.labels). Nothing was merged",
+        "resolved_block": None,
+    }
+
+
+def _with_pointers(sources: list[str], target: Path, pm: PendingMerge) -> PendingMerge:
+    """*pm* with every pointer to a kept-off note that its pages have (athenaeum#4490)."""
+    have: list[str] = []
+    for path in dict.fromkeys([target, *(Path(s) for s in sources)]):
+        try:
+            have.append(read_file_text(path))
+        except READ_ERRORS:
+            continue
+    draft = keep_pointers("\n".join(have), pm.draft_merged_body)
+    return pm if draft == pm.draft_merged_body else replace(pm, draft_merged_body=draft)
+
+
+def _held_refusal(exc: storage.HeldPublicWrite | UndecidedText | str) -> dict:
     """The merged page has a value nobody cleared, so nothing was merged (athenaeum#4002)."""
     return {
         "ok": False,
@@ -998,8 +1063,9 @@ def _carry_to_merged_page(
     pm: PendingMerge,
     *,
     location: str | None,
-) -> None:
-    """Carry the cleared values of *sources* to the page a merge creates (athenaeum#3999)."""
+) -> tuple[list[str], str]:
+    """Carry the cleared values of *sources* to the page a merge creates (athenaeum#3999);
+    what the clears call those pages and the new one."""
     refs = []
     for source in sources:
         try:
@@ -1011,6 +1077,7 @@ def _carry_to_merged_page(
     draft_meta, _ = parse_frontmatter(pm.draft_merged_body)
     target = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
     storage.carry_clears(store, refs, target, location=location)
+    return refs, target
 
 
 def _unreadable_contacts_refusal(
@@ -1450,6 +1517,16 @@ def _apply_fold_into_existing(
     # pre-athenaeum#2069 narrowing refusal below, unchanged.
     is_name_collision_fold = pm.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX)
     widen_path_eligible = human_approved or is_name_collision_fold
+    try:
+        draft_text, _ = _with_public_name(
+            draft_text,
+            str(prior_meta.get("name") or "").strip(),
+            page_id=target_path.stem,
+            store=store,
+            location=location,
+        )
+    except UndecidedText as exc:
+        return _held_refusal(exc)
     draft_meta, draft_body_text = parse_frontmatter(draft_text)
     if not isinstance(draft_meta, dict):
         draft_meta = {}
@@ -1851,42 +1928,15 @@ def _apply_fold_into_existing(
 
     # athenaeum#3999: the folded pages and the canonical are one subject, so a value
     # cleared on any of them stays cleared on the page written below.
-    storage.carry_clears(
-        store,
-        [
-            storage.clear_page_ref(prior_meta.get("uid"), target_path.stem),
-            *(
-                storage.clear_page_ref(meta.get("uid"), Path(src).stem)
-                for src, meta in source_metas.items()
-            ),
-        ],
-        storage.clear_page_ref(draft_meta.get("uid"), target_path.stem),
-        location=location,
-    )
-
-    # Step 1 — write the merged (coordinate-widened) draft body to the
-    # canonical target.
-    # The write replaces only the version the aliases above were read from: a page
-    # edited since is not overwritten with a draft built on its older text. This
-    # is the first mutation of the fold, so refusing here changes nothing.
-    try:
-        step_one_version = write_text(
-            target_path,
-            effective_draft_body,
-            expect=ANY if prior_target_version is None else prior_target_version,
-        )
-    except storage.HeldPublicWrite as exc:
-        return _held_refusal(exc)
-    except ConflictError:
-        return {
-            "ok": False,
-            "error_code": "fold_target_changed",
-            "message": (
-                f"fold target {target_path} changed while the fold was being "
-                "prepared; nothing was written. Re-run the merge."
-            ),
-            "resolved_block": None,
-        }
+    from_pages = [
+        storage.clear_page_ref(prior_meta.get("uid"), target_path.stem),
+        *(
+            storage.clear_page_ref(meta.get("uid"), Path(src).stem)
+            for src, meta in source_metas.items()
+        ),
+    ]
+    one_page = storage.clear_page_ref(draft_meta.get("uid"), target_path.stem)
+    storage.carry_clears(store, from_pages, one_page, location=location)
 
     # Step 3 — alias map, deduped. The draft body just written in step 1 may
     # carry its OWN frontmatter (a merge draft can legitimately open with
@@ -1953,6 +2003,39 @@ def _apply_fold_into_existing(
             return render_frontmatter(merged_meta) + current_body
         return current_text
 
+    # athenaeum#4000: the page as both steps leave it, asked about before the first of them.
+    with contextlib.suppress(UnreadableFrontmatterError):  # refused below
+        final = _with_aliases(effective_draft_body)
+        if store.would_hold(target_path, final.encode("utf-8")):
+            return _held_refusal(
+                "the merged page, or a name or alias of it, would get a value a privacy rule "
+                "flags and nobody has decided about"
+            )
+
+    # Step 1 — write the merged (coordinate-widened) draft body to the
+    # canonical target.
+    # The write replaces only the version the aliases above were read from: a page
+    # edited since is not overwritten with a draft built on its older text. This
+    # is the first mutation of the fold, so refusing here changes nothing.
+    try:
+        step_one_version = write_text(
+            target_path,
+            effective_draft_body,
+            expect=ANY if prior_target_version is None else prior_target_version,
+        )
+    except storage.HeldPublicWrite as exc:
+        return _held_refusal(exc)
+    except ConflictError:
+        return {
+            "ok": False,
+            "error_code": "fold_target_changed",
+            "message": (
+                f"fold target {target_path} changed while the fold was being "
+                "prepared; nothing was written. Re-run the merge."
+            ),
+            "resolved_block": None,
+        }
+
     try:
         target_text, target_version = read_text_versioned(target_path)
         if target_text is None:
@@ -1968,7 +2051,7 @@ def _apply_fold_into_existing(
                 return None if replanned == current_text else replanned
 
             write_or_replan(target_path, final_target_text, target_version, _replan_aliases)
-    except UnreadableFrontmatterError as exc:
+    except (UnreadableFrontmatterError, storage.HeldPublicWrite) as exc:
         # athenaeum#4151: the page as stored cannot take the aliases. Put the
         # canonical back, unless someone else has edited it since step 1. Compared by
         # the version step 1's write returned, never by a re-read of the page.
@@ -1982,7 +2065,11 @@ def _apply_fold_into_existing(
                 pass
         return {
             "ok": False,
-            "error_code": "fold_unreadable_frontmatter",
+            "error_code": (
+                "held_for_privacy"
+                if isinstance(exc, storage.HeldPublicWrite)
+                else "fold_unreadable_frontmatter"
+            ),
             "message": (
                 f"fold refused: {exc}. "
                 + (
@@ -2012,6 +2099,7 @@ def _apply_fold_into_existing(
         final_target_text if stored_target_text is None else stored_target_text
     )
     canonical_aliases = aliases_of(parse_frontmatter(final_target_text)[0])
+    storage.carry_put_back(store, from_pages, one_page, final_target_text)
 
     # Step 4 — rewrite inbound wikilinks pointing at any folded slug.
     # ``touched`` collects the exact sibling paths modified (a-priori
@@ -2692,6 +2780,9 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _fold_sources, resolved_target):
+                return refusal
+            target_pm = _with_pointers(_fold_sources, resolved_target, target_pm)
             # Issue athenaeum#4152: no writer's draft drops a value unasked.
             if refusal := drop_refusal(
                 target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
@@ -2722,7 +2813,12 @@ def resolve_merge(
             # athenaeum#4361: the kept page takes on values that nobody has confirmed.
             if refusal := _hold_refusal(store, _fold_sources, target_path, target_pm):
                 return refusal
-            with storage.undo_operation():  # one undo copy per page the fold replaces
+            shown = [
+                (Path(p).name, storage.read_file(Path(p)) or b"")
+                for p in (target_path, *_fold_sources)
+            ]
+            # One undo copy per page the fold replaces.
+            with storage.undo_operation(), storage.shown_openly(*shown):
                 fold_result = _apply_fold_into_existing(
                     target_pm,
                     target_path=target_path,
@@ -2833,7 +2929,6 @@ def resolve_merge(
                     and absorbed_uid != canonical_uid_for_contacts
                 ):
                     contact_fold_pairs.append((absorbed_uid, canonical_uid_for_contacts))
-                    from athenaeum.models import resolve_page_type
 
                     contact_fold_types[absorbed_uid] = resolve_page_type(folded_meta or {})
             fold_ledger_extra = {
@@ -2872,13 +2967,51 @@ def resolve_merge(
                 str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
+            if refusal := _label_refusal(store, _sources, target_path):
+                return refusal
+            target_pm = _with_pointers(_sources, target_path, target_pm)
+            if _sources:  # athenaeum#4490: the new page is no looser than its sources
+                target_pm = replace(
+                    target_pm,
+                    draft_merged_body=label_as(
+                        target_pm.draft_merged_body,
+                        Path(_sources[0]),
+                        label_rule(storage.root_config(store)),
+                    ),
+                )
             if refusal := _hold_refusal(store, _sources, target_path, target_pm):
                 return refusal
             if refusal := _private_page_refusal(store, target_pm, location):
                 return refusal
-            _carry_to_merged_page(store, _sources, target_path, target_pm, location=location)
+            draft_meta, _ = parse_frontmatter(target_pm.draft_merged_body)
+            page_id = str((draft_meta or {}).get("uid") or "").strip() or target_pm.id
             try:
-                write_text(target_path, target_pm.draft_merged_body, expect=None)
+                of_page = public_name(
+                    target_pm.merge_target_name,
+                    page_id=page_id,
+                    store=store,
+                    config=storage.store_config(store),
+                    page_type=resolve_page_type(draft_meta or {}) or None,
+                    location=location,
+                )
+                draft, cut = _with_public_name(
+                    target_pm.draft_merged_body,
+                    "",
+                    page_id=page_id,
+                    store=store,
+                    location=location,
+                )
+            except UndecidedText as exc:
+                return _held_refusal(exc)
+            if of_page.count:
+                target_path = root / f"{slugify(of_page.name)}.md"
+            if of_page.count or cut:
+                extra_response = {"name_shortened": target_path.stem}
+            _refs, _target = _carry_to_merged_page(
+                store, _sources, target_path, target_pm, location=location
+            )
+            try:
+                write_text(target_path, draft, expect=None)
             except storage.HeldPublicWrite as exc:
                 return _held_refusal(exc)
             except ConflictError:
@@ -2893,6 +3026,7 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
+            storage.carry_put_back(store, _refs, _target, draft)
 
         record_merge_provenance(
             root,

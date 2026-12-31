@@ -23,8 +23,6 @@ from athenaeum.storage.backend import NotFoundError
 from athenaeum.storage.clears import (
     ANY_PAGE,
     BY_ALLOWLIST,
-    BY_LIBRARIAN,
-    BY_NAME_FIELD,
     BY_OPERATOR,
     CLEARS_FILENAME,
     OUTCOME_REVOKED,
@@ -78,7 +76,7 @@ class Store:
             "rule": rule.name,
             "rev": rule_revision(rule),
             "key": value_key_for(context, value),
-            "by": BY_LIBRARIAN,
+            "by": BY_OPERATOR,
         }
         append_clears(self.facade, [Clear(**{**row, **changes})])
 
@@ -299,12 +297,10 @@ def test_text_that_only_looks_like_a_pointer_or_touches_one_is_held(
     [
         {"page": "bbbb0002"},
         {"rule": "health"},
-        {"rev": "0" * 64},
         {"outcome": OUTCOME_REVOKED},
-        {"page": ANY_PAGE},
         {"by": BY_ALLOWLIST},
         {"by": BY_ALLOWLIST, "page": ANY_PAGE},
-        {"by": BY_NAME_FIELD},
+        {"by": "name-field"},
     ],
     ids=str,
 )
@@ -314,7 +310,7 @@ def test_a_row_that_does_not_stand_for_this_page_clears_nothing(
     if "rule" in changes:
         context = build_attribution_context(store.facade, store.config)
         key = value_key_for(context, EMAIL)
-        append_clears(store.facade, [Clear(UID, "health", "0" * 64, key)])
+        append_clears(store.facade, [Clear(UID, "health", "0" * 64, key, BY_OPERATOR)])
     else:
         store.clear(EMAIL, **changes)
     with pytest.raises(HeldPublicWrite):
@@ -359,15 +355,6 @@ def test_a_pattern_must_match_the_whole_value(store: Store) -> None:
 
 
 @pytest.mark.parametrize("entry", [{"value": EMAIL}, {"pattern": r".*mossreed.*"}])
-def test_the_allowlist_outranks_what_the_librarian_said(
-    store: Store, entry: dict[str, str]
-) -> None:
-    store.clear(EMAIL, outcome=OUTCOME_REVOKED)
-    store.allow(entry)
-    store.put(f"Write to {EMAIL}.")
-
-
-@pytest.mark.parametrize("entry", [{"value": EMAIL}, {"pattern": r".*mossreed.*"}])
 def test_the_operator_outranks_the_allowlist_on_the_page_asked_about(
     store: Store, entry: dict[str, str]
 ) -> None:
@@ -392,12 +379,52 @@ def test_a_not_pii_verdict_holds_for_its_own_page(store: Store) -> None:
         store.put(f"Write to {EMAIL}.", "bbbb0002-other.md", uid="bbbb0002")
 
 
-def test_a_page_named_by_an_address_keeps_it_only_while_it_has_that_name(store: Store) -> None:
-    store.clear(EMAIL, by=BY_NAME_FIELD)
+def test_a_page_named_by_an_address_is_held_like_any_other(store: Store) -> None:
+    store.clear(EMAIL, by="name-field")
     with pytest.raises(HeldPublicWrite):
-        store.put(f"Write to {EMAIL}.")
-    store.put(f"Write to {EMAIL}.", name=EMAIL)
-    assert EMAIL in (store.read() or "")
+        store.put(f"Write to {EMAIL}.", name=EMAIL)
+
+
+@pytest.mark.parametrize("field", ["name", "preferred_name", "description", "aliases", "file"])
+def test_a_name_with_a_value_nobody_cleared_holds_the_page(store: Store, field: str) -> None:
+    """The last net under every writer of names: a new page, or a name that is new on it."""
+    phone = "+1 415 555 0134"
+
+    def written(uid: str, more: str, file: str = "") -> None:
+        text = f"---\nuid: {uid}\ntype: company\n{more}\n---\n\nPlain.\n"
+        store.facade.pages.put(file or f"{uid}-fern.md", text.encode("utf-8"))
+
+    file = "cccc0003-home-of-ann-1-415-555-0134.md" if field == "file" else ""
+    said = {"aliases": f"name: Fern\naliases: ['Ann {phone}']", "file": "name: Fern"}.get(
+        field, f"{field}: 'Ann {phone}'"
+    )
+    with pytest.raises(HeldPublicWrite) as caught:
+        written("cccc0003", said, file)
+    assert phone not in str(caught.value) and "0134" not in str(caught.value)
+    if not file:
+        written("cccc0003", "name: Fern Press")
+        with pytest.raises(HeldPublicWrite):
+            written("cccc0003", said)
+
+
+def test_a_name_that_is_there_holds_nothing(store: Store) -> None:
+    name = "bbbb0007-home-of-ann-1-415-555-0134.md"
+    head = "---\nuid: bbbb0007\ntype: company\nname: 'Home of Ann +1 415 555 0134'\n"
+    path = store.root / "wiki" / name
+    path.write_text(f"{head}---\n\nOld.\n", encoding="utf-8")
+    store.facade.pages.put(name, f"{head}---\n\nNew.\n".encode())
+    store.facade.pages.put(name, f"{head}status: active\n---\n\nNew.\n".encode())
+    # The value is on the page already, so a spelling that keeps it adds nothing.
+    text = head.replace("Home of Ann", "The home of Ann")
+    store.facade.pages.put(name, f"{text}---\n\nNew.\n".encode())
+
+
+def test_an_allowed_value_in_a_name_passes(store: Store) -> None:
+    from tests.privacy_support import allow
+
+    allow(store.root, "+1 415 555 0134")
+    text = "---\nuid: cccc0004\ntype: company\nname: Desk +1 415 555 0134\n---\n\nPlain.\n"
+    store.facade.pages.put("cccc0004-desk-1-415-555-0134.md", text.encode("utf-8"))
 
 
 def test_raw_cannot_set_pii_true_to_pass(store: Store) -> None:
@@ -743,85 +770,6 @@ def test_would_hold_answers_and_reports_without_writing(store: Store) -> None:
     store.clear(PHONE)
     assert not store.facade.would_hold(ref, data)
     assert len(hold_rows()) == 2
-
-
-# -- a value matched and cleared for one page ----------------------------------------
-
-
-@pytest.mark.parametrize("value", [EMAIL, STREET])
-@pytest.mark.parametrize("index", ["there", "missing", "damaged"])
-@pytest.mark.parametrize("config", [MAPPED, UNMAPPED], ids=["mapped", "unmapped"])
-def test_a_value_withheld_from_the_page_is_not_let_back_by_the_librarians_clear(
-    make: Callable[..., Store], config: dict[str, Any], index: str, value: str
-) -> None:
-    """After a merge the page can have both: a match of its own and a carried clear."""
-    from athenaeum.privacy_decide import deciding, settle_text
-    from tests.test_privacy_decide import Client, decisions
-
-    store = make(config)
-    context = build_attribution_context(store.facade, store.config)
-    with deciding(Client(decisions({value: "match"})), store.config, None):
-        settled = settle_text(
-            f"Write to {value}.",
-            page=UID,
-            page_type="company",
-            page_name="Moss and Reed",
-            source_ref="note.md",
-            context=context,
-        )
-    assert value not in settled.text
-    (path,) = store.root.rglob("sensitivity/contact-details/_index.jsonl")
-    if index == "missing":
-        path.unlink()
-    elif index == "damaged":
-        path.write_text(path.read_text(encoding="utf-8") + "{\n", encoding="utf-8")
-    store.clear(value)
-    with pytest.raises(HeldPublicWrite):
-        store.put(f"Write to {value}.")
-    store.put(settled.text)
-    # Another page was never asked to keep it back, and a person's word comes first.
-    store.clear(value, page="bbbb0002")
-    store.put(f"Write to {value}.", "bbbb0002-other.md", uid="bbbb0002")
-    store.clear(value, by=BY_OPERATOR)
-    store.put(f"Write to {value}.")
-
-
-def test_the_withheld_values_are_read_once_and_again_after_a_change(
-    make: Callable[..., Store], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Listing the folder for each value, or for each page, takes seconds in a large store."""
-    from athenaeum.storage import hold_net
-    from athenaeum.storage.withheld import Card
-
-    monkeypatch.setattr(hold_net, "_SETTLED_NS", 0)
-    listings = []
-    real = hold_net._CardFolder._unnamed
-    monkeypatch.setattr(
-        hold_net._CardFolder,
-        "_unnamed",
-        lambda self, named: listings.append(1) or real(self, named),
-    )
-    store = make()
-    values = [f"desk{n}@mossreed.example.com" for n in range(4)]
-    for uid in (UID, "bbbb0002", "bbbb0003"):
-        for value in values:
-            store.clear(value, page=uid)
-    folder = store.root / "vault" / "sensitivity" / RULE
-    folder.mkdir(parents=True)
-
-    def card(number: int, value: str, page: str) -> None:
-        made = Card(f"{number:02x}" * 16, RULE, "emails", "matched", (page,), value=value)
-        (folder / f"{made.record_id}.md").write_text(made.render(value), encoding="utf-8")
-
-    card(1, "else@mossreed.example.com", UID)
-    store.put(" ".join(values))
-    store.put(" ".join(values), "bbbb0002-other.md", uid="bbbb0002")
-    assert len(listings) == 1
-    # A card the index does not name, as after a crash between the two writes.
-    card(2, values[2], "bbbb0003")
-    with pytest.raises(HeldPublicWrite):
-        store.put(" ".join(values), "bbbb0003-other.md", uid="bbbb0003")
-    assert len(listings) == 2
 
 
 @pytest.mark.parametrize("strict_first", [True, False])

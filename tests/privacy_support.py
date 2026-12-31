@@ -6,6 +6,7 @@ Every person, organisation and address here is invented.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -116,7 +117,7 @@ class Model:
 
         user = params["messages"][0]["content"]
         if params.get("system") == PRIVACY_DECIDE_SYSTEM:
-            return self._decide(params, user)
+            return with_reasons(self._decide(params, user), user)
         if "## Existing page content" in user:
             if self.reply is not None:
                 return self.reply
@@ -160,6 +161,38 @@ def flagged(user: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in block.group(1).splitlines()]
 
 
+def with_reasons(answer: Any, user: str) -> Any:
+    """*answer*, where each "clear" that gives no words quotes the line its value is in.
+
+    So a test that is about something else need not write any. Not a reply that is no JSON
+    object with decisions.
+    """
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a key given twice")
+        return dict(pairs)
+
+    try:
+        reply = json.loads(answer, object_pairs_hook=once)
+        cleared = [d for d in reply["decisions"] if d["decision"] == "clear"]
+    except (TypeError, ValueError, KeyError):
+        return answer
+    values = {i["id"]: i["value"] for i in flagged(user)}
+    for entry in cleared:
+        value = values.get(entry.get("id"), "")
+        own = [line for line in user.splitlines() if value and value in line and '"id"' not in line]
+        entry.setdefault("because", own[0][:300] if own else "")
+    return json.dumps(reply)
+
+
+def allow(root: Path, *values: str) -> None:
+    """Have the owner list *values* as not private, on every page."""
+    entries = [{"value": v, "reason": "a public desk"} for v in values]
+    path = root / "wiki" / "_pii-allowlist.yml"
+    path.write_text(yaml.safe_dump(entries), encoding="utf-8")
+
+
 def compile_store(
     root: Path,
     model: Model,
@@ -186,6 +219,15 @@ def two_page_model(**verdicts: str) -> Model:
             "# Larkspur Press": f"General enquiries go to {GENERAL_EMAIL} on weekdays.",
         },
     )
+
+
+def leave_undecided_in_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the decision step pass over an undecided address or number, as a writer that
+    skips it would. The page is then for the check before a write to hold (athenaeum#4002)."""
+    from athenaeum import privacy_decide
+
+    left = functools.partial(privacy_decide._divided, withhold=False)
+    monkeypatch.setattr(privacy_decide, "_divided", left)
 
 
 def two_notes(root: Path) -> None:

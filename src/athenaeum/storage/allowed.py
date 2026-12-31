@@ -14,6 +14,7 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -21,11 +22,14 @@ from typing import Any
 
 from athenaeum.pii_classification_decision import CLEARING_CLASSES
 from athenaeum.privacy_rules import PrivacyRule, detect
+from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local
 from athenaeum.storage.backend import BackendKeyError, ConflictError
-from athenaeum.storage.clears import ANY_PAGE, rule_revision
+from athenaeum.storage.clears import ANY_PAGE, ClearsUnreadable, rule_revision
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
+
+log = logging.getLogger("athenaeum")
 
 #: The open store. Not imported by its type, because the facade imports this module.
 StorageFacade = Any
@@ -39,6 +43,7 @@ __all__ = [
     "allowlist_reason",
     "parse_allowlist",
     "stored_allowlist",
+    "unusable_allowlist_lines",
 ]
 
 _READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, ConflictError)
@@ -75,16 +80,63 @@ class AllowlistEntry:
     pattern: str | None = None
 
 
+class AllowlistUnreadable(ClearsUnreadable):
+    """The allowlist may be there and cannot be read. It is a record of what was decided, so
+    nothing may be taken for allowed, or for no longer allowed, without it."""
+
+
 def stored_allowlist(
     store: StorageFacade, *, location: str | None = None
 ) -> tuple[list[AllowlistEntry], list[str]]:
-    """What :func:`athenaeum.pii.load_pii_allowlist` gives, for the allowlist of *store*."""
+    """What :func:`athenaeum.pii.load_pii_allowlist` gives, for the allowlist of *store*.
+
+    Raises:
+        AllowlistUnreadable: the file, or its folder, cannot be read.
+    """
     name = f"wiki/{ALLOWLIST_FILENAME}"
-    if store.config.meta(name, location=location) is None:
-        return [], []
-    return parse_allowlist(
-        lambda: _text(store.config.read(name, location=location)), name
-    )
+    try:
+        if store.config.meta(name, location=location) is None:
+            there = local.probe(
+                store.directory("wiki", location=location) / ALLOWLIST_FILENAME
+            )
+            if there.exists or there.is_symlink:
+                raise AllowlistUnreadable(f"{name} is not a file that can be read")
+            return [], []
+        data = store.config.read(name, location=location)
+    except AccessDenied:
+        raise
+    except _READ_ERRORS as exc:
+        raise AllowlistUnreadable(f"{name} cannot be read ({type(exc).__name__})") from None
+    return parse_allowlist(lambda: _text(data), name)
+
+
+def unusable_allowlist_lines(
+    store: StorageFacade, *, location: str | None = None
+) -> list[int]:
+    """The line of each entry of the allowlist of *store* that cannot be used, never a value.
+
+    A file that cannot be read as a list of entries counts as its first line.
+    """
+    errors = stored_allowlist(store, location=location)[1]
+    if not errors:
+        return []
+    import yaml
+
+    try:
+        name = f"wiki/{ALLOWLIST_FILENAME}"
+        node = yaml.compose(_text(store.config.read(name, location=location)))
+        entries = node.value if isinstance(node, yaml.SequenceNode) else []
+    except (yaml.YAMLError, *_READ_ERRORS, UnicodeDecodeError):
+        entries = []
+    found = []
+    for error in errors:
+        at = re.search(r": entry (\d+)", error)
+        found.append(
+            entries[int(at[1])].start_mark.line + 1
+            if at and int(at[1]) < len(entries)
+            else 1
+        )
+    return sorted(found)
 
 
 def parse_allowlist(
@@ -230,6 +282,14 @@ def allowed_values(store: StorageFacade, *, location: str | None = None) -> Allo
         if page and page != pair:
             pairs.add((page, value))
     patterns = tuple(e for e in entries if e.pattern is not None)
+    if errors:
+        lines = ", ".join(map(str, unusable_allowlist_lines(store, location=location)))
+        log.warning(
+            "wiki/%s: an entry that cannot be used clears nothing (line %s); "
+            "athenaeum doctor says what an entry needs",
+            ALLOWLIST_FILENAME,
+            lines,
+        )
     return Allowed(frozenset(pairs), patterns, len(errors))
 
 

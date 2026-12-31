@@ -329,6 +329,24 @@ def _refresh_status_figures(
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    """``athenaeum run``. A file or folder it has no right to ends it with one line."""
+    from athenaeum.storage import AccessDenied
+
+    try:
+        return _run_command(args)
+    except AccessDenied:
+        raise
+    except PermissionError:
+        # No file name: one may carry a value.
+        print(
+            "error: the run stopped: a file or folder athenaeum needs cannot be read or "
+            "written by this account",
+            file=sys.stderr,
+        )
+        return 1
+
+
+def _run_command(args: argparse.Namespace) -> int:
     from athenaeum.clock import phase_clock
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,

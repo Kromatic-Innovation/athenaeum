@@ -10,11 +10,13 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 from athenaeum.contact_patterns import normalize_identifier
+from athenaeum.page_labels import STRICTER_NOTE, labels_of
 from athenaeum.privacy_rules import (
     SCRUBBED_DETECTORS,
     PrivacyRule,
@@ -26,7 +28,7 @@ from athenaeum.sensitivity import available_classes
 from athenaeum.storage.markers import placeholder_spans
 from athenaeum.storage.withheld import discard_setting
 
-__all__ = ["Flags", "Span", "flagged_spans"]
+__all__ = ["Flags", "Span", "flagged_spans", "page_links"]
 
 #: What the scrubber looks for, whatever the rules in effect are.
 _SCRUBBED = replace(default_rule(), detectors=tuple(sorted(SCRUBBED_DETECTORS)))
@@ -89,8 +91,10 @@ def _widened(
 
 
 def _known_names(rules: Sequence[PrivacyRule], config: dict[str, Any] | None) -> set[str]:
-    """What a pointer may name: the rules in effect and the sensitivity classes."""
-    return {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
+    """What a pointer may name: the rules in effect, the sensitivity classes and a kept-off
+    note."""
+    names = {r.name for r in (*rules, *active_rules(config))} | set(available_classes(config))
+    return names | {STRICTER_NOTE}
 
 
 def _outermost(places: set[tuple[int, int]]) -> set[tuple[int, int]]:
@@ -147,3 +151,35 @@ def flagged_spans(
         [(a, b) for a, b, name in placeholders if name in known],
         failed,
     )
+
+
+#: The target of a ``[[link]]``, or of a markdown link to a page.
+_LINK_TARGET = re.compile(r"\[\[([^\[\]|#\n]+)|\]\(([^()\s#]+)\.md(?=[)#\s])")
+
+
+def page_links(
+    store: Any, config: dict[str, Any] | None, text: str, *, location: str | None = None
+) -> list[tuple[int, int]]:
+    """Where *text* names, inside a link, a page of *store* that ``wiki/_index.md`` names too:
+    its name is public already, so what a rule flags there is left as it is. A page with a
+    stricter label, and every page without a *config*, counts as not named."""
+    if config is None:
+        return []
+    labels = labels_of(config)
+    out: list[tuple[int, int]] = []
+    for found in _LINK_TARGET.finditer(text):
+        group = 1 if found[1] is not None else 2
+        name = found[group].strip()
+        if "/" in name or name.startswith("."):
+            continue
+        if store.pages.meta(f"{name}.md", location=location) is None:
+            continue
+        if labels is not None:
+            try:
+                there = store.pages.read(f"{name}.md", location=location).decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if labels.restricts(labels.read(there)):
+                continue
+        out.append(found.span(group))
+    return out

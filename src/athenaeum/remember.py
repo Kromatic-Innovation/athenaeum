@@ -25,9 +25,11 @@ from athenaeum.models import (
     render_frontmatter,
     validity_bound_str,
 )
+from athenaeum.page_labels import Labels, may_join, names_label, unordered_rule
 from athenaeum.provenance import resolve_remember_extras, resolve_remember_sources
 from athenaeum.recall_service import failure_detail, required_store
 from athenaeum.storage import local, write_raw_intake
+from athenaeum.stricter_note import label_rule
 
 log = logging.getLogger(__name__)
 
@@ -484,6 +486,8 @@ def remember_write(
         field_sources_map,
         extras,
         screened_access=screened_access,
+        labels=label_rule(config, store_root),
+        config=config,
     )
     override_error = _audit_relevance_override(
         store, final_content, audit_transport, as_operator=as_operator, location=wiki_location
@@ -570,6 +574,8 @@ def _inject_provenance_frontmatter(
     field_sources_map: dict | None,
     extras: dict | None = None,
     screened_access: str | None = None,
+    labels: Labels | None = None,
+    config: dict[str, Any] | None = None,
 ) -> str:
     """Stamp ``source`` / ``field_sources`` / channel-split extras into frontmatter.
 
@@ -612,10 +618,33 @@ def _inject_provenance_frontmatter(
 
         existing_access = meta.get("access")
         existing = existing_access if isinstance(existing_access, str) else ""
-        meta["access"] = more_restrictive(existing, screened_access)
+        if labels is None or labels.key != "access" or not existing:
+            meta["access"] = more_restrictive(existing, screened_access)
+        else:  # athenaeum#4490: the configured order says which of the two is stricter
+            own = labels.read(render_frontmatter({"access": existing})).label
+            screened = labels.read(render_frontmatter({"access": screened_access})).label
+            if own is not None and (screened is None or may_join(own, screened, labels.order)):
+                meta["access"] = screened_access
     if has_frontmatter:
-        return render_frontmatter(meta) + body
-    # No prior frontmatter — prepend a fresh block. Preserve a blank
-    # line between frontmatter and body for readability.
-    body_text = content if not content.startswith("\n") else content
-    return render_frontmatter(meta) + "\n" + body_text
+        rendered = render_frontmatter(meta) + body
+    else:
+        # No prior frontmatter — prepend a fresh block, a blank line before the body.
+        rendered = render_frontmatter(meta) + "\n" + content
+    # athenaeum#4490: a label the block on top would hide, or that was never clean, is
+    # taken into that block, so that the note is no looser than it was. With no order
+    # configured too: a store may set one later.
+    rule = labels or unordered_rule(config)
+    if labels is not None or (not has_frontmatter and names_label(content, rule.key)):
+        # With no order, a block after blank lines is read for what it states. A
+        # configured rule counts it as unreadable, as every reader of a page does.
+        found = rule.read(content if labels is not None else content.lstrip("\ufeff \t\r\n"))
+        if rule.restricts(found):
+            meta_top, body_top = parse_frontmatter(rendered)
+            meta_top = dict(meta_top)
+            top = meta_top.get(rule.key)
+            # The screener's stamp stays when it is the stricter of the two.
+            stamped = rule.read(render_frontmatter(meta_top)).label if top else None
+            if stamped is None or not may_join(found.label, stamped, rule.order):
+                meta_top[rule.key] = found.written or found.label or rule.order[-1]
+                rendered = render_frontmatter(meta_top) + "\n" + body_top.lstrip("\n")
+    return rendered

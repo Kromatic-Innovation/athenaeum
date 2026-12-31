@@ -191,6 +191,7 @@ from athenaeum.models import (
     parse_superseded_by,
     render_frontmatter,
 )
+from athenaeum.page_labels import Labels, labels_of
 
 log = logging.getLogger(__name__)
 
@@ -667,10 +668,18 @@ def claim_for(
     loser_body: str,
     winner_meta: Mapping[str, Any] | None,
     passages: Sequence[str],
+    *,
+    labels: Labels | None = None,
 ) -> list[str]:
     """*passages* as the retired page may hold them. A passage of the other page is not
     written onto a page that more people may read; :data:`CLAIM_WITHHELD` stands for it."""
-    if winner_meta is None or not read_by_more(winner_meta, loser_meta):
+    if winner_meta is None:
+        return list(passages)
+    # athenaeum#4490: the configured label counts beside the built-in access levels.
+    looser = labels is not None and not labels.joins(
+        render_frontmatter(dict(winner_meta)), render_frontmatter(dict(loser_meta))
+    )
+    if not looser and not read_by_more(winner_meta, loser_meta):
         return list(passages)
     return [p if _quote_in(p, loser_body) else CLAIM_WITHHELD for p in passages]
 
@@ -750,6 +759,8 @@ def enact_supersession(
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
     stamped_at = now_dt.isoformat(timespec="seconds")
 
+    labels = labels_of(storage.root_config(store))
+
     for _attempt in range(_ENACT_ATTEMPTS):
         # Each attempt plans from a fresh read of the page: a page edited since
         # the last read is re-stamped from its new content, never overwritten.
@@ -764,7 +775,7 @@ def enact_supersession(
         meta = dict(meta) if meta else {}
         meta["superseded_by"] = winner_id
         meta["superseded_claim"] = claim_for(
-            meta, body, winner_meta, decision.located_passages
+            meta, body, winner_meta, decision.located_passages, labels=labels
         )
         meta["superseded_at"] = stamped_at
         rendered = render_frontmatter(meta) + body

@@ -7,6 +7,7 @@ Every person, organisation and address here is invented.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -150,7 +151,8 @@ def test_a_new_selected_note_goes_straight_to_the_private_store(
     assert _raws(git_root) == []
     _only_private_or_raw(git_root, LATER)
     assert not any("Newcomer" in r.getMessage() for r in caplog.records)
-    assert not any("newcomer" in p.read_text().lower() for p in (git_root / "wiki").glob("_*"))
+    written = [p for p in (git_root / "wiki").glob("_*") if p.is_file()]  # _store/ is a folder
+    assert not any("newcomer" in p.read_text().lower() for p in written)
 
 
 def test_a_new_note_waits_while_its_store_takes_no_page(
@@ -623,26 +625,69 @@ def test_doctor_counts_a_note_for_a_page_that_is_private(
     assert "1 note(s) name a page that is in a private store" in found
 
 
+def _damage(listed: Path, damage: str) -> None:
+    if damage == "no read permission":
+        if os.geteuid() == 0:
+            pytest.skip("root reads everything")
+        listed.chmod(0)
+    elif damage == "nested without end":
+        listed.write_bytes(b"[" * 100_000)
+    elif damage == "a folder":
+        listed.unlink()
+        listed.mkdir()
+    elif damage == "a broken link":
+        listed.unlink()
+        listed.symlink_to(listed.parent / "gone")
+    elif damage == "its folder is a file":
+        shutil.rmtree(listed.parent)
+        listed.parent.write_bytes(b"")
+    else:
+        listed.write_bytes(damage.encode("latin-1"))
+
+
 @pytest.mark.parametrize(
     "damage",
-    ["{", "[]", '{"places": {"vault": []}, "moved": {}}', '{"places": [], "moved": {}}', "\xff"],
+    [
+        "{",
+        "[]",
+        '{"places": {"vault": []}, "moved": {}}',
+        '{"places": [], "moved": {}}',
+        "\xff",
+        "nested without end",
+        "no read permission",
+        "a folder",
+        "a broken link",
+        "its folder is a file",
+    ],
 )
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
 def test_a_damaged_list_makes_the_notes_wait(
-    root: Path, cache: Path, away: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any, damage: str
+    root: Path,
+    cache: Path,
+    away: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: Any,
+    damage: str,
+    batch: bool,
 ) -> None:
     (listed,) = (cache / "storage_moves").glob("places-*.json")
     whole = json.loads(listed.read_bytes())["places"]
-    listed.write_bytes(damage.encode("latin-1"))
+    _damage(listed, damage)
     note(root, 0, labelled("internal", body=LATER))
     note(root, 1, f"Ada Quill {LATER}.\n")
+    # A flagged uid has a made one, which is looked for in the list too.
+    note(root, 2, page(json.dumps("ann@moss.example.com"), "person", "Ada Quill", LATER))
     for _ in range(2):  # the first run must not take the damaged list for an empty one
-        assert compile_store(root, Creating({}, "Ada Quill"), monkeypatch) == 0
+        assert compile_store(root, Creating({}, "Ada Quill"), monkeypatch, batch=batch) == 0
     assert {name.split("/")[0] for name in holding(root, LATER)} == {"raw"}
     assert "list of pages in private stores is damaged" in caplog.text
     shutil.rmtree(away)
     (root.parent / "unplugged").rename(away)
-    move(root)
-    assert json.loads(listed.read_bytes())["places"] == whole  # made again
+    move(root)  # no traceback, also where the list cannot be written
+    if damage in ("a folder", "its folder is a file"):
+        assert "list of pages in private stores cannot be written" in caplog.text
+    else:
+        assert json.loads(listed.read_bytes())["places"] == whole  # made again
 
 
 def test_a_damaged_list_stops_nothing_without_a_page_rule(

@@ -14,23 +14,27 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import access, doctor, storage
+from athenaeum import access, cli, doctor, storage
 from athenaeum.pii_attribution import build_attribution_context
 from athenaeum.privacy_decide import deciding, settle_text
 from athenaeum.storage import filestore, keep_local, load_config
 from athenaeum.storage.backends import git as git_backend
 from athenaeum.storage.backends.files import FilesBackend
+from athenaeum.storage.hold_net import Held, describe
 from athenaeum.storage.screen import VAULT_RECORD_DIR
 from tests.privacy_support import (
     GENERAL_EMAIL,
     PERSON_PAGE,
     PERSON_UID,
     PRIVATE_EMAIL,
+    Model,
+    allow,
     compile_store,
     files_holding,
     ledger_rows,
     note,
     opened,
+    page,
     seed,
     text_of,
     two_notes,
@@ -96,7 +100,7 @@ def test_a_run_on_a_default_store_commits_no_withheld_value(
     (held,) = files_holding(root, PRIVATE_EMAIL)
     assert held.startswith(f"{CARDS}/")
     committed = _committed(root)
-    assert f"wiki/{PERSON_PAGE}" in committed and "wiki/_privacy_clears.jsonl" in committed
+    assert f"wiki/{PERSON_PAGE}" in committed
     assert not {p for p in committed if p.startswith("excluded/")}
     assert PRIVATE_EMAIL not in _git(root, "log", "--all", "-p")
     with opened(root) as store:
@@ -244,7 +248,7 @@ def test_the_users_own_files_beside_them_are_committed(tmp_path: Path) -> None:
     assert not {p for p in keep_local.files_in(root) if p in mine}
     with opened(root) as store:
         row = doctor.check_attribution_files(load_config(root), store)
-    assert "2 file(s) of values taken off a page" in row.detail
+    assert "1 file(s) of values taken off a page" in row.detail  # the index is none
     git_backend.commit_repo(root, "x")
     assert _excluded(root) == mine
 
@@ -375,17 +379,17 @@ def test_doctor_says_that_they_are_on_this_machine_only(tmp_path: Path) -> None:
         row = doctor.check_attribution_files(load_config(root), store)
     assert row.status == "warn"
     folder = root / "excluded" / "sensitivity"
-    assert f"2 file(s) of values taken off a page are in {folder}, on this machine" in row.detail
+    assert f"1 file(s) of values taken off a page are in {folder}, on this machine" in row.detail
     assert "Maple" not in row.detail
 
     _git(root, "add", "-f", CARDS)
     _git(root, "commit", "-qm", "by hand")
     with opened(root) as store:
         row = doctor.check_attribution_files(load_config(root), store)
-    assert f"earlier commits hold 2 file(s) of values taken off a page, under {folder}" in (
+    assert f"earlier commits hold 1 file(s) of values taken off a page, under {folder}" in (
         row.detail
     )
-    assert "git already tracks 2 of those" in row.detail
+    assert "git already tracks 1 of those" in row.detail
 
 
 def test_a_place_for_one_page_type_is_not_one_for_the_rule(tmp_path: Path) -> None:
@@ -407,6 +411,7 @@ def test_clears_hold_when_the_key_has_moved(
 ) -> None:
     """The ledger was written with the key in ``wiki/``, where an earlier version kept it."""
     root = seed(tmp_path / "k", {})
+    allow(root, GENERAL_EMAIL)
     two_notes(root)
     compile_store(root, two_page_model(), monkeypatch)
     before = ledger_rows(root)
@@ -547,3 +552,114 @@ def test_doctor_warns_when_windows_line_endings_keep_a_chosen_card_ignored(
         row = doctor.check_attribution_files(load_config(root), store)
     assert row.status == "warn" and "git ignores" in row.detail
     assert ignore.read_bytes() == before
+
+
+def test_a_hold_says_how_to_rename_a_page() -> None:
+    held = [Held("contact-details", "phone", 1)]
+    assert "entity rename --uid abc123 " in describe("abc123", held)
+    assert "entity rename" not in describe("name:Pine", held)
+
+
+@TRANSPORTS
+def test_a_run_that_cannot_read_the_allowlist_withholds_and_revokes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    listed, other = "desk@moss.example.com", "hello@moss.example.com"
+    # git cannot commit a file it cannot read, whatever the file is
+    root = seed(tmp_path / "k", {"storage": {"history": "none"}})
+    allowlist = root / "wiki" / "_pii-allowlist.yml"
+    allowlist.write_text(f"- value: {listed}\n  reason: the desk\n", encoding="utf-8")
+    note(root, 0, page("bbbb0001", "company", "Moss", f"Write {listed}."))
+    compile_store(root, Model({}), monkeypatch, batch=batch)
+    ledger = root / "wiki" / "_privacy_clears.jsonl"
+    before = ledger.read_bytes()
+    allowlist.chmod(0)
+    try:
+        note(root, 1, page("cccc0001", "company", "Reed", f"Write {listed} or {other}."))
+        assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+    finally:
+        allowlist.chmod(0o644)
+
+    (made,) = (root / "wiki").glob("cccc0001*.md")
+    text = made.read_text(encoding="utf-8")
+    assert listed not in text and other not in text
+    assert b"revoked" not in ledger.read_bytes()[len(before) :]
+
+
+@TRANSPORTS
+@pytest.mark.parametrize(
+    "field",
+    ["description: Reach {value}", "links_to: ['Reach {value}']"],
+    ids=["text", "list"],
+)
+@pytest.mark.parametrize("entry", ["value", "pattern"])
+def test_a_listed_value_stays_in_a_field_with_other_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, entry: str, batch: bool
+) -> None:
+    listed = "desk@moss.example.com"
+    root = seed(tmp_path / "k", {})
+    written = listed if entry == "value" else r"'desk@moss\.example\.com'"
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- {entry}: {written}\n  reason: the desk\n", encoding="utf-8"
+    )
+    line = field.format(value=listed)
+    note(
+        root,
+        0,
+        f"---\nuid: cccc0077\ntype: company\nname: Fern Co\n{line}\n---\n\n"
+        f"# Fern Co\n\nReach {listed}\n",
+    )
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    (made,) = (root / "wiki").glob("cccc0077*.md")
+    assert made.read_text(encoding="utf-8").count(listed) == 2
+    assert "[sensitive:" not in made.read_text(encoding="utf-8")
+
+
+@TRANSPORTS
+def test_a_field_with_a_value_that_is_not_listed_leaves_as_a_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    listed, other = "desk@moss.example.com", "other@moss.example.com"
+    root = seed(tmp_path / "k", {})
+    (root / "wiki" / "_pii-allowlist.yml").write_text(
+        f"- value: {listed}\n  reason: the desk\n", encoding="utf-8"
+    )
+    note(
+        root,
+        0,
+        f"---\nuid: cccc0077\ntype: company\nname: Fern Co\n"
+        f"description: Reach {listed} or {other}\n---\n\n# Fern Co\n\nReach {listed}\n",
+    )
+
+    assert compile_store(root, Model({}), monkeypatch, batch=batch) == 0
+
+    (made,) = (root / "wiki").glob("cccc0077*.md")
+    head, body = made.read_text(encoding="utf-8").split("# Fern Co")
+    assert listed not in head and other not in head and "[sensitive:" in head
+    assert f"Reach {listed}" in body
+
+
+@pytest.mark.parametrize("how", ["folder", "broken link"])
+def test_no_file_in_place_of_the_allowlist_is_said(tmp_path: Path, how: str) -> None:
+    root = seed(tmp_path / "k", {})
+    at = root / "wiki" / "_pii-allowlist.yml"
+    at.mkdir() if how == "folder" else at.symlink_to(root / "nowhere")
+    with opened(root) as store:
+        checked = doctor.check_allowlist(store)
+    assert checked.status == "warn"
+
+
+@pytest.mark.parametrize("mode", [0, 0o400], ids=["000", "400"])
+def test_a_run_over_a_wiki_it_cannot_read_says_so_in_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: int
+) -> None:
+    root = seed(tmp_path / "k", {})
+    (root / "wiki").chmod(mode)
+    try:
+        assert cli.main(["run", "--path", str(root)]) == 1
+    finally:
+        (root / "wiki").chmod(0o755)
+    said = capsys.readouterr().err
+    assert "a file or folder athenaeum needs cannot be read" in said and "Traceback" not in said

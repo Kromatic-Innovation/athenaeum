@@ -92,7 +92,6 @@ from athenaeum.storage import (
     BackendKeyError,
     dir_view,
     has_repository,
-    is_vault_record_name,
     local,
     offline_git,
     rules_configured,
@@ -1651,11 +1650,13 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.intake import count_picked_memories, discover_raw_files
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
+    from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
     from athenaeum.run_settings import librarian_stuck_file_threshold
     from athenaeum.stuck_ledger import (
         PRIVATE_PAGE_LABELS,
         load_stuck_ledger,
         machine_failures,
+        stuck_content_hash,
         waiting_for_private_store,
     )
 
@@ -1671,8 +1672,29 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     )
     stuck = [ref for ref, reason in reasons.items() if reason == HELD_STUCK]
     private = [r for r in stuck if ledger[r].get("last_error") in PRIVATE_PAGE_LABELS]
-    held = [ref for ref in stuck if ref not in private]
+    refused_line = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == POINTER_REFUSED
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
+    not_written = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == PAGE_NOT_WRITTEN
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
+    held = [ref for ref in stuck if ref not in {*private, *refused_line, *not_written}]
     refused = machine_failures(ledger, raws)
+    waiting = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == "NotPlacedError"
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
     if held:
         kinds = Counter(str(ledger[ref].get("last_error", "unknown")) for ref in held)
         listed = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
@@ -1700,6 +1722,32 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             f"at {last.get('last_failed')} ({last.get('last_error_detail')}); they are "
             "tried again by themselves"
         )
+    if refused_line:  # athenaeum#4490
+        set_aside = sum(ref in stuck for ref in refused_line)
+        parts.append(
+            f"{len(refused_line)} note(s) stay in raw/ because a page would not take the line "
+            f"that points to them ({set_aside} set aside after too many tries)"
+        )
+        fixes.append(
+            "make the page named in the log accept the line, or remove the name from the note; "
+            "a note set aside is tried again only once it is edited"
+        )
+    if not_written:  # athenaeum#4490
+        set_aside = sum(ref in stuck for ref in not_written)
+        parts.append(
+            f"{len(not_written)} note(s) stay in raw/ because a page could not be written "
+            f"({set_aside} set aside after too many tries)"
+        )
+        fixes.append(
+            "make the page named in the log writable, or free space on its disk; a note "
+            "set aside is tried again only once it is edited"
+        )
+    if waiting:  # athenaeum#4490: never held, so said here or nowhere.
+        parts.append(
+            f"{len(waiting)} note(s) stay in raw/ because the private location did not take "
+            "them; they are tried again by themselves"
+        )
+        fixes.append("make the privacy.labels private_part location writable")
     if memories := count_picked_memories(wiki_folder.parent, config):
         parts.append(
             f"{memories} memory file(s) that a privacy rule picks stay in raw/: no page is made "
@@ -1723,6 +1771,36 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     if not parts:
         return CheckResult("held_notes", "ok", "no note is held")
     return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
+
+
+def check_unreadable_labels(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about raw notes held because their label cannot be read, naming them. The
+    names stay on this machine. Writes nothing (athenaeum#4490)."""
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.page_labels import labels_of
+    from athenaeum.stricter_note import large_note_label
+
+    rule = labels_of(config)
+    if rule is None:
+        return CheckResult("unreadable_labels", "ok", "no label rule is configured")
+    held = []
+    for raw in discover_raw_files(store, config, reader=store.content_reader()):
+        try:
+            found = large_note_label(rule, raw)
+        except OSError:
+            found = None
+        if found is None or (found.label is None and found.written is None):
+            held.append(str(raw.path))
+    if not held:
+        return CheckResult("unreadable_labels", "ok", "every note's label can be read")
+    more = f" and {len(held) - 20} more" if len(held) > 20 else ""
+    return CheckResult(
+        "unreadable_labels",
+        "warn",
+        f"{len(held)} raw note(s) count as the strictest because their label cannot be "
+        f"read: {', '.join(held[:20])}{more}",
+        fix="give each a frontmatter block that reads, with the label once",
+    )
 
 
 def check_batch_request_errors(store: StorageFacade, config: dict) -> CheckResult:
@@ -2490,6 +2568,74 @@ def check_privacy_holds(cache_dir: Path | str | None) -> list[CheckResult]:
     ]
 
 
+def check_allowlist(store: StorageFacade) -> CheckResult:
+    """Whether every entry of ``wiki/_pii-allowlist.yml`` can be used."""
+    from athenaeum.storage import ClearsUnreadable, unusable_allowlist_lines
+
+    try:
+        lines = unusable_allowlist_lines(store)
+    except ClearsUnreadable as exc:
+        return CheckResult(
+            "allowlist",
+            "warn",
+            f"{exc}: nothing on it counts, so flagged values are withheld",
+            fix="give the account that runs athenaeum the right to read the file",
+        )
+    if not lines:
+        return CheckResult("allowlist", "ok", "every entry can be used")
+    listed = ", ".join(map(str, lines))
+    return CheckResult(
+        "allowlist",
+        "warn",
+        f"{len(lines)} entry(ies) of wiki/_pii-allowlist.yml clear nothing: line {listed}",
+        fix="each entry is '- value:' or '- pattern:', with a 'reason:'",
+    )
+
+
+def check_privacy_questions(config: dict, store: StorageFacade) -> CheckResult:
+    """Whether every withheld value that waits for the owner has a question (athenaeum#4000)."""
+    from athenaeum.privacy_questions import short_names, unasked_count
+    from athenaeum.storage import READ_ERRORS, AccessDenied, read_clears
+
+    try:
+        count, unread = unasked_count(store, config)
+        shortened = len(short_names(store, config))
+        unsealed = read_clears(store).unsealed
+    except AccessDenied:
+        raise
+    except READ_ERRORS as exc:
+        why = f"the private records could not be read ({type(exc).__name__})"
+        return CheckResult("privacy_questions", "warn", why)
+    return CheckResult(
+        "privacy_questions",
+        "warn" if count or unsealed else "ok",
+        f"{count} value(s) kept off a page wait for you without an open question"
+        + (f"; {unread} with an answer in the queue file no run has read yet" if unread else "")
+        + (f"; {shortened} page(s) got a shortened name" if shortened else "")
+        + (" (athenaeum privacy holds)" if shortened else "")
+        + (
+            f"; {unsealed} row(s) of wiki/_privacy_clears.jsonl have no right seal, so what they "
+            "say does not count"
+            if unsealed
+            else ""
+        ),
+        fix="; ".join(
+            [*(["the next 'athenaeum run' asks about them"] if count else ())]
+            + [
+                *(
+                    [
+                        "see 'Who is trusted with what' in docs/guides/privacy-rules.md: another "
+                        "program or an unreleased version wrote the rows, or this computer does "
+                        "not have the store's key"
+                    ]
+                    if unsealed
+                    else ()
+                )
+            ]
+        ),
+    )
+
+
 def check_class_route_deprecation(config: dict) -> list[CheckResult]:
     """One WARN row when a sensitivity class routes values on a pattern match alone.
 
@@ -2520,6 +2666,33 @@ def check_class_route_deprecation(config: dict) -> list[CheckResult]:
             # Line breaks kept: the printed rule is YAML to paste.
             "\n".join(notices),
             fix="keep the class route until rules act on matches; the rule to use then is shown",
+        )
+    ]
+
+
+def check_unlooked_contact_values(config: dict) -> list[CheckResult]:
+    """One WARN row when no privacy rule or class looks for email or phone (athenaeum#4003).
+
+    Such a value stays on a compiled page; before, the compile took it out.
+    """
+    from athenaeum import privacy_rules
+
+    try:
+        rules = privacy_rules.active_rules(config)
+    except ValueError:
+        return []  # the settings checks report it
+    looked = {name for rule in rules for name in rule.detectors}
+    looked |= set(privacy_rules.sleeping_detectors(config))
+    off = [name for name in ("email", "phone") if name not in looked]
+    if not off:
+        return []
+    return [
+        CheckResult(
+            "unlooked_contact_values",
+            "warn",
+            f"no privacy rule looks for: {', '.join(off)}. A compile leaves such values "
+            "on the page.",
+            fix="add the detector to a rule; `athenaeum privacy scrub` cleans pages",
         )
     ]
 
@@ -2930,13 +3103,11 @@ def _vault_records(
     root: Path,
     scope: str | None,
     *,
-    only: Callable[[str], bool] | None = None,
     unread: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory).
 
-    With *only*, a name that does not match it is never read or parsed. A record that
-    cannot be read or parsed is added to *unread*, by path.
+    A record that cannot be read or parsed is added to *unread*, by path.
     """
     from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
 
@@ -2947,8 +3118,6 @@ def _vault_records(
         return records
     for path in sorted(base / m.key.name for m in view.pages.list(hidden=True)):
         name = path.relative_to(base).as_posix()
-        if only is not None and not only(path.relative_to(root).as_posix()):
-            continue
         try:
             # A hidden listing also returns ``_schema/*.md``, which only ``schema`` reads.
             head, _, rest = name.partition("/")
@@ -2965,24 +3134,6 @@ def _vault_records(
             unread.add(str(path.relative_to(root)))
         records[str(path.relative_to(root))] = meta if isinstance(meta, dict) else {}
     return records
-
-
-def _vault_class_records(
-    root: Path, sensitivity_class: str, unread: set[str] | None = None
-) -> dict[str, dict[str, Any]]:
-    """The records of *sensitivity_class* under *root*, in either layout (athenaeum#3664).
-
-    An unowned record is found by its path (``sensitivity/<class>/``); a page-owned one
-    (``records/<page type>/<uid>/<id>.md``) carries no class in its path, so it is found
-    by the ``sensitivity_class`` field of its own frontmatter.
-    """
-    found = _vault_records(root, f"sensitivity/{sensitivity_class}", unread=unread)
-    owned = _vault_records(root, "records", only=is_vault_record_name, unread=unread)
-    for rel, meta in owned.items():
-        held = str(meta.get("sensitivity_class", "")).strip()
-        if rel.endswith(".md") and held == sensitivity_class:
-            found[rel] = meta
-    return found
 
 
 def _held(meta: dict[str, Any], field: str) -> set[str]:
@@ -3051,9 +3202,8 @@ def check_multi_target_divergence(
             root = roots[location] = target_root(location, config, knowledge_dir)
             missed: set[str] = set()
             try:
-                if klass:
-                    return _vault_class_records(root, klass, missed)
-                return _vault_records(root, None, unread=missed)
+                scope = f"sensitivity/{klass}" if klass else None
+                return _vault_records(root, scope, unread=missed)
             except (AccessDenied, local.LocalRefusal, BackendKeyError):
                 raise
             except PermissionError as exc:
@@ -3431,12 +3581,25 @@ def check_deferred_journals(
     )
 
 
-def check_settings_file(config: dict[str, Any]) -> list[CheckResult]:
+def check_settings_file(
+    config: dict[str, Any], knowledge_dir: Path | None = None
+) -> list[CheckResult]:
     """A failed row when *config* stands in for an ``athenaeum.yaml`` that cannot be used."""
     from athenaeum.config_core import UnusableConfig
 
     if not isinstance(config, UnusableConfig):
-        return []
+        from athenaeum.storage import settings_notes
+
+        notes = [] if knowledge_dir is None else settings_notes(knowledge_dir)
+        return [
+            CheckResult(
+                "settings_file",
+                "warn",
+                note,
+                fix="correct athenaeum.yaml, then run `athenaeum doctor` again",
+            )
+            for note in notes
+        ]
     return [
         CheckResult(
             "settings_file",
@@ -3747,6 +3910,7 @@ def _checks_without_store(
             check_placement_conflicts(config),
             *check_sensitivity_routing(config),
             *check_class_route_deprecation(config),
+            *check_unlooked_contact_values(config),
             *check_sleeping_privacy_rules(config),
             *check_privacy_holds(resolved_cache_dir),
             check_unmarked_vault_locations(config),
@@ -3967,7 +4131,7 @@ def run_checks(
     plugin = find_plugin_install(resolved_claude_dir, project_dir=project_dir)
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home, plugin=plugin)
     return [
-        *check_settings_file(config),
+        *check_settings_file(config, knowledge_dir),
         check_package_version(fetch=fetch),
         check_interpreter_version(),
         mcp_result,
@@ -3985,6 +4149,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
         _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
+        _refusable("unreadable_labels", lambda: check_unreadable_labels(store, config)),
         check_batch_request_errors(store, config),
         check_run_lock(knowledge_dir, config),
         check_schedule_state(home=home),
@@ -4014,8 +4179,11 @@ def run_checks(
         check_placement_conflicts(config),
         *check_sensitivity_routing(config),
         *check_class_route_deprecation(config),
+        *check_unlooked_contact_values(config),
         *check_sleeping_privacy_rules(config),
         *check_privacy_holds(resolved_cache_dir),
+        _refusable("allowlist", lambda: check_allowlist(store)),
+        _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         _refusable(

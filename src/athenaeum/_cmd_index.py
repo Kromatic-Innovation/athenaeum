@@ -37,6 +37,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _iso_date,
+    _refuse_unusable_config,
     exit_when_compile_disabled,
     lock_held_exit,
 )
@@ -132,7 +133,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Recompile a historical wiki snapshot as-of a past date into a scratch --out dir "
         "(compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this "
         "re-runs the C3 blend so members expired now but valid then are re-included. "
-        "Deterministic (no LLM); never mutates the live wiki or raw tree.",
+        "Deterministic (no LLM); never mutates the live wiki or raw tree. The export "
+        "is not checked for private values: do not share or sync it as it is.",
     )
     compile_parser.add_argument(
         "--path",
@@ -512,6 +514,12 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
         f"{as_of.isoformat()} into {out_dir} "
         "(compile-as-of; live wiki untouched)"
     )
+    # athenaeum#4003: the export is not one of the writes that move values off a page.
+    print(
+        f"warning: {out_dir} is not checked for private values; do not share or sync it "
+        "as it is",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -672,6 +680,10 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    # An index built on the defaults holds what the settings leave out.
+    unusable = _refuse_unusable_config(cfg)
+    if unusable is not None:
+        return unusable
     # athenaeum#3919: the pull and the index builds read the root's store, opened from
     # its settings (athenaeum#4109); one that cannot be opened stops the command.
     store = facade_for(knowledge_root, cfg)

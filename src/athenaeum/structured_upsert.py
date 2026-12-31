@@ -78,6 +78,7 @@ from athenaeum.merge_settings import (
     resolve_structured_upsert,
 )
 from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
+from athenaeum.page_names import page_uid
 from athenaeum.page_settings import (
     _field_group_identities,
     _warn_field_group,
@@ -88,7 +89,7 @@ from athenaeum.page_text import as_list as _as_list
 from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence
 from athenaeum.page_text import norm_line as _norm_line
 from athenaeum.page_text import split_sections as _split_sections
-from athenaeum.privacy_decide import UndecidedText, settle_parts
+from athenaeum.privacy_decide import UndecidedText, settle_note
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
     ReadOnlySurfaceError,
@@ -98,6 +99,7 @@ from athenaeum.storage import (
     write_file,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import guard_for
 from athenaeum.stuck_ledger import PRIVATE_STORE_AWAY
 
 if TYPE_CHECKING:
@@ -485,9 +487,21 @@ def kept_for_private_store(
         return None
     meta, _body = parse_frontmatter(raw.content)
     uid = str(meta.get("uid") or "").strip() if meta else ""
-    if not uid or index.get_by_uid(uid) is not None:
-        return None
+    # Both lookups read the list of pages in private stores, which may not be readable.
     try:
+        if meta:
+            uid = page_uid(
+                uid,
+                lambda wanted: index.get_by_uid(wanted) is not None,
+                store=store,
+                config=config,
+                location=location,
+                private_too=True,
+            )
+            if uid:
+                meta["uid"] = uid
+        if not uid or index.get_by_uid(uid) is not None:
+            return None
         storage.place_of_new_page(store, config or storage.store_config(store), meta)
     except ReadOnlySurfaceError as exc:
         if check_tier0_bounce_conformance(raw.content).conforms:
@@ -539,7 +553,15 @@ def tier0_structured_upsert(
     if spec is None:
         return None
 
-    uid = str(meta.get("uid", "") or "").strip()
+    uid = page_uid(
+        str(meta.get("uid", "") or "").strip(),
+        lambda wanted: index.get_by_uid(wanted) is not None,
+        store=store,
+        config=config,
+        location=location,
+    )
+    if uid:
+        meta["uid"] = uid  # the page's own: a flagged one the note says is not written
     name = str(meta.get("name", "") or "").strip()
 
     def refuse(
@@ -578,6 +600,19 @@ def tier0_structured_upsert(
             REASON_TYPE_MISMATCH,
             f"page {page_path.name} is type {existing_type!r}, raw is {etype!r}",
         )
+
+    # athenaeum#4490: the whole note, its frontmatter too, is kept off a looser page.
+    guard = guard_for(
+        raw,
+        store,
+        config,
+        root=wiki_path.parent,
+        location=location,
+    )
+    if guard is not None and not guard.accepts(_read_text(page_path)):
+        if not dry_run:
+            guard.keep_off(page_path, index=index)
+        return StructuredUpsertOutcome(STATUS_APPLIED, uid, name)
 
     # Every raw frontmatter key must be handled: identity keys (the page's own
     # values win; a differing raw ``name`` is ignored because name and H1 are
@@ -653,10 +688,12 @@ def tier0_structured_upsert(
 
     try:
         new_body = merged_body(raw_body)
-        if new_body is not None and not dry_run:
+        if not dry_run:
             # athenaeum#4002: the note's own text is settled, never what the page has.
-            (settled,) = settle_parts(
-                [raw_body],
+            taken = {key: meta[key] for key in (*spec.union_keys, *spec.set_keys) if key in meta}
+            fields, settled = settle_note(
+                taken,
+                raw_body if new_body is not None else "",
                 store=store,
                 page=uid,
                 page_type=etype,
@@ -664,13 +701,19 @@ def tier0_structured_upsert(
                 source_ref=raw.ref,
                 entity_index=index,
             )
-            if settled != raw_body:
+            meta = {**meta, **fields}
+            if new_body is not None and settled != raw_body:
                 new_body = merged_body(settled)
     except UndecidedText as exc:
         return refuse(REASON_HELD, str(exc))
     except ValueError as exc:
         return refuse(REASON_UNAPPLIABLE, str(exc))
     merged_meta = _merge_frontmatter(spec, existing_meta, meta)
+    if guard is not None:  # a note never changes the label of a page
+        key = guard.labels.key
+        merged_meta.pop(key, None)
+        if key in existing_meta:
+            merged_meta[key] = existing_meta[key]
     if new_body is None and merged_meta == existing_meta:
         log.info("  T0 structured-upsert: %s (%s): no delta, no-op", name, uid)
         return StructuredUpsertOutcome(STATUS_NOOP, uid, name)

@@ -63,7 +63,8 @@ def resolve_hold_unscreened_raw(config: dict[str, Any] | None) -> bool:
     configured (``sensitivity.routing.enabled`` is on, or any ``storage.routes``
     rule exists). With no rule nothing is held, whatever the value, and every
     commit is exactly what it was. The hold is off only when the key is set to
-    ``false`` explicitly.
+    ``false`` explicitly. A note stricter than
+    ``privacy.labels.unlabelled`` is held whatever this value is.
 
     **What it does.** The compile run starts with a screening phase, before its
     first commit (the snapshot taken before a sync included). For every raw file
@@ -691,6 +692,12 @@ def resolve_privacy_rules(config: dict[str, Any] | None) -> Any:
 
     Precedence: yaml ``privacy.rules`` > code default (no written rules; the shipped
     rule still applies). No environment variable.
+
+    ``privacy.labels`` (``key``, ``order``, ``unlabelled``, ``private_part.store``) keeps
+    a note with a stricter label off a looser page, and keeps such a note out of commits
+    of ``raw/`` whatever ``librarian.hold_unscreened_raw`` says; see
+    :mod:`athenaeum.page_labels`. Without ``order``, ``unlabelled`` and ``private_part``
+    it does nothing.
     """
     return config.get("privacy") if isinstance(config, dict) else None
 

@@ -58,6 +58,7 @@ from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
+from athenaeum.page_labels import held_back
 from athenaeum.privacy_rules import PageRules
 from athenaeum.storage import (
     ConflictError,
@@ -492,7 +493,8 @@ def screen_raw_intake(
         # athenaeum#4486: no rule moves the page of a memory file, so only its own label or
         # type counts, and one no rule picks is treated as without page rules.
         picked = kind is not None and memory_is_picked(config, name, meta, text)
-        if _needs_processing(meta, *((whole, labels) if kind is None else (routed, PageRules()))):
+        page_rule_args = (whole, labels) if kind is None else (routed, PageRules())
+        if held_back(config, text) or _needs_processing(meta, *page_rule_args):
             report.needs_processing.append(rel)
             if again:
                 ledger[rel] = marked[rel] = {"sha": digest, "state": raw_hold.STATE_HELD}
@@ -634,7 +636,10 @@ def mark_processed(
     if not raw_hold.in_scope(rel, raw_hold.out_of_scope_sources(config), _prefixes(store)):
         return False
     meta, _body = parse_frontmatter(text)
-    if not _needs_processing(meta, whole_page_types(config), label_rules(config)):
+    # athenaeum#4490: processing a stricter note does not make its file one to commit.
+    if held_back(config, text) or not _needs_processing(
+        meta, whole_page_types(config), label_rules(config)
+    ):
         return False
     entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
 

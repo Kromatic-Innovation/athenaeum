@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from athenaeum import provider
+from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main
 from athenaeum.doctor import check_privacy_holds
 from athenaeum.storage import HeldPublicWrite, hold_rows
@@ -20,6 +21,7 @@ from tests.privacy_support import (
     PERSON_UID,
     compile_store,
     files_holding,
+    leave_undecided_in_the_text,
     ledger_rows,
     note,
     opened,
@@ -75,7 +77,8 @@ def test_a_dry_run_says_what_the_count_means(
     argv = ["privacy", "settle", "--all", "--dry-run", "--path", str(root)]
     assert main(argv) == 0
     out = capsys.readouterr().out
-    assert "2 page(s) with undecided values" in out and "at least 2 question(s)" in out
+    assert "2 page(s) with undecided values" in out and "at least 2 question(s) to it" in out
+    assert "these 3 value(s) leave their pages" in out
     (root / "wiki" / "_privacy_clears.jsonl").write_text("{\n", encoding="utf-8")
     assert main(argv) == 0
     out = capsys.readouterr().out
@@ -96,14 +99,16 @@ def test_a_page_that_is_not_there_is_an_error(
 def test_settle_decides_about_every_page(
     root: Path, client: Client, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    moss = text_of(root, "bbbb0002-moss.md")
-    assert main(["privacy", "settle", "--all", "--path", str(root)]) == 1  # one is not decided
+    assert main(["privacy", "settle", "--all", "--path", str(root)]) == 0
     out = capsys.readouterr().out
-    assert f"{PERSON_UID}: settled" in out and "bbbb0002: undecided" in out
+    assert f"{PERSON_UID}: settled" in out and "bbbb0002: settled" in out
     text = text_of(root, PERSON_PAGE)
-    assert MATCHED not in text and CLEARED in text and POINTER_RE.search(text)
+    assert MATCHED not in text and CLEARED not in text and POINTER_RE.search(text)
     assert files_holding(root / "vault", MATCHED)
-    assert text_of(root, "bbbb0002-moss.md") == moss
+    # What a model finds harmless leaves its page too, and the owner is asked.
+    assert UNSURE not in text_of(root, "bbbb0002-moss.md") and "2 question(s) for you" in out
+    asked_now = parse_pending_questions(root / "wiki" / "_pending_questions.md")
+    assert sorted("Moss (bbbb0002)" in q.question for q in asked_now) == [False, True]
     for value in (MATCHED, CLEARED, UNSURE):
         assert value not in out + json.dumps(ledger_rows(root))
 
@@ -137,6 +142,25 @@ def test_settle_without_a_model_writes_nothing(
     assert tree(root) == before
 
 
+def test_settle_leaves_a_page_alone_when_the_model_does_not_answer(
+    root: Path, client: Client
+) -> None:
+    client._reply = lambda items: "I would rather not say."
+    before = tree(root)
+    assert main(["privacy", "settle", "bbbb0002", "--path", str(root)]) == 1
+    assert {k: v for k, v in tree(root).items() if k in before} == before
+    assert not (root / "wiki" / "_pending_questions.md").exists()
+
+
+def test_the_report_counts_what_waits(
+    root: Path, client: Client, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["privacy", "settle", "--all", "--path", str(root)])
+    capsys.readouterr()
+    assert main(["privacy", "holds", "--path", str(root)]) == 0
+    assert "0 wait for a model's answer, 2 for yours" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("argv", [[], ["settle"], ["settle", "x", "--all"]])
 def test_a_command_that_names_no_work_says_so(root: Path, argv: list[str]) -> None:
     assert main(["privacy", *argv]) == 2
@@ -157,7 +181,7 @@ def test_holds_are_listed_by_page_and_rule(
     _hold(root)
     assert main(["privacy", "holds", "--json"]) == 0
     out = capsys.readouterr().out
-    (group,) = json.loads(out)
+    (group,) = json.loads(out)["holds"]
     assert (group["page"], group["rule"], group["detector"]) == (
         "cccc0001",
         "contact-details",
@@ -180,7 +204,36 @@ def test_the_run_summary_counts_holds(
 ) -> None:
     root = seed(tmp_path / "s", MAPPED)
     note(root, 0, page("bbbb0001", "company", "Moss", f"Ask {UNSURE}."))
+    leave_undecided_in_the_text(monkeypatch)
     model: Any = two_page_model(**{UNSURE: "unsure"})
     with caplog.at_level("INFO"):
         compile_store(root, model, monkeypatch)
     assert "privacy-holds" in caplog.text and UNSURE not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["privacy", "settle", "--all"],
+        ["privacy", "settle", "--all", "--dry-run"],
+        ["privacy", "scrub", "--all"],
+        ["privacy", "scrub", "--all", "--apply"],
+        ["privacy", "holds"],
+        ["ingest-answers"],
+        ["storage", "move-private"],
+        ["storage", "move-private", "--apply"],
+    ],
+    ids=" ".join,
+)
+@pytest.mark.parametrize("how", ["empty", "deleted"])
+def test_with_the_settings_lost_nothing_goes_on_with_the_defaults(
+    root: Path, client: Client, capsys: pytest.CaptureFixture[str], command: list[str], how: str
+) -> None:
+    with opened(root) as store:  # a write through the store records that it has settings
+        store.pages.put("bbbb0003-reed.md", page("bbbb0003", "company", "Reed", "Mats.").encode())
+    path = root / "athenaeum.yaml"
+    path.unlink() if how == "deleted" else path.write_text("", encoding="utf-8")
+    before = tree(root)
+    assert main([*command, "--path", str(root)]) != 0
+    assert "had settings" in "".join(capsys.readouterr())
+    assert tree(root) == before and client.requests == []

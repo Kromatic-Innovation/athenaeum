@@ -30,6 +30,10 @@ name, holder, fence) and every step with the version it expects. Replaying a ste
 is safe at any point: it is applied by compare-and-swap, counted as already applied
 when the object holds exactly the bytes the step writes (or is already gone, for a
 delete), and **skipped** when the object changed since the journal was written.
+A step that *needs* another one is skipped with it, in the commit and in every replay: what a
+delete removes may be the only other place of the bytes the page was to get. A delete needs
+every page put of its transaction unless its caller names the ones it needs; the journal says
+which, and one that does not is read the same way.
 :func:`recover` replays the journals of owners that no longer hold their lease, and
 runs when a lease is acquired fresh (:func:`athenaeum.storage.lease.acquire`).
 
@@ -97,7 +101,7 @@ import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from athenaeum.storage import backend as _b
@@ -265,6 +269,11 @@ class Step:
     expect: str | None
     data: bytes | None = None
     phase: int = _PAGE_PUT
+    #: The number of the step in its transaction, which :attr:`needs` of others name it by.
+    id: int = -1
+    #: The steps that must be applied before this one may be. ``None``: for a delete, every
+    #: page put of the transaction; for a put, none.
+    needs: tuple[int, ...] | None = None
 
     def label(self) -> str:
         return f"{self.location}:{self.key}"
@@ -308,8 +317,10 @@ def _encode(txn_id: str, owner: LeaseHandle, steps: list[Step]) -> bytes:
                     "expect": s.expect,
                     "data": None if s.data is None else base64.b64encode(s.data).decode("ascii"),
                     "phase": s.phase,
+                    "id": s.id,
+                    "needs": None if s.needs is None else list(s.needs),
                 }
-                for s in steps
+                for s in _with_needs(steps)
             ],
         },
         sort_keys=True,
@@ -328,10 +339,21 @@ def _decode(raw: bytes) -> tuple[dict[str, Any], list[Step]]:
             expect=None if s["expect"] is None else str(s["expect"]),
             data=None if s["data"] is None else base64.b64decode(s["data"]),
             phase=int(s["phase"]),
+            id=int(s.get("id", index)),
+            needs=None if s.get("needs") is None else tuple(int(n) for n in s["needs"]),
         )
-        for s in doc["steps"]
+        for index, s in enumerate(doc["steps"])
     ]
-    return owner, steps
+    return owner, _with_needs(steps)
+
+
+def _with_needs(steps: Sequence[Step]) -> list[Step]:
+    """*steps*, each with the steps it needs written out."""
+    puts = tuple(s.id for s in steps if s.kind == "put" and s.phase == _PAGE_PUT)
+    return [
+        s if s.needs is not None else replace(s, needs=puts if s.kind == "delete" else ())
+        for s in steps
+    ]
 
 
 def _read_epoch(backend: Backend) -> bytes | None:
@@ -401,14 +423,23 @@ def _run(
     lease: LeaseHandle | None,
     hook: StepHook | None,
 ) -> tuple[str, ...] | None:
-    """Apply *steps* in order. ``None`` when a step's location cannot be reached."""
+    """Apply *steps* in order. ``None`` when a step's location cannot be reached.
+
+    A step is skipped when one it needs was skipped, or is not in *steps* any more because an
+    erase took it out of the journal.
+    """
+    steps = _with_needs(steps)
     targets = [backends(s.location, s.kind) for s in steps]
     if any(t is None for t in targets):
         return None
     outcomes: list[str] = []
+    done: set[int] = set()
     for index, (step, backend) in enumerate(zip(steps, targets, strict=True)):
         assert backend is not None
-        outcomes.append(_apply(step, backend, lease))
+        ready = done.issuperset(step.needs or ())
+        outcomes.append(_apply(step, backend, lease) if ready else SKIPPED)
+        if outcomes[-1] != SKIPPED:
+            done.add(step.id)
         if hook is not None:
             hook(f"step:{index}")
     return tuple(outcomes)
@@ -487,8 +518,12 @@ class Transaction:
     def _add(self, step: Step) -> int:
         if step.location not in self._backends:
             raise KeyError(f"unknown location {step.location!r}")
-        self._pending.steps.append(step)
-        return len(self._pending.steps) - 1
+        number = len(self._pending.steps)
+        for needed in step.needs or ():
+            if not 0 <= needed < number or self._pending.steps[needed].phase > step.phase:
+                raise ValueError(f"a step cannot need step {needed}, which does not run before it")
+        self._pending.steps.append(replace(step, id=number))
+        return number
 
     def put(
         self,
@@ -498,9 +533,11 @@ class Transaction:
         *,
         expect: str | None,
         vault: bool = False,
+        needs: Collection[int] = (),
     ) -> int:
         """Stage a compare-and-swap ``put``. *expect* is required: ``None`` creates,
-        a version swaps; ``ANY`` is refused, a transaction never overwrites blind."""
+        a version swaps; ``ANY`` is refused, a transaction never overwrites blind.
+        It is skipped when one of the steps *needs*, staged before it, was skipped."""
         if expect is ANY:
             raise ValueError("a transaction put needs expect=None or a version, not ANY")
         _b.check_put_expect(expect)
@@ -514,8 +551,13 @@ class Transaction:
                 expect,
                 _b.check_data(data),
                 _VAULT_PUT if vault else _PAGE_PUT,
+                needs=tuple(needs),
             )
         )
+
+    def staged(self, step: int) -> bytes | None:
+        """The bytes the staged *step* writes, as the screen left them."""
+        return self._pending.steps[step].data
 
     def put_vault(
         self,
@@ -535,18 +577,24 @@ class Transaction:
         self.put(location, Key(namespace, name), data, expect=None, vault=True)
         return name.rsplit("/", 1)[1]
 
-    def delete(self, location: str, key: Key, *, expect: str) -> int:
-        """Stage a page delete by the version *expect*. Its vault versions stay for the sweep."""
+    def delete(
+        self, location: str, key: Key, *, expect: str, needs: Collection[int] | None = None
+    ) -> int:
+        """Stage a page delete by the version *expect*. Its vault versions stay for the sweep.
+
+        It is skipped when one of the steps *needs*, staged before it, was skipped; without
+        *needs*, when any page put of the transaction was."""
         _b.check_delete_expect(expect)
         if expect is ANY:
             raise ValueError("a transaction delete needs the version it removes, not ANY")
-        return self._add(Step("delete", location, key, expect, None, _PAGE_DELETE))
+        wanted = None if needs is None else tuple(needs)
+        return self._add(Step("delete", location, key, expect, None, _PAGE_DELETE, needs=wanted))
 
     def move(self, location: str, src: Key, dst: Key, *, expect: str) -> None:
         """Create *dst* with *src*'s bytes, then delete *src* (by the version *expect*)."""
         data = self._backends[location].read(src)
-        self.put(location, dst, data, expect=None)
-        self.delete(location, src, expect=expect)
+        made = self.put(location, dst, data, expect=None)
+        self.delete(location, src, expect=expect, needs=(made,))
 
     # -- committing -----------------------------------------------------------
 
@@ -1006,7 +1054,10 @@ def _scrub_body(
     try:
         doc = json.loads(body)
         entries = list(doc["steps"])
-        _decode(body)  # a journal we can replay is a journal we can filter
+        _, steps = _decode(body)  # a journal we can replay is a journal we can filter
+        for entry, step in zip(entries, steps, strict=True):
+            # Written out while all are there: what needs a step taken out must not run.
+            entry["id"], entry["needs"] = step.id, list(step.needs or ())
     except (ValueError, KeyError, TypeError):
         # Cannot be parsed, so cannot be filtered: delete it when it names what is erased.
         return ("delete", None) if any(m in body for m in markers) else ("keep", None)

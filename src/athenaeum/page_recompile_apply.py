@@ -192,6 +192,8 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.page_labels import Labels, labels_of, may_join
+from athenaeum.page_names import public_name
 from athenaeum.page_recompile import (
     SegmentResult,
     check_conservation,
@@ -249,6 +251,7 @@ from athenaeum.page_settings import (
     resolve_page_size_threshold_chars,
     resolve_shared_content_page_type,
 )
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.screening import more_restrictive
 from athenaeum.storage import (
     AccessDenied,
@@ -257,6 +260,7 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
     carry_clears,
+    carry_put_back,
     clear_page_ref,
     content_reader_for,
     dir_view,
@@ -269,11 +273,13 @@ from athenaeum.storage import (
     refuse_read_only_write,
     remove_file,
     resolve_locator_surfaces,
+    store_config,
     undo_operation,
     vault_for_path,
     write_file,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.stricter_note import keep_pointers
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -757,7 +763,9 @@ def _insert_relocated(target_body: str, section: str, definition_lines: "Sequenc
 
 
 def access_widening_reason(
-    source_meta: "Mapping[str, Any]", target_meta: "Mapping[str, Any]"
+    source_meta: "Mapping[str, Any]",
+    target_meta: "Mapping[str, Any]",
+    labels: Labels | None = None,
 ) -> str:
     """Why *target_meta*'s read scope is WIDER than *source_meta*'s, or ``""``
     (AC2 -- a hard refusal, never a warning).
@@ -780,6 +788,12 @@ def access_widening_reason(
     is the fail-closed direction for this check: a move onto a page whose
     access cannot be established is refused rather than assumed safe.
     """
+    if labels is not None and not may_join(
+        labels.of(render_frontmatter(dict(source_meta))),
+        labels.of(render_frontmatter(dict(target_meta))),
+        labels.order,
+    ):
+        return "the target's label does not take the source's text (privacy.labels)"
     source_access = str(source_meta.get("access") or "")
     target_access = str(target_meta.get("access") or "")
     source_roles, source_public = effective_audience(dict(source_meta))
@@ -1296,6 +1310,22 @@ def compute_apply(
     issues: list[PlanIssue] = []
     notes: list[PlanIssue] = []
 
+    def _public(name: str, uid: str) -> str:
+        """*name* as the new page *uid* may have it (athenaeum#4000); empty when a detector
+        failed, which is then an issue of the plan."""
+        try:
+            return public_name(
+                name,
+                page_id=uid,
+                store=store,
+                config=config if config is not None else store_config(store),
+                page_type=None,
+                location=location,
+            ).name
+        except UndecidedText as exc:
+            issues.append(PlanIssue("name-not-checked", str(exc)))
+            return ""
+
     def _new_page_root(entity_type: str, entity: WikiEntity) -> Path | None:
         """Surface a new page of *entity_type* is written to (athenaeum#2618);
         a non-indexed surface is refused as a plan issue. Also applies the
@@ -1541,9 +1571,19 @@ def compute_apply(
     parent_uid = str(page_meta.get("uid") or plan.uid)
     parent_name = str(page_meta.get("name") or parent_uid)
     parent_type = str(page_meta.get("type") or "")
-    parent_access = str(page_meta.get("access") or "internal")
+    labels = labels_of(config)
+    parent_access = str(
+        page_meta.get("access") or (labels.unlabelled if labels is not None else "internal")
+    )
     raw_tags = page_meta.get("tags")
     parent_tags = list(raw_tags) if isinstance(raw_tags, list) else []
+    # A label key other than `access` goes on a new page before its place is chosen, so
+    # that a privacy rule for whole pages sees it (athenaeum#4490).
+    parent_label = (
+        (labels.key, page_meta[labels.key])
+        if labels is not None and labels.key != "access" and labels.key in page_meta
+        else None
+    )
 
     # AC4: new sub-pages, named "<Parent name> (<Sub-topic>)", inheriting
     # access/tags/coordinates -- never wider access than the parent, which
@@ -1595,7 +1635,9 @@ def compute_apply(
 
         sub_uid = generate_uid()
         sub_name_part = group.name if group is not None else group_key
-        sub_name = f"{parent_name} ({sub_name_part})"
+        sub_name = _public(f"{parent_name} ({sub_name_part})", sub_uid)
+        if not sub_name:
+            continue
         description = group.description if group is not None else ""
         body_with_breadcrumb = apply_breadcrumb(body_with_footnotes, parent_uid, parent_name)
 
@@ -1616,6 +1658,7 @@ def compute_apply(
             provenance_scope=_str_field(page_meta, "provenance_scope"),
             claimed_scope=_str_field(page_meta, "claimed_scope"),
             subject=_str_field(page_meta, "subject"),
+            page_label=parent_label,
         )
         # AC4: the child's `parent:` link (page_relations.py's new-shape
         # relation, via="split") -- WikiEntity itself carries no `parent`
@@ -1694,8 +1737,12 @@ def compute_apply(
                 source_uid=parent_uid,
                 plan_id=plan_id,
             )
+            new_uid = generate_uid()
+            name = _public(name, new_uid)
+            if not name:
+                continue
             entity = WikiEntity(
-                uid=generate_uid(),
+                uid=new_uid,
                 type=parent_type,
                 name=name,
                 access=parent_access,
@@ -1715,6 +1762,7 @@ def compute_apply(
                 provenance_scope=_str_field(page_meta, "provenance_scope"),
                 claimed_scope=_str_field(page_meta, "claimed_scope"),
                 subject=_str_field(page_meta, "subject"),
+                page_label=parent_label,
             )
             rendered = entity.render()
             schema_issue = _schema_validation_issue(rendered, declared_types, name)
@@ -1761,7 +1809,7 @@ def compute_apply(
             issues.append(PlanIssue("move-target-inactive", target_uid))
             continue
         # AC2: a HARD refusal, with no write, never a warning.
-        widening = access_widening_reason(page_meta, target_meta)
+        widening = access_widening_reason(page_meta, target_meta, labels_of(config))
         if widening:
             issues.append(PlanIssue("move-target-access-wider", f"{target_uid}: {widening}"))
             continue
@@ -1827,7 +1875,7 @@ def compute_apply(
             if is_inactive_relation_target(alias_target_meta):
                 issues.append(PlanIssue("alias-move-target-inactive", alias_target_uid))
                 continue
-            alias_widening = access_widening_reason(page_meta, alias_target_meta)
+            alias_widening = access_widening_reason(page_meta, alias_target_meta, labels_of(config))
             if alias_widening:
                 issues.append(
                     PlanIssue(
@@ -1971,8 +2019,12 @@ def compute_apply(
                 source_uid=parent_uid,
                 plan_id=plan_id,
             )
+            new_uid = generate_uid()
+            name = _public(name, new_uid)
+            if not name:
+                continue
             entity = WikiEntity(
-                uid=generate_uid(),
+                uid=new_uid,
                 type=shared_content_page_type,
                 name=name,
                 access=parent_access,
@@ -1988,6 +2040,7 @@ def compute_apply(
                 provenance_scope=_str_field(page_meta, "provenance_scope"),
                 claimed_scope=_str_field(page_meta, "claimed_scope"),
                 subject=_str_field(page_meta, "subject"),
+                page_label=parent_label,
             )
             rendered = entity.render()
             schema_issue = _schema_validation_issue(rendered, shared_declared_types, name)
@@ -2169,6 +2222,8 @@ def compute_apply(
             new_meta["aliases"] = remaining_aliases
         else:
             new_meta.pop("aliases", None)
+    # athenaeum#4490: a pointer on the page stays on it.
+    new_parent_body = keep_pointers(parent_core, new_parent_body)
     new_parent_text = render_frontmatter(new_meta) + "\n" + new_parent_body
 
     return ComputedApply(
@@ -2799,6 +2854,9 @@ def write_apply(
             _remove_journal(store, location=location)
             raise
         break
+
+    for sp in computed.sub_pages:
+        carry_put_back(store, [clear_page_ref(plan.uid)], sp.uid, sp.text)
 
     # athenaeum#3225: a screened write may store a version other than the text given
     # (a private value replaced by a vault pointer). The post-write checks compare the

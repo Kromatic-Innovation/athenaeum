@@ -276,6 +276,7 @@ migrate_ledger_merge 6 routines
 models 0 foundation
 name_collisions 6 routines
 name_embeddings 5 recall
+name_mentions 2 policy
 name_structure 6 routines
 never_ingest 2 policy
 note_corrections 6 routines
@@ -288,7 +289,9 @@ owner_page 6 routines
 owner_settings 1 settings
 page_decompose 6 routines
 page_description 6 routines
+page_labels 2 policy
 page_merge 0 foundation
+page_names 6 routines
 page_recompile 6 routines
 page_recompile_apply 6 routines
 page_recompile_generic 6 routines
@@ -317,6 +320,7 @@ precedence 0 foundation
 preload 0 foundation
 prior_rulings 4 records
 privacy_decide 6 routines
+privacy_questions 6 routines
 privacy_rules 2 policy
 privacy_settle 6 routines
 progress 0 foundation
@@ -446,6 +450,7 @@ storage.place 3 storage
 storage.placement 3 storage
 storage.raw_hold 3 storage
 storage.registry 3 storage
+storage.restore_value 3 storage
 storage.routing 3 storage
 storage.runlock 3 storage
 storage.scan 3 storage
@@ -473,6 +478,7 @@ store_intake_dispatch 6 routines
 store_links 4 records
 store_reviews 4 records
 store_rights 3 access
+stricter_note 6 routines
 structured_upsert 6 routines
 stuck_ledger 4 records
 subject_population 6 routines

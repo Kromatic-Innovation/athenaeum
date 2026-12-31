@@ -526,6 +526,9 @@ def record_model_access_failure(
     entry = ledger.get(raw.ref)
     if not isinstance(entry, dict) or entry.get("hash") != content_hash:
         entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
+    guard = getattr(raw, "note_guard", None)
+    if guard is not None and guard.restricted:
+        detail = None  # athenaeum#4490: this list is committed
     entry["no_model"] = {"at": at, "error": error, "detail": detail}
 
 

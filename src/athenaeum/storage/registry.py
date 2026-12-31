@@ -302,26 +302,14 @@ def canonical_ledger(name: str) -> str:
     return name
 
 
-#: The name of a vault record, at any depth, in either of its two layouts: the unowned
-#: ``sensitivity/<class>/<record id>.md`` the value-routing writers use
-#: (:data:`athenaeum.storage.screen.VAULT_RECORD_DIR`), and the page-owned
-#: ``records/<page type>/<uid>/<record id>.md``
-#: (:func:`athenaeum.storage.screen.owner_record_key`, athenaeum#3664). The owned form ends
-#: in ``.md``, which a transaction vault version (``records/<type>/<uid>/<content hash>``,
-#: no suffix) never does, so the two never match each other. A record is a private value by
-#: design and is never screened when a declared vault location holds it; one written where
-#: no namespace owns it (a vault directory that is not a declared location of the store
-#: that owns the tree) gets the same treatment instead of the undeclared ``verify`` that
-#: would refuse every record (athenaeum#3225).
-VAULT_RECORD_NAME = re.compile(
-    r"(?:^|/)(?:sensitivity/[A-Za-z0-9_-]+|records/[A-Za-z0-9_-]+/(?:[0-9a-f]{8}|[0-9a-f]{16}))"
-    r"/[0-9a-f]{32}\.md$"
-)
-
-
-def is_vault_record_name(name: str) -> bool:
-    """Whether *name* is a vault record in either layout (:data:`VAULT_RECORD_NAME`)."""
-    return VAULT_RECORD_NAME.search(name) is not None
+#: The name of a vault record, at any depth: ``sensitivity/<class>/<record id>.md``
+#: (:data:`athenaeum.storage.screen.VAULT_RECORD_DIR`). It ends in ``.md``, which a
+#: transaction vault version (``records/<type>/<uid>/<content hash>``, no suffix) never does.
+#: A record is a private value by design and is never screened when a declared vault location
+#: holds it; one written where no namespace owns it (a vault directory that is not a declared
+#: location of the store that owns the tree) gets the same treatment instead of the undeclared
+#: ``verify`` that would refuse every record (athenaeum#3225).
+VAULT_RECORD_NAME = re.compile(r"(?:^|/)sensitivity/[A-Za-z0-9_-]+/[0-9a-f]{32}\.md$")
 
 
 def privacy_treatment(namespace: str, name: str) -> str:
@@ -1407,6 +1395,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         owners=(
             "store_access.py:DECLARATION_RELPATH",
         ),
+    ),
+    ArtifactDeclaration(
+        name="store-settings-record",
+        persistence_class="config",
+        operational_scope=None,
+        location="knowledge root (wiki/_store/settings-seen)",
+        source_ref="storage/config_file.py note_settings (issue athenaeum#4552)",
+        face="store",
+        namespace="config",
+        anchor="knowledge-root",
+        path="wiki/_store/settings-seen",
+        names=("_store/settings-seen", "wiki/_store/settings-seen"),
+        owners=("storage/local.py:SETTINGS_RECORD_RELPATH",),
     ),
     ArtifactDeclaration(
         name="store-review-criteria",
@@ -2990,6 +2991,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="writers_lock",
         anchor="cache",
         path="writers.lock",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="note-cards",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="stricter_note.py NoteGuard._records, storage.local kind note_cards (athenaeum#4490) — which card each note still waiting in raw/ has: one <digest of its full path>.json with the card id, a digest and length of the note, and the questions about it. No text of a note but its own questions",
+        face="local",
+        kind="note_cards",
+        anchor="cache",
+        path="note-cards",
+        shape="dir",
         private=True,
     ),
     ArtifactDeclaration(

@@ -215,6 +215,9 @@ def _everything(root: Path) -> dict[str, str]:
         # the attribution key is made at random for each install
         if name in ("athenaeum.yaml", "principals.yaml", "excluded/_attribution/_key"):
             continue
+        # names the sections of athenaeum.yaml, which differ between the two stores
+        if name == "wiki/_store/settings-seen":
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if name.startswith("raw/"):
             text = strip_label(text, jsonl=name.endswith(".jsonl"))[0]
