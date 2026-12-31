@@ -261,7 +261,7 @@ def join_identifier(
 
     uid = _uid_of(read_bounce_record(person))
     # athenaeum#4550: the mark can be on another record that lists the address.
-    listing = read_person_records(resolve_contact_records(contacts_root, identifier))
+    listing = read_person_records(resolve_contact_records(contacts_root, identifier, filing=True))
     marked = is_bounced_identifier(listing, identifier, as_of)
     if uid is None:
         return BounceJoin(
@@ -357,7 +357,7 @@ def deliverability_for_page(
     if uid is None:
         return []
 
-    records = ExcludedRecordIndex(contacts_root).records_of(uid)
+    records = ExcludedRecordIndex(contacts_root, filing=True).records_of(uid)
     meta = read_person_records(records)  # a mark on any of them counts for the address
     first: dict[str, tuple[str, Path]] = {}
     for record in records:

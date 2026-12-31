@@ -1985,9 +1985,10 @@ class ExcludedRecordIndex:
         # athenaeum#3995: which keys each path is listed under, so a rewrite can
         # drop the keys it removed without walking every key.
         self._keys_of: dict[Path, set[tuple[bool, str]]] = {}
-        # athenaeum#4550: whom each record without a uid of its own may be about.
+        # athenaeum#4550: :func:`named_for` of each record without a uid it can answer with.
         self._named: dict[Path, str] = {}
         self._by_name: dict[str, list[Path]] = {}
+        self._broken_text: dict[Path, str] = {}
         self._unreadable: list[Path] = []
         self._loaded = False
 
@@ -2157,7 +2158,7 @@ class ExcludedRecordIndex:
         return [p for p in self._by_uid.get(wanted, ()) if _present(p)]
 
     def named_after(self, uid: str) -> list[Path]:
-        """The records without a readable uid that :func:`named_for` says are *uid*'s."""
+        """The records whose :func:`named_for` is *uid*; with ``""`` those that are broken."""
         self._ensure_loaded()
         return [path for path in self._by_name.get(uid, ()) if _present(path)]
 
@@ -2168,9 +2169,30 @@ class ExcludedRecordIndex:
         if not wanted:
             return []
         found = self.all_by_uid(wanted)
-        return found + [path for path in self.named_after(wanted) if path not in found]
+        found += [path for path in self.named_after(wanted) if path not in found]
+        if not self.named_after(""):
+            return found
+        listed = [v for path in found for v in identifiers_on_record(read_bounce_record(path))]
+        return found + [path for path in self.broken_about(wanted, listed) if path not in found]
+
+    def broken_about(self, uid: str, identifiers: Iterable[str] = ()) -> list[Path]:
+        """The records whose fields cannot be read and that have *uid*, as a word, or one of
+        *identifiers* anywhere in them, or are called after *uid*."""
+        wanted = {normalize_identifier(value) for value in identifiers} - {""}
+        word = re.compile(rf"(?<![\w-]){re.escape(uid)}(?![\w-])") if uid else None
+        found = []
+        for path in self.named_after(""):
+            text = self._broken_text.get(path)
+            if text is None:
+                text = self._broken_text[path] = _read_page_text(path)
+            if (word is not None and (word.search(text) or path.stem == uid)) or (
+                wanted and wanted & _values_in(text)
+            ):
+                found.append(path)
+        return found
 
     def _name(self, path: Path, named: str | None) -> None:
+        self._broken_text.pop(path, None)
         before = self._named.pop(path, None)
         if before is not None:
             self._by_name[before].remove(path)
@@ -4903,20 +4925,25 @@ def _indexed_record_for_uid(index: ExcludedRecordIndex, uid: str) -> Path | None
     return matches[0]
 
 
-#: The line that names the person in a record whose fields do not parse.
-_UID_LINE = re.compile(r"""^uid:[ \t]*["']?([^\s"'#]+)""", re.MULTILINE)
-
-
 def named_for(path: Path, meta: Mapping[str, Any]) -> str | None:
-    """Whom the record at *path* is about when *meta*, its fields, has no uid; else ``None``.
-
-    The uid that stands in it when its fields do not parse, or else the name of the file:
-    ``<uid>.md`` is the person's.
-    """
+    """The person a record without a uid is about when its file is called ``<uid>.md``: the name
+    of the file at *path*. ``None`` when *meta*, its fields, has a uid, and ``""`` when the
+    fields cannot be read, so that nobody knows (:meth:`ExcludedRecordIndex.broken_about`)."""
     if _normalize_frontmatter_uid(meta.get("uid")):
         return None
-    said = None if meta else _UID_LINE.search(_read_page_text(path)[:4000])
-    return path.stem if said is None else said[1]
+    return "" if _is_broken(path, meta) else path.stem
+
+
+def _is_broken(path: Path, meta: Mapping[str, Any]) -> bool:
+    """Whether there is text at *path* and no field could be read from it."""
+    return not meta and _present(path) and bool(_read_page_text(path).strip())
+
+
+def _values_in(text: str) -> set[str]:
+    """The addresses and numbers in *text*, as identifiers are compared."""
+    from athenaeum.sensitivity import email_matches, phone_matches
+
+    return {normalize_identifier(hit.value) for hit in (*email_matches(text), *phone_matches(text))}
 
 
 def person_records(
@@ -4925,7 +4952,7 @@ def person_records(
     """EVERY contact record of the person *uid*, in scan order (athenaeum#4550).
 
     One person can have several, and any of them can say that they are not to be mailed. A
-    record that cannot be read and may be theirs is among them (:func:`named_for`). *index*:
+    record that cannot be read and may be theirs is among them. *index*:
     one already built over *contacts_root*; else the surface is scanned once.
 
     Looked up as the owner, and each record is read to compare its uid. A reader that reads
@@ -4943,7 +4970,7 @@ def person_records(
 def _is_about(path: Path, meta: Mapping[str, Any], uid: str) -> bool:
     """Whether the record at *path*, with the fields *meta*, is (still) *uid*'s."""
     said = _normalize_frontmatter_uid(meta.get("uid")) or named_for(path, meta)
-    return said == _normalize_frontmatter_uid(uid)
+    return said in ("", _normalize_frontmatter_uid(uid))  # one that is broken may be theirs
 
 
 def read_person_records(
@@ -4959,7 +4986,7 @@ def read_person_records(
     counts, a closed address is closed, and lists are joined. When one cannot be read, nobody
     knows what it says about mail, so the person is not to be mailed. The reason says which
     file it is only with *name_files*, for a caller who is given the contact details: the name
-    of such a file is made from an address. The log names it always.
+    of such a file is made from an address. The log names it always, once.
 
     With *uid*, a record that is not that person's any more is left out. *known*: records the
     caller has read already. Each other one is read once, under the caller's right.
@@ -4969,14 +4996,22 @@ def read_person_records(
         meta = known[path] if known and path in known else read_bounce_record(path)
         if uid is not None and not _is_about(path, meta, uid):
             continue
-        if not meta and _present(path):
-            log.warning("contact record %s cannot be read; repair it", path.name)
+        if _is_broken(path, meta):
+            if path not in _BROKEN_TOLD:
+                _BROKEN_TOLD.add(path)
+                log.warning("contact record %s cannot be read; repair it", path.name)
             which = f" ({path.name})" if name_files else ""
             why = f"a contact record of this person cannot be read{which}; repair it"
             meta = {DO_NOT_EMAIL_FIELD: {"value": True, "source": "athenaeum", "reason": why}}
         joined = _with_record(joined, meta) if joined else dict(meta)
     return joined
 
+
+#: The broken records the log has named, in this process.
+_BROKEN_TOLD: set[Path] = set()
+
+#: The end of a record's own ``identifier``, at the top of it.
+_OWN_CLOSE = ("valid_until", "bounce_diagnostic", "reason")
 
 #: What a record says of each of its addresses, as a list of entries with an ``identifier``.
 _ENTRIES_PER_ADDRESS = (
@@ -4988,8 +5023,8 @@ _ENTRIES_PER_ADDRESS = (
 
 def _with_record(joined: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
     """*joined* with what *meta*, another record of the same person, says."""
+    joined, meta = _close_as_entry(joined), _close_as_entry(meta)
     out = dict(joined)
-    own = own_record_fields(joined) | own_record_fields(meta)
     for name, value in meta.items():
         there = out.get(name)
         if name == DO_NOT_EMAIL_FIELD:
@@ -5004,11 +5039,24 @@ def _with_record(joined: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]
             out[name] = sorted(entries, key=lambda entry: _reads_first(name, entry))
         elif isinstance(there, Mapping) and isinstance(value, Mapping):
             out[name] = _with_keys(there, value)
-        elif isinstance(there, list) or isinstance(value, list) or name not in own:
+        elif isinstance(there, list) or isinstance(value, list) or name in CONTACT_DATA_FIELDS:
             known = {normalize_identifier(str(item)) for item in _listed(there)}
             out[name] = _listed(there) + [
                 item for item in _listed(value) if normalize_identifier(str(item)) not in known
             ]
+    return out
+
+
+def _close_as_entry(meta: dict[str, Any]) -> dict[str, Any]:
+    """*meta* with the end at its top, which is about its own ``identifier`` only, as an entry
+    for that address: beside another record it would be about the wrong one."""
+    identifier = str(meta.get("identifier") or "").strip()
+    if not identifier or meta.get("valid_until") is None:
+        return meta
+    out = {name: value for name, value in meta.items() if name not in _OWN_CLOSE}
+    entry = {name: meta[name] for name in (*_OWN_CLOSE, "source", "observed_at") if name in meta}
+    entries = [e for e in _listed(meta.get(IDENTIFIER_VALIDITY_FIELD) or []) if e]
+    out[IDENTIFIER_VALIDITY_FIELD] = [*entries, {"identifier": identifier, **entry}]
     return out
 
 
@@ -6540,8 +6588,9 @@ class IdentifierFacts:
 
     ``ambiguous`` marks an address listed by MORE THAN ONE record — legitimate
     (a shared family or role address) but not resolvable to a single person.
-    The facts returned are the FIRST matching record's, matching
-    :meth:`ExcludedRecordIndex.by_identifier`'s first-wins posture; the flag is
+    ``uid`` is the FIRST matching record's, matching
+    :meth:`ExcludedRecordIndex.by_identifier`'s first-wins posture; the marks are
+    those of every person who has the address (athenaeum#4550); the flag is
     what lets a caller that must not guess (identity resolution) refuse, while
     a caller that only needs deliverability proceeds.
     """
@@ -6803,22 +6852,30 @@ def _facts_for_identifier(
     object, since the caller may be resolving each uid through either one.
     """
     matches = index.all_by_identifier(identifier)
-    if not matches:
+    broken = index.broken_about("", [identifier])
+    if not matches and not broken:
         # Stated, not inferred: `known=False` with every fact field unset. This
         # is NOT "no marks against them".
         return IdentifierFacts(identifier=identifier, known=False)
-    record_path = matches[0]
-    first = read_bounce_record(record_path)
-    uid = str(first.get("uid", "")).strip() or None
-    # An address can be on several records, and its person can have others without it.
-    own = index.records_of(uid) if uid is not None else []
-    every = [*matches, *(path for path in own if path not in matches)]
-    meta = read_person_records(every, known={record_path: first}, name_files=True)
+    # athenaeum#4550: the address can be on the records of several people, and each of them
+    # can have others without it. A mark on any of those, or on their pages, counts.
+    known = {path: read_bounce_record(path) for path in matches}
+    uids = dict.fromkeys(
+        _normalize_frontmatter_uid(meta.get("uid")) or named_for(path, meta) or ""
+        for path, meta in known.items()
+    )
+    own = [path for uid in uids for path in index.records_of(uid)]
+    meta = read_person_records(dict.fromkeys([*matches, *own, *broken]), known=known)
     page_frontmatter: dict[str, Any] | None = None
-    if uid is not None and locate is not None:
-        page_path = locate(uid)
-        if page_path is not None:
-            page_frontmatter = read_bounce_record(page_path)
+    for page_path in [locate(uid) for uid in uids if uid] if locate is not None else []:
+        if page_path is None or _do_not_email_from_page(page_frontmatter).marked:
+            continue
+        found = read_bounce_record(page_path)
+        if page_frontmatter is None or _do_not_email_from_page(found).marked:
+            page_frontmatter = found
+    record_path = matches[0] if matches else None
+    first = known[matches[0]] if matches else {}
+    uid = str(first.get("uid", "")).strip() or None
     return IdentifierFacts(
         identifier=identifier,
         known=True,

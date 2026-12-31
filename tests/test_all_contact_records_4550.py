@@ -23,6 +23,7 @@ from tests.privacy_support import (
     Model,
     compile_store,
     opened,
+    page,
     seed,
 )
 
@@ -142,7 +143,112 @@ def test_a_record_that_cannot_be_read_does_not_answer_that_mail_is_allowed(
         state = reader(root, store, tmp_path)
     assert state.marked and "cannot be read" in state.reason
     # The name of the file is made from an address: only who is given those sees it.
-    assert (name in state.reason) is (reader not in (_withheld, _many))
+    assert (name in state.reason) is (reader not in (_withheld, _many, _by_address))
+
+
+@pytest.mark.parametrize("reader", READERS.values(), ids=READERS)
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'---\n"uid": {PERSON_UID}\nname: [Ada\n---\n',
+        f"---\nuid : {PERSON_UID}\nname: [Ada\n---\n",
+        f"---\n  uid: {PERSON_UID}\n name: [Ada\n---\n",
+        f"---\n{{uid: {PERSON_UID}, name: [Ada\n---\n",
+        f"---\n- uid: {PERSON_UID}\nname: Ada\n---\n",
+        f"---\nnote: {'x' * 5000}\nuid: {PERSON_UID}\nname: [Ada\n---\n",
+        f"---\nname: [Ada\nemails: {ADDRESSES[1].upper()}\n---\n",
+    ],
+    ids=["quoted", "space", "indented", "braces", "list", "far-down", "address-only"],
+)
+def test_a_broken_record_is_hers_however_it_says_so(
+    root: Path, tmp_path: Path, reader: Callable[..., Any], text: str
+) -> None:
+    three(root, "none")
+    (root / "vault" / "b-more.md").write_text(text, encoding="utf-8")
+    with opened(root) as store:
+        state = reader(root, store, tmp_path)
+    assert state.marked and "cannot be read" in state.reason
+
+
+def test_a_broken_record_is_told_of_once(
+    root: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    three(root, "none")
+    (root / "vault" / "b-more.md").write_text(BROKEN, encoding="utf-8")
+    with opened(root) as store:
+        for reader in (*READERS.values(), *READERS.values()):
+            reader(root, store, tmp_path)
+    assert caplog.text.count("b-more.md cannot be read") == 1
+
+
+def test_an_address_only_a_broken_record_has_is_not_answered_as_a_stranger(root: Path) -> None:
+    record(root, NAMES[0], uid=PERSON_UID, emails=[ADDRESSES[0]])
+    broken = f"---\nname: [Kit\nemails: {ADDRESSES[1]}\n---\n"
+    (root / "vault" / "kit.md").write_text(broken, encoding="utf-8")
+    with opened(root) as store:
+        ((_, facts), (_, other)) = pii.read_identifier_facts(
+            store, load_config(root), [ADDRESSES[1], ADDRESSES[2]],
+            reader=store.content_reader(), surface_class="pii",
+        )  # fmt: skip
+    assert facts.known and facts.do_not_email.marked and "kit" not in facts.do_not_email.reason
+    assert not other.known
+
+
+def test_a_file_that_is_not_text_does_not_stop_the_bounce_marks_of_others(root: Path) -> None:
+    three(root, "none")
+    (root / "vault" / "zz.md").write_bytes(b"\xff\xfe\x00")
+    (root / "vault" / "a.md").write_bytes(b"\xff\xfe\x00")
+    found = bounce_join.deliverability_for_page(root / "wiki" / PERSON_PAGE, root / "vault")
+    assert [d.identifier for d in found] == ADDRESSES
+
+
+def test_two_addresses_that_bounced_before_anybody_had_them_stay_closed(root: Path) -> None:
+    """Each record is a bounce mark's own, with the address and its end at the top."""
+    for name, address in zip(NAMES, ADDRESSES[:2], strict=False):
+        record(root, name, uid=PERSON_UID, identifier=address, emails=[address],
+               valid_until="2020-01-01", bounce_diagnostic="550", source="a note")  # fmt: skip
+    record(root, NAMES[2], uid=PERSON_UID, identifier=ADDRESSES[2], emails=[ADDRESSES[2]])
+    with opened(root) as store:
+        read = by_read_entity(root, store, include_excluded=True)
+        facts = pii.read_identifier_facts(
+            store, load_config(root), ADDRESSES, reader=store.content_reader(), surface_class="pii"
+        )
+        closed = [fact.validity is not None and fact.validity.closed for _, fact in facts]
+    joined = bounce_join.deliverability_for_page(root / "wiki" / PERSON_PAGE, root / "vault")
+    assert read.contact == {"emails": ADDRESSES}
+    assert [v.closed for v in read.validity["emails"]] == [True, True, False]
+    assert [v.reason for v in read.validity["emails"]] == ["550", "550", None]
+    assert closed == [d.hard_bounced for d in joined] == [True, True, False]
+
+
+@pytest.mark.parametrize("where", ["record", "other-record", "page"])
+def test_an_address_of_two_people_is_marked_when_either_is(root: Path, where: str) -> None:
+    """The second person's mark counts wherever it is."""
+    joe, shared = "aaaa0003", "office@home.example.com"
+    mark = {"do_not_email": {"value": True, "reason": "asked us"}}
+    (root / "wiki" / f"{joe}-joe.md").write_text(
+        page(joe, "person", "Joe Brown").replace(
+            "type:", "do_not_email: true\ntype:" if where == "page" else "type:"
+        ),
+        encoding="utf-8",
+    )
+    record(root, "a-ada.md", uid=PERSON_UID, emails=[shared])
+    record(root, "b-joe.md", uid=joe, emails=[shared], **(mark if where == "record" else {}))
+    more = mark if where == "other-record" else {}
+    record(root, "c-joe.md", uid=joe, emails=[ADDRESSES[2]], **more)
+    with opened(root) as store:
+        ((_, facts),) = pii.read_identifier_facts(
+            store, load_config(root), [shared], reader=store.content_reader(), surface_class="pii"
+        )
+        ada = by_read_entity(root, store, include_excluded=True)
+    assert facts.do_not_email.marked and facts.ambiguous and facts.uid == PERSON_UID
+    assert not ada.do_not_email.marked
+
+
+def test_the_first_record_counts_when_a_field_of_the_owner_differs() -> None:
+    first, second = {"uid": "u", "role": "chair", "tags": ["a"]}, {"role": "guest", "tags": ["b"]}
+    joined = pii._with_record(first, {"uid": "u", **second, "note": "n"})
+    assert joined == {"uid": "u", "role": "chair", "tags": ["a", "b"], "note": "n"}
 
 
 def test_a_broken_record_of_somebody_else_changes_nothing(root: Path, tmp_path: Path) -> None:

@@ -138,7 +138,7 @@ class _CachedRecord:
     identifier_hmacs: tuple[str, ...] | None
     #: Whether the record holds a do-not-email mark (athenaeum#4229).
     do_not_email: bool = False
-    #: Whom a record without a uid may be about (:func:`athenaeum.pii.named_for`).
+    #: :func:`athenaeum.pii.named_for` of a record without a uid: ``""`` when it is broken.
     named: str | None = None
 
 
@@ -298,7 +298,7 @@ def _read_cache(
             stamp_raw, uid_raw, hmacs_raw, marked_raw, named_raw = entry
             if not isinstance(marked_raw, bool):
                 raise ValueError("bad mark")
-            if not isinstance(named_raw, str) or bool(named_raw) == bool(uid_raw):
+            if not isinstance(named_raw, str) or (named_raw and uid_raw):
                 raise ValueError("bad name")
             if not isinstance(rel, str):
                 raise ValueError("bad key")
@@ -320,7 +320,7 @@ def _read_cache(
                     uid_raw or None,
                     None if hmacs_raw is None else tuple(hmacs_raw),
                     marked_raw,
-                    named_raw or None,
+                    None if uid_raw else named_raw,
                 ),
             )
         return records
