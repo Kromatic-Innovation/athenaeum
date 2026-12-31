@@ -39,6 +39,7 @@ __all__ = [
     "STRICTER_NOTE",
     "QUESTION_PREFIX",
     "POINTER_REFUSED",
+    "PAGE_NOT_WRITTEN",
     "labels_of",
     "may_join",
     "parse_labels",
@@ -50,6 +51,8 @@ STRICTER_NOTE = "stricter-note"
 QUESTION_PREFIX = f"{STRICTER_NOTE}-question:"
 #: The stuck-ledger reason for a note whose pointer a page refused.
 POINTER_REFUSED = "PointerRefused"
+#: The stuck-ledger reason for a note whose page could not be written.
+PAGE_NOT_WRITTEN = "PageNotWritten"
 
 log = logging.getLogger(__name__)
 

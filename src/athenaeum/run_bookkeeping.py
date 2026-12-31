@@ -47,7 +47,7 @@ from athenaeum.config_core import resolve_cache_dir
 from athenaeum.models import RawFile
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import NameVectorCache
-from athenaeum.page_labels import POINTER_REFUSED
+from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
 from athenaeum.provider import names_model_access_error
 from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
@@ -286,13 +286,14 @@ def record_unplaced(
     the list the live loop holds; without it the list is read and written here."""
 
     def wait(entries: dict[str, dict[str, Any]], raw: Any) -> None:
-        if getattr(getattr(raw, "note_guard", None), "page_refused", False):
+        problem = getattr(getattr(raw, "note_guard", None), "page_problem", None)
+        if problem in ("refused", "file"):
             # A page that will not take the line is not the private location being away:
             # counted like any failure, and the note is set aside in the end.
             crossed = record_stuck_failure(
                 entries,
                 raw,
-                error=POINTER_REFUSED,
+                error=POINTER_REFUSED if problem == "refused" else PAGE_NOT_WRITTEN,
                 action=None,
                 threshold=librarian_stuck_file_threshold(ctx.config),
                 now=ctx.now,
@@ -310,7 +311,7 @@ def record_unplaced(
         record_stuck_failure(
             entries,
             raw,
-            error="NotPlacedError",
+            error=PAGE_NOT_WRITTEN if problem == "full" else "NotPlacedError",
             action=None,
             threshold=sys.maxsize,
             now=ctx.now,

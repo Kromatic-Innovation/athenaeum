@@ -1727,7 +1727,7 @@ def _resolve_value_refs(
     """
     from athenaeum.corrections import description_value_views
     from athenaeum.storage import load_config
-    from athenaeum.stricter_note import card_views, note_names
+    from athenaeum.stricter_note import card_views, note_names, question_card
 
     knowledge_root = store.directory("wiki", location=location).parent
     # The values are read through *store*: the store is the knowledge root, for its
@@ -1739,7 +1739,17 @@ def _resolve_value_refs(
         payload = item.get("payload")
         description = payload.get("description") if isinstance(payload, dict) else None
         source = payload.get("source") if isinstance(payload, dict) else None
-        # athenaeum#4490: a caller of this machine is told which note a question is from.
+        # athenaeum#4490: by the source, since a listing without pointers has none left.
+        if include_sensitive and isinstance(source, str) and source.startswith(QUESTION_PREFIX):
+            config = config or storage.root_config(store)
+            card = question_card(source, store, config, vault_read_allowed=vault_read_allowed)
+            if card:
+                replaced = _replace_in_strings(item, card, "")
+                assert isinstance(replaced, dict)
+                item = items[position] = replaced
+                payload = item.get("payload")
+                description = payload.get("description") if isinstance(payload, dict) else None
+        # A caller of this machine is told which note a question is from.
         if shown_as is None and isinstance(source, str) and source.startswith(QUESTION_PREFIX):
             config = config or storage.root_config(store)
             names = note_names(source, store, config)

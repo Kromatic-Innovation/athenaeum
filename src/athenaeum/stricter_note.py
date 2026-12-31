@@ -18,6 +18,7 @@ Layering: tier 6 (routines).
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -60,6 +61,7 @@ from athenaeum.storage import (
     note_card_text,
     note_pointer,
     placeholder_spans,
+    pointer_view,
     read_file,
     refuse_read_only_write,
 )
@@ -86,11 +88,15 @@ __all__ = [
     "takes_unlabelled",
     "QUESTION_PREFIX",
     "note_names",
+    "ledger_ref",
+    "question_card",
 ]
 
 log = logging.getLogger(__name__)
 
 _ID_TRIES = 64
+#: A disk that is full or read-only says nothing about a page: the note waits it out.
+_FULL_DISK = (errno.ENOSPC, errno.EDQUOT, errno.EROFS)
 #: The heading of the card under which the note's own name stands.
 _NOTE_FILE = "Note file"
 #: What a log line says in place of a name that only a stricter note gave.
@@ -178,8 +184,11 @@ class NoteGuard:
         self._written: str | None = None
         #: Set when the card could not be written, so that the run backs off the note.
         self.unplaced = False
-        #: Set when a page would not take the pointer: tried a limited number of times.
-        self.page_refused = False
+        #: Why a page did not take the pointer, when the private location is not at
+        #: fault: ``"refused"`` or ``"file"`` (tried a limited number of times), or
+        #: ``"full"`` (a full or read-only disk, waited for).
+        self.page_problem: str | None = None
+        self._named = False
 
     def accepts(self, page_text: str) -> bool:
         return may_join(self.found.label, self.labels.of(page_text), self.labels.order)
@@ -253,6 +262,7 @@ class NoteGuard:
                 earlier = dict.fromkeys(record.get("questions", []))
                 self._questions = {**earlier, **self._questions}
                 self._id = str(record["id"])
+                self._named = self._named or bool(record.get("named"))
                 return self._id
             rules = [default_rule(), *active_rules(self._config)]
             for _attempt in range(_ID_TRIES):
@@ -277,6 +287,7 @@ class NoteGuard:
             "sha": _digest(note),
             "length": len(note),
             "questions": list(self._questions),
+            "named": self._named,
         }
         self._records().put(self._record_name(), json.dumps(row).encode("utf-8"))
 
@@ -304,13 +315,26 @@ class NoteGuard:
             self._records().delete(self._record_name())
 
     def _card_text(self) -> str:
-        if not self._questions:
-            return self._text
-        listed = "\n".join(self._questions)
-        return (
-            f"{self._text.rstrip()}\n\n## Questions about this note\n\n{listed}\n"
-            f"\n## {_NOTE_FILE}\n\n{self.ref}\n"
-        )
+        text = self._text
+        if self._questions:
+            listed = "\n".join(self._questions)
+            text = f"{text.rstrip()}\n\n## Questions about this note\n\n{listed}\n"
+        if self._questions or self._named:
+            text = f"{text.rstrip()}\n\n## {_NOTE_FILE}\n\n{self.ref}\n"
+        return text
+
+    def public_name(self) -> str:
+        """What a file that is kept or committed calls this note: its own ref, or, for a
+        note with a stricter label, the name of its card, which holds the ref.
+
+        Raises:
+            NotPlacedError: the note could not be kept privately.
+        """
+        if not self.restricted:
+            return self.ref
+        self._named = True
+        self.place()
+        return f"{QUESTION_PREFIX}{self._card_id()}"
 
     def move_to(self, location: str) -> None:
         """Keep the card through the surface *location* of the store."""
@@ -393,10 +417,17 @@ class NoteGuard:
                     location=self._location,
                 )
             ):
-                self.unplaced = self.page_refused = True
+                self.unplaced, self.page_problem = True, "refused"
                 raise NotPlacedError(f"{self.ref}: the page {path.name} refused the pointer")
             view.pages.put(path.name, new.encode("utf-8"), expect=found.version)
         except (OSError, ValueError, ConflictError, StorageConfigError) as exc:
+            # ``place`` raises its own error, so what is caught here is about the page.
+            # A page that is gone is decided again by the next run.
+            if isinstance(exc, (OSError, UnicodeDecodeError)) and not isinstance(
+                exc, FileNotFoundError
+            ):
+                full = isinstance(exc, OSError) and exc.errno in _FULL_DISK
+                self.unplaced, self.page_problem = True, "full" if full else "file"
             raise NotPlacedError(
                 f"{self.ref}: the pointer could not be written ({type(exc).__name__})"
             ) from None
@@ -426,6 +457,7 @@ class NoteGuard:
             self._questions[
                 f"- page: {item.entity_name}; kind: {item.conflict_type}; {' '.join(said)}"
             ] = None
+        self._named = True
         pointer = self.place()
         # The queue is a file beside the wiki, so it gets no name of the note: only its card
         # says which note it is.
@@ -678,6 +710,34 @@ def ledger_text(guard: NoteGuard | None, text: str) -> str:
         NotPlacedError: the note could not be kept privately.
     """
     return text if guard is None or not guard.restricted else guard.place()
+
+
+def ledger_ref(guard: NoteGuard | None, ref: str) -> str:
+    """The name a ledger keeps for the note *ref* of *guard*.
+
+    Raises:
+        NotPlacedError: the note could not be kept privately.
+    """
+    return ref if guard is None else guard.public_name()
+
+
+def question_card(
+    source: str,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    vault_read_allowed: Callable[[str], bool] | None = None,
+) -> dict[str, str]:
+    """``{what stands for the card: card text}`` for the question whose ``source`` is
+    *source*, when it is from a stricter note and this caller may read its card. It is
+    found by the source, so also in a listing that shows no pointer."""
+    if not source.startswith(QUESTION_PREFIX):
+        return {}
+    pointer = note_pointer(source.removeprefix(QUESTION_PREFIX))
+    shown = card_views(pointer, store, config, vault_read_allowed=vault_read_allowed)
+    if pointer in shown:
+        shown[pointer_view(lambda _name: False)(pointer)] = shown[pointer]
+    return shown
 
 
 def private_ref(guard: NoteGuard | None) -> str | None:

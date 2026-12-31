@@ -2367,8 +2367,6 @@ class VaultSpace:
         handed a value. Each text is marked as :meth:`resolve` marks one, so that a write
         refuses it.
         """
-        from athenaeum.storage.cards import note_card_text
-
         facade = self._facade
         caller = facade._caller()
         if caller.transport == "system" and caller.system_name in _PIPELINE_SYSTEM_CALLERS:
@@ -2380,11 +2378,17 @@ class VaultSpace:
             match = _screen._POINTER_RE.fullmatch(pointer)
             if match is None or match.group(1) != STRICTER_NOTE:
                 continue
-            value = note_card_text(
-                facade, facade._config, location=location, record_id=match.group(2)
-            )
-            if value is not None:
-                shown[pointer] = _screen.REVEALED_MARK + value
+            # Read as :meth:`read` reads a record, through this store's own backend and
+            # after its own check: a directory view would ask every store of the folder.
+            try:
+                raw = facade._locations[location].backend.read(
+                    _screen.unowned_record_key(STRICTER_NOTE, match.group(2))
+                )
+            except (OSError, KeyError, ValueError):
+                continue
+            card = _withheld.card_from(raw.decode("utf-8", "replace"), STRICTER_NOTE)
+            if card is not None and card.value is not None:
+                shown[pointer] = _screen.REVEALED_MARK + card.value
         return shown
 
     def read_check(self) -> VaultReadAsked:

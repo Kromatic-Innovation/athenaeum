@@ -1651,7 +1651,7 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     from athenaeum.intake import count_picked_memories, discover_raw_files
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
-    from athenaeum.page_labels import POINTER_REFUSED
+    from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
     from athenaeum.run_settings import librarian_stuck_file_threshold
     from athenaeum.stuck_ledger import (
         PRIVATE_PAGE_LABELS,
@@ -1680,7 +1680,14 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         and entry.get("last_error") == POINTER_REFUSED
         and entry.get("hash") == stuck_content_hash(raw)
     ]
-    held = [ref for ref in stuck if ref not in private and ref not in refused_line]
+    not_written = [
+        raw.ref
+        for raw in raws
+        if (entry := ledger.get(raw.ref))
+        and entry.get("last_error") == PAGE_NOT_WRITTEN
+        and entry.get("hash") == stuck_content_hash(raw)
+    ]
+    held = [ref for ref in stuck if ref not in {*private, *refused_line, *not_written}]
     refused = machine_failures(ledger, raws)
     waiting = [
         raw.ref
@@ -1725,6 +1732,13 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         fixes.append(
             "make the page named in the log accept the line, or remove the name from the note"
         )
+    if not_written:  # athenaeum#4490
+        set_aside = sum(ref in stuck for ref in not_written)
+        parts.append(
+            f"{len(not_written)} note(s) stay in raw/ because a page could not be written "
+            f"({set_aside} set aside after too many tries)"
+        )
+        fixes.append("make the page named in the log writable, or free space on its disk")
     if waiting:  # athenaeum#4490: never held, so said here or nowhere.
         parts.append(
             f"{len(waiting)} note(s) stay in raw/ because the private location did not take "

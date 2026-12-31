@@ -257,7 +257,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   to a caller who may read the private location. A question such a note raises is listed
   only for that caller, and the queue file calls the note by its card. `metadata.access`
   counts as a label. A page that will not take the pointer gets the note tried a few times
-  and then set aside. Off unless `order`, `unlabelled` and
+  and then set aside, as for a page that cannot be written; a full or read-only disk is
+  waited out. The drop ledger calls the note by its card too. Off unless `order`, `unlabelled` and
   `private_part` are set; before this, `privacy.labels` was refused. See
   [privacy rules](docs/guides/privacy-rules.md) (athenaeum#4490).
 - Eval harness: a layer for privacy decisions that reports how often a private value is

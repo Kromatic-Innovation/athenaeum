@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import subprocess
@@ -36,7 +37,11 @@ from athenaeum.comparator import CompareOutcome
 from athenaeum.config_core import StorageConfigError
 from athenaeum.content_hashing import content_hash
 from athenaeum.decision_digest import queue_digest
-from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions
+from athenaeum.decisions import (
+    collect_unframed_decisions,
+    list_pending_decisions,
+    list_pending_decisions_page,
+)
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.delta import _relpath_for
 from athenaeum.doctor import check_unreadable_labels
@@ -54,7 +59,7 @@ from athenaeum.models import (
     render_frontmatter,
     stamp_tombstone,
 )
-from athenaeum.page_labels import POINTER_REFUSED, QUESTION_PREFIX, may_join
+from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED, QUESTION_PREFIX, may_join
 from athenaeum.page_recompile_apply import access_widening_reason
 from athenaeum.pending_merges import PendingMerge
 from athenaeum.quarantine import quarantine_file, release_quarantine
@@ -1708,3 +1713,109 @@ def test_the_cluster_report_drops_the_name_of_a_file_that_is_gone(tmp_path: Path
     report = resolve_cluster_output_path(store, config=load_config(root))
     [row] = read_cluster_rows(report)
     assert row["member_paths"] == members[:1]
+
+
+#: A raw file name is text of its note too.
+NAMED = "quillfennel"
+
+
+def _committed_history(root: Path) -> str:
+    found = subprocess.run(
+        ["git", "log", "--all", "-p", "--no-renames"], cwd=root, capture_output=True, check=True
+    )
+    return found.stdout.decode("utf-8", "replace")
+
+
+@BOTH
+def test_no_committed_file_names_a_stricter_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    notes = [
+        f"---\naccess: confidential\n---\n\nVantor Mills discussed {SENTINEL}.\n",
+        f"---\naccess: confidential\n---\n\nNothing to keep about {SENTINEL}.\n",
+    ]
+    root = _root(tmp_path, notes)
+    for number, path in enumerate(sorted((root / "raw").rglob("*.md"))):
+        path.rename(path.with_name(f"{path.stem}-{NAMED}{number}.md"))
+
+    def respond(params: dict[str, Any]) -> str:
+        user = params["messages"][0]["content"]
+        return "ESCALATE: Berlin or Paris" if "## Existing page content" in user else "[]"
+
+    _compile_as(root, monkeypatch, batch, respond)
+
+    named = [
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if p.is_file()
+        and p.relative_to(root).parts[0] not in (".git", "raw", "vault")
+        and NAMED.encode() in p.read_bytes()
+    ]
+    assert named == []
+    assert NAMED not in _committed_history(root)
+    # The owner reads which note it was on the card.
+    assert any(NAMED in card.value for card in _cards(root))
+
+
+def test_an_answer_shown_without_pointers_still_shows_the_card_to_its_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path, ["---\naccess: confidential\n---\n\nSomebody wrote in.\n"])
+    _compile_as(root, monkeypatch, False, _classifying(f"{SENTINEL.lower()}@example.com"))
+    [card] = _cards(root)
+    config = load_config(root)
+    hidden = storage.pointer_view(lambda _name: False)
+
+    def listed(**kwargs: Any) -> str:
+        with storage.acting_as(RequestContext.system("cli")):
+            store = storage.open_facade(config, root)
+            page = list_pending_decisions_page(store, shown_as=hidden, **kwargs)
+        return json.dumps(page)
+
+    assert "Note file" in listed(include_sensitive=True)
+    assert "Note file" not in listed(include_sensitive=False)
+    assert "Note file" not in listed(include_sensitive=True, vault_read_allowed=lambda _v: False)
+    monkeypatch.setattr(VaultSpace, "may_read", lambda *_a, **_k: False)
+    assert "Note file" not in listed(include_sensitive=True)
+    assert card.pointer
+
+
+def _page_write_fails(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    def fail(*_args: Any, **_kwargs: Any) -> bool:
+        raise OSError(number, "no")
+
+    monkeypatch.setattr(stricter_note, "admit_page_write", fail)
+
+
+@BOTH
+@pytest.mark.parametrize(
+    ("number", "counted"),
+    [(errno.EACCES, True), (errno.ENOSPC, False)],
+    ids=["refused-by-the-file", "disk-full"],
+)
+def test_a_page_that_cannot_be_written_has_its_own_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, number: int, counted: bool
+) -> None:
+    note = f"---\naccess: confidential\n---\n\nThornhollow heard of {SENTINEL}.\n"
+    root = _root(tmp_path, [note])
+    _page_write_fails(monkeypatch, number)
+    monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", "0")
+    threshold = librarian_stuck_file_threshold(load_config(root))
+    asked: list[str] = []
+
+    def respond(params: dict[str, Any]) -> str:
+        asked.append(params["messages"][0]["content"])
+        return "[]"
+
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: _FakeClient(respond))
+    for _run in range(threshold):
+        run(_store(root), batch_mode=batch)
+
+    [entry] = load_stuck_ledger(_store(root)).values()
+    assert entry["last_error"] == PAGE_NOT_WRITTEN
+    before = len(asked)
+    run(_store(root), batch_mode=batch)
+    assert (len(asked) == before) is counted
+    result = doctor.check_held_notes(_store(root), load_config(root), root / "wiki")
+    assert "could not be written" in result.detail
+    assert "private store" not in result.detail

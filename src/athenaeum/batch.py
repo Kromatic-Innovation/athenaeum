@@ -182,6 +182,7 @@ from athenaeum.stricter_note import (
     keep_off_pages,
     keep_pointers,
     label_rule,
+    ledger_ref,
     ledger_text,
     log_failure,
     note_done,
@@ -1649,6 +1650,7 @@ def process_batch_run(
                         try:  # athenaeum#4490: no stricter text in the ledger
                             _rp_guard = _guard(raw)
                             _rp_rows = [(r, ledger_text(_rp_guard, t)) for r, t in _rp_rows]
+                            _rp_ref = ledger_ref(_rp_guard, raw.ref)
                         except NotPlacedError as exc:
                             log.warning("  %s; the note stays in raw/", exc)
                             st.failed = True
@@ -1656,7 +1658,7 @@ def process_batch_run(
                         for _rp_reason, _rp_excerpt in _rp_rows:
                             drops_mod.record_drop(
                                 facade_for(wiki_dir.parent, config),
-                                raw_ref=raw.ref,
+                                raw_ref=_rp_ref,
                                 content=_rp_excerpt,
                                 stage=drops_mod.DROP_STAGE_OTHER,
                                 reason=_rp_reason,
@@ -2406,6 +2408,7 @@ def process_batch_run(
             try:  # athenaeum#4490: no stricter text in the ledger
                 _rel_guard = _guard(st.raw)
                 _rel_rows = [(r, ledger_text(_rel_guard, t)) for r, t in _rel_rows]
+                _rel_ref = ledger_ref(_rel_guard, st.raw.ref)
             except NotPlacedError as exc:
                 log.warning("  %s; the note stays in raw/", exc)
                 st.failed = True
@@ -2413,7 +2416,7 @@ def process_batch_run(
             for _rel_reason, _rel_text in _rel_rows:
                 drops_mod.record_drop(
                     facade_for(wiki_dir.parent, config),
-                    raw_ref=st.raw.ref,
+                    raw_ref=_rel_ref,
                     content=_rel_text,
                     stage=drops_mod.DROP_STAGE_OTHER,
                     reason=_rel_reason,

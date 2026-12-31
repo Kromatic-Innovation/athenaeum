@@ -418,6 +418,7 @@ from athenaeum.stricter_note import (
     card_kept,
     guard_for,
     label_rule,
+    ledger_ref,
     ledger_text,
     log_failure,
     note_done,
@@ -9038,21 +9039,20 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 _ni_text = None
                                 if ctx.drop_log_enabled:
                                     try:  # athenaeum#4490: no stricter text in the ledger
-                                        _ni_text = ledger_text(
-                                            guard_for(
-                                                raw,
-                                                _drops_store,
-                                                ctx.config,
-                                                root=ctx.knowledge_root,
-                                            ),
-                                            raw.content,
+                                        _ni_guard = guard_for(
+                                            raw,
+                                            _drops_store,
+                                            ctx.config,
+                                            root=ctx.knowledge_root,
                                         )
+                                        _ni_text = ledger_text(_ni_guard, raw.content)
+                                        _ni_ref = ledger_ref(_ni_guard, raw.ref)
                                     except NotPlacedError as exc:
                                         log.warning("  %s; no ledger row", exc)
                                 if _ni_text is not None:
                                     drops_mod.record_drop(
                                         _drops_store,
-                                        raw_ref=raw.ref,
+                                        raw_ref=_ni_ref,
                                         content=_ni_text,
                                         stage=drops_mod.DROP_STAGE_NEVER_INGEST,
                                         reason=result.skipped[-1]
@@ -9183,7 +9183,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 for _rd in getattr(result, "relevance_drops", []):
                                     drops_mod.record_drop(
                                         _drops_store,
-                                        raw_ref=raw.ref,
+                                        raw_ref=ledger_ref(_ledger_guard, raw.ref),
                                         content=ledger_text(_ledger_guard, _rd.excerpt),
                                         stage=drops_mod.DROP_STAGE_OTHER,
                                         reason=_rd.reason,
@@ -9203,7 +9203,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _drop_reason = result.relevance_drops[-1].reason
                                 drops_mod.record_drop(
                                     _drops_store,
-                                    raw_ref=raw.ref,
+                                    raw_ref=ledger_ref(_ledger_guard, raw.ref),
                                     content=ledger_text(_ledger_guard, raw.content),
                                     stage=_drop_stage,
                                     reason=_drop_reason,
@@ -9967,14 +9967,17 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             )
             if not ctx.dry_run and resolve_drop_log(ctx.config):
                 for _am, _gate in _relevance_refused:
+                    # athenaeum#4490: a stricter memory gets no card, so neither its
+                    # name nor its text is kept.
+                    _am_open = note_fits_unlabelled(
+                        _am.path, label_rule(ctx.config, ctx.knowledge_root)
+                    )
+                    _am_name = _am.path.name if _am_open else WITHHELD
                     drops_mod.record_drop(
                         _storage.facade_for(ctx.knowledge_root, ctx.config),
-                        raw_ref=f"auto-memory/{_am.origin_scope}/{_am.path.name}",
+                        raw_ref=f"auto-memory/{_am.origin_scope}/{_am_name}",
                         content="\n".join(d.excerpt for d in _gate.drops)
-                        # athenaeum#4490: a stricter memory gets no card.
-                        if note_fits_unlabelled(
-                            _am.path, label_rule(ctx.config, ctx.knowledge_root)
-                        )
+                        if _am_open
                         else WITHHELD,
                         stage=drops_mod.DROP_STAGE_OTHER,
                         reason=_gate.reason,

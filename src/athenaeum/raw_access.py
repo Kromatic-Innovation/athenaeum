@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.page_labels import POINTER_REFUSED, Labels, labels_of
+from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED, Labels, labels_of
 from athenaeum.storage import IndexedRoot, as_indexed_surface
 from athenaeum.stuck_ledger import load_stuck_ledger, notes_about_private_pages
 
@@ -85,7 +85,7 @@ def raw_files_shown(
         waiting |= {
             ref
             for ref, entry in ledger.items()
-            if entry.get("last_error") in ("NotPlacedError", POINTER_REFUSED)
+            if entry.get("last_error") in ("NotPlacedError", POINTER_REFUSED, PAGE_NOT_WRITTEN)
         }
     folders = _folders(indexed_roots)
     once: dict[Any, Any] = {}

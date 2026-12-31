@@ -533,7 +533,11 @@ a note set aside. `athenaeum doctor` counts the notes waiting for it. A page tha
 will not take the line is another matter: the note is tried a few times and then
 set aside like any note that keeps failing, and `doctor` says so. A question such a
 note raises is listed only for a caller who may read `private_part.store`, and the
-queue file calls the note by its card. A page
+queue file and the drop ledger call the note by its card. Over HTTP that right is
+the one a grant declared in the private location gives, the owner's too: without
+such a grant there, nobody is told over HTTP that these questions exist. A page
+that cannot be written because of a file error gets its own line in `doctor` and
+is tried a few times in the same way; a full or read-only disk is waited out. A page
 whose label, or a note whose label, changes while the note is compiled is not
 written; the next run decides again.
 
