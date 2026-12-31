@@ -17,7 +17,7 @@ from athenaeum import doctor, pii, pii_attribution, suspect_records
 from athenaeum._cmd_attribution import NO_RECORD
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.storage import PointedTo, load_config
+from athenaeum.storage import Cards, PointedTo, load_config
 from tests.privacy_support import (
     MAPPED,
     PERSON_PAGE,
@@ -202,8 +202,9 @@ def test_a_fold_that_takes_the_contact_record_away_keeps_the_value(
     from athenaeum.contact_record_fold import fold_absorbed_contact_records
 
     suspect = met(root, monkeypatch)
-    assert place(root, suspect, f"other:{JOE_UID}") == 0
-    assert "sensitivity/" not in next(iter(copies(root, VALUE)))
+    assert place(root, suspect, "own") == 0
+    (contact,) = copies(root, VALUE)
+    assert "sensitivity/" not in contact
     narrow = pii_attribution.AttributionVerdict(
         disposition=pii_attribution.DISPOSITION_NON_PERSONAL,
         checks=(pii_attribution.CheckEvidence(check_id=pii_attribution.CHECK_D1_NARROW),),
@@ -215,7 +216,7 @@ def test_a_fold_that_takes_the_contact_record_away_keeps_the_value(
     with opened(root) as store:
         context = context_of(store, root)
         folded = fold_absorbed_contact_records(
-            context.contacts_place, [(JOE_UID, PERSON_UID)], attribution_context=context
+            context.contacts_place, [(PERSON_UID, JOE_UID)], attribution_context=context
         )
     assert folded.records_folded == 1
     # The retired contact record is kept aside by the fold, as before.
@@ -311,22 +312,31 @@ def test_a_place_chosen_later_leaves_the_suspects_readable(
 # --- placing it ---
 
 
-@pytest.mark.parametrize("how", ["own", f"other:{JOE_UID}", "alias:role-inbox"])
+@pytest.mark.parametrize(
+    ("how", "places"),
+    [("own", 1), ("alias:role-inbox", 1), (f"other:{JOE_UID}", 2)],
+    ids=["own", "alias", "somebody-else"],
+)
 def test_placing_leaves_one_copy_and_the_page_still_leads_to_it(
-    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], how: str
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+    places: int,
 ) -> None:
+    """On somebody else's contact record it may be by mistake: the private record keeps it."""
     suspect = met(root, monkeypatch)
     assert place(root, suspect, how) == 0
-    (copy,) = copies(root, VALUE)
-    assert "sensitivity/" not in copy
+    assert _settled(root) == 0 and len(copies(root, VALUE)) == places
+    assert VALUE in _contact(root).read_text(encoding="utf-8")
     assert through_the_pointer(root) == VALUE
     assert shown(root, suspect, capsys)["value"] == VALUE
 
 
 def _contact(root: Path) -> Path:
-    """The only copy, a contact record; under a name that says nothing of its address, as
-    the file of a person who has had others."""
-    (copy,) = copies(root, VALUE)
+    """The contact record that has the value; under a name that says nothing of its address,
+    as the file of a person who has had others."""
+    (copy,) = [name for name in copies(root, VALUE) if "sensitivity/" not in name]
     return (root / copy).rename((root / copy).with_name(f"contact-{len(copy)}.md"))
 
 
@@ -380,16 +390,136 @@ def test_a_suspect_does_not_rely_on_the_contact_record_of_somebody_else(
     assert "sensitivity/" not in copy and copy != contact.relative_to(root).as_posix()
 
 
-def test_a_suspect_for_a_page_that_is_no_person_leaves_one_copy_when_it_is_placed(
-    root: Path,
+def test_a_suspect_for_a_page_that_is_no_person_keeps_its_value_when_it_is_placed(
+    root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (root / "wiki" / "bbbb0001-moss.md").write_text(page("bbbb0001", "company", "Moss"))
     with opened(root) as store:
         suspect = park(store, root, uid="bbbb0001")
     assert place(root, suspect, f"other:{JOE_UID}") == 0
-    (copy,) = copies(root, VALUE)
-    assert "sensitivity/" not in copy
     assert f"placed_on: {JOE_UID}" in suspect.read_text(encoding="utf-8")
+    assert len(copies(root, VALUE)) == 2
+    _taken_off(_contact(root))
+    assert shown(root, suspect, capsys)["value"] == VALUE
+
+
+@pytest.mark.parametrize("change", [_taken_off, Path.unlink], ids=["taken-off", "erased"])
+def test_a_placement_on_the_wrong_person_can_be_corrected(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: Any
+) -> None:
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, f"other:{JOE_UID}") == 0
+    capsys.readouterr()
+    assert place(root, suspect, "own") == 1
+    said = capsys.readouterr()
+    assert f"The contact record of {JOE_UID} has this value: take it off there" in said.err
+    assert VALUE not in said.err + said.out
+    change(_contact(root))
+    compile_store(root, Model({}), monkeypatch)
+    assert shown(root, suspect, capsys)["value"] == VALUE and through_the_pointer(root) == VALUE
+    assert place(root, suspect, "own") == 0
+    assert f"placed_on: {PERSON_UID}" in suspect.read_text(encoding="utf-8")
+    (copy,) = copies(root, VALUE)
+    assert pii.uid_on_record(root / copy) == PERSON_UID
+    assert through_the_pointer(root) == VALUE
+
+
+def test_the_owner_erases_a_value_that_was_placed_on_somebody_else(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Off the contact record, and the private record the suspect names is deleted."""
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, f"other:{JOE_UID}") == 0
+    _taken_off(_contact(root))
+    (card,) = cards_of(root)
+    assert card.stem in suspect.read_text(encoding="utf-8")
+    card.unlink()
+    compile_store(root, Model({}), monkeypatch)
+    assert copies(root, VALUE) == set() and shown(root, suspect, capsys)["value"] is None
+
+
+def _left_to_joe(store: Any, root: Path) -> None:
+    """The private record names Joe's contact record, as an earlier version left it."""
+    context = context_of(store, root)
+    records = pii_attribution._records(context)
+    held_in = records.on_a_contact(VALUE, {JOE_UID})
+    cards = records._cards(VALUE)
+    assert held_in is not None and cards is not None
+    assert cards.leave_to(cards_of(root)[0].stem, held_in)
+
+
+@pytest.mark.parametrize("version", ["0.39", "names-his-record"])
+def test_a_value_an_earlier_version_placed_on_somebody_else_is_taken_back(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    suspect = met(root, monkeypatch)
+    assert place(root, suspect, f"other:{JOE_UID}") == 0
+    with opened(root) as store:
+        _left_to_joe(store, root)
+    assert len(copies(root, VALUE)) == 1
+    if version == "0.39":  # it has the value in the file, and does not say where it went
+        meta, body = parse_frontmatter(with_its_value(suspect))
+        meta.pop("placed_on")
+        suspect.write_text(render_frontmatter(meta) + "\n" + body, encoding="utf-8")
+    assert (_settled(root), _settled(root)) == (1, 0)
+    assert VALUE not in suspect.read_text(encoding="utf-8") and len(copies(root, VALUE)) == 2
+    _taken_off(_contact(root))
+    assert shown(root, suspect, capsys)["value"] == VALUE and place(root, suspect, "own") == 0
+    assert len(copies(root, VALUE)) == 1
+
+
+def test_a_suspect_parked_while_another_one_is_settled_gets_its_value_back(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`storage migrate-pii` parks without the run lock. Here it does so after the run looked
+    for other suspects, and before the private record names Ada's contact record."""
+    with opened(root) as store:
+        park(store, root)
+        file_on(store, root, PERSON_UID)
+        parked: list[Path] = []
+        leave_to = Cards.leave_to
+
+        def between(cards: Cards, record_id: str, held_in: Any) -> bool:
+            parked.append(park(store, root, uid=JOE_UID))
+            return leave_to(cards, record_id, held_in)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(Cards, "leave_to", between)
+            assert pii_attribution.settle_suspects(store, load_config(root)) == 1
+    (for_joe,) = parked
+    assert len(copies(root, VALUE)) == 1  # both rely on Ada's contact record now
+    assert (_settled(root), _settled(root)) == (1, 0) and len(copies(root, VALUE)) == 2
+    _taken_off(_contact(root))
+    assert shown(root, for_joe, capsys)["value"] == VALUE
+
+
+@pytest.mark.parametrize(
+    ("how", "reason"),
+    [
+        ("emptied", "this store had settings"),
+        ("gone", "this store had settings"),
+        ("unreadable", "cannot be read"),
+    ],
+)
+def test_lost_settings_are_not_called_a_missing_suspect(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+    reason: str,
+) -> None:
+    suspect = met(root, monkeypatch)
+    settings = root / "athenaeum.yaml"
+    settings.unlink()
+    if how == "emptied":
+        settings.write_text("", encoding="utf-8")
+    elif how == "unreadable":
+        settings.mkdir()
+    capsys.readouterr()
+    for command in (["show"], ["place", "--as", "own"]):
+        assert main(["attribution", *command, suspect.stem, "--path", str(root)]) == 1
+        said = capsys.readouterr().err
+        assert reason in said and "no parked suspect" not in said
 
 
 def test_placing_one_suspect_leaves_the_value_to_another_one(

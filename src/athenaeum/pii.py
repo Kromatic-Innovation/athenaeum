@@ -3903,6 +3903,18 @@ def _is_phone_value(value: str) -> bool:
     return "@" not in normalize_identifier(value)
 
 
+def _declined(write: ObservedContactWrite, placed_uid: str) -> str:
+    """Why nothing was filed and what to do about it, without the value."""
+    said = f"the record write primitive declined ({write.outcome}); nothing filed"
+    others = ", ".join(uid for uid in write.uids if uid != placed_uid)
+    if write.outcome != OBSERVED_CONTACT_OTHER_ENTITY or not others:
+        return said
+    return (
+        f"{said}. The contact record of {others} has this value: take it off there, then "
+        "place it again"
+    )
+
+
 def place_contact_value(
     contacts_root: "storage.Destination | Path",
     value: str,
@@ -4238,7 +4250,7 @@ def place_contact_value(
             write_outcome=write.outcome,
             recheck_disposition=disposition,
             recheck_checks=checks,
-            detail=f"the record write primitive declined ({write.outcome}); nothing filed",
+            detail=_declined(write, placed_uid),
         )
     _stamp_placement_provenance(
         write.path,

@@ -3,7 +3,9 @@
 
 A suspect file (:func:`athenaeum.pii_attribution.park_suspect`) names the record in its
 ``record`` field, with the pointer a page has, and holds no value. So a value a rule took off a
-page is stored once. The record holds it, or names the contact record that has it.
+page is stored once. The record holds it, or names the contact record that has it: only that of
+the person the value was parked for. While it was placed on somebody else, the record holds it
+too, so a placement on the wrong person can be corrected after the value is taken off there.
 
 A file from before has the value itself. It works as it is, and :func:`refer` turns it into a
 reference: the record is written first and the file after it, so a stop in between leaves the
@@ -39,7 +41,7 @@ from athenaeum.storage import (
     pointers_in,
 )
 
-__all__ = ["PLACED_FIELD", "RECORD_FIELD", "Records", "reader", "refer"]
+__all__ = ["PLACED_FIELD", "RECORD_FIELD", "Records", "is_open", "reader", "refer"]
 
 log = logging.getLogger(__name__)
 
@@ -116,8 +118,9 @@ class Records:
         *cards* are those a caller has open, which is about to put the value away itself.
         *leaving* is a contact record that is about to go, so no record may rely on it.
 
-        The record names a contact record only when that is the one of *uid*. On somebody
-        else's it may be by mistake: when it is taken off there, the suspect still needs it.
+        The record of a suspect names a contact record only when that is the one of *uid*. On
+        somebody else's it may be by mistake: when it is taken off there, the suspect still
+        needs it.
         """
         try:
             cards = cards or self._cards(value)
@@ -125,7 +128,8 @@ class Records:
                 return None
             there = cards.find(cards.key_of(value, exact=False))
             held_in = self.on_a_contact(value, {uid}, leaving)
-            if there is not None and there.held_in is not None and held_in is None:
+            named = None if there is None else there.held_in
+            if there is not None and named and (held_in is None or named.uid != uid):
                 known = cards.value_of(there.record_id)
                 if known is not None:
                     cards.take_back(there.record_id, known)
@@ -142,22 +146,34 @@ class Records:
 
     def settle(self, meta: Mapping[str, Any], needed_by: Callable[[str], bool]) -> bool:
         """Leave one copy of the value of the suspect *meta*, when the contact record of the
-        person it was parked for, or was placed on, has it as well: its private record then
-        names that one. Not when *needed_by* says that another suspect cannot rely on the
-        contact record of that person. Whether anything was written."""
-        if self.store is None or RECORD_FIELD not in meta:
+        person it was parked for has it as well: its private record then names that one. Not
+        when *needed_by* says that another suspect cannot rely on the contact record of that
+        person. Whether anything was written.
+
+        When the private record names the contact record of somebody else, it takes the value
+        back, unless the suspect is settled, which it is when its person has the value. An
+        earlier version did that, or a suspect that was parked at the same moment."""
+        owner = str(meta.get("target_uid") or "")
+        if self.store is None or not owner or RECORD_FIELD not in meta:
             return False
         self._known = self._known or _all(self.store, self.config)
-        owners = {str(meta[name]) for name in ("target_uid", PLACED_FIELD) if meta.get(name)}
         for name, record_id in pointers_in(str(meta[RECORD_FIELD])):
             for cards in self._known:
                 card = cards.card(record_id) if cards.rule == name else None
-                if card is None or card.value is None:
+                if card is None:
                     continue
-                held_in = self.on_a_contact(card.value, owners)
-                if held_in is None or needed_by(held_in.uid):
-                    return False
-                return cards.leave_to(record_id, held_in)
+                value, taken = card.value, False
+                if card.held_in is not None and is_open(meta) and card.held_in.uid != owner:
+                    value = cards.value_of(record_id)
+                    if value is not None:
+                        cards.take_back(record_id, value)
+                        taken = True
+                if value is None:
+                    continue
+                held_in = self.on_a_contact(value, {owner})
+                if held_in is None or needed_by(owner):
+                    return taken
+                return cards.leave_to(record_id, held_in) or taken
         return False
 
     def on_a_contact(
@@ -185,6 +201,12 @@ class Records:
         if name not in self._open:
             self._open[name] = Cards(self.store, self.config, default_rule(), self.key, field=name)
         return self._open[name]
+
+
+def is_open(meta: Mapping[str, Any]) -> bool:
+    """Whether the suspect *meta* was not placed on the person it was parked for: it waits, or
+    it is on the contact record of somebody else, where it may be by mistake."""
+    return not meta.get(PLACED_FIELD) or meta[PLACED_FIELD] != meta.get("target_uid")
 
 
 def _field(value: str) -> str:

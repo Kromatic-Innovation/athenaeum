@@ -3394,13 +3394,13 @@ def settle_suspect(context: AttributionContext, suspect_id: str, placed_on: str 
 
 
 def _needed_by_others(path: Path, owner: str) -> bool:
-    """Whether another suspect with the value of the one at *path* waits to be placed, and was
-    parked for somebody else than *owner*. Such a one cannot rely on *owner*'s record."""
+    """Whether another suspect with the value of the one at *path* was parked for somebody else
+    than *owner*, and is not placed on that person. Such a one cannot rely on *owner*'s record."""
     value_key = path.name.partition("-")[0]
     for listed in dir_view(path.parent).files.list(recursive=False, pattern=f"{value_key}-*.md"):
         if listed.key.name != path.name:
             meta, _ = parse_frontmatter(_read_text_at(path.parent / listed.key.name) or "")
-            if not meta.get(suspect_records.PLACED_FIELD) and meta.get("target_uid") != owner:
+            if suspect_records.is_open(meta) and meta.get("target_uid") != owner:
                 return True
     return False
 

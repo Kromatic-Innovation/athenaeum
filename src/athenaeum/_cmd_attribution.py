@@ -68,7 +68,8 @@ Exit codes (see ``docs/reference/exit-codes.md``):
 
     0  -- success.
     1  -- errors: no such suspect, a malformed ``--as``, an unknown uid, an
-          unreadable excluded surface, a placement the executor declined
+          ``athenaeum.yaml`` that cannot be used, an unreadable excluded
+          surface, a placement the executor declined
           or refused to make, or (``ack-observe-report``) an unknown
           report id.
     2  -- usage (no subcommand given).
@@ -91,7 +92,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _refuse_unusable_config,
+    _resolve_knowledge_root,
+)
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import (
     Destination,
@@ -284,6 +290,9 @@ def _cmd_show(args: argparse.Namespace) -> int:
     from athenaeum.suspect_records import reader
 
     knowledge_root, config, contacts_place = _resolve_roots(args)
+    unusable = _refuse_unusable_config(config or {}, as_json=args.json)
+    if unusable is not None:
+        return unusable
     contacts_root = _root_path(contacts_place)
     suspect = None
     store = facade_for(knowledge_root, config)
@@ -464,6 +473,9 @@ def _cmd_place(args: argparse.Namespace) -> int:
     from athenaeum.suspect_records import reader
 
     knowledge_root, config, contacts_place = _resolve_roots(args)
+    unusable = _refuse_unusable_config(config or {}, as_json=args.json)
+    if unusable is not None:
+        return unusable
     wiki_root = knowledge_root / "wiki"
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared

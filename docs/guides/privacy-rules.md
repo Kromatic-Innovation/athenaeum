@@ -174,10 +174,16 @@ A **matched** email address or number whose owner is not clear is also set aside
 the value is usually in one private place. It is in a second one while it is parked for somebody
 other than the person whose contact record has it: when you take it off there, the suspect still
 has it. The record stays while a suspect names it, also when you call the value
-not private. `athenaeum attribution place` puts the value on a contact record, and the private
-record then names that one. When the value is taken off that contact record later, the suspect
-and older pointers do not lead to it any more: `athenaeum attribution show` says so, and `place`
-refuses. Suspects from before are changed by the next runs, at most 500 in one run.
+not private. `athenaeum attribution place` puts the value on a contact record. When that is the
+one of the person it was parked for, the private record then names it, and when the value is
+taken off there later, the suspect and older pointers do not lead to it any more: `athenaeum
+attribution show` says so, and `place` refuses. When it is the contact record of somebody else,
+the private record keeps the value. If that was a mistake, take the value off that contact
+record and run `place` again with the right answer. To erase such a value for good, take it off
+the contact record and also delete the private record whose name is in the `record` line of the
+suspect file; `athenaeum attribution show` prints the path of that file. A contact record that a
+merge or a repair retired is kept beside the others with the ending `.retired`, with what was on
+it; delete that file too when a value has to go. Suspects from before are changed by the next runs, at most 500 in one run.
 `athenaeum doctor` counts the ones that are left in its `attribution_files` row.
 
 Each clear is one row in `wiki/_privacy_clears.jsonl`: the page, the rule and a keyed hash of the
