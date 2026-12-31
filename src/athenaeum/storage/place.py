@@ -59,6 +59,7 @@ from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.local import cache_root, probe
 from athenaeum.storage.routing import (
+    DEFAULT_ADAPTER_NAME,
     WHOLE_PAGES_DIR,
     PrivateStoreAway,
     ReadOnlySurfaceError,
@@ -235,6 +236,39 @@ def location_destination(
         StorageConfigError: *location* is not a configured location.
     """
     return _issue(location, _adapter_root(location, config, _knowledge_path(store)))
+
+
+def in_the_pages_that_are_read(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    folder: Path,
+    *,
+    location: str | None = None,
+) -> bool:
+    """Whether a page in *folder* may be named on a page of the wiki.
+
+    No, for a folder in a private location, one that is sensitive or not searchable, also
+    where that location lies inside the wiki or inside a searchable one. Else it has to be
+    in the wiki or in a searchable location. Decided by the settings, so a location whose
+    folder is not there yet counts too.
+    """
+    home = _knowledge_path(store)
+    wiki = probe(_adapter_root(location or DEFAULT_ADAPTER_NAME, config, home)).resolved
+    asked = probe(folder).resolved
+
+    def holds(root: Path) -> bool:
+        return root == asked or root in asked.parents
+
+    read = [wiki]
+    for name, adapter in available_adapters(config).items():
+        if name == DEFAULT_ADAPTER_NAME:
+            continue
+        root = probe(adapter.resolve_root(home)).resolved
+        if adapter.corpus_policy.embedded and not adapter.sensitive:
+            read.append(root)
+        elif holds(root) and root != wiki and root not in wiki.parents:
+            return False
+    return any(holds(root) for root in read)
 
 
 def location_root(

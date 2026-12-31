@@ -180,7 +180,6 @@ from athenaeum.declared_relationships import (
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE, parse_footnote_definitions
 from athenaeum.intake_destination import (
     destination_for_new_entity,
-    in_the_pages_that_are_read,
     vault_page_exists,
 )
 from athenaeum.merge_resolution import add_merge_rejected_with_to_frontmatter
@@ -261,6 +260,7 @@ from athenaeum.storage import (
     clear_page_ref,
     content_reader_for,
     dir_view,
+    in_the_pages_that_are_read,
     load_entity_index,
     note_vault_page,
     open_history_store,

@@ -690,3 +690,41 @@ def test_a_location_whose_folder_is_not_there_yet_still_gets_the_links(wiki: Pat
     assert not outcome.post_write_issues
     for subject in (subject_a, subject_b):
         assert "parent:" in subject.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("inside", ["wiki", "shelf"])
+def test_a_private_folder_inside_a_read_one_is_private(wiki: Path, inside: str) -> None:
+    _source, subject_a, subject_b = _seed(wiki)
+    config = _config(shared_type="concept")
+    config["storage"] = {
+        "routes": [{"page_type": "concept", "to": ["vault"]}],
+        "adapters": {
+            "shelf": {
+                "backing_store": "markdown",
+                "surface_root": "shelf",
+                "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+            },
+            "vault": {
+                "backing_store": "markdown",
+                "surface_root": f"{inside}/kept",
+                "sensitive": True,
+                "corpus_policy": {
+                    "embedded": False,
+                    "recallable": False,
+                    "merge_eligible": False,
+                },
+            },
+        },
+    }
+    (wiki.parent / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    _init_git_repo(wiki.parent)
+    config = load_config(wiki.parent)
+    store = facade_for(wiki.parent, config)
+    _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
+    before = [subject_a.read_text(encoding="utf-8"), subject_b.read_text(encoding="utf-8")]
+
+    outcome = write_apply(store, plan_id=plan_id, config=config, verdict=VERDICT_APPROVE)
+
+    assert outcome.ok, (outcome.reason, outcome.issues)
+    assert [i.code for i in outcome.post_write_issues] == ["shared-page-not-linked"]
+    assert [subject_a.read_text(encoding="utf-8"), subject_b.read_text(encoding="utf-8")] == before
