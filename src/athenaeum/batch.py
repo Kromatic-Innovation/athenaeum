@@ -891,9 +891,11 @@ class _FileState:
     failed: bool = False
     done: bool = False
     # athenaeum#4542: the synchronous transport's drop bookkeeping. A note Tier 0 handled
-    # without a page change is not a drop; a whole-note row is written only once.
+    # without a page change is not a drop. ``relevance_drops`` are ``(reason, excerpt)``
+    # of the items the relevance policy left out; rows are written when the note is done
+    # with, never before: ``drops restore`` looks for the copy of the file by the row's time.
     handled_no_op: bool = False
-    drop_logged: bool = False
+    relevance_drops: list[tuple[str, str]] = field(default_factory=list)
     # Issue athenaeum#2360: pages updated by the tier-0 structured upsert, and
     # whether a refusal means the raw must stay on disk.
     updated_uids: list[str] = field(default_factory=list)
@@ -1144,6 +1146,7 @@ def _tier3_work_document(states: list["_FileState"]) -> dict[str, Any]:
         files[st.raw.ref] = {
             "path": str(st.raw.path),
             "skipped": list(st.skipped),
+            "relevance_drops": [list(pair) for pair in st.relevance_drops],
             "escalations": [
                 _escalation_to_json(e) for e in st.address_escalations
             ],
@@ -1644,8 +1647,7 @@ def process_batch_run(
             # ahead of the Tier-0 paths and every LLM tier. A raw covered
             # WHOLE is done (skipped, no pages; ``st.done`` finalizes it by
             # deleting the raw exactly as for any consumed raw); a MIXED raw
-            # continues with only its uncovered items. Drop-ledger rows are
-            # written here because this transport has no per-file drop loop.
+            # continues with only its uncovered items.
             _discarded_types = discarded_page_types(config)
             if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
                 _rp_gate = gate_raw_content(
@@ -1654,36 +1656,12 @@ def process_batch_run(
                     jsonl=raw.path.suffix.lower() == ".jsonl",
                     discarded=_discarded_types,
                 )
-                if _rp_gate.drops:
-                    _rp_rows = (
-                        [(_rp_gate.reason, "\n".join(d.excerpt for d in _rp_gate.drops))]
-                        if _rp_gate.fully_dropped
-                        else [(d.reason, d.excerpt) for d in _rp_gate.drops]
-                    )
-                    if resolve_drop_log(config):
-                        try:  # athenaeum#4490: no stricter text in the ledger
-                            _rp_guard = _guard(raw)
-                            _rp_rows = [(r, ledger_text(_rp_guard, t)) for r, t in _rp_rows]
-                            _rp_ref = ledger_ref(_rp_guard, raw.ref)
-                        except NotPlacedError as exc:
-                            log.warning("  %s; the note stays in raw/", exc)
-                            st.failed = True
-                            continue
-                        for _rp_reason, _rp_excerpt in _rp_rows:
-                            drops_mod.record_drop(
-                                facade_for(wiki_dir.parent, config),
-                                raw_ref=_rp_ref,
-                                content=_rp_excerpt,
-                                stage=drops_mod.DROP_STAGE_OTHER,
-                                reason=_rp_reason,
-                                run_id=run_id_var.get(),
-                            )
-                    if _rp_gate.fully_dropped:
-                        st.drop_logged = True
-                        st.skipped.append(_rp_gate.reason)
-                        st.done = True
-                        continue
-                    raw._content = _rp_gate.kept_content
+                if _rp_gate.fully_dropped:
+                    st.skipped.append(_rp_gate.reason)
+                    st.done = True
+                    continue
+                st.relevance_drops += [(d.reason, d.excerpt) for d in _rp_gate.drops]
+                raw._content = _rp_gate.kept_content
 
             passthrough = tier0_passthrough(raw, index, store, valid_types, location=location)
             if passthrough is not None:
@@ -2425,32 +2403,7 @@ def process_batch_run(
                 withhold_unread=access_is_stricter_than_default(st.raw.content),
             )
         )
-        if _rel_drops and resolve_drop_log(config):
-            # No per-file drop loop on this transport: record here. Everything
-            # removed -> one whole-raw row (as the sync transport's ``_is_drop``
-            # row); otherwise one row per dropped fact.
-            if not st.actions:
-                _rel_rows = [(_rel_drops[-1].reason, st.raw.content)]
-            else:
-                _rel_rows = [(d.reason, d.excerpt) for d in _rel_drops]
-            try:  # athenaeum#4490: no stricter text in the ledger
-                _rel_guard = _guard(st.raw)
-                _rel_rows = [(r, ledger_text(_rel_guard, t)) for r, t in _rel_rows]
-                _rel_ref = ledger_ref(_rel_guard, st.raw.ref)
-            except NotPlacedError as exc:
-                log.warning("  %s; the note stays in raw/", exc)
-                st.failed = True
-                continue
-            st.drop_logged = not st.actions
-            for _rel_reason, _rel_text in _rel_rows:
-                drops_mod.record_drop(
-                    facade_for(wiki_dir.parent, config),
-                    raw_ref=_rel_ref,
-                    content=_rel_text,
-                    stage=drops_mod.DROP_STAGE_OTHER,
-                    reason=_rel_reason,
-                    run_id=run_id_var.get(),
-                )
+        st.relevance_drops += [(d.reason, d.excerpt) for d in _rel_drops]
         # athenaeum#4490: before any page body is read for a merge request, a page the
         # note may not join gets a pointer and the note's actions for it are dropped.
         try:
@@ -2826,44 +2779,56 @@ def process_batch_run(
                     result.escalated - before[2],
                 )
 
+    def _record(
+        st: _FileState, rows: list[tuple[str, str | None, str]], guard: "NoteGuard | None"
+    ) -> None:
+        """Write the drop rows ``(stage, reason, text)`` of the note of *st*."""
+        for stage, reason, text in rows:
+            drops_mod.record_drop(
+                facade_for(wiki_dir.parent, config),
+                raw_ref=ledger_ref(guard, st.raw.ref),
+                content=ledger_text(guard, text),
+                stage=stage,
+                reason=reason,
+                run_id=run_id_var.get(),
+            )
+
+    def _item_rows(st: _FileState) -> list[tuple[str, str | None, str]]:
+        return [(drops_mod.DROP_STAGE_OTHER, r, t) for r, t in st.relevance_drops]
+
     def _consume(st: _FileState, *, nothing_made: bool) -> bool:
         """Remove the raw file of a finished note; ``False`` when it has to stay.
 
         A note nothing was made from is a drop, disposed of as on the synchronous
-        transport (athenaeum#4542): its card when it has a stricter label, a drop-ledger
-        row, and ``librarian.drop_action``. The card and the row come before the file is
-        deleted.
+        transport (athenaeum#4542): its card when it has a stricter label, its drop-ledger
+        rows and ``librarian.drop_action``. The card and the rows come before the file
+        is deleted.
         """
         raw = st.raw
         notes = facade_for(wiki_dir.parent, config)
         settings = cast("dict[str, Any] | None", config)
         dropped = nothing_made and not st.handled_no_op
-        log_row = dropped and not st.drop_logged and resolve_drop_log(settings)
+        rows = _item_rows(st)
+        if dropped:
+            # One row for the whole note; the policy's reason when only it left items out.
+            if rows and not st.skipped:
+                rows = [(drops_mod.DROP_STAGE_OTHER, st.relevance_drops[-1][0], raw.content)]
+            else:
+                stage = drops_mod.DROP_STAGE_OTHER if st.skipped else drops_mod.DROP_STAGE_CLASSIFY
+                rows.append((stage, st.skipped[-1] if st.skipped else None, raw.content))
+        if not resolve_drop_log(settings):
+            rows = []
         try:
-            row_text = row_ref = ""
-            if dropped and resolve_drop_log(settings):
-                guard = _guard(raw)
-                row_text = ledger_text(guard, raw.content)
-                row_ref = ledger_ref(guard, raw.ref)
+            guard = _guard(raw) if rows else None
+            if guard is not None:
+                ledger_text(guard, "")  # the card, before anything happens to the file
             if not card_kept(raw, notes, settings, root=wiki_dir.parent):
                 return False
             moved = dropped and resolve_drop_action(settings) == "quarantine"
-            if moved:  # before the row, so that no row claims a move that failed
+            if moved:  # before the rows, so that no row claims a move that failed
                 drops_mod.quarantine_raw_file(notes, raw, cache_dir=effective_cache_dir)
                 log.info("  Quarantined (dropped): %s", raw.path)
-            if log_row:
-                drops_mod.record_drop(
-                    notes,
-                    raw_ref=row_ref,
-                    content=row_text,
-                    stage=(
-                        drops_mod.DROP_STAGE_OTHER
-                        if st.skipped
-                        else drops_mod.DROP_STAGE_CLASSIFY
-                    ),
-                    reason=st.skipped[-1] if st.skipped else None,
-                    run_id=run_id_var.get(),
-                )
+            _record(st, rows, guard)
             if not moved:
                 remove_file(raw.path)
                 note_done(raw)
@@ -2875,6 +2840,16 @@ def process_batch_run(
             log_failure(log, raw)
             return False
         return True
+
+    def _rows_of_the_kept(st: _FileState) -> None:
+        """The rows of the items left out of a note that changed on disk and so stays."""
+        if st.retain_raw or not st.relevance_drops:
+            return
+        if resolve_drop_log(cast("dict[str, Any] | None", config)):
+            try:
+                _record(st, _item_rows(st), _guard(st.raw))
+            except NotPlacedError as exc:
+                log.warning("  %s; no drop row", exc)
 
     finalized_any = False
     for st in _in_order():
@@ -2954,6 +2929,7 @@ def process_batch_run(
             result.updated += len(st.updated_uids)
             if st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
+                _rows_of_the_kept(st)
                 continue
             if not _consume(st, nothing_made=not (st.created or st.updated_uids)):
                 result.failed_refs.append(st.raw.ref)
@@ -3554,6 +3530,7 @@ def process_batch_run(
                 log.warning("  Retained (a page was held or refused): %s", st.raw.path)
             elif st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
+                _rows_of_the_kept(st)
             elif not _consume(
                 st,
                 nothing_made=not (
@@ -3820,6 +3797,7 @@ def _states_for_classify_handle(
         screen_raw_for_read(raw, config=config, knowledge_root=knowledge_dir)
         guard_for(raw, store, config, root=knowledge_dir)
         _discarded_types = discarded_page_types(config)
+        left_items: list[tuple[str, str]] = []
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
             _rp_gate = gate_raw_content(
                 relevance_policy,
@@ -3827,6 +3805,7 @@ def _states_for_classify_handle(
                 jsonl=raw.path.suffix.lower() == ".jsonl",
                 discarded=_discarded_types,
             )
+            left_items = [(d.reason, d.excerpt) for d in _rp_gate.drops]
             if _rp_gate.fully_dropped:
                 _log_discard("relevance-policy", record.ref, handle.batch_id)
                 out._count("relevance-policy")
@@ -3834,6 +3813,7 @@ def _states_for_classify_handle(
                 continue
             raw._content = _rp_gate.kept_content
         st = _FileState(raw=raw)
+        st.relevance_drops = left_items
         # Same in-memory guard the submitting run applied before assembling
         # the request, so the observations this file contributes are the same
         # bytes either transport would have produced.
@@ -3915,6 +3895,12 @@ def _states_for_write_handle(
         st = _FileState(raw=raw)
         skipped = entry.get("skipped")
         st.skipped = [str(x) for x in skipped] if isinstance(skipped, list) else []
+        left_out = entry.get("relevance_drops")
+        st.relevance_drops = [
+            (str(pair[0]), str(pair[1]))
+            for pair in (left_out if isinstance(left_out, list) else [])
+            if isinstance(pair, list) and len(pair) == 2
+        ]
         escalations = entry.get("escalations")
         if isinstance(escalations, list):
             st.address_escalations = [
