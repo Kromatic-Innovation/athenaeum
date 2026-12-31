@@ -209,3 +209,31 @@ def test_the_run_summary_counts_holds(
     with caplog.at_level("INFO"):
         compile_store(root, model, monkeypatch)
     assert "privacy-holds" in caplog.text and UNSURE not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["privacy", "settle", "--all"],
+        ["privacy", "settle", "--all", "--dry-run"],
+        ["privacy", "scrub", "--all"],
+        ["privacy", "scrub", "--all", "--apply"],
+        ["privacy", "holds"],
+        ["ingest-answers"],
+        ["storage", "move-private"],
+        ["storage", "move-private", "--apply"],
+    ],
+    ids=" ".join,
+)
+@pytest.mark.parametrize("how", ["empty", "deleted"])
+def test_with_the_settings_lost_nothing_goes_on_with_the_defaults(
+    root: Path, client: Client, capsys: pytest.CaptureFixture[str], command: list[str], how: str
+) -> None:
+    with opened(root) as store:  # a write through the store records that it has settings
+        store.pages.put("bbbb0003-reed.md", page("bbbb0003", "company", "Reed", "Mats.").encode())
+    path = root / "athenaeum.yaml"
+    path.unlink() if how == "deleted" else path.write_text("", encoding="utf-8")
+    before = tree(root)
+    assert main([*command, "--path", str(root)]) != 0
+    assert "had settings" in "".join(capsys.readouterr())
+    assert tree(root) == before and client.requests == []
