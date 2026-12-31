@@ -1108,7 +1108,8 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
                   "inbound-wikilink file(s) rewritten")
             if not args.drop_old_name:
                 print("  markdown links to the old file stay as they are")
-        rebuild_index(store, config=cfg)  # it says each page's name and file
+        if local.probe(wiki_root / "_index.md").is_file:  # it says each name and file
+            rebuild_index(store, config=cfg)
         if args.drop_old_name and (linking := pages_linking_to(store, preview)):
             print(f"  {len(linking)} page(s) still link to it by the old name:")
             for name in linking:

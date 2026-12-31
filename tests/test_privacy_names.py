@@ -844,6 +844,8 @@ def test_a_rename_that_drops_the_old_name_leaves_the_index_without_it(
         page("aaaa0001", "person", "Ada", f"See [the desk]({other}.md)."), encoding="utf-8"
     )
 
+    (wiki / "_index.md").write_text(f"- [Call +1 415 555 0199]({other}.md)\n", encoding="utf-8")
+
     said = _rename(root, capsys, "Calling Co", "--reslug", "--drop-old-name")
 
     index = (wiki / "_index.md").read_text(encoding="utf-8")
