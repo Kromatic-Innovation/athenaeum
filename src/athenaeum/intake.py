@@ -85,6 +85,7 @@ from athenaeum.models import (
     RawFile,
     WikiEntity,
     coerce_source_type,
+    has_unreadable_frontmatter,
     parse_asserter,
     parse_bucket,
     parse_claim_kind,
@@ -319,6 +320,8 @@ def persist_recovered_origin_session_id(
     no-op case:
 
     * *path* has no YAML frontmatter block at all (never synthesize one).
+    * The text between the ``---`` lines is no set of fields: it is the writer's
+      own, or a block that cannot be read, and no key goes into it (athenaeum#4543).
     * *path* already carries a non-empty ``originSessionId`` (idempotent --
       the file's own existing claim always outranks a re-recovered one, and a
       file that already has the key is never rewritten -- byte- and
@@ -345,8 +348,9 @@ def persist_recovered_origin_session_id(
         )
 
     def plan(text: str) -> str | None:
+        if has_unreadable_frontmatter(text):
+            return None
         meta, _body = parse_frontmatter(text)
-        meta = meta if isinstance(meta, dict) else {}
         existing = meta.get("originSessionId")
         if existing is not None and str(existing).strip():
             return None

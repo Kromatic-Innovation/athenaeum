@@ -80,7 +80,7 @@ from athenaeum.contact_patterns import (
     find_hard_bounce_code,
     find_verified_bounce_verdict_token,
 )
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import non_mapping_block_body, parse_frontmatter
 from athenaeum.sensitivity import classify
 
 
@@ -226,7 +226,9 @@ def check_tier0_bounce_conformance(note_text: str) -> Tier0BounceConformance:
     observed_at: str | None = None
     source: str | dict[str, Any] | None = None
 
-    if not isinstance(meta, dict):
+    rest = non_mapping_block_body(note_text or "")
+    if rest is not None:
+        body = rest
         declines.append(
             BounceDecline(
                 FRONTMATTER_NOT_A_MAPPING,
@@ -432,7 +434,9 @@ def check_tier0_bounce_verdict_conformance(
     observed_at: str | None = None
     source: str | dict[str, Any] | None = None
 
-    if not isinstance(meta, dict):
+    rest = non_mapping_block_body(note_text or "")
+    if rest is not None:
+        body = rest
         declines.append(
             BounceDecline(
                 FRONTMATTER_NOT_A_MAPPING,

@@ -1863,15 +1863,12 @@ class TestParseFrontmatterSelective:
         assert sel == self._subset(full, keys) == {"uid": "99", "name": "Merged", "a": 1}
 
     def test_non_mapping_frontmatter_returns_empty_dict(self) -> None:
-        # A page whose frontmatter block is a bare list/scalar has no
-        # top-level KEYS to select at all -- documented degenerate case,
-        # distinct from (and safer than) the full parser, which returns the
-        # raw non-dict value and would make a dict-shaped caller crash on
-        # ``.get()`` either way.
+        # A block that is a bare list or scalar is text, not frontmatter: nothing to
+        # select, and it stays in the body as with the full parser (athenaeum#4543).
         text = "---\n- a\n- b\n---\nbody\n"
         sel, body = parse_frontmatter_selective(text, {"uid"})
         assert sel == {}
-        assert body == "body\n"
+        assert body == text
 
 
 class TestEntityIndexSelectiveParseEquivalence:

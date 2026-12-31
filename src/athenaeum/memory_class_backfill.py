@@ -56,7 +56,7 @@ from athenaeum.memory_class import (
     TYPE_TO_MEMORY_CLASS,
     memory_class_for_type,
 )
-from athenaeum.models import _FM_RE, parse_frontmatter
+from athenaeum.models import _FM_RE, has_unreadable_frontmatter, parse_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 log = logging.getLogger(__name__)
@@ -530,7 +530,7 @@ def insert_memory_class(text: str, memory_class: str) -> str | None:
     byte level rather than merely at the field level.
     """
     match = _FM_RE.match(text)
-    if match is None:
+    if match is None or has_unreadable_frontmatter(text):
         return None
     end = match.end(1)
     newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
