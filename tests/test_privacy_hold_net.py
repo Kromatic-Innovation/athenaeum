@@ -23,7 +23,6 @@ from athenaeum.storage.backend import NotFoundError
 from athenaeum.storage.clears import (
     ANY_PAGE,
     BY_ALLOWLIST,
-    BY_LIBRARIAN,
     BY_NAME_FIELD,
     BY_OPERATOR,
     CLEARS_FILENAME,
@@ -78,7 +77,7 @@ class Store:
             "rule": rule.name,
             "rev": rule_revision(rule),
             "key": value_key_for(context, value),
-            "by": BY_LIBRARIAN,
+            "by": BY_OPERATOR,
         }
         append_clears(self.facade, [Clear(**{**row, **changes})])
 
@@ -299,9 +298,7 @@ def test_text_that_only_looks_like_a_pointer_or_touches_one_is_held(
     [
         {"page": "bbbb0002"},
         {"rule": "health"},
-        {"rev": "0" * 64},
         {"outcome": OUTCOME_REVOKED},
-        {"page": ANY_PAGE},
         {"by": BY_ALLOWLIST},
         {"by": BY_ALLOWLIST, "page": ANY_PAGE},
         {"by": BY_NAME_FIELD},
@@ -314,7 +311,7 @@ def test_a_row_that_does_not_stand_for_this_page_clears_nothing(
     if "rule" in changes:
         context = build_attribution_context(store.facade, store.config)
         key = value_key_for(context, EMAIL)
-        append_clears(store.facade, [Clear(UID, "health", "0" * 64, key)])
+        append_clears(store.facade, [Clear(UID, "health", "0" * 64, key, BY_OPERATOR)])
     else:
         store.clear(EMAIL, **changes)
     with pytest.raises(HeldPublicWrite):
@@ -356,15 +353,6 @@ def test_a_pattern_must_match_the_whole_value(store: Store) -> None:
     store.allow({"pattern": r"desk@mossreed"})
     with pytest.raises(HeldPublicWrite):
         store.put(f"Write to {EMAIL}.")
-
-
-@pytest.mark.parametrize("entry", [{"value": EMAIL}, {"pattern": r".*mossreed.*"}])
-def test_the_allowlist_outranks_what_the_librarian_said(
-    store: Store, entry: dict[str, str]
-) -> None:
-    store.clear(EMAIL, outcome=OUTCOME_REVOKED)
-    store.allow(entry)
-    store.put(f"Write to {EMAIL}.")
 
 
 @pytest.mark.parametrize("entry", [{"value": EMAIL}, {"pattern": r".*mossreed.*"}])
@@ -743,85 +731,6 @@ def test_would_hold_answers_and_reports_without_writing(store: Store) -> None:
     store.clear(PHONE)
     assert not store.facade.would_hold(ref, data)
     assert len(hold_rows()) == 2
-
-
-# -- a value matched and cleared for one page ----------------------------------------
-
-
-@pytest.mark.parametrize("value", [EMAIL, STREET])
-@pytest.mark.parametrize("index", ["there", "missing", "damaged"])
-@pytest.mark.parametrize("config", [MAPPED, UNMAPPED], ids=["mapped", "unmapped"])
-def test_a_value_withheld_from_the_page_is_not_let_back_by_the_librarians_clear(
-    make: Callable[..., Store], config: dict[str, Any], index: str, value: str
-) -> None:
-    """After a merge the page can have both: a match of its own and a carried clear."""
-    from athenaeum.privacy_decide import deciding, settle_text
-    from tests.test_privacy_decide import Client, decisions
-
-    store = make(config)
-    context = build_attribution_context(store.facade, store.config)
-    with deciding(Client(decisions({value: "match"})), store.config, None):
-        settled = settle_text(
-            f"Write to {value}.",
-            page=UID,
-            page_type="company",
-            page_name="Moss and Reed",
-            source_ref="note.md",
-            context=context,
-        )
-    assert value not in settled.text
-    (path,) = store.root.rglob("sensitivity/contact-details/_index.jsonl")
-    if index == "missing":
-        path.unlink()
-    elif index == "damaged":
-        path.write_text(path.read_text(encoding="utf-8") + "{\n", encoding="utf-8")
-    store.clear(value)
-    with pytest.raises(HeldPublicWrite):
-        store.put(f"Write to {value}.")
-    store.put(settled.text)
-    # Another page was never asked to keep it back, and a person's word comes first.
-    store.clear(value, page="bbbb0002")
-    store.put(f"Write to {value}.", "bbbb0002-other.md", uid="bbbb0002")
-    store.clear(value, by=BY_OPERATOR)
-    store.put(f"Write to {value}.")
-
-
-def test_the_withheld_values_are_read_once_and_again_after_a_change(
-    make: Callable[..., Store], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Listing the folder for each value, or for each page, takes seconds in a large store."""
-    from athenaeum.storage import hold_net
-    from athenaeum.storage.withheld import Card
-
-    monkeypatch.setattr(hold_net, "_SETTLED_NS", 0)
-    listings = []
-    real = hold_net._CardFolder._unnamed
-    monkeypatch.setattr(
-        hold_net._CardFolder,
-        "_unnamed",
-        lambda self, named: listings.append(1) or real(self, named),
-    )
-    store = make()
-    values = [f"desk{n}@mossreed.example.com" for n in range(4)]
-    for uid in (UID, "bbbb0002", "bbbb0003"):
-        for value in values:
-            store.clear(value, page=uid)
-    folder = store.root / "vault" / "sensitivity" / RULE
-    folder.mkdir(parents=True)
-
-    def card(number: int, value: str, page: str) -> None:
-        made = Card(f"{number:02x}" * 16, RULE, "emails", "matched", (page,), value=value)
-        (folder / f"{made.record_id}.md").write_text(made.render(value), encoding="utf-8")
-
-    card(1, "else@mossreed.example.com", UID)
-    store.put(" ".join(values))
-    store.put(" ".join(values), "bbbb0002-other.md", uid="bbbb0002")
-    assert len(listings) == 1
-    # A card the index does not name, as after a crash between the two writes.
-    card(2, values[2], "bbbb0003")
-    with pytest.raises(HeldPublicWrite):
-        store.put(" ".join(values), "bbbb0003-other.md", uid="bbbb0003")
-    assert len(listings) == 2
 
 
 @pytest.mark.parametrize("strict_first", [True, False])

@@ -1596,7 +1596,13 @@ def list_unanswered(
             # ``raise_decision``. Additive field — existing callers that
             # don't look at it are unaffected.
             "raised_by": pq.raised_by,
-            **({"previous_answer": pq.previous_answer} if pq.previous_answer else {}),
+            # Not of a question about a withheld value: anyone who can write the synced file
+            # could add one, and its words are not checked (athenaeum#4000).
+            **(
+                {"previous_answer": pq.previous_answer}
+                if pq.previous_answer and not pq.conflict_type.startswith("privacy-")
+                else {}
+            ),
         }
         for pq in parse_pending_questions(pending_path)
         if not pq.answered and (shows is None or shows(pq))
@@ -1969,6 +1975,19 @@ def id_not_found(question_id: str, questions: Iterable[PendingQuestion]) -> str:
     )
     moved = f"; it is {now} now, because its page changed. Read it again" if now else ""
     return f"question id not found: {question_id}{moved}"
+
+
+def question_as_read(question: str, context: str, entity: str) -> tuple[str, str, str]:
+    """*question*, *context* and *entity* as :func:`parse_block` gives them for a block that
+    was written with them, to compare one with what this machine would write (athenaeum#4000)."""
+    block = (
+        f'## [2000-01-01] Entity: "{_entity_words(entity)}" (from x)\n'
+        f"- [ ] {one_line(question)}\n\n"
+        f"**Description**: {escape_block_text(context)}\n\n**Fingerprint**: x\n"
+    )
+    read = _parse_block_text(block, quiet=True)
+    assert read is not None
+    return read.question, read.description, read.entity
 
 
 def reword_open_question(

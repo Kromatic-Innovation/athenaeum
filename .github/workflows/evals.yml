@@ -81,18 +81,6 @@ on:
         options:
           - "default"
           - "calibration"
-      sweep:
-        description: "With suite=calibration: which sweep. 'attribution' (~3.7M tokens, issue athenaeum#2287) or the second privacy call alone (issue athenaeum#4000): 'privacy-confirm' (stage 1, under 0.9M tokens) and, only when that finds no winner, 'privacy-confirm-strong-b' or '-c' (stage 2, under 0.6M; stage 1 prints which)"
-        required: false
-        default: "attribution"
-        type: choice
-        options:
-          - "attribution"
-          - "privacy-confirm"
-          - "privacy-confirm-strong-b"
-          - "privacy-confirm-strong-c"
-          - "privacy-confirm-named"
-          - "privacy-confirm-named-strong"
       record:
         description: "Persist responses to tests/fixtures/recorded/ (uploads a recorded-fixtures artifact to download and commit). Governs the 'eval' job only -- the 'calibration' job always records (athenaeum#2343) and uploads its calibration-recorded-fixtures artifact unconditionally, regardless of this input."
         required: false
@@ -419,7 +407,6 @@ jobs:
           # partly recomputed afterwards; recording is cheap relative to the
           # sweep's own spend, so the calibration job always pays it.
           ATHENAEUM_EVAL_RECORD: "1"
-          SWEEP: ${{ github.event.inputs.sweep }}
         run: |
           LAUNCH=()
           if [ "$SIGN_IN_ROUTE" = "keyless" ]; then
@@ -428,28 +415,7 @@ jobs:
           if [ "$SIGN_IN_ROUTE" != "keyless" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
             echo "::warning::ANTHROPIC_API_KEY not set (op item not provisioned) — calibration sweep will skip"
           fi
-          FILE=tests/evals/test_attribution_eval.py
-          case "$SWEEP" in
-            privacy-confirm)
-              export PRIVACY_CONFIRM_STAGE=1
-              ;;
-            privacy-confirm-strong-b)
-              export PRIVACY_CONFIRM_STAGE=2b
-              ;;
-            privacy-confirm-strong-c)
-              export PRIVACY_CONFIRM_STAGE=2c
-              ;;
-            privacy-confirm-named)
-              export PRIVACY_CONFIRM_STAGE=3
-              ;;
-            privacy-confirm-named-strong)
-              export PRIVACY_CONFIRM_STAGE=4
-              ;;
-          esac
-          if [ -n "${PRIVACY_CONFIRM_STAGE:-}" ]; then
-            FILE=tests/evals/test_privacy_confirm_sweep.py
-          fi
-          "${LAUNCH[@]}" pytest "$FILE" -m calibration -v -s --tb=short \
+          "${LAUNCH[@]}" pytest tests/evals/ -m calibration -v --tb=short \
             --calibration-summary=calibration-summary.json
 
       - name: Upload calibration summary and record

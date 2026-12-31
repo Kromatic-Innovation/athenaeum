@@ -73,10 +73,9 @@ WAITING = "waiting:"
 ASKED = "asked:"
 #: Clear, and left only because it shares text with a value that left.
 STATE_BESIDE = "beside"
-#: Not private after all. The pointer still stands on the page (athenaeum#4001).
-STATE_PUT_BACK = "put-back"
-#: The same, and a person said so for this page. Only this status puts a value back: a row in
-#: the clears ledger is synced and can be copied to another page.
+#: A person said that it may stand on this page, and the pointer still does (athenaeum#4001).
+#: Only this status puts a value back: a row in the clears ledger is synced and can be copied
+#: to another page.
 STATE_OWNER_SAID = "put-back-said"
 #: Not decided, and the owner wants a question for this value alone.
 STATE_SINGLE = "unsure-single"
@@ -133,6 +132,9 @@ class Card:
     held_in: HeldIn | None = None
     value: str | None = None
     on: tuple[tuple[str, str], ...] = ()
+    #: What a model took the value for on a page where nobody has decided about it, in words
+    #: for the owner (athenaeum#4000). Nothing is decided by it.
+    seems: tuple[tuple[str, str], ...] = ()
 
     def status(self, page: str) -> str | None:
         """What was decided about the value for *page*; ``None`` when it was never on it."""
@@ -144,7 +146,7 @@ class Card:
 
     def private_on(self, page: str) -> bool:
         """Whether the value is to stay off *page*, decided or not."""
-        return self.status(page) not in (None, STATE_BESIDE, STATE_OWNER_SAID, STATE_PUT_BACK)
+        return self.status(page) not in (None, STATE_BESIDE, STATE_OWNER_SAID)
 
     def with_statuses(self, statuses: Mapping[str, str | None]) -> Card:
         """This card with *statuses* for the pages in it; ``None`` takes a page off."""
@@ -154,7 +156,13 @@ class Card:
         if kept:
             state = STATE_MATCHED if STATE_MATCHED in kept.values() else STATE_UNSURE
         on = tuple((page, status) for page, status in kept.items() if status != state)
-        return replace(self, state=state, pages=tuple(kept), on=on)
+        seems = tuple((page, text) for page, text in self.seems if page in kept)
+        return replace(self, state=state, pages=tuple(kept), on=on, seems=seems)
+
+    def with_view(self, page: str, seems: str) -> Card:
+        """This card with *seems* as what a model took the value for on *page*, if anything."""
+        views = {**dict(self.seems), page: seems}
+        return replace(self, seems=tuple((p, text) for p, text in views.items() if text))
 
     @property
     def pointer(self) -> str:
@@ -175,6 +183,7 @@ class Card:
             "pages": list(self.pages),
             "state": self.state,
             **({"on": dict(self.on)} if self.on else {}),
+            **({"seems": dict(self.seems)} if self.seems else {}),
         }
         body = f"{_BODY_LEAD}\n"
         if self.held_in is not None:
@@ -418,7 +427,7 @@ def card_from(text: str, rule: str) -> Card | None:
     if not isinstance(meta, dict) or str(meta.get("sensitivity_class") or "") != rule:
         return None
     pages = meta.get("pages")
-    held, on = meta.get("held_in"), meta.get("on")
+    held, on, seems = meta.get("held_in"), meta.get("on"), meta.get("seems")
     if isinstance(held, dict):
         try:
             held_in = HeldIn(
@@ -441,6 +450,9 @@ def card_from(text: str, rule: str) -> Card | None:
         held_in=held_in,
         value=value,
         on=tuple((str(p), str(s)) for p, s in on.items()) if isinstance(on, dict) else (),
+        seems=(
+            tuple((str(p), str(s)) for p, s in seems.items()) if isinstance(seems, dict) else ()
+        ),
     )
 
 

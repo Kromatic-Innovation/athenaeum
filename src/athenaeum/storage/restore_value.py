@@ -38,7 +38,15 @@ if TYPE_CHECKING:
     from athenaeum.storage.cards import Cards
     from athenaeum.storage.facade import StorageFacade
 
-__all__ = ["BACK", "BUSY", "HELD_AGAIN", "NO_POINTER", "NO_VALUE", "put_value_back"]
+__all__ = [
+    "BACK",
+    "BUSY",
+    "HELD_AGAIN",
+    "NO_POINTER",
+    "NO_VALUE",
+    "PointedTo",
+    "put_value_back",
+]
 
 log = logging.getLogger(__name__)
 
@@ -127,27 +135,57 @@ def _is_there(text: str, card: Card, value: str) -> bool:
     return value in _leaves(parse_frontmatter(text)[0])
 
 
-def _pointed_to(store: StorageFacade, card: Card, *, but: set[tuple[str, str]]) -> bool:
-    """Whether any object of any location, except those in *but*, has the pointer to *card*.
+class PointedTo:
+    """Which objects of any location have the pointer to a card.
 
-    Also when that cannot be told: then the card stays. A list of answered questions does not
+    Reads everything once and keeps that for the values of one answer, because a store has
+    many pages. A process that withholds a value again meanwhile says so on its card first,
+    and then the card has changed and does not go. A list of answered questions does not
     count, because no text goes from it to a page.
     """
-    wanted = f"[{POINTER_PREFIX}:{card.rule}:{card.record_id}".encode()
-    try:
-        for location, at in store._locations.items():
+
+    _POINTER = re.compile(rb"\[%s:([^:\]\s]+):([^:\]\s]+)" % POINTER_PREFIX.encode())
+
+    def __init__(self, store: StorageFacade) -> None:
+        self._store = store
+        self._found: dict[tuple[str, str], set[tuple[str, str]]] | None = None
+
+    def forget(self) -> None:
+        """Read everything again the next time."""
+        self._found = None
+
+    def off(self, card: Card, name: str, location: str) -> None:
+        """The page *name* has not the pointer to *card* any more."""
+        if self._found is not None:
+            self._found.get((card.rule, card.record_id), set()).discard((location, name))
+
+    def others(self, card: Card, *, but: set[tuple[str, str]]) -> bool:
+        """Whether an object not in *but* has it. Also when that cannot be told: then the
+        card stays."""
+        try:
+            if self._found is None:
+                self._found = self._read()
+        except READ_ERRORS as exc:
+            log.warning(
+                "privacy: a record is kept; a page cannot be read (%s)", type(exc).__name__
+            )
+            return True
+        return bool(self._found.get((card.rule, card.record_id), set()) - but)
+
+    def _read(self) -> dict[tuple[str, str], set[tuple[str, str]]]:
+        found: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        for location, at in self._store._locations.items():
             for namespace in ("pages", "queue") if location == DEFAULT_ADAPTER_NAME else ("pages",):
                 if at.layout is not None and namespace not in at.layout:
                     continue
                 for meta in _backend.list_all(at.backend, namespace, ""):
-                    if (location, meta.key.name) in but or meta.key.name.endswith("_archive.md"):
+                    name = meta.key.name
+                    if name.endswith("_archive.md"):
                         continue
-                    if wanted in at.backend.read(meta.key):
-                        return True
-    except READ_ERRORS as exc:
-        log.warning("privacy: a record is kept; a page cannot be read (%s)", type(exc).__name__)
-        return True
-    return False
+                    for pointer in self._POINTER.findall(at.backend.read(meta.key)):
+                        rule, record_id = (part.decode("utf-8", "replace") for part in pointer)
+                        found.setdefault((rule, record_id), set()).add((location, name))
+        return found
 
 
 def put_value_back(
@@ -158,13 +196,16 @@ def put_value_back(
     page: str,
     name: str,
     location: str,
+    others: PointedTo | None = None,
     on_step: StepHook | None = None,
 ) -> str:
     """Put the value of the card *record_id* back on *page*, the page *name* of *location*.
 
     When somebody has written the value on the page in the pointer's place already, only the
-    card is let go. *on_step* is that of a transaction, for tests.
+    card is let go. *others* is kept by the caller for the values of one answer. *on_step* is
+    that of a transaction, for tests.
     """
+    others = others or PointedTo(store)
     first: tuple[Card, str] | None = None
     for _ in range(_TRIES):
         try:
@@ -176,12 +217,13 @@ def put_value_back(
             if card is None or value is None:
                 return NO_VALUE
             first = first or (card, value)
-            done = _try(store, cards, card, value, page, name, location, on_step)
+            done = _try(store, cards, card, value, page, name, location, others, on_step)
         except HeldPublicWrite:
             return HELD_AGAIN
         except (TransactionConflict, LeaseLostError, BackendError, OSError) as exc:
             log.info("privacy: putting a value back is tried again (%s)", type(exc).__name__)
             _finish_what_was_begun(store)
+            others.forget()
             on_step = None
             continue
         return done
@@ -212,6 +254,7 @@ def _try(
     page: str,
     name: str,
     location: str,
+    others: PointedTo,
     on_step: StepHook | None,
 ) -> str:
     found = store.pages.meta(name, location=location)
@@ -229,7 +272,8 @@ def _try(
     step = txn.put(location, Key("pages", name), data, expect=found.version)
     if txn.staged(step) != data:
         return HELD_AGAIN  # a sensitivity class would take the value off again
-    keep = bool(with_others) or _pointed_to(store, card, but={(location, name), own})
+    keep = bool(with_others) or others.others(card, but={(location, name), own})
     cards.let_go(txn, card.record_id, page, keep=keep, needs=(step,))
     txn.commit()
+    others.off(card, name, location)
     return BACK

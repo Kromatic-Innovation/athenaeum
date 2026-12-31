@@ -45,7 +45,7 @@ RULE, REV, KEY = "contact-details", "r" * 64, "k" * 64
 
 
 def _clear(ref: str, **kwargs: Any) -> Clear:
-    return Clear(**{"page": ref, "rule": RULE, "rev": REV, "key": KEY, **kwargs})
+    return Clear(**{"page": ref, "rule": RULE, "rev": REV, "key": KEY, "by": BY_OPERATOR, **kwargs})
 
 
 @pytest.fixture
@@ -92,7 +92,10 @@ def test_carry_replaces_no_clear_the_target_has(root: Path) -> None:
 def test_carry_leaves_a_name_and_a_revoked_clear_behind(root: Path) -> None:
     store = facade_for(root)
     append_clears(store, [_clear("aaaa0001", by=BY_NAME_FIELD)])
-    append_clears(store, [_clear("aaaa0003"), _clear("aaaa0003", outcome=OUTCOME_REVOKED)])
+    append_clears(store, [
+        _clear("aaaa0003", by=BY_ALLOWLIST),
+        _clear("aaaa0003", by=BY_ALLOWLIST, outcome=OUTCOME_REVOKED),
+    ])
     assert carry_clears(store, ["aaaa0001", "aaaa0003"], "aaaa0002") == 0
 
 
@@ -291,19 +294,3 @@ def test_a_persons_verdict_survives_the_merge_and_the_next_reconcile(root: Path)
     clears = reconcile_allowlist(store, read_clears(store), {})  # the verdict is withdrawn
     for ref in ("aaaa0001", "aaaa0002", "aaaa0003"):
         assert clears.standing(ref, RULE, KEY, "new-rev") is None
-
-
-def test_a_persons_verdict_replaces_the_targets_librarian_clear(root: Path) -> None:
-    store = facade_for(root)
-    append_clears(store, [_clear("aaaa0001", by=BY_ALLOWLIST), _clear("aaaa0002")])
-    assert carry_clears(store, ["aaaa0001"], "aaaa0002") == 1
-    kept = read_clears(store).last("aaaa0002", RULE, KEY)
-    assert kept is not None and kept.by == BY_ALLOWLIST
-
-
-@pytest.mark.parametrize("by", [BY_ALLOWLIST, BY_OPERATOR])
-def test_a_persons_row_for_every_page_comes_before_the_librarians(root: Path, by: str) -> None:
-    store = facade_for(root)
-    append_clears(store, [_clear("*", by=by), _clear("aaaa0001")])
-    found = read_clears(store).standing("aaaa0001", RULE, KEY, REV)
-    assert found is not None and found.by == by

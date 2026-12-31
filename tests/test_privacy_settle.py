@@ -77,7 +77,8 @@ def test_a_dry_run_says_what_the_count_means(
     argv = ["privacy", "settle", "--all", "--dry-run", "--path", str(root)]
     assert main(argv) == 0
     out = capsys.readouterr().out
-    assert "2 page(s) with undecided values" in out and "at least 2 question(s)" in out
+    assert "2 page(s) with undecided values" in out and "at least 2 question(s) to it" in out
+    assert "these 3 value(s) leave their pages" in out
     (root / "wiki" / "_privacy_clears.jsonl").write_text("{\n", encoding="utf-8")
     assert main(argv) == 0
     out = capsys.readouterr().out
@@ -102,12 +103,12 @@ def test_settle_decides_about_every_page(
     out = capsys.readouterr().out
     assert f"{PERSON_UID}: settled" in out and "bbbb0002: settled" in out
     text = text_of(root, PERSON_PAGE)
-    assert MATCHED not in text and CLEARED in text and POINTER_RE.search(text)
+    assert MATCHED not in text and CLEARED not in text and POINTER_RE.search(text)
     assert files_holding(root / "vault", MATCHED)
-    # The one the model was not sure about leaves its page too, and the owner is asked.
-    assert UNSURE not in text_of(root, "bbbb0002-moss.md") and "1 question(s) for you" in out
-    (question,) = parse_pending_questions(root / "wiki" / "_pending_questions.md")
-    assert "Moss (bbbb0002)" in question.question
+    # What a model finds harmless leaves its page too, and the owner is asked.
+    assert UNSURE not in text_of(root, "bbbb0002-moss.md") and "2 question(s) for you" in out
+    asked_now = parse_pending_questions(root / "wiki" / "_pending_questions.md")
+    assert sorted("Moss (bbbb0002)" in q.question for q in asked_now) == [False, True]
     for value in (MATCHED, CLEARED, UNSURE):
         assert value not in out + json.dumps(ledger_rows(root))
 
@@ -157,7 +158,7 @@ def test_the_report_counts_what_waits(
     main(["privacy", "settle", "--all", "--path", str(root)])
     capsys.readouterr()
     assert main(["privacy", "holds", "--path", str(root)]) == 0
-    assert "0 wait for a model's answer, 1 for yours" in capsys.readouterr().out
+    assert "0 wait for a model's answer, 2 for yours" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("argv", [[], ["settle"], ["settle", "x", "--all"]])

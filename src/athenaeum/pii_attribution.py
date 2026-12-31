@@ -134,12 +134,7 @@ from athenaeum.models import (
     resolve_page_type,
 )
 from athenaeum.privacy_rules import (
-    CLEAR,
-    MATCH,
-    UNSURE,
-    active_rules,
     default_rule,
-    detect,
 )
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import (
@@ -3521,51 +3516,6 @@ class EscalationOutcome:
     reason: str = ""
 
 
-def outcome_of(judgement: AttributionJudgement, *, settled: bool) -> str:
-    """*judgement* as a decision of the default privacy rule: match, clear or unsure.
-
-    The attribution judge asks whose a contact value is. Whoever it is, a value that
-    belongs to someone is what the rule describes (match); a value that belongs to nobody
-    in particular is not (clear). *settled* says the answer was complete and its
-    calibrated probability reached the class's threshold; anything less is unsure.
-    """
-    if not settled or judgement.verdict == JUDGEMENT_UNCLEAR:
-        return UNSURE
-    return CLEAR if judgement.verdict == JUDGEMENT_NON_PERSONAL else MATCH
-
-
-def _record_clear(
-    context: AttributionContext,
-    value: str,
-    value_key: str,
-    judgement: AttributionJudgement,
-    target_uid: str,
-) -> None:
-    """Record that *value* may stay on the page of *target_uid* (athenaeum#3999).
-
-    Only for the shipped rule, whose question the judge's prompt asks. The judge does not
-    read the rule, so its answer says nothing about a rule the operator wrote.
-    """
-    store = context.store
-    rule = next((r for r in active_rules(context.config) if r.shipped), None)
-    if store is None or rule is None or not target_uid or not detect([rule], value):
-        return
-    row = storage.Clear(
-        page=target_uid,
-        rule=rule.name,
-        rev=storage.rule_revision(rule),
-        key=value_key,
-        model=judgement.model,
-        prompt=judgement.prompt_sha256,
-    )
-    try:
-        last = storage.read_clears(store, location=context.location).last(*row.slot)
-        if last is None or (last.by != storage.BY_OPERATOR and last.rev != row.rev):
-            storage.append_clears(store, [row], location=context.location)
-    except storage.ClearsUnreadable as exc:
-        log.warning("pii_attribution: a clear was not recorded: %s", exc)
-
-
 def _entity_brief_for_uid(context: AttributionContext, uid: str) -> EntityBrief:
     """Build an :class:`EntityBrief` for *uid* from the indexes in *context*.
 
@@ -4056,9 +4006,6 @@ def _escalate_suspect_inner(
             f"the calibrated probability ({calibrated_p:.3f}) is below this "
             f"class's threshold ({threshold:.3f}) (design §8.1)"
         )
-
-    if apply and outcome_of(judgement, settled=queue_reason is None) == CLEAR:
-        _record_clear(context, value, verdict.value_key, judgement, target_uid)
 
     placement: "pii.ContactPlacement | None" = None
     merge_proposal: AttributionMergeProposal | None = None

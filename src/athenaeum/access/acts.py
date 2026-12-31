@@ -144,12 +144,6 @@ ACTS: Mapping[str, Act] = _acts(
         "apply answers recorded in a queue sidecar",
         by_decision_type=True,
     ),
-    Act(
-        "privacy put-back",
-        Right.APPROVE,
-        "cli",
-        "put withheld values back on their pages (athenaeum privacy put-back)",
-    ),
     Act("ingest-merges", Right.APPROVE, "ingest", "apply merge answers recorded in a sidecar"),
     Act(
         "writers_accept",

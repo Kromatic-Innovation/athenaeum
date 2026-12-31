@@ -30,13 +30,12 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii_attribution, privacy_decide, sensitivity, tiers
+from athenaeum import pii_attribution, sensitivity, tiers
 from athenaeum.models import parse_frontmatter
-from athenaeum.pii_attribution import build_attribution_context
+from athenaeum.pii_attribution import build_attribution_context, value_key_for
 from athenaeum.privacy_decide import deciding
-from athenaeum.privacy_evidence import Evidence
 from athenaeum.privacy_rules import CLEAR, MATCH, UNSURE, active_rules, detect
-from athenaeum.storage import local
+from athenaeum.storage import Clear, append_clears, local, rule_revision
 from athenaeum.storage.facade import StorageFacade
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.markers import POINTER_RE, discard_marker, pointer_text
@@ -45,8 +44,6 @@ from tests.privacy_support import (
     MAPPED,
     PERSON_PAGE,
     PERSON_UID,
-    checks,
-    confirmed,
     flagged,
     message,
     opened,
@@ -165,7 +162,8 @@ class Case:
     allowed: list[str]
 
     def decision(self, value: str, rule: str) -> str:
-        """What the scripted model says of *value*: the same answer whenever it is asked."""
+        """What the scripted model says of *value*: the same answer whenever it is asked. A
+        "clear" is also what the owner said of it before (:attr:`Expected.let`)."""
         key = f"{self.seed}|{value.strip().lower()}|{rule}"
         return [MATCH, CLEAR, CLEAR, UNSURE][hashlib.sha256(key.encode()).digest()[0] % 4]
 
@@ -472,10 +470,20 @@ class Expected:
         rule = next(r for r in self.rules if r.name == span.rule)
         if any(_norm(v) == _norm(value) and detect([rule], v) for v in self.case.allowed):
             return CLEAR
-        return self.case.decision(value, span.rule)
+        if (_norm(value), span.rule) in self.let:
+            return CLEAR
+        return MATCH if self.case.decision(value, span.rule) == MATCH else UNSURE
 
     def _settle(self) -> None:
         live = [s for s in self.spans if not s.dropped]
+        answers_of: dict[tuple[str, str], set[str]] = {}
+        for span in live:
+            if span.rule is not None:
+                value = self.rest(span.start, span.end)
+                answer = self.case.decision(value, span.rule)
+                answers_of.setdefault((_norm(value), span.rule), set()).add(answer)
+        #: What the owner said is not private on this page, each value under one rule.
+        self.let = {slot for slot, answers in answers_of.items() if answers == {CLEAR}}
         said: dict[str, set[str]] = {}
         #: Values that stand somewhere with a part taken out: one fate for all their places.
         cut = set()
@@ -617,8 +625,6 @@ def check(case: Case, root: Path) -> None:
 
     def create(**params: Any) -> Any:
         user = params["messages"][0]["content"]
-        if params["system"] == privacy_decide.PRIVACY_CONFIRM_SYSTEM:
-            return message(confirmed(checks(user)))
         asked.append(user)
         rows = [
             {"id": i["id"], "rule": i["rule"], "decision": case.decision(i["value"], i["rule"])}
@@ -632,6 +638,21 @@ def check(case: Case, root: Path) -> None:
     logging.getLogger().addHandler(log)
     try:
         with opened(root) as store:
+            context = build_attribution_context(store, config)
+            rules = {rule.name: rule for rule in expected.rules}
+            append_clears(
+                store,
+                [
+                    Clear(
+                        PERSON_UID,
+                        rule,
+                        rule_revision(rules[rule]),
+                        value_key_for(context, value),
+                        "operator",
+                    )
+                    for value, rule in sorted(expected.let)
+                ],
+            )
 
             def settle(text: str) -> str:
                 with deciding(client, config, None):
@@ -720,13 +741,7 @@ def check(case: Case, root: Path) -> None:
         _forget_described_stores()
 
 
-def test_nothing_private_stays_and_nothing_else_is_touched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # What a decision does to a text is under test here, not how a clear is come by: these
-    # texts have no words that could show anything (tests/test_privacy_evidence.py has some).
-    any_reason = Evidence(("",), ("",))
-    monkeypatch.setattr(privacy_decide, "evidence_for", lambda *args, **kwargs: any_reason)
+def test_nothing_private_stays_and_nothing_else_is_touched(tmp_path: Path) -> None:
     for number in range(SEED, SEED + CASES):
         case = make_case(number)
         try:

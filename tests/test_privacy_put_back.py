@@ -184,17 +184,16 @@ def test_a_later_note_with_the_same_value_for_another_page(
     for _ in range(2):
         assert compile_store(root, model, monkeypatch, batch=batch) == 0
     assert "cannot be used" not in caplog.text and "was not written" not in caplog.text
-    assert (EMAIL in text_of(root, FERN)) is (says == "clear") and EMAIL in text_of(root, PAGE)
-    assert len(cards_of(root)) == int(says != "clear")
-    assert len([q for q in questions(root) if not q.answered]) == int(says == "unsure")
+    assert EMAIL not in text_of(root, FERN) and EMAIL in text_of(root, PAGE)
+    assert len(cards_of(root)) == 1
+    assert len([q for q in questions(root) if not q.answered]) == int(says != "match")
 
 
 @pytest.mark.parametrize("lost", ["missing", "damaged"])
 def test_a_record_that_is_lost_still_holds_the_value(
     root: Path, monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
-    """Only a record that went with its value is known to be gone. Of any other nobody knows
-    what it said."""
+    """Nobody knows what it said, so the value is kept off another page as any other is."""
     asked = asked_about(root, monkeypatch)
     moss(root, STREET, 1, "bbbb0002", "Fern")
     compile_store(root, Model({}), monkeypatch)
@@ -350,6 +349,9 @@ def test_a_value_with_no_place_to_go_stays_in_its_record(
     else:
         path.write_text(page(UID, "company", "Moss"), encoding="utf-8")
     done = answer(root, asked, "not private")
+    if gone == "page":  # its name was in the question and nobody can check it now
+        assert done.error_code == "stale"
+        done = answer(root, questions(root)[0], "not private")
     assert done.applied and "pointer is on no page" in done.message
     assert len(cards_of(root)) == 1 and copies(root, EMAIL) == {
         str(cards_of(root)[0].relative_to(root))
@@ -457,6 +459,8 @@ def test_an_answer_for_a_page_that_is_gone_is_not_for_another_one(
     asked = asked_about(root, monkeypatch)
     text = text_of(root, PAGE).partition("Write to")[2]
     (root / "wiki" / PAGE).unlink()
+    assert answer(root, asked, "not private").error_code == "stale"
+    (asked,) = questions(root)  # without the page's name, which nobody can check now
     assert "no page any more" in answer(root, asked, "not private").message
     row = ledger_rows(root)[-1]
     company = root / "wiki" / COMPANY_PAGE
@@ -658,7 +662,7 @@ def test_a_page_that_changes_at_the_last_moment_loses_nothing(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked = asked_about(root, monkeypatch)
-    real, left = restore_value._pointed_to, [1]
+    real, left = restore_value.PointedTo.others, [1]
 
     def edited_first(*args: Any, **kwargs: Any) -> bool:
         if left[0]:
@@ -666,7 +670,7 @@ def test_a_page_that_changes_at_the_last_moment_loses_nothing(
             _edited(root)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(restore_value, "_pointed_to", edited_first)
+    monkeypatch.setattr(restore_value.PointedTo, "others", edited_first)
     assert "back on the page" in answer(root, asked, "not private").message
     assert "A new line." in text_of(root, PAGE) and EMAIL in text_of(root, PAGE)
     assert cards_of(root) == []
@@ -693,20 +697,69 @@ def test_what_could_not_be_written_goes_back_in_the_next_run(
 # --- only a person's word ---
 
 
-def cleared_by_a_model(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An outage, and then a model that finds the value may stay."""
-    moss(root, EMAIL)
-    model = Model({EMAIL: "clear"})
-    model.answer = lambda items: "?"
-    compile_store(root, model, monkeypatch)
-    model.answer = None
-    for _ in range(2):
-        compile_store(root, model, monkeypatch)
-    assert EMAIL not in text_of(root, PAGE) and questions(root) == []
+def _waiting(root: Path, capsys: pytest.CaptureFixture[str]) -> tuple[list[dict[str, Any]], str]:
+    """The answers that wait, as ``privacy holds`` lists them, and its text."""
+    capsys.readouterr()
+    assert main(["privacy", "holds", "--json", "--path", str(root)]) == 0
+    listed = json.loads(capsys.readouterr().out)["answers_waiting"]
+    assert main(["privacy", "holds", "--path", str(root)]) == 0
+    text = capsys.readouterr().out
+    assert EMAIL not in text and EMAIL not in json.dumps(listed)
+    return listed, text
 
 
-def _privacy(root: Path, *args: str) -> int:
-    return main(["privacy", "put-back", "--path", str(root), *args])
+def test_holds_lists_each_answer_that_waits(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _waiting(root, capsys)[0] == []
+    _answered_but_busy(root, monkeypatch)
+    row = {"page": UID, "rule": "contact-details", "values": 1, "pointer": True}
+    listed, text = _waiting(root, capsys)
+    assert listed == [row] and "the next run puts it back" in text
+    path = root / "wiki" / PAGE
+    path.rename(root / "away.md")
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    listed, text = _waiting(root, capsys)
+    assert listed == [row | {"pointer": False}] and "the page is gone" in text
+    assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+    compile_store(root, Model({}), monkeypatch)
+    assert len(_waiting(root, capsys)[0]) == 1 and len(cards_of(root)) == 1
+    (root / "away.md").rename(path)
+    compile_store(root, Model({}), monkeypatch)
+    assert _waiting(root, capsys)[0] == [] and EMAIL in text_of(root, PAGE)
+
+
+def test_an_answer_the_ledger_has_not_any_more_is_asked_for_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither back nor asked about would hide the value for good."""
+    _answered_but_busy(root, monkeypatch)
+    (root / "wiki" / "_privacy_clears.jsonl").unlink()
+    compile_store(root, Model({}), monkeypatch)
+    assert EMAIL not in text_of(root, PAGE)
+    (asked,) = [q for q in questions(root) if not q.answered]
+    assert answer(root, asked, "not private").applied and EMAIL in text_of(root, PAGE)
+
+
+def test_one_answer_reads_the_pages_once(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = [f"d{n}@mossreed.example.com" for n in range(10)]
+    moss(root, " or ".join(values))
+    moss(root, values[0], 1, "bbbb0002", "Fern")
+    compile_store(root, Model({}), monkeypatch)
+    asked = next(q for q in questions(root) if "Moss" in q.question)
+    real, reads = restore_value.PointedTo._read, []
+
+    def counted(self: Any) -> Any:
+        reads.append(1)
+        return real(self)
+
+    monkeypatch.setattr(restore_value.PointedTo, "_read", counted)
+    assert answer(root, asked, "not private").applied
+    assert all(value in text_of(root, PAGE) for value in values) and reads == [1]
+    (left,) = cards_of(root)  # that of the value the other page still points to
+    assert left.stem in text_of(root, FERN)
 
 
 def test_a_question_that_stayed_open_after_the_value_went_back_can_be_closed(
@@ -724,44 +777,11 @@ def test_a_question_that_stayed_open_after_the_value_went_back_can_be_closed(
         assert done[0] == "applied" and EMAIL in text_of(root, PAGE)
 
 
-def test_what_a_model_cleared_waits_for_the_command(
-    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    cleared_by_a_model(root, monkeypatch)
-    capsys.readouterr()
-    assert _privacy(root, "--json") == 0
-    (row,) = json.loads(capsys.readouterr().out)["waiting"]
-    assert row == {
-        "page": UID, "rule": "contact-details", "said_by": "a model", "values": 1
-    }  # fmt: skip
-    # Nobody at a terminal: nothing happens.
-    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
-    assert _privacy(root, "--all") == 2 and EMAIL not in text_of(root, PAGE)
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
-    monkeypatch.setattr("builtins.input", lambda *a: "no")
-    assert _privacy(root, "--all") == 1 and EMAIL not in text_of(root, PAGE)
-    monkeypatch.setattr("builtins.input", lambda *a: "yes")
-    assert _privacy(root, "nosuch") == 1 and EMAIL not in text_of(root, PAGE)
-    assert _privacy(root, UID) == 0
-    assert EMAIL in text_of(root, PAGE) and cards_of(root) == []
-    assert EMAIL not in capsys.readouterr().out
-
-
-def test_the_command_leaves_an_undecided_value_alone(
-    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    asked_about(root, monkeypatch)
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
-    monkeypatch.setattr("builtins.input", lambda *a: "yes")
-    assert _privacy(root, "--all") == 0 and EMAIL not in text_of(root, PAGE)
-    assert "No value waits" in capsys.readouterr().out
-
-
 def test_a_ledger_row_alone_puts_nothing_back(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A synced row, copied from the page the owner answered for: for a page with a question,
-    and for one whose value only a model cleared later."""
+    and for one whose value still waits for a model."""
     moss(root, EMAIL)
     moss(root, EMAIL, 1, "bbbb0003", "Bryn")
     compile_store(root, Model({}), monkeypatch)
@@ -770,11 +790,6 @@ def test_a_ledger_row_alone_puts_nothing_back(
     model = Model({EMAIL: "clear"})
     model.answer = lambda items: "?"
     compile_store(root, model, monkeypatch)
-    model.answer = None
-    compile_store(root, model, monkeypatch)
-    with opened(root) as store:
-        (cleared,) = awaiting_put_back(store, load_config(root))
-    assert cleared.page == "bbbb0002" and not cleared.said
     before = {name: text_of(root, name) for name in ("bbbb0002-fern.md", "bbbb0003-bryn.md")}
     assert answer(root, asked, "not private").applied and EMAIL in text_of(root, PAGE)
     row = next(r for r in ledger_rows(root) if r["by"] == "operator")
@@ -785,9 +800,9 @@ def test_a_ledger_row_alone_puts_nothing_back(
     for name, text in before.items():
         assert EMAIL not in text and text_of(root, name) == text
     with opened(root) as store:
-        (left,) = awaiting_put_back(store, load_config(root))
-    assert left.page == "bbbb0002" and not left.said
-    assert ["Bryn" in q.question for q in questions(root) if not q.answered] == [True]
+        assert list(awaiting_put_back(store, load_config(root))) == []
+    still = sorted("Bryn" in q.question for q in questions(root) if not q.answered)
+    assert still == [False, True]
 
 
 def test_a_value_the_owner_took_back_does_not_go_back(

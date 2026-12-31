@@ -97,8 +97,18 @@ def _show_what_is_answered(
     question = next(q for q in parse_pending_questions_text(queue) if q.id == item["id"])
     print(f"question: {item['summary']}", file=out)
     print(f"values now: {asked_count(store, config, question)}", file=out)
+    print("".join(f"{line}\n" for line in _value_lines(item)), end="", file=out)
+
+
+def _value_lines(item: dict) -> list[str]:
+    """The withheld values of a question, each with a model's view of it."""
+    views = item.get("model_views", {})
+    lines = []
     for value in item.get("withheld_values", ()):
-        print(f"  value: {' '.join(value.split())}", file=out)
+        lines.append(f"  value: {' '.join(value.split())}")
+        if value in views:
+            lines.append(f"    {views[value]}")
+    return lines
 
 
 def _format_block(decision: dict) -> str:
@@ -110,7 +120,7 @@ def _format_block(decision: dict) -> str:
         f"  id: {decision['id']}",
         f"  question: {decision['summary']}",
     ]
-    lines += [f"  value: {' '.join(v.split())}" for v in decision.get("withheld_values", ())]
+    lines += _value_lines(decision)
     if decision.get("hold_reason"):
         lines.append(f"  held: {decision.get('hold_reason') or ''}")
     if decision.get("not_offered"):

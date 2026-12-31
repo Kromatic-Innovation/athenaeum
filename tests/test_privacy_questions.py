@@ -32,6 +32,7 @@ from tests.privacy_support import (
     PERSON_UID,
     UNMAPPED,
     Model,
+    allow,
     compile_store,
     files_holding,
     ledger_rows,
@@ -303,19 +304,261 @@ def test_the_owner_is_asked_after_three_replies_that_cannot_be_read(
 def test_a_later_answer_is_the_first_one_a_model_gives(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """It reads the page with the value where the pointer is, and a clear one can go back."""
+    """It reads the page with the value where the pointer is. What it finds harmless is the
+    owner's question like anything else."""
     model = Model({EMAIL: "clear"})
     model.answer = lambda items: "?"
     moss(root, EMAIL)
     compile_store(root, model, monkeypatch)
+    assert questions(root) == []
     model.answer = None
     compile_store(root, model, monkeypatch)
     assert f"Write to {EMAIL} on weekdays." in model.requests[-1]["messages"][0]["content"]
-    assert [(r["by"], r["outcome"]) for r in ledger_rows(root)] == [("librarian", "clear")]
+    (asked,) = questions(root)
+    assert ledger_rows(root) == [] and EMAIL not in text_of(root, PAGE)
     with opened(root) as store:
-        (back,) = awaiting_put_back(store, load_config(root))
-    assert (back.page, back.rule, back.location) == (UID, "contact-details", "vault")
-    assert EMAIL not in text_of(root, PAGE) and questions(root) == []
+        assert list(awaiting_put_back(store, load_config(root))) == []
+        (shown,) = list_pending_decisions(store, include_sensitive=True)
+    assert f'("Write to {EMAIL} on weekdays.")' in shown["model_views"][EMAIL]
+
+
+# --- what a model took the value for ---
+
+
+@TRANSPORTS
+def test_the_view_of_a_model_is_shown_with_the_value_and_nowhere_else(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.cli import main
+
+    moss(root, EMAIL)
+    compile_store(root, Model({EMAIL: "clear"}), monkeypatch, batch=batch)
+    (asked,) = questions(root)
+    view = (
+        "A model's view, not checked: the page seems to say it is the public desk "
+        f'("Write to {EMAIL} on weekdays.")'
+    )
+    with opened(root) as store:
+        (plain,) = list_pending_decisions(store)
+        (shown,) = list_pending_decisions(store, include_sensitive=True)
+        (refused,) = list_pending_decisions(
+            store, include_sensitive=True, vault_read_allowed=lambda location: False
+        )
+    assert shown["withheld_values"] == [EMAIL] and shown["model_views"] == {EMAIL: view}
+    for other in (plain, refused):
+        assert "model_views" not in other and "public desk" not in json.dumps(other)
+    assert "public desk" not in asked.raw_block
+    held = files_holding(root, "public desk")
+    assert len(held) == 1 and next(iter(held)).startswith("vault/sensitivity/")
+    capsys.readouterr()
+    main(["decisions", "list", "--path", str(root), "--include-sensitive"])
+    assert f"  value: {EMAIL}\n    {view}\n" in capsys.readouterr().out
+    main(["decisions", "list", "--path", str(root)])
+    assert "public desk" not in capsys.readouterr().out
+
+
+def test_a_model_that_is_not_sure_has_no_view(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    with opened(root) as store:
+        (shown,) = list_pending_decisions(store, include_sensitive=True)
+    assert shown["withheld_values"] == [EMAIL] and "model_views" not in shown
+
+
+# --- a value waits for the owner only while a question is open ---
+
+
+def _unasked(root: Path) -> int:
+    from athenaeum.doctor import check_privacy_questions
+
+    with opened(root) as store:
+        row = check_privacy_questions(load_config(root), store)
+    assert row.status == ("ok" if row.detail.startswith("0 ") else "warn")
+    return int(row.detail.split()[0])
+
+
+def _open(root: Path) -> list[PendingQuestion]:
+    return [q for q in questions(root) if not q.answered]
+
+
+def _forget_what_was_said(root: Path) -> None:
+    """The owner takes the answer out of the ledger, and the value off the page."""
+    (root / "wiki" / "_privacy_clears.jsonl").unlink()
+    page_path = root / "wiki" / COMPANY_PAGE
+    text = page_path.read_text(encoding="utf-8")
+    page_path.write_text(re.sub(r"\[sensitive:[^\]]+\]", "us", text).replace(EMAIL, "us"))
+
+
+@TRANSPORTS
+def test_a_value_withheld_again_after_its_question_is_asked_about_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    model = merged(EMAIL, "Larkspur Press")
+    note(root, 0, "Larkspur Press moved.\n")
+    compile_store(root, model, monkeypatch, batch=batch)
+    (first,) = questions(root)
+    assert answer(root, first, "not private").applied
+    _forget_what_was_said(root)
+    note(root, 1, "Larkspur Press moved again.\n")
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert EMAIL not in text_of(root, COMPANY_PAGE)
+    (again,) = _open(root)
+    # A question of its own: the answer to the first one can never count for it.
+    assert again.fingerprint != first.fingerprint and again.id != first.id
+    assert _unasked(root) == 0
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert [q.id for q in _open(root)] == [again.id] and ledger_rows(root) == []
+    assert answer(root, again, "private").applied
+    note(root, 2, "Larkspur Press moved once more.\n")
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert EMAIL not in text_of(root, COMPANY_PAGE)
+    assert _open(root) == [] and _unasked(root) == 0  # that answer stands
+
+
+@pytest.mark.parametrize("verdict", ["private", "not private"])
+def test_a_later_note_after_an_answer_asks_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    model = merged(EMAIL, "Larkspur Press")
+    note(root, 0, "Larkspur Press moved.\n")
+    compile_store(root, model, monkeypatch)
+    (asked,) = questions(root)
+    assert answer(root, asked, verdict).applied
+    note(root, 1, "Larkspur Press moved again.\n")
+    compile_store(root, model, monkeypatch)
+    assert (EMAIL in text_of(root, COMPANY_PAGE)) == (verdict == "not private")
+    assert _open(root) == [] and _unasked(root) == 0 and len(model.asked) == 1
+
+
+@pytest.mark.parametrize("count", [1, 4], ids=["one", "many"])
+def test_a_question_that_is_gone_from_the_queue_is_asked_again(
+    root: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    if count == 1:
+        moss(root, EMAIL)
+    else:
+        many(root, count)
+    compile_store(root, Model({}), monkeypatch)
+    assert len(_open(root)) == 1 and _unasked(root) == 0
+    (root / "wiki" / "_pending_questions.md").unlink()
+    assert _unasked(root) == count
+    compile_store(root, Model({}), monkeypatch)
+    assert len(_open(root)) == 1 and _unasked(root) == 0
+
+
+def test_private_stands_when_the_card_lost_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage import every_cards, stored_key
+
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (asked,) = questions(root)
+    assert answer(root, asked, "private").applied
+    with opened(root) as store:
+        config = load_config(root)
+        (cards,) = every_cards(store, config, stored_key(store, config))
+        (card,) = cards
+        cards.set_statuses(card.record_id, {UID: "unsure"})
+    compile_store(root, Model({}), monkeypatch)
+    assert _open(root) == [] and _unasked(root) == 0
+
+
+def test_nobody_is_asked_about_a_retired_page(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    (root / "wiki" / "_pending_questions.md").unlink()
+    path = root / "wiki" / PAGE
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("type: company\n", "type: company\nstatus: retired\n", 1))
+    for _ in range(2):
+        compile_store(root, Model({}), monkeypatch)
+    assert questions(root) == [] and _unasked(root) == 0
+
+
+# --- the owner answers only what this machine wrote ---
+
+
+MOSS, FERN = "Moss (bbbb0001)", "Fern (bbbb0002)"
+
+
+def _edit_queue(root: Path, **changes: str) -> None:
+    """What somebody who can write the synced queue file does."""
+    path = root / "wiki" / "_pending_questions.md"
+    text = path.read_text(encoding="utf-8")
+    pattern = "|".join(map(re.escape, changes["old"].split("|")))
+    new = dict(zip(changes["old"].split("|"), changes["new"].split("|"), strict=True))
+    changed = re.sub(pattern, lambda m: new[m[0]], text)
+    assert changed != text
+    path.write_text(changed, encoding="utf-8")
+
+
+@pytest.mark.parametrize("count", [1, 4], ids=["one", "many"])
+def test_names_swapped_in_the_queue_file_make_nothing_public(
+    root: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    for number, (uid, name) in enumerate([(UID, "Moss"), ("bbbb0002", "Fern")]):
+        values = " or ".join(f"{name}{n}@mossreed.example.com" for n in range(count))
+        moss(root, values, number, uid, name)
+    compile_store(root, Model({}), monkeypatch)
+    _edit_queue(root, old=f"{MOSS}|{FERN}", new=f"{FERN}|{MOSS}")
+    shown = next(q for q in _open(root) if FERN in q.question)  # it is about Moss
+    done = answer(root, shown, "not private")
+    assert (done.applied, done.error_code) == (False, "stale")
+    assert ledger_rows(root) == []
+    with opened(root) as store:
+        assert open_counts(store, load_config(root))["put_back"] == 0
+    now = next(q for q in _open(root) if q.fingerprint == shown.fingerprint)
+    assert MOSS in now.question and "Fern" not in now.raw_block
+    assert answer(root, now, "not private").applied
+    assert {row["page"] for row in ledger_rows(root)} == {UID}
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("because it may be private", "because it is the public desk"),
+        ("Without an answer the value stays private.", "Fern is meant here."),
+        ("- [ ] Is the value kept", "- [ ] Fern: is the value kept"),
+        ('Entity: "withheld value, Moss', 'Entity: "withheld value, Fern'),
+        ("(from privacy:contact-details:", "(from privacy:contact-details:Fern:"),
+        ("**Fingerprint**:", "Fern is meant.\n\n**Fingerprint**:"),
+    ],
+    ids=["reason", "end", "question", "heading", "source", "after"],
+)
+def test_a_changed_word_of_a_question_makes_the_answer_stale(
+    root: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str
+) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    _edit_queue(root, old=old, new=new)
+    (shown,) = _open(root)
+    with opened(root) as store:
+        (item,) = list_pending_decisions(store, include_sensitive=True)
+    if new.startswith("Fern is meant.\n"):  # not a part of the question, and not shown
+        assert "Fern" not in json.dumps(item)
+        return
+    done = answer(root, shown, "not private")
+    assert (done.applied, done.error_code) == (False, "stale") and ledger_rows(root) == []
+    if "from privacy" in old:
+        assert "Delete it" in done.message
+        (root / "wiki" / "_pending_questions.md").unlink()
+        compile_store(root, Model({}), monkeypatch)
+    (now,) = _open(root)
+    assert "Fern" not in now.raw_block and answer(root, now, "not private").applied
+
+
+def test_a_note_added_to_a_question_is_not_shown(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moss(root, EMAIL)
+    compile_store(root, Model({}), monkeypatch)
+    added = "**Superseded answer**: Fern is meant -- not one of the accepted words\n"
+    _edit_queue(root, old="**Fingerprint**:", new=f"{added}**Fingerprint**:")
+    with opened(root) as store:
+        assert "Fern" not in json.dumps(list_pending_decisions(store, include_sensitive=True))
 
 
 # --- the answer ---
@@ -961,7 +1204,8 @@ def test_a_value_that_may_go_back_follows_its_pointer(
     text = old.read_text(encoding="utf-8").partition("Write to")[2]
     old.unlink()
     with opened(root) as store:
-        assert list(awaiting_put_back(store, load_config(root))) == []  # no pointer anywhere
+        (waits,) = awaiting_put_back(store, load_config(root))
+    assert waits.page == UID and not waits.pointer
     other.write_text(other.read_text(encoding="utf-8") + "\nWrite to" + text)
     if carried:
         with opened(root) as store:
@@ -1206,13 +1450,15 @@ def test_the_name_of_an_id_field_does_not_let_a_value_stay(
 
 
 @TRANSPORTS
-def test_a_clear_field_stays_as_it_is(
+def test_an_allowed_value_in_a_field_stays_as_it_is(
     root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
+    allow(root, NUMBER)
     with_field(root, ["ext. 4", NUMBER])
-    clear = Model({NUMBER: "clear"})
-    compile_store(root, clear, monkeypatch, batch=batch)
-    assert "- ext. 4\n- +1 415 555 0134" in text_of(root, PAGE) and questions(root) == []
+    model = Model({})
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert "- ext. 4\n- +1 415 555 0134" in text_of(root, PAGE)
+    assert questions(root) == [] and model.asked == []
 
 
 def test_approve_adds_a_rule_that_keeps_the_field_private(

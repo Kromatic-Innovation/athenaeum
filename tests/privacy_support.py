@@ -110,23 +110,14 @@ class Model:
         self.reply: str | None = None
         self.asked: list[list[dict[str, Any]]] = []
         self.requests: list[dict[str, Any]] = []
-        #: The second looks at what was cleared: the values of each, and the requests.
-        self.checked: list[list[dict[str, Any]]] = []
-        self.check_requests: list[dict[str, Any]] = []
-        #: Answers a second look instead of "yes" to everything.
-        self.confirm: Callable[[list[dict[str, Any]]], str] = confirmed
         self.client = _FakeClient(self.respond)
 
     def respond(self, params: dict[str, Any]) -> str:
-        from athenaeum.privacy_decide import PRIVACY_CONFIRM_SYSTEM, PRIVACY_DECIDE_SYSTEM
+        from athenaeum.privacy_decide import PRIVACY_DECIDE_SYSTEM
 
         user = params["messages"][0]["content"]
         if params.get("system") == PRIVACY_DECIDE_SYSTEM:
             return with_reasons(self._decide(params, user), user)
-        if params.get("system") == PRIVACY_CONFIRM_SYSTEM:
-            self.checked.append(checks(user))
-            self.check_requests.append(params)
-            return self.confirm(self.checked[-1])
         if "## Existing page content" in user:
             if self.reply is not None:
                 return self.reply
@@ -170,25 +161,11 @@ def flagged(user: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in block.group(1).splitlines()]
 
 
-def checks(user: str) -> list[dict[str, Any]]:
-    """The cleared values a second look lists."""
-    block = re.search(r"<checks>\n(.*?)\n</checks>", user, re.S)
-    assert block is not None
-    return [json.loads(line) for line in block.group(1).splitlines()]
-
-
-def confirmed(items: list[dict[str, Any]], *, shown: str = "yes", against: str = "") -> str:
-    """The reply of a second look that says the same of every value."""
-    return json.dumps(
-        {"checks": [{"id": i["id"], "against": against, "shown": shown} for i in items]}
-    )
-
-
 def with_reasons(answer: Any, user: str) -> Any:
-    """*answer*, where each clear without a "because" quotes the line its value is in.
+    """*answer*, where each "clear" that gives no words quotes the line its value is in.
 
-    So a test that is about something else need not write a reason. Not a reply that is no
-    JSON object with decisions.
+    So a test that is about something else need not write any. Not a reply that is no JSON
+    object with decisions.
     """
 
     def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -201,26 +178,20 @@ def with_reasons(answer: Any, user: str) -> Any:
         cleared = [d for d in reply["decisions"] if d["decision"] == "clear"]
     except (TypeError, ValueError, KeyError):
         return answer
-    block = re.search(r"<page_text>\n(.*)\n</page_text>", user, re.S)
-    assert block is not None
-    lines = [
-        line if len(line) <= 600 else line[:600].rsplit(" ", 1)[0]
-        for line in block.group(1).splitlines()
-    ]
     values = {i["id"]: i["value"] for i in flagged(user)}
-
-    def telling(line: str) -> int:
-        for value in values.values():
-            line = line.replace(value, " ")
-        return len(re.findall(r"[^\W_]+", line))
-
     for entry in cleared:
         value = values.get(entry.get("id"), "")
-        # Not "name: value", as a frontmatter field comes: the name of a field is no reason.
-        prose = [line for line in lines if not re.match(r"[\w.]+: ", line)] or lines
-        own = [line for line in prose if value and value in line and telling(line) > 3]
-        entry.setdefault("because", [own[0] if own else max(prose, key=telling)])
+        own = [line for line in user.splitlines() if value and value in line and '"id"' not in line]
+        entry.setdefault("as", "the public desk")
+        entry.setdefault("because", own[0][:300] if own else "")
     return json.dumps(reply)
+
+
+def allow(root: Path, *values: str) -> None:
+    """Have the owner list *values* as not private, on every page."""
+    entries = [{"value": v, "reason": "a public desk"} for v in values]
+    path = root / "wiki" / "_pii-allowlist.yml"
+    path.write_text(yaml.safe_dump(entries), encoding="utf-8")
 
 
 def compile_store(

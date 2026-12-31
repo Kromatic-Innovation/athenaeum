@@ -43,7 +43,6 @@ from athenaeum.storage.withheld import (
     STATE_BESIDE,
     STATE_MATCHED,
     STATE_OWNER_SAID,
-    STATE_PUT_BACK,
     STATE_SINGLE,
     STATE_UNSURE,
     WAITING,
@@ -70,7 +69,7 @@ _INDEX_FILENAME = "_index.jsonl"
 _ID_TRIES = 8
 #: What the text of a card has in it when a status on it is not a final one.
 _OPEN_MARKS = tuple(
-    mark.encode("ascii") for mark in (STATE_UNSURE, STATE_PUT_BACK, WAITING, ASKED)
+    mark.encode("ascii") for mark in (STATE_UNSURE, STATE_OWNER_SAID, WAITING, ASKED)
 )
 
 
@@ -92,25 +91,28 @@ def _status_after(old: str | None, new: str) -> str:
             return old
     if new == STATE_MATCHED or old is None:
         return new
-    if new in (STATE_OWNER_SAID, STATE_PUT_BACK, STATE_SINGLE) or new.startswith(ASKED):
+    if new in (STATE_OWNER_SAID, STATE_SINGLE) or new.startswith(ASKED):
         return new  # what the owner said, or is asked now
     if new == STATE_BESIDE or old.startswith(ASKED) or old in (STATE_MATCHED, STATE_SINGLE):
         return old
     return new
 
 
-def _put_for(card: Card, page: str, state: str) -> Card:
+def _put_for(card: Card, page: str, state: str, seems: str) -> Card:
     if page:
-        return card.with_statuses({page: _status_after(card.status(page), state)})
+        put = card.with_statuses({page: _status_after(card.status(page), state)})
+        return put.with_view(page, seems) if seems else put
     return replace(card, state=STATE_MATCHED) if state == STATE_MATCHED else card
 
 
 def _with_statuses_of(raw: bytes, card: Card) -> str:
     """The text *raw* of a card with the pages and statuses of *card*."""
     meta, body = parse_frontmatter(raw.decode("utf-8"))
-    meta |= {"pages": list(card.pages), "state": card.state, "on": dict(card.on)}
-    if not card.on:
-        del meta["on"]
+    meta |= {"pages": list(card.pages), "state": card.state}
+    meta |= {"on": dict(card.on), "seems": dict(card.seems)}
+    for name in ("on", "seems"):
+        if not meta[name]:
+            del meta[name]
     return render_frontmatter(meta) + "\n" + body.lstrip("\n")
 
 
@@ -240,11 +242,13 @@ class Cards:
         state: str,
         held_in: HeldIn | None = None,
         exact: bool = False,
+        seems: str = "",
     ) -> Card:
         """Make or update the card of *value* and return it.
 
         A value that has a card keeps it, and where the card says the value is: only the
-        status for *page* changes, to *state* or what :func:`_status_after` makes of it.
+        status for *page* changes, to *state* or what :func:`_status_after` makes of it, and
+        *seems*, what a model took the value for there.
 
         When the contact record a card names no longer has the value, the value gets a new
         card that holds it. The old card stays as it is: somebody took the value off the
@@ -258,10 +262,12 @@ class Cards:
         card = self.find(key)
         found = None if card is None else self._value_at(card, value)
         if card is not None and found is not None:
-            kept = _put_for(card, page, state)
+            kept = _put_for(card, page, state, seems)
             if kept != card:
                 self._write(kept, value)
-            return kept if found == value else self._written_so(value, page, rule_field, state)
+            if found != value:
+                return self._written_so(value, page, rule_field, state, seems)
+            return kept
         made = Card(
             record_id=self._new_id(),
             rule=self._rule.name,
@@ -272,13 +278,13 @@ class Cards:
             value=None if held_in and card is None else value,
             on=card.on if card is not None else (),
         )
-        made = _put_for(made, page, state)
+        made = _put_for(made, page, state, seems)
         self._write(made, value)
         if self._key.stored:
             self._write_index([(key, made.record_id)])
         self._index()[key] = made.record_id
         if self._value_at(made, value) not in (value, None):
-            return self._written_so(value, page, rule_field, state)
+            return self._written_so(value, page, rule_field, state, seems)
         return made
 
     def __iter__(self) -> Iterator[Card]:
@@ -326,22 +332,21 @@ class Cards:
         meta, _ = parse_frontmatter((raw or b"").decode("utf-8"))
         return self._held_value(card.held_in, meta)
 
-    def advance(self, record_id: str, page: str, status: str) -> bool:
-        """:meth:`set_statuses`, for *page*, to what its status becomes by *status*."""
+    def advance(self, record_id: str, page: str, status: str, seems: str = "") -> bool:
+        """:meth:`set_statuses`, for *page*, to what its status becomes by *status*, with
+        what a model took the value for there, when it *seems* anything."""
         card = self._read(record_id)
-        after = None if card is None else _status_after(card.status(page), status)
-        return self.set_statuses(record_id, {page: after})
+        if card is None:
+            return False
+        self._change(record_id, card, _put_for(card, page, status, seems))
+        return True
 
     def set_statuses(self, record_id: str, statuses: Mapping[str, str | None]) -> bool:
         """Give the pages in *statuses* theirs on the card; ``False`` when it cannot be read."""
         card = self._read(record_id)
         if card is None:
             return False
-        changed = card.with_statuses(statuses)
-        if changed != card:
-            name = self._name(record_id)
-            raw = dir_view(self._dest.root).pages.read(name)
-            put_record(self._dest, name, _with_statuses_of(raw or b"", changed))
+        self._change(record_id, card, card.with_statuses(statuses))
         return True
 
     def let_go(
@@ -398,12 +403,18 @@ class Cards:
         said = set() if card is None else {card.status(page) for page in sources} - {None}
         if card is None or card.status(target) is not None or not said:
             return False
-        if not said <= {STATE_OWNER_SAID, STATE_PUT_BACK}:
+        if said != {STATE_OWNER_SAID}:
             return False
-        status = STATE_PUT_BACK if STATE_PUT_BACK in said else STATE_OWNER_SAID
-        data = _with_statuses_of(raw, card.with_statuses({target: status})).encode("utf-8")
+        moved = card.with_statuses({target: STATE_OWNER_SAID})
+        data = _with_statuses_of(raw, moved).encode("utf-8")
         txn.put(self.location, key, data, expect=found.version)
         return True
+
+    def _change(self, record_id: str, card: Card, changed: Card) -> None:
+        if changed != card:
+            name = self._name(record_id)
+            raw = dir_view(self._dest.root).pages.read(name)
+            put_record(self._dest, name, _with_statuses_of(raw or b"", changed))
 
     def check_writable(self, record_id: str) -> None:
         """Write the card as it is, for a caller about to write something that goes with it.
@@ -414,8 +425,12 @@ class Cards:
         if (raw := dir_view(self._dest.root).pages.read(name)) is not None:
             put_record(self._dest, name, raw.decode("utf-8"))
 
-    def _written_so(self, value: str, page: str, rule_field: str, state: str) -> Card:
-        return self.put(value, page=page, rule_field=rule_field, state=state, exact=True)
+    def _written_so(
+        self, value: str, page: str, rule_field: str, state: str, seems: str
+    ) -> Card:
+        return self.put(
+            value, page=page, rule_field=rule_field, state=state, exact=True, seems=seems
+        )
 
     def _value_at(self, card: Card, value: str) -> str | None:
         """What a pointer to *card*, the card of *value*, gives; ``None`` when it is gone."""

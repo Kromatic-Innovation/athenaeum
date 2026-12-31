@@ -3516,7 +3516,8 @@ def create_server(
         questions about a sensitive field: it shows the proposed value instead
         of a redaction marker. That differs from ``recall`` and ``read_entity``,
         where the same flag attaches an entity's sensitive record. It also adds
-        ``withheld_values`` to a question about values kept off a page.
+        ``withheld_values`` to a question about values kept off a page, and
+        ``model_views`` with what a model took them for, which nobody checked.
 
         A field-correction question whose field is kept in a vault shows a
         redaction marker naming the field in place of the proposed value. With

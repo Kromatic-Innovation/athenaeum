@@ -29,8 +29,11 @@ from athenaeum.storage.runlock import RunLock
 from athenaeum.stuck_ledger import load_stuck_ledger, write_stuck_ledger
 from tests.conftest import _forget_described_stores, init_git_repo
 from tests.privacy_support import (
+    GENERAL_EMAIL,
     MAPPED,
+    PRIVATE_EMAIL,
     Model,
+    allow,
     compile_store,
     leave_undecided_in_the_text,
     note,
@@ -45,6 +48,8 @@ UID = "bbbb0001"
 PAGE = f"{UID}-moss.md"
 EMAIL = "desk@mossreed.example.com"
 TEXT = page(UID, "company", "Moss", f"Write to {EMAIL} about it.")
+#: A page may show the address that is its name, and that is written down as a clear.
+NAMED = page(UID, "company", EMAIL, f"Write to {EMAIL} about it.")
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
 
 
@@ -71,7 +76,7 @@ def _clear(root: Path, uid: str = UID, value: str = EMAIL) -> None:
         context = build_attribution_context(store, config)
         rule = next(iter(active_rules(config)))
         key = value_key_for(context, value)
-        append_clears(store, [Clear(uid, rule.name, rule_revision(rule), key)])
+        append_clears(store, [Clear(uid, rule.name, rule_revision(rule), key, "operator")])
 
 
 def _allow(root: Path) -> None:
@@ -164,7 +169,7 @@ def test_no_answer_is_not_an_answer(
     root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     """The call fails, as when nobody is logged in: the next run asks again."""
-    model = Model({EMAIL: "clear"})
+    model = Model({EMAIL: "match"})
 
     def down(items: Any) -> str:
         raise ConnectionError("no route")
@@ -200,7 +205,7 @@ def test_a_note_held_after_other_model_calls_is_not_paid_for_again(
 ) -> None:
     """A page held at the end of a whole compile costs that compile once."""
     from athenaeum import tiers
-    from tests.privacy_support import PERSON_UID, PRIVATE_EMAIL, two_page_model
+    from tests.privacy_support import PERSON_UID, two_page_model
 
     root = seed(tmp_path / "k", MAPPED)
     note(root, 0, "Ada Quill gave a personal address today.\n")
@@ -355,7 +360,6 @@ READS = pytest.mark.parametrize(
     [
         (hold_net, "read_clears"),
         (hold_net, "allowed_values"),
-        (hold_net, "card_location"),
         (privacy_decide, "read_clears"),
         (privacy_decide, "allowed_values"),
         (privacy_decide, "append_clears"),
@@ -369,46 +373,29 @@ READS = pytest.mark.parametrize(
 def test_one_failed_read_does_not_hold_a_cleared_value_for_good(
     root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, module: Any, name: str
 ) -> None:
+    note(root, 0, NAMED)
     left = _fails_once(monkeypatch, module, name)
-    model = Model({EMAIL: "clear"})
+    model = Model({})
     first = compile_store(root, model, monkeypatch, batch=batch)
-    assert left == [0] and first == 1 and not (root / "wiki" / PAGE).exists()
+    assert left == [0] and first == 1 and not list((root / "wiki").glob(f"{UID}-*.md"))
     assert compile_store(root, model, monkeypatch, batch=batch) == 0
-    assert EMAIL in (root / "wiki" / PAGE).read_text(encoding="utf-8")
+    (made,) = (root / "wiki").glob(f"{UID}-*.md")
+    assert f"Write to {EMAIL}" in made.read_text(encoding="utf-8")
 
 
-@READS
+@pytest.mark.parametrize("name", ["read_clears", "allowed_values"])
 def test_one_failed_read_does_not_hold_a_memory_for_good(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: Any, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     root = _memory_store(tmp_path, f"Write to {EMAIL} first.")
-    left = _fails_once(monkeypatch, module, name)
-    model = Model({EMAIL: "clear"})
+    _allow(root)
+    left = _fails_once(monkeypatch, hold_net, name)
+    model = Model({})
     compile_store(root, model, monkeypatch, retire=False)
     assert left == [0] and not list((root / "wiki").glob("auto-*.md"))
     compile_store(root, model, monkeypatch, retire=False)
     (made,) = (root / "wiki").glob("auto-*.md")
     assert EMAIL in made.read_text(encoding="utf-8")
-
-
-@TRANSPORTS
-def test_a_withheld_value_that_cannot_be_read_holds_only_while_that_lasts(
-    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
-) -> None:
-    """The index names a record that is gone, so nobody knows whether the value was matched."""
-    _clear(root)
-    with opened(root) as store:
-        key = value_key_for(build_attribution_context(store, load_config(root)), EMAIL)
-    index = root / "vault" / "sensitivity" / "contact-details" / "_index.jsonl"
-    index.parent.mkdir(parents=True)
-    index.write_text(json.dumps({"key": key, "id": "ab" * 16}) + "\n", encoding="utf-8")
-    model = Model({})
-    for _ in range(2):
-        compile_store(root, model, monkeypatch, batch=batch)
-    assert not (root / "wiki" / PAGE).exists()
-    index.unlink()
-    assert compile_store(root, model, monkeypatch, batch=batch) == 0
-    assert (root / "wiki" / PAGE).exists() and model.asked == []
 
 
 def _memory_store(tmp_path: Path, body: str, config: dict[str, Any] = MAPPED) -> Path:
@@ -419,16 +406,6 @@ def _memory_store(tmp_path: Path, body: str, config: dict[str, Any] = MAPPED) ->
     scope = root / "raw" / "auto-memory" / "-home-code"
     _write_am(scope, "feedback_desk.md", name="desk", session="s-1", turn=1, body=body)
     return root
-
-
-def test_the_report_says_that_the_withheld_values_could_not_be_read(
-    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    _fails_once(monkeypatch, hold_net, "card_location")
-    compile_store(root, Model({EMAIL: "clear"}), monkeypatch)
-    assert "the withheld values of rule contact-details cannot be used: OSError" in caplog.text
-    assert {row["rule"] for row in hold_rows()} >= {"unreadable", "contact-details"}
-    assert EMAIL not in caplog.text
 
 
 @TRANSPORTS
@@ -630,7 +607,7 @@ def _leave_in_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_note_of_a_held_page_is_in_no_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, why: str
 ) -> None:
-    from tests.privacy_support import PRIVATE_EMAIL, two_page_model
+    from tests.privacy_support import two_page_model
 
     root = _git_store(tmp_path / "k", MAPPED)
     note(root, 0, f"Ada Quill gave an address today: {PRIVATE_EMAIL}\n")
@@ -638,14 +615,14 @@ def test_the_note_of_a_held_page_is_in_no_commit(
     if why == "nobody decided":
         _leave_in_the_text(monkeypatch)
     else:
-        model = two_page_model(**{PRIVATE_EMAIL: "clear"})
+        allow(root, PRIVATE_EMAIL, GENERAL_EMAIL)
         _fails_once(monkeypatch, hold_net, "read_clears")
     compile_store(root, model, monkeypatch, batch=batch)
     assert hold_rows() and list((root / "raw" / "sessions").glob("*.md"))
     note(root, 1, "Nothing about anybody.\n")  # so that the next run commits something
     if why != "a read failed":
         compile_store(root, model, monkeypatch, batch=batch)
-    assert _committed(root, PRIVATE_EMAIL) == set()
+    assert _committed(root, PRIVATE_EMAIL) <= {"wiki/_pii-allowlist.yml"}
 
 
 @TRANSPORTS
@@ -669,7 +646,7 @@ def test_a_held_note_that_is_taken_in_as_it_is_does_not_count_as_processed(
 def test_the_note_of_a_page_held_when_its_batch_is_collected_is_in_no_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tests.privacy_support import PRIVATE_EMAIL, two_page_model
+    from tests.privacy_support import two_page_model
 
     root = _git_store(tmp_path / "k", MAPPED)
     note(root, 0, f"Ada Quill gave an address today: {PRIVATE_EMAIL}\n")
@@ -695,12 +672,13 @@ def test_a_page_that_was_written_gets_the_note_three_times_at_most(
 ) -> None:
     from athenaeum import batch as batch_module
     from athenaeum import compile_file
-    from tests.privacy_support import COMPANY_PAGE, PERSON_PAGE, PRIVATE_EMAIL, two_page_model
+    from tests.privacy_support import COMPANY_PAGE, PERSON_PAGE, two_page_model
 
     root = seed(tmp_path / "k", MAPPED)
+    allow(root, PRIVATE_EMAIL, GENERAL_EMAIL)
     note(root, 0, "Ada Quill of Larkspur Press gave an address today.\n")
     module = batch_module if batch else compile_file
-    admit, read, page_now = module.admit_page_write, hold_net.card_location, [""]
+    admit, read, page_now = module.admit_page_write, hold_net.read_clears, [""]
 
     def admitting(store: Any, path: Path, *args: Any, **kwargs: Any) -> bool:
         page_now[0] = path.name
@@ -712,8 +690,8 @@ def test_a_page_that_was_written_gets_the_note_three_times_at_most(
         return read(*args, **kwargs)
 
     monkeypatch.setattr(module, "admit_page_write", admitting)
-    monkeypatch.setattr(hold_net, "card_location", unreadable)
-    model = two_page_model(**{PRIVATE_EMAIL: "clear"})
+    monkeypatch.setattr(hold_net, "read_clears", unreadable)
+    model = two_page_model()
     for _ in range(5):
         compile_store(root, model, monkeypatch, batch=batch)
         page_now[0] = ""
@@ -721,47 +699,45 @@ def test_a_page_that_was_written_gets_the_note_three_times_at_most(
     assert text_of(root, COMPANY_PAGE).count("General enquiries") == 3
 
 
-def _decisions_cannot_be_written(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    real, failing = privacy_decide.append_clears, [True]
+def _decisions_cannot_be_written(monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool], list[int]]:
+    real, failing, tries = privacy_decide.append_clears, [True], []
 
     def append(*args: Any, **kwargs: Any) -> Any:
+        tries.append(1)
         if failing[0]:
             raise OSError(30, "Read-only file system")
         return real(*args, **kwargs)
 
     monkeypatch.setattr(privacy_decide, "append_clears", append)
-    return failing
+    return failing, tries
 
 
-@pytest.mark.parametrize("kind", ["live", "batch", "memory"])
-def test_a_decision_that_cannot_be_written_down_is_asked_for_three_times_and_then_daily(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+@TRANSPORTS
+def test_a_decision_that_cannot_be_written_down_is_tried_three_times_and_then_daily(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, batch: bool
 ) -> None:
     from datetime import timedelta
 
     from athenaeum.storage import held_memory
 
-    if kind == "memory":
-        root = _memory_store(tmp_path, f"Write to {EMAIL} first.")
-    else:
-        root = seed(tmp_path / "k", MAPPED)
-        note(root, 0, TEXT)
-    failing = _decisions_cannot_be_written(monkeypatch)
-    model = Model({EMAIL: "clear"})
+    root = seed(tmp_path / "k", MAPPED)
+    note(root, 0, NAMED)
+    failing, tries = _decisions_cannot_be_written(monkeypatch)
+    model = Model({})
 
     def once() -> None:
-        compile_store(root, model, monkeypatch, batch=kind == "batch", retire=kind != "memory")
+        compile_store(root, model, monkeypatch, batch=batch)
 
     for _ in range(6):
         caplog.clear()
         once()
         assert "could not be written down" in caplog.text and EMAIL not in caplog.text
-    assert len(model.asked) == 3
+    assert len(tries) == 3 and model.asked == []
     assert "decision-not-recorded" in {row["detector"] for row in hold_rows()}
     monkeypatch.setattr(held_memory, "LONGEST_WAIT", timedelta(0))  # the next night
     failing[0] = False
     once()
-    assert len(model.asked) == 4
+    assert len(tries) == 4
     assert any(EMAIL in p.read_text(encoding="utf-8") for p in (root / "wiki").glob("*.md"))
 
 
@@ -841,7 +817,9 @@ def test_a_memory_named_like_a_value_is_not_named_in_a_report(
         for module in (privacy_decide, hold_net):
             monkeypatch.setattr(module, "read_clears", failing)
     caplog.clear()
-    compile_store(root, Model({number: "clear"}), monkeypatch, retire=False)
+    if why != "not written":
+        allow(root, number)
+    compile_store(root, Model({}), monkeypatch, retire=False)
     rows = hold_rows()
     assert rows and not any(number in json.dumps(row) for row in rows)
     privacy = [r.getMessage() for r in caplog.records if r.getMessage().startswith("privacy")]
