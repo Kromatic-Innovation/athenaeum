@@ -84,7 +84,7 @@ import re
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
@@ -111,6 +111,7 @@ from athenaeum.merge_settings import (
     resolve_min_cluster_cohesion,
     resolve_min_cluster_cohesion_scopes,
 )
+from athenaeum.metrics import local_day
 from athenaeum.models import (
     DEFAULT_SOURCE_TYPE,
     AutoMemoryFile,
@@ -124,6 +125,7 @@ from athenaeum.models import (
     parse_refines,
     parse_superseded_by,
     parse_supersedes,
+    parse_valid_until,
     render_frontmatter,
     safe_source_ref,
     validity_bound_str,
@@ -290,6 +292,11 @@ class MergedWikiEntry:
     # two different members. Rendered next to ``bucket`` by
     # :func:`render_merged_entry`, omitted entirely at the default.
     valid_until: str = ""
+    # athenaeum#4538: set when ``valid_until`` was derived here. A page that already
+    # has a bound keeps it unless the floor is later, and then takes ``moved``
+    # (:func:`_expiry_bounds`).
+    valid_until_floor: str = ""
+    valid_until_moved: str = ""
     # Resolved :class:`AutoMemoryFile` records backing this cluster. Populated
     # by :func:`merge_cluster_row` so the outer orchestrator does not need to
     # re-resolve filesystem paths to run the C4 contradiction detector.
@@ -788,48 +795,123 @@ def _fold_bucket(members: list[tuple[str, AutoMemoryFile]]) -> AutoMemoryFile | 
     return winner
 
 
-def _raw_filename_anchor_date(path: Path) -> date | None:
-    """The ``YYYYMMDD`` half of a raw-intake filename stamp, or ``None``.
+def _raw_filename_stamp(path: Path) -> str:
+    """A raw-intake filename stamp as an ISO UTC timestamp, or ``""``.
 
     Raw intake is named ``<YYYYMMDDTHHMMSSZ>-<uuid8>.md``
     (:data:`athenaeum.intake.RAW_FILE_RE`), so the file's own name records
     when the memory was written. Any other naming convention (auto-memory's
-    ``<type>_<slug>.md``, a hand-written page) returns ``None`` and falls
-    through to the next anchor.
+    ``<type>_<slug>.md``, a hand-written page) returns ``""``.
     """
     m = RAW_FILE_RE.match(path.name)
     if m is None:
-        return None
+        return ""
+    d = m.group(1)
+    return f"{d[:4]}-{d[4:6]}-{d[6:8]}T{d[9:11]}:{d[11:13]}:{d[13:15]}Z"
+
+
+def _raw_filename_anchor_date(path: Path) -> date | None:
+    """The local day of the raw-intake filename stamp, or ``None``.
+
+    ``None`` too for eight digits that are no calendar date (a hand-renamed
+    ``20261399T...`` file): one malformed name must not abort a compile.
+    """
+    return local_day(_raw_filename_stamp(path))
+
+
+def _declared_start(am: AutoMemoryFile) -> date | None:
     try:
-        return datetime.strptime(m.group(1)[:8], "%Y%m%d").date()
+        return date.fromisoformat(am.valid_from) if am.valid_from else None
     except ValueError:
-        # RAW_FILE_RE pins EIGHT DIGITS, not a valid calendar date, so a
-        # hand-renamed ``20261399T...`` file reaches here. Fall through to
-        # the next anchor rather than raising — one malformed filename must
-        # not abort a whole nightly compile.
         return None
+
+
+def _is_undated(am: AutoMemoryFile) -> bool:
+    """Whether neither a declaration nor the file name says when *am* was written."""
+    return (
+        not am.valid_until
+        and _declared_start(am) is None
+        and _raw_filename_anchor_date(am.path) is None
+    )
+
+
+def _written_day(am: AutoMemoryFile) -> date | None:
+    """The local day *am* was written: declared, stamped, or the file's own time."""
+    day = _declared_start(am) or _raw_filename_anchor_date(am.path)
+    mtime = local.probe(am.path).mtime
+    if day is not None or mtime is None:
+        return day
+    return local_day(datetime.fromtimestamp(mtime, timezone.utc).isoformat())
 
 
 def _decay_anchor_date(am: AutoMemoryFile, *, today: date | None = None) -> date:
     """The date a member's decay horizon is measured FROM (issue athenaeum#1840).
 
     Precedence: the member's declared ``valid_from`` > its raw-filename
-    stamp (:func:`_raw_filename_anchor_date`) > *today*. Anchoring on the
-    memory's OWN date rather than the compile date is the whole point: a
-    ``daily`` memory written on 2026-05-10 expired on 2026-05-11, and a
-    compile run in September must derive exactly that, not tomorrow — a
-    today-anchored horizon would silently renew every transient page on
-    every nightly run and it could never expire.
+    stamp (:func:`_raw_filename_anchor_date`, the local day) > *today*.
+    Anchoring on the memory's OWN date rather than the compile date is the
+    point: a ``daily`` memory written on 2026-05-10 expired on 2026-05-11, and
+    a compile run in September must derive exactly that. A member with neither
+    is dated from *today* when its page is first written, and the page keeps
+    that bound on later runs (:func:`_keep_page_bound`).
     """
-    if am.valid_from:
-        try:
-            return date.fromisoformat(am.valid_from)
-        except ValueError:
-            pass
-    stamped = _raw_filename_anchor_date(am.path)
-    if stamped is not None:
-        return stamped
+    day = _declared_start(am) or _raw_filename_anchor_date(am.path)
+    if day is not None:
+        return day
     return today if today is not None else date.today()
+
+
+def _expiry_bounds(
+    am: AutoMemoryFile | None,
+    peers: Sequence[AutoMemoryFile],
+    derived: str,
+    *,
+    config: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """When a page that already has a bound may move it, and where to.
+
+    Returns ``(floor, moved)``: the page keeps its bound unless *floor* is later,
+    and then gets *moved*. Both ``""`` when *derived* was not derived here (none,
+    or declared by the member). *peers* are the members of the winning bucket.
+
+    A member dated only by its file moves the bound when one of *peers* was
+    written late enough, never because a later run dated it from its own day
+    (athenaeum#4538). A stamped file name is compared by the earlier of its local
+    and written (UTC) days, so a page dated by the written day keeps its date.
+    """
+    if am is None or am.valid_until or not derived or _declared_start(am) is not None:
+        # A declared date never crept, and the owner may correct it either way.
+        return "", ""
+    horizon = timedelta(days=resolve_decay_horizon_days(am.bucket, config))
+    if _is_undated(am):
+        days = [day for peer in peers if (day := _written_day(peer)) is not None]
+        if not days:
+            return date.min.isoformat(), derived  # nothing newer is known: keep
+        later = (max(days) + horizon).isoformat()
+        return later, later
+    floor = date.fromisoformat(derived)
+    stamped = _raw_filename_anchor_date(am.path)
+    written = local_day(_raw_filename_stamp(am.path)[:10])
+    if stamped is not None and written is not None:
+        floor -= max(timedelta(0), stamped - written)
+    return floor.isoformat(), derived
+
+
+def _keep_page_bound(entry: MergedWikiEntry, view: Any) -> None:
+    """Give *entry* the ``valid_until`` its page already has, unless it moves later."""
+    if not entry.valid_until_floor:
+        return
+    raw = view.pages.read(entry.filename)
+    if raw is None:
+        return
+    meta, _body = parse_frontmatter(raw.decode("utf-8", errors="replace"))
+    kept = parse_valid_until(meta)
+    if kept is None:
+        return
+    if date.fromisoformat(entry.valid_until_floor) <= kept:
+        entry.valid_until = kept.isoformat()
+    else:
+        entry.valid_until = entry.valid_until_moved
 
 
 def _derive_page_valid_until(
@@ -1088,6 +1170,12 @@ def merge_cluster_row(
     bucket_member = _fold_bucket(members)
     bucket = bucket_member.bucket if bucket_member is not None else ""
     valid_until = _derive_page_valid_until(bucket_member, config=config, today=as_of)
+    valid_until_floor, valid_until_moved = _expiry_bounds(
+        bucket_member,
+        [am for _mp, am in members if bucket_member and am.bucket == bucket_member.bucket],
+        valid_until,
+        config=config,
+    )
 
     # Sources: parse each member's sources[] from frontmatter (source of
     # truth), plus a synthetic entry from originSessionId/turn when a
@@ -1180,6 +1268,8 @@ def merge_cluster_row(
         resolved_members=[am for _mp, am in members],
         bucket=bucket,
         valid_until=valid_until,
+        valid_until_floor=valid_until_floor,
+        valid_until_moved=valid_until_moved,
     )
 
 
@@ -1688,6 +1778,10 @@ def merge_clusters_to_wiki(
             slug_counts[base] = 1
 
     wiki_root = out_wiki_root if out_wiki_root is not None else knowledge_path / "wiki"
+    if as_of is None:  # a rewound compile derives its own dates
+        existing_pages = dir_view(wiki_root)
+        for entry in entries:
+            _keep_page_bound(entry, existing_pages)
 
     # Issue athenaeum#462 / athenaeum#1256: write the deterministic C3 merge
     # output to disk. This used to be the FIRST of two writes -- the page was

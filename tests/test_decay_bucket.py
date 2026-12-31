@@ -25,6 +25,8 @@ most-durable-wins.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -57,6 +59,17 @@ from athenaeum.remember import remember_write
 from athenaeum.rules import CorrectionSpec, build_correction_record
 from athenaeum.storage import facade_for
 from tests.store_support import wiki_index, wiki_store
+
+
+@pytest.fixture(autouse=True)
+def _utc(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A stamped file name is dated by the local day; these dates assume UTC."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitives): coerce_bucket / parse_bucket
