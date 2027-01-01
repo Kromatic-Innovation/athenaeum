@@ -1701,6 +1701,107 @@ def test_doctor_reads_a_raw_root_linked_within_the_repository(
     assert result.status == "warn" and RAW_REL in result.detail
 
 
+def _linked_history(tmp_path: Path, links: dict[str, str]) -> tuple[dict, Path]:
+    """A history with a value in ``intake/src/a.md``, no ``raw`` but by *links*."""
+    cfg = _cfg(tmp_path / "vault", hold=False)
+    kb = _kb(tmp_path, cfg)
+    (kb / "raw").rename(kb / "intake")
+    (kb / "intake" / "src").mkdir(parents=True, exist_ok=True)
+    (kb / "intake" / "src" / "a.md").write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
+    (kb / "intake" / "below").mkdir()
+    (kb / "intake" / "below" / "b.md").write_text("nothing\n", encoding="utf-8")
+    for name, target in links.items():
+        (kb / name).parent.mkdir(parents=True, exist_ok=True)
+        (kb / name).symlink_to(target)
+    _git(kb, "rm", "-rq", "--cached", "--ignore-unmatch", "raw")
+    _git(kb, "add", "-f", "-A")
+    _git(kb, "commit", "-qm", "link")
+    return cfg, kb
+
+
+@pytest.mark.parametrize("disk", ["nothing", "folder", "other-link", "link-out"])
+def test_doctor_follows_the_raw_link_that_is_committed(
+    open_test_store, tmp_path: Path, disk: str
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _linked_history(tmp_path, {"raw": "intake"})
+    (kb / "raw").unlink()
+    if disk == "folder":
+        (kb / "raw").mkdir()
+    elif disk != "nothing":
+        other = (kb if disk == "other-link" else tmp_path) / "other"
+        other.mkdir()
+        (kb / "raw").symlink_to(other)
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert "hold a routed or discarded value: raw/src/a.md (" in result.detail
+    assert ROUTED not in result.detail
+
+
+@pytest.mark.parametrize(
+    "links",
+    [
+        {"raw/src": "../intake/src"},
+        {"raw/src": "../middle/src", "middle": "intake"},
+        {"raw/src/a.md": "../../intake/src/a.md"},
+        {"raw": "middle", "middle": "intake"},
+        {"raw/src": "../wiki/deep/../src", "wiki/deep": "../intake/below"},
+        {"raw/src": "../../kb/intake/src"},
+    ],
+    ids=["folder", "through-another-link", "file", "chain", "up-from-a-link", "out-and-back"],
+)
+def test_doctor_follows_a_committed_link_to_the_value(
+    open_test_store, tmp_path: Path, links: dict[str, str]
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _linked_history(tmp_path, links)
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert "hold a routed or discarded value: raw/src/a.md (" in result.detail
+
+
+@pytest.mark.parametrize("which", ["target", "link"])
+def test_doctor_follows_a_link_spelled_otherwise_than_committed(
+    open_test_store, tmp_path: Path, which: str
+) -> None:
+    from athenaeum import doctor
+
+    links = {"raw": "INTAKE"} if which == "target" else {"Raw": "intake"}
+    cfg, kb = _linked_history(tmp_path, links)
+    if not (kb / "INTAKE").exists():
+        pytest.skip("this file system tells the two spellings apart")
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert "hold a routed or discarded value: raw/src/a.md (" in result.detail
+
+
+@pytest.mark.parametrize(
+    "links", [{"raw": "round", "round": "raw"}, {"raw/src/round": "round"}], ids=["raw", "inside"]
+)
+def test_doctor_calls_a_loop_a_loop(
+    open_test_store, tmp_path: Path, links: dict[str, str]
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _linked_history(tmp_path, links)
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert f"1 committed link(s) lead back to themselves: {next(iter(links))}" in result.detail
+    assert "out of the repository" not in result.fix
+
+
+def test_a_link_to_what_is_read_or_not_committed_changes_nothing(
+    open_test_store, tmp_path: Path
+) -> None:
+    from athenaeum import doctor
+
+    links = {"raw/src/up": "..", "raw/src/gone": "nowhere"}
+    cfg, kb = _linked_history(tmp_path, links)
+    _put_raw(kb, "nothing to see\n")
+    _git(kb, "add", "-f", "-A")
+    _git(kb, "commit", "-qm", "clean")
+    assert doctor.check_raw_values_in_history(cfg, open_test_store(kb)).status == "ok"
+
+
 def test_doctor_runs_no_signature_program(open_test_store, tmp_path: Path) -> None:
     from athenaeum import doctor
 
