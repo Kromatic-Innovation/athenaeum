@@ -62,7 +62,7 @@ from athenaeum.person_hints import build_hint_action, build_person_hints, cap_hi
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import ExcludedRecordIndex
 from athenaeum.provider import LLMBackend
-from athenaeum.questions_aside import for_the_public_queue
+from athenaeum.questions_aside import about_pages_to_come, for_the_public_queue
 from athenaeum.queue_privacy import answered_page
 from athenaeum.registry import assert_handles_placed, collect_handles
 from athenaeum.relatedness import run_index as relatedness_run_index
@@ -458,8 +458,37 @@ def _apply_tier3_results(
 
     # athenaeum#4490: the card gets the questions before any page is written, so that
     # a card that cannot be written leaves every page as it was.
+    escalations = about_pages_to_come(escalations, new_entities)
     if guard is not None:
         escalations = guard.redact(escalations)
+
+    def _ask(items: list[EscalationItem]) -> None:
+        """Tier 4: put *items* in the queue."""
+        if items and raw is not None:
+            items = for_the_public_queue(
+                store,
+                settings,
+                items,
+                note=raw.ref,
+                made=new_entities,
+                changed=[*updated_uids],
+                private_names=private_names,
+                index=index,
+                location=_wres.location,
+            )
+        if items:
+            # The caller's resolved config, or the one of the knowledge root, so that the
+            # auto-apply lane (issue athenaeum#156) sees the operator's settings.
+            tier4_escalate(
+                items,
+                wiki_root / "_pending_questions.md",
+                config=config if config is not None else load_config(knowledge_root),
+                store=store,
+            )
+
+    # athenaeum#4562: asked before any page is written, so that a question that cannot be
+    # saved leaves every page as it was.
+    _ask(escalations)
 
     _admitted_updated_uids: list[str] = []
     _prevented_uids: list[str] = []
@@ -694,13 +723,13 @@ def _apply_tier3_results(
     # say whether exactly one of them is the correspondent, and a page
     # refused by the type/field-constraint guards above must never get a
     # contact record (it is not in `_created_people`, so it cannot). Any
-    # escalation it appends is picked up by the `escalations` handling below,
-    # which has not run yet.
+    # question it raises is asked right after it.
+    _late: list[EscalationItem] = []
     record_correspondent_contact(
         result,
         raw=raw,
         created_people=_created_people,
-        escalations=escalations,
+        escalations=_late,
         store=_wres.store,
         location=_wres.location,
         knowledge_store=store,
@@ -708,6 +737,10 @@ def _apply_tier3_results(
         config=config,
         excluded_index=excluded_index,
     )
+    if guard is not None:
+        _late = guard.redact(_late)
+    _ask(_late)
+    escalations = [*escalations, *_late]
 
     # Issue athenaeum#1462: ledger the source-object <-> page join for every
     # uid this call just wrote, from the raw record's own frontmatter. A
@@ -750,33 +783,6 @@ def _apply_tier3_results(
     result.oversize_log_demoted += sum(
         1 for _e in escalations if _e.conflict_type == "oversize_log_demote"
     )
-
-    # --- Tier 4: Escalation ---
-    if guard is not None:
-        escalations = guard.redact(escalations)
-    if escalations and raw is not None:
-        escalations = for_the_public_queue(
-            store,
-            settings,
-            escalations,
-            note=raw.ref,
-            made=new_entities,
-            changed=[*updated_uids],
-            private_names=private_names,
-            index=index,
-            location=_wres.location,
-        )
-    if escalations:
-        # wiki_root is <knowledge_root>/wiki; the config sits at the
-        # knowledge_root level. Reuse the caller's resolved config when
-        # provided; otherwise resolve it here so the auto-apply lane
-        # (issue athenaeum#156) sees the operator's yaml settings.
-        tier4_escalate(
-            escalations,
-            wiki_root / "_pending_questions.md",
-            config=config if config is not None else load_config(knowledge_root),
-            store=store,
-        )
 
 
 @_under_call_config

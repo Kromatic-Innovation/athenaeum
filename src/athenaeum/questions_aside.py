@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import secrets
 from collections.abc import Collection, Iterable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "SET_ASIDE_NAME",
+    "about_pages_to_come",
     "for_the_public_queue",
     "keep_questions",
     "without_names",
@@ -127,6 +129,25 @@ def without_names(
         conflict_type="ambiguous",
         description=f"{said} {where}",
     )
+
+
+def about_pages_to_come(
+    items: Sequence[EscalationItem], made: Iterable[WikiEntity]
+) -> list[EscalationItem]:
+    """*items*, where one about a page of *made* says that the page is not there yet.
+
+    Questions are asked before the pages of their note are written (athenaeum#4562), and a
+    page may still be refused or fail after that.
+    """
+    to_come = {entity.name.casefold() for entity in made}
+    out = []
+    for item in items:
+        if not item.compiled_page and item.entity_name.casefold() in to_come:
+            head, gap, rest = item.description.partition("\n\n")
+            head = f"{head.rstrip()} When this was asked, the page did not exist yet."
+            item = replace(item, description=f"{head}{gap}{rest}")
+        out.append(item)
+    return out
 
 
 def for_the_public_queue(

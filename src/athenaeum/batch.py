@@ -149,7 +149,7 @@ from athenaeum.provider import (
     text_or_truncated,
     with_retry,
 )
-from athenaeum.questions_aside import for_the_public_queue
+from athenaeum.questions_aside import about_pages_to_come, for_the_public_queue
 from athenaeum.queue_privacy import answered_page
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
@@ -3436,8 +3436,30 @@ def process_batch_run(
 
             # athenaeum#4490: the card gets the questions before any page is written, so
             # that a card that cannot be written leaves every page as it was.
+            # athenaeum#4562: and they are asked before any page is written, so that a
+            # question that cannot be saved leaves every page as it was.
+            escalations = about_pages_to_come(escalations, new_entities)
             if guard is not None:
                 escalations = guard.redact(escalations)
+            _demoted = sum(1 for _e in escalations if _e.conflict_type == "oversize_log_demote")
+            if escalations:
+                escalations = for_the_public_queue(
+                    parent_store,
+                    resolved_config,
+                    escalations,
+                    note=st.raw.ref,
+                    made=[*st.created, *new_entities],
+                    changed=[*st.updated_uids, *updated_uids],
+                    private_names=st.private_names | set(_private_names),
+                    index=index,
+                    location=location,
+                )
+                tier4_escalate(
+                    escalations,
+                    wiki_dir / "_pending_questions.md",
+                    config=resolved_config,
+                    store=parent_store,
+                )
 
             # All calls for this file succeeded — apply writes (updates
             # first, then creates, matching the synchronous order).
@@ -3607,28 +3629,6 @@ def process_batch_run(
                     log.info("  Created: %s → %s", entity.name, entity.filename)
                 else:  # athenaeum#3174: a vault page's title and file name are not logged
                     log.info("  Created: 1 page in vault %s", _create_vault)
-
-            if guard is not None:  # any raised by a refusal while writing
-                escalations = guard.redact(escalations)
-            _demoted = sum(1 for _e in escalations if _e.conflict_type == "oversize_log_demote")
-            if escalations:
-                escalations = for_the_public_queue(
-                    parent_store,
-                    resolved_config,
-                    escalations,
-                    note=st.raw.ref,
-                    made=[*st.created, *new_entities],
-                    changed=[*st.updated_uids, *updated_uids],
-                    private_names=st.private_names | set(_private_names),
-                    index=index,
-                    location=location,
-                )
-                tier4_escalate(
-                    escalations,
-                    wiki_dir / "_pending_questions.md",
-                    config=resolved_config,
-                    store=parent_store,
-                )
 
             result.created += len(written_entities)
             # Issue athenaeum#1949: a refused misroute is never counted as an
