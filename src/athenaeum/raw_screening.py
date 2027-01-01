@@ -887,7 +887,9 @@ def _unusable_parent(knowledge_dir: Path, here: Path) -> list[tuple[str, list[st
 
 
 #: Listed for a committed raw file that gives a type kept in a private place (athenaeum#3174).
-PRIVATE_TYPE_CLASS = "a type kept in a private place, or a block that cannot be read"
+PRIVATE_TYPE_CLASS = "a type kept in a private place"
+#: Listed for one whose frontmatter cannot be read, so that it may give such a type.
+UNREADABLE_BLOCK_CLASS = "frontmatter that cannot be read"
 
 
 def committed_raw_with_values(
@@ -1011,8 +1013,9 @@ def committed_raw_with_values(
                 classes = (
                     sensitivity_routing.routed_classes_in(text, config=config) if text else []
                 )
-                if text and storage.gives_private_type(config, rel, text):
-                    classes = [*classes, PRIVATE_TYPE_CLASS]
+                if why := storage.why_private(config, rel, text) if text else None:
+                    by = PRIVATE_TYPE_CLASS if why == "type" else UNREADABLE_BLOCK_CLASS
+                    classes = [*classes, by]
                 if classes:
                     rows.append((rel, classes))
             looked.add(rel)

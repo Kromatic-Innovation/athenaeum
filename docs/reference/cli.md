@@ -1063,6 +1063,7 @@ Read-only health check of an athenaeum install — package version, interpreter,
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
+| `--all-names` | off (flag absent) | — | Name every file whose frontmatter cannot be read or whose type is kept in a private place. Without it a row names the first 20 and counts the rest. |
 | `--cache-dir` | — | — | Cache directory (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum) |
 | `--claude-config-dir` | — | — | Claude Code config directory holding settings.json/.claude.json (default: CLAUDE_CONFIG_DIR env, else ~/.claude) |
 | `--home` | — | — | Home directory to check the `athenaeum schedule` state under, and to search for a home-level.claude.json MCP registration; default: the real home directory. |

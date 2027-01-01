@@ -48,14 +48,14 @@ import re
 import time
 import unicodedata
 import weakref
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import athenaeum
 from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
-from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, note_blocks, parse_frontmatter
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local
@@ -115,8 +115,10 @@ __all__ = [
     "private_page_matches",
     "private_page_with",
     "private_page_holds",
+    "private_pages_in_wiki",
     "private_type_in_wiki",
     "gives_private_type",
+    "why_private",
     "left_by_older_versions",
     "raw_text",
     "whole_page_stores",
@@ -555,12 +557,25 @@ def _routed_page_with(
 _PAGE_HEAD = 1 << 13
 
 
+def why_private(
+    config: dict[str, Any] | None, name: str, text: str
+) -> Literal["type", "unreadable"] | None:
+    """Why the file *name* with *text* counts as one of a type kept outside the index or
+    discarded: it gives such a ``"type"``, or has a block that is ``"unreadable"`` and may
+    give one. ``None`` when it does not."""
+    whole = whole_page_types(config)
+    if not whole:
+        return None
+    said, readable = raw_file_types(name, text)
+    if not said.isdisjoint(whole):
+        return "type"
+    return None if readable else "unreadable"
+
+
 def gives_private_type(config: dict[str, Any] | None, name: str, text: str) -> bool:
     """Whether the file *name* with *text* gives a type kept outside the index or discarded,
     or has a block that cannot be read and may give one."""
-    whole = whole_page_types(config)
-    said, readable = raw_file_types(name, text)
-    return bool(whole) and (not readable or not said.isdisjoint(whole))
+    return why_private(config, name, text) is not None
 
 
 def raw_text(store: StorageFacade, name: str) -> str:
@@ -577,35 +592,39 @@ def _text_or_empty(files: Any, name: str) -> str:
 
 def left_by_older_versions(
     store: StorageFacade, config: dict[str, Any] | None
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], list[str]]:
     """What older versions left in ``wiki/`` of notes whose type is kept in a private place:
     ``(files in quarantine, memory pages made of such a file)`` (athenaeum#3174). A memory
-    page names its files; one whose file is gone from ``raw/`` is told by that name alone."""
+    page names its files; one whose file is gone from ``raw/`` is told by that name alone.
+    Third, the files in quarantine whose frontmatter cannot be read, whatever else is known."""
     if not whole_page_types(config):
-        return [], []
+        return [], [], []
     root = dir_view(store.directory()).files
     try:
         aside = [m.key.name for m in root.list("wiki/_quarantine/")]
         pages = [m.key.name for m in root.list("wiki/", recursive=False, pattern="auto-*.md")]
     except (OSError, local.LocalRefusal, BackendKeyError):
-        return [], []
-    kept = [n for n in aside if gives_private_type(config, n, _text_or_empty(root, n))]
+        return [], [], []
+    texts = {name: _text_or_empty(root, name) for name in aside}
     made = []
     for page in pages:
         sources = re.findall(r"^## From `([^`]+)`", _text_or_empty(root, page), re.MULTILINE)
         files = (f"raw/auto-memory/{source}" for source in sources)
-        if any(gives_private_type(config, f, _text_or_empty(root, f)) for f in files):
+        if any(why_private(config, f, _text_or_empty(root, f)) == "type" for f in files):
             made.append(page)
-    return kept, made
+    unread = [name for name in aside if note_blocks(texts[name])[1] is not None]
+    return [n for n in aside if why_private(config, n, texts[n]) == "type"], made, unread
 
 
 #: How pages are judged below. Whoever changes ``raw_file_types``, or what it calls, counts it
 #: up: the lists other versions wrote then count for nothing. ``__version__``, which is in the
 #: list too, is that of the installed package and does not change with the source.
-_PLAIN_RULE = 1
+_PLAIN_RULE = 2
 #: How long a page was left alone before it is remembered: on a disk with a coarse clock a
 #: change right after the read could leave the same stamp.
 _SETTLED_NS = 2_000_000_000
+#: ExFAT and FAT store no time finer than this.
+_COARSE_NS = 10_000_000
 
 
 def _plain_list(store: StorageFacade) -> tuple[Area, str]:
@@ -641,13 +660,21 @@ def _forget_plain(store: StorageFacade) -> None:
 def _stamps(store: StorageFacade) -> dict[str, list[int]]:
     """The stamp of each page in ``wiki/`` that has one to trust.
 
-    A link has none. Nor has a page whose change time equals its modified time: ExFAT and FAT
-    keep no change time and give the other one, so a page rewritten there with its old size
-    and time keeps its whole stamp. Elsewhere the two differ for every page that was put in
-    place by a rename, as athenaeum writes them; any other is read each time."""
+    A link has none. ExFAT and FAT keep no change time and give the modified time for it, so a
+    page rewritten there with its old size and time keeps its whole stamp. A page with equal
+    times therefore has none either, unless another page on its disk shows that the disk keeps
+    change times: one that differs from the modified time and is finer than those disks store.
+    (Linux can show a differing one on them until it reads the disk again.) On a disk that does
+    keep them, equal times are common: on Linux one tick of the clock can cover the write and
+    the rename. A second change in that tick is what :data:`_SETTLED_NS` is for."""
     pages = dir_view(store.directory("wiki")).pages
-    found = pages.stamps(unreadable=lambda _name, _exc: None, leave_out_links=True) or {}
-    return {name: list(stamp) for name, stamp in found.items() if stamp[0] != stamp[1]}
+    disks: dict[str, int] = {}
+    found = (
+        pages.stamps(unreadable=lambda _name, _exc: None, leave_out_links=True, devices=disks)
+        or {}
+    )
+    keeps = {disks.get(n) for n, s in found.items() if s[0] != s[1] and s[1] % _COARSE_NS}
+    return {n: list(s) for n, s in found.items() if s[0] != s[1] or disks.get(n, -1) in keeps}
 
 
 def private_type_in_wiki(
@@ -657,12 +684,47 @@ def private_type_in_wiki(
     that cannot be read may be one. Reads the start of each page until it finds one, but not
     of a page that was found harmless before and has the same stamp (athenaeum#4574).
 
-    *remember*: write down what was found harmless. Not for a command that only looks."""
+    *remember*: write down what was found harmless, of every page. Not for a command that
+    only looks."""
+    found = _private_pages(store, config, remember=remember)
+    first = None
+    for page in found:
+        first = first or (page.name if page.why is not None else None)
+        # When it writes the list, to the end: the next run need not look at these.
+        if first is not None and not remember:
+            break
+    found.close()
+    return first
+
+
+class PageFound(NamedTuple):
+    """A page :func:`private_pages_in_wiki` has something to say about."""
+
+    name: str
+    #: As :func:`why_private` says it; ``None`` when the page counts as public.
+    why: Literal["type", "unreadable"] | None
+    #: Whether its frontmatter is to be corrected.
+    broken: bool
+
+
+def private_pages_in_wiki(
+    store: StorageFacade, config: dict[str, Any] | None
+) -> list[PageFound]:
+    """The pages of a type kept outside the index, those that may be of one because they cannot
+    be read, and those whose frontmatter is broken though their type is plain. Empty when no
+    setting names such a type: then no page is looked at."""
+    return list(_private_pages(store, config))
+
+
+def _private_pages(
+    store: StorageFacade, config: dict[str, Any] | None, *, remember: bool = False
+) -> Generator[PageFound]:
+    """What :func:`private_pages_in_wiki` gives, one by one."""
     private = types_off_the_index(config)
     if not private:
         if remember:
             _forget_plain(store)
-        return None
+        return
     judged_by = [_PLAIN_RULE, athenaeum.__version__, sorted(private)]
     before = _read_plain(store, judged_by)
     # Taken before any page is read: a page that changes meanwhile has another one next time.
@@ -670,7 +732,7 @@ def private_type_in_wiki(
     settled = time.time_ns() - _SETTLED_NS
     plain = {name: stamp for name, stamp in stamps.items() if before.get(name) == stamp}
     try:
-        return _first_private(store, private, stamps, plain)
+        yield from _look(store, private, stamps, plain)
     finally:
         keep = {n: s for n, s in plain.items() if max(s[0], s[1]) < settled}
         if remember and keep != before:
@@ -685,14 +747,14 @@ def _write_plain(store: StorageFacade, said: dict[str, Any]) -> None:
         log.warning("the list of pages already looked at was not written: %s", type(exc).__name__)
 
 
-def _first_private(
+def _look(
     store: StorageFacade,
     private: Mapping[str, str],
     stamps: dict[str, list[int]],
     plain: dict[str, list[int]],
-) -> str | None:
-    """The search of :func:`private_type_in_wiki`; *plain* has the pages that
-    need no look, and gets those found harmless."""
+) -> Iterator[PageFound]:
+    """The search of :func:`_private_pages`; *plain* has the pages that
+    need no look, and gets those found harmless and whole."""
     pages = dir_view(store.directory("wiki")).files
     for found in pages.list(recursive=False, pattern="*.md"):
         name = found.key.name
@@ -700,14 +762,20 @@ def _first_private(
             continue
         data = pages.read(name, _PAGE_HEAD) or b""
         head = data.decode("utf-8", "replace")
-        if len(data) == _PAGE_HEAD and has_unreadable_frontmatter(head):  # it goes on
+        # It goes on, and what was cut off may say more.
+        cut = len(data) == _PAGE_HEAD
+        if cut and (has_unreadable_frontmatter(head) or note_blocks(head)[1] is not None):
             head = (pages.read(name) or b"").decode("utf-8", "replace")
         said, readable = raw_file_types(name, head)
-        if not readable or not said.isdisjoint(private):
-            return name
-        if name in stamps:
+        broken = note_blocks(head)[1] is not None
+        if not said.isdisjoint(private):
+            yield PageFound(name, "type", broken)
+        elif not readable:
+            yield PageFound(name, "unreadable", broken)
+        elif broken:
+            yield PageFound(name, None, broken)
+        elif name in stamps:
             plain[name] = stamps[name]
-    return None
 
 
 def private_page_holds(

@@ -1288,6 +1288,7 @@ class _Pages:
         unreadable: Callable[[str, OSError], None] | None = None,
         *,
         leave_out_links: bool = False,
+        devices: dict[str, int] | None = None,
     ) -> dict[str, tuple[int, int, int, int]] | None:
         """``(mtime_ns, ctime_ns, size, inode)`` of every page ``list(hidden=True)`` names.
 
@@ -1297,6 +1298,7 @@ class _Pages:
         With *unreadable*, a folder that cannot be opened is handed to it and the rest
         is answered. With *leave_out_links* a symlink has no stamp, and is not followed, and
         the rest is answered: for a caller that takes a page without a stamp for changed.
+        *devices* gets the disk of each page. It is not in the stamp: a restart can change it.
         """
         # Held for the whole walk, as in ``_listing``: it asks the facades that are alive.
         alive: list[Any] = []
@@ -1327,6 +1329,8 @@ class _Pages:
                             except FileNotFoundError:
                                 continue  # erased since it was listed: only this one is gone
                             found[name] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+                            if devices is not None:
+                                devices[name] = st.st_dev
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except PermissionError as exc:

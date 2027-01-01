@@ -237,7 +237,8 @@ def test_a_picked_raw_file_is_shown_only_to_those_who_may_read_its_store(
         if by == "route":  # the type alone keeps them in the private location (athenaeum#3174)
             del cfg["privacy"]
             cfg["storage"]["routes"] = [{"page_type": "secretkind", "to": ["private"]}]
-            files = {n: m.replace("access: personal", "type: secretkind") for n, m in files.items()}
+            own = re.compile(r"access:\s+(- )?personal")
+            files = {n: own.sub("type: secretkind", m) for n, m in files.items()}
         cfg["access"]["grants"].append({"to": "person:other", "rights": ["read"], "on": "own"})
         (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
         reader = {"rights": ["read"], "members": [{"iss": ISSUER, "sub": OTHER_SUBJECT}]}
