@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import time
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,12 +21,19 @@ import pytest
 
 from athenaeum import batch, compile_file, librarian, note_progress
 from athenaeum.librarian import run
-from athenaeum.models import EscalationItem, RawFile, WikiEntity
-from athenaeum.note_progress import NOTE_PROGRESS_NAME, NoteProgress, merge_progress
+from athenaeum.models import EscalationItem, RawFile, TokenUsage, WikiEntity
+from athenaeum.note_progress import (
+    ALREADY_WRITTEN,
+    NOTE_PROGRESS_NAME,
+    NoteProgress,
+    merge_progress,
+)
 from athenaeum.page_merge import merge_page
+from athenaeum.person_registry import PersonRegistry
 from athenaeum.questions_aside import about_pages_to_come
 from athenaeum.storage import undo
 from athenaeum.tiers import tier4_escalate
+from tests import test_batch_deadline_4159 as deadline
 from tests.test_batch_mode import (  # noqa: F401 - the fixture is used by name
     DEFAULT_CLASSIFY_MODEL,
     _clean_env,
@@ -411,7 +420,59 @@ def test_nobody_is_told_that_nothing_was_written_when_it_was(corpus: Corpus) -> 
     assert corpus.run() == 0
 
     assert page.read_bytes() == made
-    assert corpus.questions() == 0 and not corpus.notes() and not corpus.drops()
+    assert corpus.questions() == 0 and not corpus.notes()
+    [row] = corpus.drops().splitlines()  # it is not asked about, and not left out in silence
+    assert json.loads(row)["reason"] == ALREADY_WRITTEN and "Sails." in row
+
+
+BO = "---\nuid: bbbb9999\ntype: person\nname: Bo Brackenfold\n---\n\n# Bo Brackenfold\n\nText.\n"
+
+
+@pytest.mark.parametrize("collected", [False, True])
+def test_what_reached_no_page_is_asked_again_when_the_queue_was_put_back(
+    corpus: Corpus, collected: bool, content_reader: Any
+) -> None:
+    """The person had a page before the note. One statement has his id and is written, the
+    other only his name: that the page has the first says nothing about the second."""
+    if collected and corpus.transport == "live":
+        pytest.skip("batch only")
+    wiki = corpus.root / "wiki"
+    page = wiki / "bbbb9999-bo-brackenfold.md"
+    page.write_text(BO)
+    [note] = corpus.notes()
+    note.write_text("Bo Brackenfold sails. He owes the harbour money.\n")
+    said = {"tags": [], "access": "internal"}
+    owes = {"name": "Bo Brackenfold", "entity_type": "person", "observations": "Owes money."}
+    found = [{"candidate_uid": "bbbb9999", "observations": "Sails."} | said, owes | said]
+
+    def say(params: dict[str, Any]) -> str:
+        if params["model"] == DEFAULT_CLASSIFY_MODEL:
+            return json.dumps(found)
+        return _scripted_responder(params)
+
+    client = _FakeClient(say, allow_sync=True)
+    corpus.monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    where = batch if corpus.transport == "batch" else librarian
+    assert corpus.run(where, "card_kept", _kill) == "killed"
+    written = page.read_bytes()
+    assert b"Merged note from" in written and corpus.questions() == 1
+    corpus.queue.unlink()
+
+    if collected:
+        for name in ("process_batch_run", "collect_pending_batches"):
+            known = partial(getattr(batch, name), person_registry=PersonRegistry(wiki))
+            corpus.monkeypatch.setattr(deadline, name, known)
+        client.batches._never_end = True
+        past = time.monotonic() - 1
+        sent = deadline._apply(corpus.root, client, TokenUsage(), content_reader, deadline=past)
+        assert len(sent.in_flight_refs) == 1
+        client.batches._never_end = False
+        deadline._collect(corpus.root, client, TokenUsage(), content_reader)
+    else:
+        assert corpus.run() == 0
+
+    assert page.read_bytes() == written and not corpus.notes()
+    assert corpus.questions() == 1 and "Owes money." in corpus.queue.read_text()
 
 
 # --- the record itself ------------------------------------------------------

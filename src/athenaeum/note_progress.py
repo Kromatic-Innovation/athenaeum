@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 __all__ = [
+    "ALREADY_WRITTEN",
     "NOTE_PROGRESS_NAME",
     "NoteProgress",
     "forget_absent_notes",
@@ -71,6 +72,8 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 NOTE_PROGRESS_NAME = "_note_progress.json"
+#: The reason in the drop ledger for :meth:`NoteProgress.has_text_about`.
+ALREADY_WRITTEN = "said by name only, of the page an earlier run made from this note"
 _QUESTIONS = ("_pending_questions.md", "_pending_questions_archive.md")
 
 _FOOTNOTE = re.compile(r"\[\^[^\]\s]+\]:?")
@@ -243,9 +246,10 @@ class NoteProgress:
         return f"m {self._mark('page', uid)}" in self._before
 
     def has_text_about(self, name: str, index: EntityIndex) -> bool:
-        """:meth:`has_text` for the page called *name*."""
+        """:meth:`has_text` for the page called *name*, when this note made it. A page that was
+        there before can have one thing the note says about somebody, while another was asked."""
         found = index.lookup(name)
-        return found is not None and self.has_text(found.path)
+        return found is not None and self.made(found.uid) and self.has_text(found.path)
 
     def _marks(self, lines: Iterable[str]) -> set[str]:
         return {self._mark("line", line) for line in lines}

@@ -56,7 +56,7 @@ from athenaeum.models import (
 )
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
-from athenaeum.note_progress import progress_of
+from athenaeum.note_progress import ALREADY_WRITTEN, progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_names import page_uid
@@ -69,7 +69,11 @@ from athenaeum.queue_privacy import answered_page
 from athenaeum.registry import assert_handles_placed, collect_handles
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
-from athenaeum.relevance_classify import gate_classified_entities, gate_update_actions
+from athenaeum.relevance_classify import (
+    CategoryDrop,
+    gate_classified_entities,
+    gate_update_actions,
+)
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
@@ -1577,12 +1581,13 @@ def process_one(
         )
         address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
         for name, text, why in t2_stats.unwritten:
+            said = text.strip() or raw.content
             if progress_of(raw, _wres.store, _wres.location).has_text_about(name, index):
-                result.handled_no_op = True  # an earlier run wrote it (athenaeum#4562)
+                log.info("  Not asked about: %s (%s)", ALREADY_WRITTEN, raw.ref)
+                result.relevance_drops.append(CategoryDrop(ALREADY_WRITTEN, said))
+                result.handled_no_op = True
                 continue
-            address_escalations.append(
-                unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
-            )
+            address_escalations.append(unwritten_claim_escalation(name, raw.ref, why, said))
         for _capped_uid in _capped_uids:
             hint_decisions[_capped_uid] = ("classify", "dropped")
         for c in classified:

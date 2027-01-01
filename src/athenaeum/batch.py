@@ -129,7 +129,7 @@ from athenaeum.models import (
     shown_name,
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
-from athenaeum.note_progress import NoteProgress, note_finished, progress_of
+from athenaeum.note_progress import ALREADY_WRITTEN, NoteProgress, note_finished, progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_labels import labelled
@@ -2218,14 +2218,15 @@ def process_batch_run(
                     continue
                 t2_stats.unwritten.extend(late_stats.unwritten)
             for name, text, why in t2_stats.unwritten:
+                said = text.strip() or st.raw.content
                 progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
                 if progress.has_text_about(name, index):
-                    st.handled_no_op = True  # an earlier run wrote it (athenaeum#4562)
+                    log.info("  Not asked about: %s (%s)", ALREADY_WRITTEN, st.raw.ref)
+                    st.relevance_drops.append((ALREADY_WRITTEN, said))
+                    st.handled_no_op = True
                     continue
                 st.address_escalations.append(
-                    unwritten_claim_escalation(
-                        name, st.raw.ref, why, text.strip() or st.raw.content
-                    )
+                    unwritten_claim_escalation(name, st.raw.ref, why, said)
                 )
             log.info(
                 "  T2 classified %d new entities (%s)", len(classified), st.raw.ref
