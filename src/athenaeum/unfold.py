@@ -928,17 +928,6 @@ def _contacts_place(store: storage.StorageFacade) -> storage.Destination | None:
     return resolve_contacts_destination(store, storage.root_config(store))
 
 
-def _folded_by_ledger(wiki_dir: Path) -> set[str]:
-    """The uids of the people whose contact records were folded with a merge."""
-    return {
-        str(entry.get("uid") or "")
-        for row in merge_provenance.read_merge_provenance(wiki_dir)
-        if row.get("write_kind") == merge_provenance.WRITE_KIND_CONTACTS
-        for entry in row.get("page_uids") or []
-        if isinstance(entry, dict)
-    }
-
-
 def undo_contacts(
     store: storage.StorageFacade, wiki_dir: Path, page: Path, *, apply: bool
 ) -> dict[str, Any]:
@@ -956,7 +945,7 @@ def undo_contacts(
         uid, place = str(meta.get("uid") or "").strip(), _contacts_place(store)
         if place is None or not uid:
             return {}
-        known = uid in _folded_by_ledger(wiki_dir)
+        known = uid in merge_provenance.people_with_folded_records(wiki_dir)
         done = undo_contact_folds(place, uid, known=known, apply=apply)
     except (*_READ_ERRORS, ValueError, ConflictError) as exc:
         log.warning("contact records of an unfolded page: %s: %s", type(exc).__name__, exc)

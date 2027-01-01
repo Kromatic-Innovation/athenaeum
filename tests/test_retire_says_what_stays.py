@@ -17,12 +17,15 @@ from tests.privacy_support import MAPPED, page, seed
 from tests.test_suspect_records_4517 import merge
 from tests.test_unfold_contact_records_4558 import (
     ADA,
+    BOB,
+    BOBS,
     HERS,
     HIS,
     JOE,
     PAGES,
     SHARED,
     record,
+    unfold,
     vault,
 )
 
@@ -186,3 +189,186 @@ def test_a_list_that_fails_does_not_change_how_the_command_ends(
     monkeypatch.setattr("athenaeum.retire_targets.what_stays", fails)
     assert retire(root, ADA, "--apply") == 0
     assert "could not be listed" in said(capsys)
+
+
+def after_heading(text: str) -> str:
+    return text.split("contact files that", 1)[-1] if "contact files that" in text else ""
+
+
+@pytest.mark.parametrize("who", [ADA, JOE])
+@pytest.mark.parametrize("empty", [False, True], ids=["away", "empty"])
+def test_a_private_folder_that_is_away_stops_the_page(
+    root: Path, capsys: pytest.CaptureFixture[str], empty: bool, who: str
+) -> None:
+    (root / "vault").rename(root / "elsewhere")
+    if empty:
+        (root / "vault").mkdir()
+    for apply in ([], ["--apply"]):
+        capsys.readouterr()
+        assert retire(root, who, *apply) == 1
+        text = said(capsys)
+        assert str(root / "vault") in text and "--force-retire" in text
+        assert "nothing retired" in text
+    assert (root / "wiki" / PAGES[who]).exists()
+    for apply, code in ((["--force-retire"], 2), (["--force-retire", "--apply"], 0)):
+        capsys.readouterr()
+        assert retire(root, who, *apply) == code
+        assert "not known: the private folder" in after_heading(said(capsys))
+    assert not (root / "wiki" / PAGES[who]).exists()
+    assert (root / "vault").exists() == empty
+    assert not empty or not list((root / "vault").iterdir())
+    if has_git(root):
+        assert "folder of the contact records away" in git(root, "log", "--format=%B")
+
+
+def test_a_reversible_retirement_says_that_the_folder_is_away(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / "vault").rename(root / "elsewhere")
+    capsys.readouterr()
+    assert retire(root, ADA, "--mode", "tombstone", "--apply") == 0
+    assert "not known: the private folder" in after_heading(said(capsys))
+
+
+def test_a_contact_record_in_a_folder_that_is_away_is_not_unknown(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / "vault").rename(root / "elsewhere")
+    capsys.readouterr()
+    assert retire(root, f"contact:{ADA}", "--force-retire") == 1
+    assert "is not there" in said(capsys)
+
+
+def test_a_folder_that_is_away_does_not_matter_to_other_pages(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / "vault").rename(root / "elsewhere")
+    (root / "wiki" / "cccc0001-moss.md").write_text(page("cccc0001", "concept", "Moss"))
+    capsys.readouterr()
+    assert retire(root, "cccc0001") == 2
+    assert not after_heading(said(capsys))
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (f"{BOB}.md", "---\nuid: [\n---\n"),
+        (f"{BOB}.md.retired", "---\nuid: [\n---\n"),
+        ("b.md.retired", "---\nuid: [\n---\n"),
+        (f"{BOB}.md", f"---\npii: true\nemails:\n- {BOBS}\n---\n"),
+        (f"{BOB}-bob-green.md.retired", f"---\npii: true\nemails:\n- {BOBS}\n---\n"),
+    ],
+    ids=["broken", "broken-retired", "broken-unnamed", "no-uid", "no-uid-retired"],
+)
+def test_a_file_that_does_not_say_whose_it_is_is_named(
+    root: Path, capsys: pytest.CaptureFixture[str], name: str, text: str
+) -> None:
+    (root / "wiki" / PAGES[BOB]).write_text(page(BOB, "person", "Bob Green"))
+    (root / "vault" / name).write_text(text)
+    for apply, code in (([], 2), (["--apply"], 0)):
+        capsys.readouterr()
+        assert retire(root, BOB, *apply) == code
+        assert name in after_heading(said(capsys))
+
+
+def test_a_second_private_folder_is_looked_into(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = copy.deepcopy(MAPPED)
+    adapters = config["storage"]["adapters"]
+    adapters["people"] = {**adapters["vault"], "surface_root": "people"}
+    config["storage"]["routes"][0]["to"] = ["people"]
+    root = seed(tmp_path / "k", config, pages={PAGES[ADA]: page(ADA, "person", "Ada Quill")})
+    for folder in ("vault", "people"):
+        (root / folder).mkdir(exist_ok=True)
+    record(root, "ada.md", ADA, emails=[HERS])
+    (root / "vault" / "ada.md").rename(root / "people" / "ada.md")
+    for apply, code in (([], 2), (["--apply"], 0)):
+        (root / "people").rename(root / "elsewhere")
+        assert retire(root, ADA, *apply) == 1
+        (root / "elsewhere").rename(root / "people")
+        capsys.readouterr()
+        assert retire(root, ADA, *apply) == code
+        assert "people:ada.md\n" in after_heading(said(capsys))
+    assert (root / "people" / "ada.md").exists()
+
+
+def test_it_says_committed_only_where_there_is_a_history(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    assert retire(root, ADA, "--apply") == 0
+    text = said(capsys)
+    assert ("committed" in text) == ("git show" in text) == has_git(root)
+    assert ("has no git history" in text) != has_git(root)
+
+
+def test_the_dry_run_names_what_the_run_leaves(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record(root, "ada.md", ADA, emails=[HERS])
+    record(root, "ada-work.md", ADA, emails=[SHARED])
+    told = []
+    for apply, code in (([], 2), (["--apply"], 0)):
+        capsys.readouterr()
+        assert retire(root, ADA, *apply) == code
+        text = after_heading(said(capsys))
+        assert "at least" in text
+        told.append({word for word in text.split() if ".md" in word})
+    assert told[0] == told[1] == set(vault(root))
+
+
+def test_the_others_are_the_same_before_and_after_a_forced_removal(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if not has_git(root):
+        pytest.skip("contact records are retired on git only")
+    record(root, "joe-work.md", JOE, emails=[BOBS])  # nothing of hers
+    for apply, code in (([], 2), (["--apply"], 0)):
+        capsys.readouterr()
+        assert retire(root, f"contact:{ADA}", "--force-retire", *apply) == code
+        text = after_heading(said(capsys))
+        assert "joe.md" in text and "joe-work.md" not in text
+
+
+def test_copies_of_another_record_with_an_address_of_this_person_count(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import re
+
+    from athenaeum.config_core import resolve_cache_dir
+
+    assert unfold(root, ADA) == 0
+    capsys.readouterr()
+    assert retire(root, ADA, "--apply") == 0
+    found = re.search(r"at least (\d+) undo copies", said(capsys))
+    copies = [path.read_bytes() for path in (resolve_cache_dir() / "undo").glob("*.undo")]
+    assert found and int(found[1]) >= sum(HERS.encode() in data for data in copies) > 0
+
+
+def test_a_forced_dry_run_names_the_put_away_files_and_warns(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if not has_git(root):
+        pytest.skip("contact records are retired on git only")
+    record(root, "ada.md", ADA, emails=[HERS])
+    for more, goes in (([], False), (["--force-retire"], True)):
+        (root / "wiki" / PAGES[ADA]).unlink(missing_ok=True)
+        capsys.readouterr()
+        assert retire(root, f"contact:{ADA}", *more) == 2
+        before, _, after = said(capsys).partition("contact files that")
+        assert ("ada.md.retired" in before and "unfold" in before) == goes
+        assert ("ada.md.retired" in after) != goes
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_the_commit_says_what_was_forced(root: Path, live: bool) -> None:
+    if not has_git(root):
+        pytest.skip("contact records are retired on git only")
+    if live:
+        record(root, "ada.md", ADA, emails=[HERS])
+        (root / "wiki" / PAGES[ADA]).write_text(page(ADA, "person", "Ada Quill"))
+    assert retire(root, f"contact:{ADA}", "--force-retire", "--apply") == 0
+    text = git(root, "log", "-1", "--format=%B")
+    assert ("only contact records of a live page" in text) == live
+    assert "put away before" in text and "ada.md" not in text

@@ -208,7 +208,8 @@ suspect file; `athenaeum attribution show` prints the path of that file. A conta
 merge, a repair or the retirement of its page put away is kept beside the others with the ending
 `.retired`, with what was on it and no end date; delete that file too when a value has to go.
 `athenaeum retire --uids <uid>` names these files and the other contact records that may have the
-value, and changes nothing without `--apply`. On a git store `athenaeum retire --uids
+value, and changes nothing without `--apply`. With the private folder away it refuses the page,
+because it cannot tell. On a git store `athenaeum retire --uids
 contact:<uid> --force-retire --apply` removes the `.retired` ones from the folder, but the git
 history keeps them. Changed or removed contact records also have copies in the cache for
 `librarian.undo_window_days` (7 days by default). A note in `raw/` may hold the value as well.

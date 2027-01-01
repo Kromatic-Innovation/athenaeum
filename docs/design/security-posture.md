@@ -385,7 +385,10 @@ What retirement covers, by store:
 
 `retire` names the contact files of the person that stay, in the dry run and after `--apply`: the
 `.retired` ones, the record of somebody else that took their values over in a merge, and the undo
-copies with their end (athenaeum#4570). It prints file names, which can be made from an address, to
+copies with their end (athenaeum#4570). It looks into every private folder that a storage rule
+sends contact details to. When such a folder is not there, or is an empty one although the merge
+ledger says that contact records of the person were folded, what stays is not known: the page is
+refused, and `--force-retire` retires it without settling the records. It prints file names, which can be made from an address, to
 the terminal only: no log, commit message or answer over HTTP has them.
 
 - **Off-corpus records** — erased (above).

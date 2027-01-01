@@ -54,9 +54,10 @@ declaration behaves as it always has. One refusal refuses the whole run.
 **No values.** Nothing this module returns, logs or writes to a commit
 message carries an address: uids, counts, and values masked with
 :func:`athenaeum.pii.mask_contact_address`. Record filenames are not in
-them either, since an old record may be named after an address. The one
-exception is :func:`what_stays` (athenaeum#4570): the command prints its file
-names to the owner, who has to find those files.
+them either, since an old record may be named after an address. The
+exceptions are :func:`what_stays` and the ``.retired`` files that a forced run
+removes (athenaeum#4570): the command prints those names to the owner, who has
+to find the files.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.retire_pages`,
 :mod:`athenaeum.decay_sweep` and :mod:`athenaeum.contact_record_repair` (L4),
@@ -69,7 +70,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,9 +79,16 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import pii, storage
 from athenaeum.config import resolve_undo_window_days
 from athenaeum.contact_index_cache import invalidate_with_key_source
-from athenaeum.contact_record_fold import resolve_contacts_root
+from athenaeum.contact_record_fold import _joins_contact_surface, resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
-from athenaeum.contact_records_left import ContactsLeft, contacts_left, retired_files
+from athenaeum.contact_records_left import (
+    ContactPlace,
+    ContactsLeft,
+    ContactTie,
+    contacts_left,
+    place_problem,
+    retired_files,
+)
 from athenaeum.decay_sweep import (
     _READ_ERRORS,
     _read_text,
@@ -88,7 +96,8 @@ from athenaeum.decay_sweep import (
     archive_via_two_commit_git_rm,
 )
 from athenaeum.erasure import key_source_from_config
-from athenaeum.models import parse_frontmatter
+from athenaeum.merge_provenance import people_with_folded_records
+from athenaeum.models import is_tombstone, parse_frontmatter, resolve_page_type
 from athenaeum.off_corpus import (
     OffCorpusConfigError,
     erase_off_corpus_record,
@@ -160,6 +169,8 @@ class RetireTarget:
     #: For ``contact:<uid>``: the records a merge, a repair or an earlier retirement put away.
     #: They go with the live ones under ``--force-retire`` only (athenaeum#4570).
     put_away: list[Path] = field(default_factory=list)
+    #: The page of this person is live, and *paths* has its contact records.
+    of_live_page: bool = False
 
     def label(self) -> str:
         return f"{self.uid} ({self.store})"
@@ -202,6 +213,8 @@ class RetirePlan:
     #: protects that ``--force-retire`` overrode (athenaeum#3152). Recorded in
     #: the archive commit and the relevance-policy audit ledger on apply.
     forced_protected: list[tuple[str, Any]] = field(default_factory=list)
+    #: The uids of pages that go although the private folder of their contact records is away.
+    forced_away: list[str] = field(default_factory=list)
     #: Problems that stop the run before any write but name no one target
     #: (an off-corpus misconfiguration, a missing contacts surface for
     #: ``--pageless``).
@@ -328,6 +341,13 @@ def wiki_uid_map(store: StorageFacade) -> dict[str, list[Path]]:
         if uid:
             out.setdefault(uid, []).append(path)
     return out
+
+
+def _is_folded_page(path: Path) -> bool:
+    try:
+        return is_tombstone(parse_frontmatter(_read_text(path))[0])
+    except _READ_ERRORS:
+        return False
 
 
 def _off_corpus_uid_map(view: storage.DirView | None) -> dict[str, list[Path]]:
@@ -457,7 +477,14 @@ def _resolve_one(
         # only the off-corpus match by name (see UidResolutionError.__str__).
         return UidResolutionError(token, "ambiguous", matches=off)
     if contacts or put_away:
-        return RetireTarget(uid=uid, store=STORE_CONTACT, paths=contacts, put_away=put_away)
+        live = [page for page in stores.wiki.get(uid, []) if not _is_folded_page(page)]
+        return RetireTarget(
+            uid=uid,
+            store=STORE_CONTACT,
+            paths=contacts,
+            put_away=put_away,
+            of_live_page=bool(live and contacts),
+        )
     if off:
         return RetireTarget(uid=uid, store=STORE_OFF_CORPUS, paths=off)
     return UidResolutionError(token, "unknown")
@@ -569,8 +596,46 @@ def plan_retirement(
         if force:
             target.paths = [*target.paths, *target.put_away]
         plan.refused.extend(_refusals(target, stores, force=force))
+    _check_places(stores, plan, tokens, force=force)
     _check_policy_protection(store, plan, config, force=force)
     return plan
+
+
+def _check_places(
+    stores: _Stores, plan: RetirePlan, tokens: list[str], *, force: bool
+) -> None:
+    """Refuse a page whose contact records are in a folder that is away: nobody could settle
+    them later, because the page is how they are found. *force* lets it go without them."""
+    places = contact_places(stores.store, stores.config)
+    if not places:
+        return
+    pages: dict[str, Path | None] = {t.uid: t.paths[0] for t in plan.of_store(STORE_PAGE)}
+    ties = contact_ties(stores.knowledge_root / "wiki", pages, stores.config)
+    for target in plan.of_store(STORE_PAGE):
+        known = ties[target.uid].known
+        if not (ties[target.uid].expected or known):
+            continue
+        problems = [
+            place_problem(place.view, known=known and number == 0)
+            for number, place in enumerate(places)
+        ]
+        if not any(problems):
+            continue
+        if force:
+            plan.forced_away.append(target.uid)
+            continue
+        plan.refused.append(
+            TargetRefusal(
+                target.uid,
+                STORE_PAGE,
+                f"{'; '.join(filter(None, problems))}. Bring it back, or pass --force-retire to "
+                "retire the page without it: contact records there then stay as they are, and "
+                "have to be looked for by hand",
+            )
+        )
+    if any(split_token(token.strip())[0] == STORE_CONTACT for token in tokens):
+        if not places[0].view.present():
+            plan.errors.append(f"the private folder {places[0].view.root} is not there")
 
 
 def _check_policy_protection(
@@ -690,38 +755,83 @@ def _on_live_record(
     return False
 
 
+def contact_places(store: StorageFacade, config: dict[str, Any] | None) -> list[ContactPlace]:
+    """Every private folder that contact details are sent to, the one of the ``pii`` class
+    first; without those the caller cannot read."""
+    found: dict[Path, ContactPlace] = {}
+    main = resolve_contacts_root(store, config)
+    if main is not None:
+        found[main] = ContactPlace(dir_view(main))
+    for route in configured_routes(config):
+        if route.page_type and set(route.fields or ()) & set(pii.CONTACT_DATA_FIELDS):
+            for name in route.to:
+                root = storage.location_destination(store, config, location=name).root
+                found.setdefault(root, ContactPlace(dir_view(root), f"{name}:"))
+    return [
+        place
+        for root, place in found.items()
+        if target_access(root, store, config)[0] != ACCESS_HIDDEN
+    ]
+
+
+def contact_ties(
+    wiki_dir: Path, pages: Mapping[str, Path | None], config: dict[str, Any] | None
+) -> dict[str, ContactTie]:
+    """For each uid of *pages*, with its page or ``None``, what it has to do with the private
+    folders. Ask before the page goes."""
+    folded = people_with_folded_records(wiki_dir)
+    return {
+        uid: ContactTie(
+            expected=page is None or _keeps_contacts(page, config),
+            known=uid in folded or (page is not None and page.stem in folded),
+        )
+        for uid, page in pages.items()
+    }
+
+
+def _keeps_contacts(page: Path, config: dict[str, Any] | None) -> bool:
+    """Whether the contact details of *page* are kept in a private folder, by its type."""
+    try:
+        meta, _ = parse_frontmatter(_read_text(page))
+    except _READ_ERRORS:
+        return False
+    kind = resolve_page_type(meta)
+    return _joins_contact_surface(kind, config) or any(
+        str(route.page_type or "").casefold() == kind.casefold()
+        and set(route.fields or ()) & set(pii.CONTACT_DATA_FIELDS)
+        for route in configured_routes(config)
+        if kind
+    )
+
+
 def what_stays(
     store: StorageFacade,
-    uids: Iterable[str],
+    people: Mapping[str, ContactTie],
     config: dict[str, Any] | None,
     *,
     cache_dir: Path | None,
     plan: RetirePlan | None = None,
 ) -> list[ContactsLeft]:
-    """The contact files that stay of each of *uids*, for the owner at the command line.
+    """The contact files that stay of each of *people*, for the owner at the command line.
 
-    With *plan*, as they would be after it. Nothing about a place the caller cannot read.
+    *people* is from :func:`contact_ties`. With *plan*, as they would be after it. Nothing
+    about a place the caller cannot read.
     """
-    root = resolve_contacts_root(store, config)
-    if root is None or target_access(root, store, config)[0] == ACCESS_HIDDEN:
-        return []
-    renamed: list[Path] = []
-    removed: list[Path] = []
-    if plan is not None:
-        removed = [path for t in plan.of_store(STORE_CONTACT) for path in t.paths]
-        index = pii.TolerantRecordIndex(root)
-        renamed = [p for t in plan.of_store(STORE_PAGE) for p in index.all_by_uid(t.uid)]
-    days = resolve_undo_window_days(config)
+    places = contact_places(store, config)
+    removed = [path for t in plan.of_store(STORE_CONTACT) for path in t.paths] if plan else []
+    going = {t.uid for t in plan.of_store(STORE_PAGE)} if plan else set()
     found = [
         contacts_left(
-            dir_view(root),
+            places,
             uid,
+            known=tie.known,
+            expected=tie.expected,
             cache_dir=cache_dir,
-            window_days=days,
-            renamed=renamed,
+            window_days=resolve_undo_window_days(config),
+            renaming=uid in going,
             removed=removed,
         )
-        for uid in dict.fromkeys(uids)
+        for uid, tie in people.items()
     ]
     return [left for left in found if left]
 
@@ -778,9 +888,11 @@ def apply_plan(
     if pages:
         rules = dict(plan.forced_protected)
         forced = [(c, rules[c.uid]) for c in pages if c.uid in rules]
+        away = "Forced: --force-retire, with the folder of the contact records away."
         page_report = apply_retirement(
             store, pages, reason=reason, config=config,
             forced_protected=forced or None,
+            trailer=away if plan.forced_away else None,
             cache_dir=cache_dir,
         )
         report.pages = page_report
@@ -843,11 +955,11 @@ def _apply_contacts(
     paths = [p for t in targets for p in t.paths]
     rel_paths = [str(local.probe(p).resolved.relative_to(kr)) for p in paths]
     uids = ", ".join(t.uid for t in targets)
-    forced = (
-        "\n\nForced: --force-retire retired the only contact records of a live page."
-        if force
-        else ""
-    )
+    forced = ""
+    if force and any(t.of_live_page for t in targets):
+        forced += "\n\nForced: --force-retire retired the only contact records of a live page."
+    if force and any(t.put_away for t in targets):
+        forced += "\n\nForced: --force-retire removed records that were put away before."
     result = archive_via_two_commit_git_rm(
         store,
         rel_paths,

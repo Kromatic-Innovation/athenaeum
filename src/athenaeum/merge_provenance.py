@@ -334,3 +334,15 @@ def read_merge_provenance(
             continue
         records.append(record)
     return records
+
+
+def people_with_folded_records(wiki_dir: Path) -> set[str]:
+    """Whose contact records a merge folded (athenaeum#4558): the uids of those who were merged
+    away, and the page names of those who stayed."""
+    out: set[str] = set()
+    for row in read_merge_provenance(wiki_dir):
+        if row.get("write_kind") == WRITE_KIND_CONTACTS:
+            out.add(str(row.get("canonical_slug") or ""))
+            uids = (e.get("uid") for e in row.get("page_uids") or [] if isinstance(e, dict))
+            out |= {str(uid or "") for uid in uids}
+    return out - {""}
