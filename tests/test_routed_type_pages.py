@@ -672,12 +672,15 @@ def test_a_note_in_a_folder_below_its_source_is_known_as_well(root: Path, folder
     from athenaeum.strict_notes import note_is_private
 
     (root / "raw" / folder).mkdir(parents=True, exist_ok=True)
-    for name, said in (("a.md", SAID), ("b.md", "x")):
+    other = "---\ntype: concept\n---\nx"
+    for name, said in (("a.md", SAID), ("b.md", other), ("c.md", "x")):
         (root / "raw" / folder / name).write_text(said, encoding="utf-8")
     with opened(root) as store:
         assert note_is_private(store, "sessions/a.md")
         assert not note_is_private(store, "sessions/b.md")
-        assert not note_is_private(store, "sessions/none.md")
+        # One that gives no type may be, and so may one that is not there.
+        assert note_is_private(store, "sessions/c.md")
+        assert note_is_private(store, "sessions/none.md")
 
 
 def test_a_caller_without_the_right_gets_one_answer_for_every_uid(root: Path, cache: Path) -> None:

@@ -118,6 +118,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum decisions unfold` also takes back the fold of the contact records: the restored person has their records again, and the other one loses only what the merge added. When one of the records was changed since in what the merge touched, or the merge is from before this version, it changes no contact record, names the files and exits with 1; the pages are restored all the same (athenaeum#4558).
 - `athenaeum retire` names the contact files of a person that stay: `.retired` records, the record of somebody else that took their values over in a merge, and the undo copies with their end. `contact:<uid>` also finds the `.retired` records of that person and removes them with `--force-retire`; before, it called the person unknown. When something says that the private folder had contact records and it is not there or is empty, `retire` refuses a person's page unless `--force-retire` is given; and it says "committed" only on a store with git (athenaeum#4570).
 - `athenaeum repair --contact-records` no longer folds contact records because of a merge that was undone. A merge undone by an earlier version is not recognized (athenaeum#4558).
+- The records athenaeum keeps in `wiki/` about its own work, such as the drop ledger and the list of
+  deferred notes, name and quote no note that a privacy rule or a route keeps, or may keep, in a
+  private place. An id stands for the note; on your machine `athenaeum drops restore` and
+  `athenaeum drops list --include-sensitive` find it while the copy for undo is kept. `athenaeum
+  doctor` counts older rows of the drop ledger that quote such a note
+  ([Records in the wiki](docs/guides/privacy-rules.md#records-in-the-wiki)).
+- A label in a list, such as `access: [personal]`, is read on a raw note as it is on a page. A
+  question about files that no run takes, and the lists `athenaeum storage migrate` moves into the
+  wiki, have ids for private notes too. The new command `athenaeum intake unrecognised` lists such
+  files with their names.
+- A note that gave text to a page in a private place is neither named nor quoted in those records and
+  in questions, also when an earlier run on the same machine made the page.
+- `athenaeum decisions unfold` asks no question when the page was folded into one that is in a
+  private store. It says so on the terminal and exits with 1.
+- The plan of a page split is recorded without the values a privacy rule flags in the names,
+  descriptions and summary it proposes.
 - `athenaeum doctor` takes much less time on a large store: it reads each contact record once for all
   checks, and says on stderr which check comes next when one may take long. Every command reads the
   break-glass grants again only when they changed; each read under one is still logged

@@ -22,7 +22,7 @@ _SIXTEEN_HEX = re.compile(_EIGHT_HEX.pattern.replace(r"\{8\}", r"\{16\}"))
 
 # (file relative to src/athenaeum, substring identifying the site) -> reason.
 ALLOWLIST: dict[tuple[str, str], str] = {
-    ("intake.py", "RAW_FILE_RE"): (
+    ("storage/declared_type.py", "RAW_FILE_RE"): (
         "raw-intake filename suffix (uuid8 field), not a page uid"
     ),
     ("contact_patterns.py", "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"): (
@@ -79,6 +79,6 @@ def test_guard_fails_on_a_synthetic_new_eight_hex_uid_pattern() -> None:
     assert find_violations(both) == []
     # The allowlisted raw-intake site does not trip it.
     allowed = {
-        "intake.py": 'RAW_FILE_RE = re.compile(r"^(\\d{8}T)-([0-9a-f]{8})\\.md$")\n'
+        "storage/declared_type.py": 'RAW_FILE_RE = re.compile(r"^(\\d{8}T)-([0-9a-f]{8})\\.md$")\n'
     }
     assert find_violations(allowed) == []

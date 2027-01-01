@@ -23,8 +23,11 @@ The ledger:
   not carried (the readers skip it already; the dry run counts it).
 * ``finish`` reads the store ledger back, checks it holds every cache row, and only
   then deletes the cache file. A check that fails raises and keeps the file.
+* A row that names a note which belongs in a private place, or may, gets an id and no text
+  (:mod:`athenaeum.note_names`). What it said stays in the cache of this machine, where
+  ``athenaeum drops restore`` finds it.
 
-A quarantined file:
+A quarantined file (a private note stays in the cache too):
 
 * ``detect`` reports each file in the cache directory.
 * ``move`` writes it into the store quarantine unless the store already holds that
@@ -50,10 +53,16 @@ import json
 from collections import Counter
 from typing import Any
 
-from athenaeum.drops import DROP_LEDGER_FILENAME, DROP_QUARANTINE_DIRNAME, quarantine_name
+from athenaeum import note_names
+from athenaeum.drops import (
+    DROP_LEDGER_FILENAME,
+    DROP_QUARANTINE_DIRNAME,
+    quarantine_name,
+    row_is_open,
+)
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
 from athenaeum.migrate_ledger_merge import appended, stored_ledger
-from athenaeum.storage import ScreeningError, local
+from athenaeum.storage import ScreeningError, local, note_is_private
 from athenaeum.storage import resolve as route
 
 #: The step's location for the ledger. A quarantined file's location is its store name,
@@ -95,6 +104,36 @@ def _rows(data: bytes) -> tuple[list[tuple[_Key, bytes]], int]:
     return rows, skipped
 
 
+def _public_line(ctx: MigrateContext, line: bytes) -> tuple[bytes, tuple[str, str, str] | None]:
+    """What the wiki gets for the row *line*, and ``(ref, time, excerpt)`` of the row when it
+    names a note that belongs in a private place, or may: an id then stands for the note."""
+    row = json.loads(line)
+    ref, text = str(row.get("raw_ref") or ""), str(row.get("excerpt") or "")
+    if not row_is_open(ctx.store, ref, text):
+        return line, None
+    shown = {
+        **{key: row[key] for key in ("v", "ts", "run_id", "stage") if key in row},
+        "raw_ref": note_names.new_id(ctx.store, ref),
+        "reason": None,
+        "excerpt": note_names.WITHHELD_TEXT,
+    }
+    return json.dumps(shown, sort_keys=True).encode("utf-8"), (ref, str(row.get("ts") or ""), text)
+
+
+def _public_rows(
+    ctx: MigrateContext, legacy: bytes, stored: bytes
+) -> tuple[list[tuple[_Key, bytes]], list[tuple[str, str, str]]]:
+    """The *legacy* rows that *stored* does not hold as they are, as the wiki gets them, and
+    what these leave out."""
+    rows, kept = [], []
+    for line in _missing(_rows(legacy)[0], stored):
+        shown, left_out = _public_line(ctx, line)
+        rows.extend(_rows(shown)[0])
+        if left_out is not None:
+            kept.append(left_out)
+    return rows, kept
+
+
 def _legacy_ledger(ctx: MigrateContext) -> bytes | None:
     text = local.text(_LEGACY_LEDGER_KIND, cache_dir=ctx.cache_dir).read()
     return None if text is None else text.encode("utf-8")
@@ -121,6 +160,12 @@ def _cache_name(location: str) -> str:
     return location[len(DROP_QUARANTINE_DIRNAME) + 1 :]
 
 
+def _stays_here(ctx: MigrateContext, cache_name: str, data: bytes) -> bool:
+    """Whether the quarantined note *cache_name* belongs in a private place, or may. The store
+    quarantine is a folder of the wiki."""
+    return note_is_private(ctx.store, cache_name, data.decode("utf-8", "replace"))
+
+
 def _detect(ctx: MigrateContext) -> list[PendingMove]:
     found = []
     legacy = _legacy_ledger(ctx)
@@ -138,10 +183,13 @@ def _detect(ctx: MigrateContext) -> list[PendingMove]:
     for name in area.list():
         if not area.present(name):
             continue  # a link or a vanished entry: never a regular file this step moves
+        goes = "into the store quarantine"
+        if _stays_here(ctx, name, area.read(name)):
+            goes = "into the list of private notes of this machine, not into the store"
         found.append(
             PendingMove(
                 location=quarantine_name(name),
-                summary=f"the cache-dir quarantined file {name} into the store quarantine",
+                summary=f"the cache-dir quarantined file {name} {goes}",
             )
         )
     return found
@@ -152,9 +200,11 @@ def _move_ledger(ctx: MigrateContext, txn: Any) -> None:
     if not legacy:
         return
     stored, version = stored_ledger(ctx.store, DROP_LEDGER_FILENAME)
-    missing = _missing(_rows(legacy)[0], stored)
+    rows, left_out = _public_rows(ctx, legacy, stored)
+    missing = _missing(rows, stored)
     if not missing:
         return
+    note_names.keep_rows(ctx.store, left_out)  # first: the cache file goes at the end
     # The location and key a ``store.ledgers`` call would use: the facade's own rule.
     ((location, key),) = route(ctx.store.ledgers.ref(DROP_LEDGER_FILENAME), config=ctx.config)
     txn.put(location, key, appended(stored, missing), expect=version)
@@ -167,6 +217,9 @@ def _move_file(ctx: MigrateContext, txn: Any, name: str) -> None:
     if ctx.store.quarantine.meta(name) is not None:
         return  # never replace a store object; ``finish`` checks what is there
     data = area.read(_cache_name(name))
+    if _stays_here(ctx, _cache_name(name), data):
+        note_names.keep_note(ctx.store, _cache_name(name), data.decode("utf-8", "replace"))
+        return
     ((location, key),) = route(ctx.store.quarantine.ref(name), config=ctx.config)
     try:
         txn.put(location, key, data, expect=None)
@@ -193,7 +246,7 @@ def _finish_ledger(ctx: MigrateContext) -> None:
     if legacy is None:
         return
     stored, _ = stored_ledger(ctx.store, DROP_LEDGER_FILENAME)
-    left = _missing(_rows(legacy)[0], stored)
+    left = _missing(_public_rows(ctx, legacy, stored)[0], stored)
     if left:
         raise RuntimeError(
             f"the store ledger {DROP_LEDGER_FILENAME} lacks {len(left)} row(s) of the "
@@ -209,6 +262,10 @@ def _finish_file(ctx: MigrateContext, name: str) -> None:
         return
     data = area.read(cache_name)
     store = ctx.store
+    if store.quarantine.meta(name) is None and _stays_here(ctx, cache_name, data):
+        note_names.keep_note(store, cache_name, data.decode("utf-8", "replace"))
+        area.delete(cache_name)
+        return
     if store.quarantine.meta(name) is None:
         raise RuntimeError(
             f"the store quarantine lacks {name} after the move; the cache file is kept"

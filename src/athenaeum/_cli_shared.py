@@ -188,7 +188,7 @@ REFUSES_ITSELF = frozenset(
         "authority lint",
         "claims",
         "ingest",
-        "intake",
+        "intake check",
         "pii-restore",
         "recall",
         "recompile",

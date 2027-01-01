@@ -255,6 +255,14 @@ def label_key(value: Any) -> str:
     return "" if value is None else str(value).strip().casefold()
 
 
+def labels_under(key: str, meta: Mapping[str, Any] | None) -> list[Any]:
+    """The labels the fields *meta* have under *key*: one, or each of a list. The one reading,
+    for a page and for the note it is made of."""
+    # Text or a list between two lines of dashes is no frontmatter.
+    raw = meta.get(key) if isinstance(meta, Mapping) else None
+    return list(raw) if isinstance(raw, list) else [raw]
+
+
 #: YAML reads some plain words as true or false, so what the page says is not known any more.
 _YES, _NO = frozenset({"yes", "true", "on"}), frozenset({"no", "false", "off"})
 
@@ -308,17 +316,18 @@ class PageRules:
         without a label gets that of what is read in it."""
         if all(rule.label is None for rule in self.rules):
             return False
-        # Text or a list between two lines of dashes is no frontmatter.
-        raw = meta.get(self.key) if isinstance(meta, Mapping) else None
-        labelled = any(label_key(v) for v in (raw if isinstance(raw, list) else [raw]))
+        labelled = any(label_key(v) for v in self.labels_in(meta))
         return not labelled or any(r.label is not None for r in self.rules_for(meta))
+
+    def labels_in(self, meta: Mapping[str, Any] | None) -> list[Any]:
+        """What *meta* has under the key of the label, as :func:`labels_under` reads it."""
+        return labels_under(self.key, meta)
 
     def rules_for(self, meta: Mapping[str, Any] | None) -> tuple[PageRule, ...]:
         """Every rule that selects the page, the one that places it first."""
         if not self.rules or not isinstance(meta, Mapping):
             return ()
-        raw = meta.get(self.key)
-        labels = [v for v in (raw if isinstance(raw, list) else [raw]) if label_key(v)]
+        labels = [v for v in self.labels_in(meta) if label_key(v)]
         kind = label_key(meta.get("type"))
         by_label = (
             r

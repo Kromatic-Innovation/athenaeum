@@ -798,8 +798,8 @@ def load_never_ingest_holdouts(
     """
     data = _read_manifest(store, NEVER_INGEST_HOLDOUT_MANIFEST_NAME, location)
     files = data.get("files") if isinstance(data, dict) else None
-    if not isinstance(files, dict):
-        return {}
+    own = private_entries(store, NEVER_INGEST_HOLDOUT_MANIFEST_NAME, location)
+    files = {**files, **own} if isinstance(files, dict) else own
     return {
         ref: entry
         for ref, entry in files.items()
@@ -815,9 +815,15 @@ def write_never_ingest_holdouts(
     Mirrors :func:`write_stuck_ledger`'s shape exactly: written beside the
     wiki root so it rides the run's git snapshot like every other durable
     cross-run sidecar here, removed when empty so a corpus with no
-    never-ingest matches left leaves no stale file behind.
+    never-ingest matches left leaves no stale file behind. Both transports write it here, so
+    the entries of private notes are kept apart here too (:func:`without_private_entries`).
     """
-    _write_manifest(store, NEVER_INGEST_HOLDOUT_MANIFEST_NAME, ledger, location)
+    name = NEVER_INGEST_HOLDOUT_MANIFEST_NAME
+    for ref, entry in ledger.items():
+        entry.pop("private", None)
+        if storage.note_is_private(store, ref, storage.raw_text(store, ref)):
+            entry["private"] = True
+    _write_manifest(store, name, without_private_entries(store, name, ledger, location), location)
 
 
 def record_never_ingest_holdout(

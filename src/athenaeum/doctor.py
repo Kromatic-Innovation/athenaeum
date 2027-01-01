@@ -3119,6 +3119,35 @@ def check_pages_kept_elsewhere(config: dict, wiki: Path) -> CheckResult:
     )
 
 
+def check_drop_rows(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about rows of the drop ledger that name or quote a note a rule keeps, or may keep,
+    in a private place. Counts only."""
+    from athenaeum.config_core import UnusableConfig
+    from athenaeum.drops import count_open_rows
+    from athenaeum.storage import StorageConfigError
+
+    name = "drop_ledger_private_notes"
+    if isinstance(config, UnusableConfig):
+        return CheckResult(name, "skip", "the settings cannot be used, so the rules are not known")
+    try:
+        found = count_open_rows(store)
+    except (OSError, BackendKeyError, local.LocalRefusal, StorageConfigError) as exc:
+        return CheckResult(
+            name, "skip", f"wiki/_drops.jsonl cannot be read ({type(exc).__name__})"
+        )
+    if not found:
+        return CheckResult(name, "ok", "no row of wiki/_drops.jsonl quotes such a note")
+    return CheckResult(
+        name,
+        "warn",
+        f"{found} row(s) of wiki/_drops.jsonl name or quote a note that belongs, or may belong, "
+        "in a private place",
+        fix="read wiki/_drops.jsonl and delete the lines you do not want in the wiki. New rows "
+        "leave such notes out. Earlier commits keep the old lines, and so does every copy they "
+        "were pushed to",
+    )
+
+
 def check_undeclared_vault_data(
     config: dict,
     store: StorageFacade,
@@ -4714,6 +4743,7 @@ def run_checks(
         _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         check_pages_kept_elsewhere(config, knowledge_dir / "wiki"),
+        _refusable("drop_ledger_private_notes", lambda: check_drop_rows(store, config)),
         long("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         long(
             "contact_record_owner", lambda: check_contact_record_owner(config, store)

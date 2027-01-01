@@ -44,7 +44,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from athenaeum.adapter_provenance import PROVENANCE_LEDGER_FILENAME
+from athenaeum import storage
+from athenaeum.adapter_provenance import PROVENANCE_LEDGER_FILENAME, public_lines
 from athenaeum.decay_sweep import SWEEP_LEDGER_FILENAME
 from athenaeum.erasure import REDACTION_LEDGER_FILENAME, refuse_local_key_inside_a_store
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
@@ -76,6 +77,15 @@ def _legacy(ctx: MigrateContext, kind: str) -> list[bytes] | None:
     return held
 
 
+def _missing(ctx: MigrateContext, name: str, legacy: list[bytes], stored: bytes) -> list[bytes]:
+    """The *legacy* lines *stored* lacks. A provenance row of a private note is written without
+    the note's name (:func:`athenaeum.adapter_provenance.public_lines`)."""
+    missing = missing_lines(legacy, stored)
+    if name != PROVENANCE_LEDGER_FILENAME or not storage.rules_configured(ctx.config):
+        return missing
+    return missing_lines(public_lines(ctx.store, missing), stored)
+
+
 def _detect(ctx: MigrateContext) -> list[PendingMove]:
     found = []
     for location, (kind, name) in _LEDGERS.items():
@@ -96,7 +106,7 @@ def _move(ctx: MigrateContext, txn: Any, pending: PendingMove) -> None:
     if not legacy:
         return
     stored, version = stored_ledger(ctx.store, name)
-    missing = missing_lines(legacy, stored)
+    missing = _missing(ctx, name, legacy, stored)
     if not missing:
         return
     if pending.location == REDACTION_LOCATION:
@@ -112,7 +122,7 @@ def _finish(ctx: MigrateContext, pending: PendingMove) -> None:
     if legacy is None:
         return
     stored, _ = stored_ledger(ctx.store, name)
-    left = missing_lines(legacy, stored)
+    left = _missing(ctx, name, legacy, stored)
     if left:
         raise RuntimeError(
             f"the store ledger {name} lacks {len(left)} line(s) of the cache-dir file after "
