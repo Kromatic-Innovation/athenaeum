@@ -1005,6 +1005,7 @@ _OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
         ("added_paths", ("x",)),
         ("committed_files", ("x",)),
         ("committed_folders", ("x",)),
+        ("committed_link_targets", ()),
         ("ignored_by", (["x"],)),
         ("addition_order", ("x",)),
         ("is_shallow", ()),
