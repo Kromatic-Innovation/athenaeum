@@ -170,6 +170,7 @@ Five pieces, in the order the issue settles them:
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import itertools
@@ -214,6 +215,7 @@ from athenaeum.models import (
     slugify,
     valid_until_expired,
 )
+from athenaeum.pass_memo import looked
 from athenaeum.request_context import internal_listing
 from athenaeum.storage import (
     AccessDenied,
@@ -2567,7 +2569,14 @@ def read_record(record_path: Path) -> tuple[dict[str, Any], str]:
 
 
 def read_bounce_record(record_path: Path) -> dict[str, Any]:
-    """Read an existing contact record's frontmatter, or ``{}`` if absent."""
+    """Read an existing contact record's frontmatter, or ``{}`` if absent. A command that
+    only looks reads it once (:func:`athenaeum.pass_memo.only_looking`); each caller gets
+    a copy."""
+    key = ("contact-record", str(record_path))
+    return copy.deepcopy(looked(key, lambda: _read_bounce_record(record_path)))
+
+
+def _read_bounce_record(record_path: Path) -> dict[str, Any]:
     if not _present(record_path):
         return {}
     try:
