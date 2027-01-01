@@ -52,20 +52,20 @@ def hostile_env(tmp_path: Path) -> dict[str, str]:
     hook = hooks / "pre-commit"
     hook.write_text("#!/bin/sh\necho hostile hook ran >&2\nexit 1\n")
     hook.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
-    env.update(
+    return dict(
         GIT_CONFIG_COUNT="1",
         GIT_CONFIG_KEY_0="core.hooksPath",
         GIT_CONFIG_VALUE_0=str(hooks),
         # ``src`` too: else the child takes the package from wherever it is installed.
         PYTHONPATH=os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / "src")]),
     )
-    return env
 
 
 def _run_probe(
-    tmp_path: Path, env: dict[str, str], *, isolated: bool
+    tmp_path: Path, hostile: dict[str, str], *, isolated: bool
 ) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    env.update(hostile)
     run_dir = tmp_path / ("with-isolation" if isolated else "without-isolation")
     run_dir.mkdir()
     (run_dir / "test_probe.py").write_text(_PROBE)

@@ -90,6 +90,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- One byte that is not valid UTF-8 in `wiki/_pending_questions.md`, `wiki/_pending_merges.md` or one of their archives no longer stops every `athenaeum run`. The run names the file and the line, asks nothing, applies no answer, leaves the four files as they are, goes on with the rest and exits 1; a note with a question to ask waits in `raw/` until the file is repaired. `athenaeum doctor` names every such file, what to do and how many notes wait; the summary of `athenaeum ingest` and the session-start hook say that the queue is closed (athenaeum#4534).
+- A changed file that athenaeum may not read no longer stops the automatic commit: the commit leaves it out and a warning names it (athenaeum#4534).
+- One byte that is not valid UTF-8 in `_attribution_observe_report_acks.jsonl` no longer makes every note fail (athenaeum#4534).
+- A failing test assertion no longer prints the environment, tokens included: the tests that put an
+  environment into an assertion compare first and report names, and a new check in the suite finds
+  such an assertion by its syntax tree (athenaeum#4559).
 - `athenaeum decisions unfold` also takes back the fold of the contact records: the restored person has their records again, and the other one loses only what the merge added. When one of the records was changed since in what the merge touched, or the merge is from before this version, it changes no contact record, names the files and exits with 1; the pages are restored all the same (athenaeum#4558).
 - `athenaeum retire` names the contact files of a person that stay: `.retired` records, the record of somebody else that took their values over in a merge, and the undo copies with their end. `contact:<uid>` also finds the `.retired` records of that person and removes them with `--force-retire`; before, it called the person unknown. When something says that the private folder had contact records and it is not there or is empty, `retire` refuses a person's page unless `--force-retire` is given; and it says "committed" only on a store with git (athenaeum#4570).
 - `athenaeum repair --contact-records` no longer folds contact records because of a merge that was undone. A merge undone by an earlier version is not recognized (athenaeum#4558).

@@ -175,6 +175,7 @@ from athenaeum.policy_pack_edit_proposals import (
     list_pending_policy_pack_edit_proposals,
 )
 from athenaeum.quarantine import list_pending_quarantine
+from athenaeum.queue_file import QueueUnreadable
 from athenaeum.queue_tombstones import hidden_item_ids
 from athenaeum.relevance_policy_edit import (
     list_pending_proposals as list_pending_relevance_policy_edits,
@@ -529,6 +530,8 @@ class SubjectResolver:
                     try:
                         for pm in parse_pending_merges(self.wiki_root / name):
                             self._merges.setdefault(pm.id, list(pm.sources))
+                    except QueueUnreadable:
+                        raise
                     except (OSError, UnicodeDecodeError, ValueError):
                         continue
         return self._merges.get(proposal_id, [])

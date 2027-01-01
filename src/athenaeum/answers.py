@@ -78,7 +78,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.clock import now_iso
 from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, OTHER_TEXT, note_text
 from athenaeum.pagination import paginate
@@ -113,8 +113,8 @@ def _files_of(path: Path):
 
 def read_text(path: Path) -> str | None:
     """The UTF-8 text of *path*, or ``None`` when there is no such file."""
-    data = _files_of(path).read(path.name)
-    return None if data is None else data.decode("utf-8")
+    queue_file.refuse_folder(path)
+    return queue_file.read_from(_files_of(path), path.name)
 
 
 def read_versioned(path: Path) -> tuple[str | None, str | None]:
@@ -123,13 +123,18 @@ def read_versioned(path: Path) -> tuple[str | None, str | None]:
     The version is read BEFORE the bytes, so a write that lands in between makes
     the version older than the text: a later ``put(expect=version)`` then
     conflicts and the caller re-plans, never overwrites the newer bytes.
+
+    A queue file is read this way to be changed, so all files of its queue have to be
+    readable (:func:`athenaeum.queue_file.require`).
     """
+    queue_file.require(path)
     files = _files_of(path)
-    found = files.meta(path.name)
-    data = files.read(path.name)
-    if data is None:
+    with queue_file.reading(path.name):
+        found = files.meta(path.name)
+    text = queue_file.read_from(files, path.name)
+    if text is None:
         return None, None
-    return data.decode("utf-8"), None if found is None else found.version
+    return text, None if found is None else found.version
 
 
 def write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:

@@ -751,8 +751,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except Exception as exc:  # anything not named below is raised again
         # athenaeum#3293: a policy that does not compile refuses every write; say which.
+        from athenaeum.queue_file import QueueUnreadable
         from athenaeum.storage import AccessDenied
 
+        if isinstance(exc, QueueUnreadable):  # athenaeum#4534
+            print(
+                f"error: wiki/{exc}. The file is left as it is; repair it and run the "
+                "command again.",
+                file=sys.stderr,
+            )
+            return 1
         if isinstance(exc, AccessDenied) and exc.reason == "policy-invalid":
             print(
                 f"error: {exc}. The access: block does not compile; `athenaeum doctor` "

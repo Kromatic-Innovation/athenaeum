@@ -128,14 +128,16 @@ class TestFailLoudOnTools:
         client = ClaudeCliClient()
         with pytest.raises(ValueError, match="run_tool_loop"):
             client.messages.create(model="m-1", system="s", messages=[], tools=[{"name": "x"}])
-        assert "argv" not in capture
+        spawned = "argv" in capture
+        assert not spawned
 
     def test_raises_even_with_passthrough_enabled(self, monkeypatch):
         capture = _stub_tool_run(monkeypatch, stdout="")
         client = ClaudeCliClient(tool_passthrough=True)
         with pytest.raises(ValueError, match="run_tool_loop"):
             client.messages.create(model="m-1", system="s", messages=[], tools=[{"name": "x"}])
-        assert "argv" not in capture
+        spawned = "argv" in capture
+        assert not spawned
 
     def test_no_production_call_site_passes_tools_to_messages_create(self):
         """Mechanical grep: no ``messages.create(`` call under ``src/athenaeum/``
@@ -192,7 +194,8 @@ class TestOptInGate:
                 tool_executor=_noop_executor,
                 max_turns=4,
             )
-        assert "argv" not in capture
+        spawned = "argv" in capture
+        assert not spawned
 
     def test_build_llm_client_claude_cli_defaults_passthrough_off(self, monkeypatch):
         monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
@@ -277,8 +280,10 @@ class TestGoldenPassthroughArgv:
         assert capture["kwargs"]["input"] == "the user prompt text"
 
         env = capture["kwargs"]["env"]
-        assert "CLAUDE_CODE_SAFE_MODE" not in env
-        assert "ANTHROPIC_API_KEY" not in env
+        safe_mode = "CLAUDE_CODE_SAFE_MODE" in env
+        assert not safe_mode
+        has_key = "ANTHROPIC_API_KEY" in env
+        assert not has_key
         assert env["MAX_THINKING_TOKENS"] == "0"
         assert env["CLAUDE_SUPPRESS_NOTIFY"] == "1"
 
@@ -290,7 +295,8 @@ class TestGoldenPassthroughArgv:
         assert "--socket" in server_entry["args"]
         assert "--tools" in server_entry["args"]
         assert server_entry["args"][server_entry["args"].index("--server-name") + 1] == server_name
-        assert server_entry["env"] == {}
+        bridge_env_names = sorted(server_entry["env"])
+        assert bridge_env_names == []
         assert mcp_config_path.endswith("mcp.json")
 
         # Temp dir is gone afterward.
@@ -309,7 +315,8 @@ class TestGoldenPassthroughArgv:
                 tool_executor=_noop_executor,
                 max_turns=3,
             )
-        assert "argv" not in capture
+        spawned = "argv" in capture
+        assert not spawned
 
     def test_resolve_tool_naming_helper_directly(self):
         server, served, visible = _resolve_tool_naming(["mcp__athenaeum__recall"])
@@ -463,4 +470,5 @@ class TestLibrarianUnaffected:
         i = argv.index("--tools")
         assert argv[i + 1] == ""
         env = capture["env"]
-        assert env.get("CLAUDE_CODE_SAFE_MODE") == "1"
+        safe_mode = env.get("CLAUDE_CODE_SAFE_MODE") == "1"
+        assert safe_mode

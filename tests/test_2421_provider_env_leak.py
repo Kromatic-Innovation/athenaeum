@@ -67,7 +67,8 @@ class TestAmbientProviderEnv:
         tests the source fix rather than only the victims' own isolation
         fixture.
         """
-        assert "ATHENAEUM_LLM_PROVIDER" not in os.environ
+        left_set = "ATHENAEUM_LLM_PROVIDER" in os.environ
+        assert not left_set
 
 
 class TestOrderedReplayOfTheFailingShard:

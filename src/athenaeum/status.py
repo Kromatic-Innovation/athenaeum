@@ -77,7 +77,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, TypedDict
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.clock import now_iso, parse_ts_utc
 from athenaeum.config_core import resolve_cache_dir
 from athenaeum.footnote_markers import unmarked_sentence_ratio
@@ -1177,12 +1177,12 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     # Pending questions
     pending_questions: int | None = 0
     try:
-        pq_raw = dir_view(wiki_root).files.read("_pending_questions.md")
-        if pq_raw is not None:
-            pending_questions = pq_raw.decode("utf-8").count("## [")
+        pq_text = queue_file.read_from(dir_view(wiki_root).files, "_pending_questions.md")
+        if pq_text is not None:
+            pending_questions = pq_text.count("## [")
     except (AccessDenied, local.LocalRefusal, BackendKeyError):
         raise
-    except OSError:  # closed to reading for now: unknown, not none
+    except OSError:  # it cannot be read for now: unknown, not none
         pending_questions = None
 
     # Issue athenaeum#1988: parked `email-handle-no-match` corrections.

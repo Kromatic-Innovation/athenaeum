@@ -23,6 +23,7 @@ from athenaeum import drain, drain_advisor, spend
 from athenaeum.cli import main
 from athenaeum.models import TokenUsage
 from athenaeum.run_settings import resolve_drain_warn_days
+from tests.environ_support import changed_names
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -585,7 +586,8 @@ class TestRunDrainLoop:
         monkeypatch.delenv(drain.PROVIDER_ENV, raising=False)
         kwargs, _calls, _ = self._harness(tmp_path, 50, [(50, 0.0)])
         assert drain.run_drain(max_usd=10.0, **kwargs) == 0
-        assert drain.PROVIDER_ENV not in os.environ
+        exported = drain.PROVIDER_ENV in os.environ
+        assert not exported
 
     @pytest.mark.parametrize("scenario", ["done", "zero-progress", "raises"])
     def test_environment_is_unchanged_after_a_drain(
@@ -600,10 +602,10 @@ class TestRunDrainLoop:
         kwargs, _calls, _ = self._harness(tmp_path, 100 if scenario != "done" else 50, per_window)
         scripted = kwargs["run_fn"]
         before = dict(os.environ)
-        inside: list[dict[str, str]] = []
+        inside: list[list[str]] = []  # names that differ, per window
 
         def recording_run(*args: object, **call_kwargs):
-            inside.append(dict(os.environ))
+            inside.append(changed_names(before, os.environ))
             if scenario == "raises":
                 raise RuntimeError("window blew up")
             return scripted(**call_kwargs)
@@ -614,8 +616,9 @@ class TestRunDrainLoop:
                 drain.run_drain(max_usd=10.0, **kwargs)
         else:
             drain.run_drain(max_usd=10.0, **kwargs)
-        assert inside and all(env == before for env in inside)
-        assert dict(os.environ) == before
+        assert inside and not any(inside)
+        changed = changed_names(before, os.environ)
+        assert changed == []
 
     def test_per_window_spend_ceiling_is_passed_not_exported(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

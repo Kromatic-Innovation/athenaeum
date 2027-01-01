@@ -22,6 +22,7 @@ from athenaeum.spend_settings import (
     spend_usd_per_run_limit,
 )
 from athenaeum.storage import facade_for
+from tests.environ_support import changed_names
 
 _PROVIDER_ENV = "ATHENAEUM_LLM_PROVIDER"
 _RUN_ENV = "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
@@ -120,7 +121,8 @@ class TestRunHoldsTheOverrides:
         assert rc == 0
         assert seen == [("api", 4.25, True, 0)]
         assert run_overrides.active() is None
-        assert dict(os.environ) == before
+        changed = changed_names(before, os.environ)
+        assert changed == []
 
     def test_run_without_overrides_holds_none(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

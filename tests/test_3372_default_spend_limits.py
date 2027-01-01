@@ -28,6 +28,7 @@ from athenaeum.spend_settings import (
 )
 from athenaeum.status import format_status, status
 from athenaeum.storage import load_config
+from tests.environ_support import changed_names
 
 _ENV = ("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "ATHENAEUM_SPEND_MAX_USD_PER_DAY")
 
@@ -553,7 +554,8 @@ class TestHintFollowsTheSource:
             run_fn=run_fn,
         )
         assert seen and seen[0][0] is True and seen[0][1] is not None
-        assert dict(os.environ) == before
+        changed = changed_names(before, os.environ)
+        assert changed == []
 
 
 class TestWarnOncePerLedger:

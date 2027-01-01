@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.environ_support import changed_names
+
 _REPO = Path(__file__).resolve().parent.parent
 SRC = str(_REPO / "src")
 ADAPTER_PY = _REPO / "src" / "athenaeum" / "claude_code_adapter.py"
@@ -533,7 +535,8 @@ class TestConfigEnvLoading:
         adapter, _context_mod = imported_adapter
         before = dict(os.environ)
         adapter._load_config_env(tmp_path)
-        assert os.environ == before
+        changed = changed_names(before, os.environ)
+        assert changed == []
 
     def test_comments_and_blank_lines_are_skipped(
         self, tmp_path: Path, imported_adapter: tuple[object, object]
@@ -547,7 +550,8 @@ class TestConfigEnvLoading:
         assert not before, "test pollution from an earlier test — fix the leaking test"
         try:
             adapter._load_config_env(tmp_path)
-            assert os.environ.get("SOME_ATHENAEUM_TEST_KNOB") == "configured"
+            loaded = os.environ.get("SOME_ATHENAEUM_TEST_KNOB") == "configured"
+            assert loaded
         finally:
             os.environ.pop("SOME_ATHENAEUM_TEST_KNOB", None)
 

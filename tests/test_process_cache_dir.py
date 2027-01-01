@@ -40,7 +40,8 @@ def test_serve_makes_its_cache_directory_the_one_of_the_process(
     assert main(["serve", "--path", str(knowledge), "--cache-dir", "given"]) == 0
 
     assert seen == [tmp_path / "given"] * 2
-    assert os.environ.get("ATHENAEUM_CACHE_DIR") == held
+    restored = os.environ.get("ATHENAEUM_CACHE_DIR") == held
+    assert restored
 
 
 def test_a_reopened_store_keeps_one_directory_for_both_logs(
