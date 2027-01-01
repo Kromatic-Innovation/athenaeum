@@ -138,6 +138,15 @@ def test_an_empty_field_the_fold_added_goes_with_it(root: Path) -> None:
     assert "role" not in fields(his)
 
 
+def test_a_field_he_filled_in_since_is_his(root: Path) -> None:
+    record(root, "ada.md", ADA, emails=[HERS], role=None)
+    his = record(root, "joe.md", JOE, emails=[HIS])
+    merge(root, PAGES[ADA], PAGES[JOE])
+    edit(his, role="clerk")
+    assert unfold(root, ADA) == 0
+    assert fields(his)["role"] == "clerk" and is_live(root, ADA)
+
+
 def test_every_record_of_the_person_comes_back(root: Path) -> None:
     record(root, "ada.md", ADA, "One.\n", emails=[HERS])
     record(root, "ada-work.md", ADA, "Two.\n", emails=[SHARED], do_not_email=MARK)

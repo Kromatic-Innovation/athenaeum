@@ -209,6 +209,8 @@ def _take(now: Any, change: Mapping[str, Any]) -> Any:
         if any(item not in there for item in added) or any(item in there for item in replaced):
             raise _CannotTell
         return [*(item for item in there if item not in added), *replaced] or None
+    if change["was"] is None and change["now"] is None:
+        return now  # the fold added the field with nothing in it
     if now != change["now"]:
         raise _CannotTell
     return change["was"]
