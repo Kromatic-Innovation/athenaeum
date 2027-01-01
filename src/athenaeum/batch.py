@@ -2218,15 +2218,16 @@ def process_batch_run(
                     continue
                 t2_stats.unwritten.extend(late_stats.unwritten)
             for name, text, why in t2_stats.unwritten:
-                said = text.strip() or st.raw.content
                 progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
                 if progress.has_text_about(name, index):
                     log.info("  Not asked about: %s (%s)", ALREADY_WRITTEN, st.raw.ref)
-                    st.relevance_drops.append((ALREADY_WRITTEN, said))
+                    st.relevance_drops.append((ALREADY_WRITTEN, ""))
                     st.handled_no_op = True
                     continue
                 st.address_escalations.append(
-                    unwritten_claim_escalation(name, st.raw.ref, why, said)
+                    unwritten_claim_escalation(
+                        name, st.raw.ref, why, text.strip() or st.raw.content
+                    )
                 )
             log.info(
                 "  T2 classified %d new entities (%s)", len(classified), st.raw.ref
@@ -2885,7 +2886,11 @@ def process_batch_run(
         raw = st.raw
         notes = facade_for(wiki_dir.parent, config)
         settings = cast("dict[str, Any] | None", config)
-        dropped = nothing_made and not st.handled_no_op
+        dropped = (
+            nothing_made
+            and not st.handled_no_op
+            and not progress_of(raw, wiki_res.store, wiki_res.location).has_written
+        )
         rows = _item_rows(st)
         if dropped:
             # One row for the whole note; the policy's reason when only it left items out.
@@ -3007,7 +3012,7 @@ def process_batch_run(
                         note=st.raw.ref,
                         made=st.created,
                         changed=st.updated_uids,
-                        private_names=st.private_names,
+                        private_names=st.private_names | progress.private_names,
                         index=index,
                         location=location,
                     )
@@ -3500,7 +3505,7 @@ def process_batch_run(
                         note=st.raw.ref,
                         made=[*st.created, *made],
                         changed=[*st.updated_uids, *changed],
-                        private_names=private,
+                        private_names=private | progress.private_names,
                         index=index,
                         location=location,
                     )

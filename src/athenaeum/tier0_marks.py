@@ -1084,7 +1084,7 @@ def _people_made_before(
     """The people whose pages earlier runs made from *raw*. For this run these pages are there
     already, in the wiki or, out of the index, in a private place."""
     progress = progress_of(raw, store, location)
-    if not progress.made_pages:
+    if not progress.has_written:
         return []
     dest = destination_for_new_entity(
         WikiEntity(uid="", type=PERSON_TYPE, name=""), config, knowledge_store
@@ -1206,7 +1206,7 @@ def record_correspondent_contact(
     if store is not None and identity_store is not None:
         before = _people_made_before(raw, index, store, location, identity_store, config)
         # So that the note is not taken for a dropped one.
-        result.handled_no_op |= progress_of(raw, store, location).made_pages
+        result.handled_no_op |= progress_of(raw, store, location).has_written
         created_people = [*before, *created_people]
 
     masked = mask_contact_address(ref.address)

@@ -252,7 +252,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
-from athenaeum.note_progress import forget_absent_notes, note_finished
+from athenaeum.note_progress import forget_absent_notes, note_finished, progress_of
 from athenaeum.page_names import reset_shortened_names, shortened_names
 from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
@@ -9263,6 +9263,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             _is_drop = not _entity_made_change and not getattr(
                                 result, "handled_no_op", False
                             )
+                            if _is_drop:  # not when an earlier run wrote a page from it
+                                _wres = run_wiki(ctx)
+                                _is_drop = not progress_of(
+                                    raw, _wres.store, _wres.location
+                                ).has_written
                             # Seer review on PR athenaeum#2639, Finding 2:
                             # the on-disk disposition MUST happen BEFORE the
                             # drop-ledger row is recorded, never after.

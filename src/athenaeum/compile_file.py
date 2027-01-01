@@ -484,7 +484,8 @@ def _apply_tier3_results(
                 note=raw.ref,
                 made=new_entities,
                 changed=[*updated_uids],
-                private_names=private_names,
+                private_names=private_names if progress is None
+                else {*private_names, *progress.private_names},
                 index=index,
                 location=_wres.location,
             )
@@ -1581,13 +1582,14 @@ def process_one(
         )
         address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
         for name, text, why in t2_stats.unwritten:
-            said = text.strip() or raw.content
             if progress_of(raw, _wres.store, _wres.location).has_text_about(name, index):
                 log.info("  Not asked about: %s (%s)", ALREADY_WRITTEN, raw.ref)
-                result.relevance_drops.append(CategoryDrop(ALREADY_WRITTEN, said))
+                result.relevance_drops.append(CategoryDrop(ALREADY_WRITTEN, ""))
                 result.handled_no_op = True
                 continue
-            address_escalations.append(unwritten_claim_escalation(name, raw.ref, why, said))
+            address_escalations.append(
+                unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
+            )
         for _capped_uid in _capped_uids:
             hint_decisions[_capped_uid] = ("classify", "dropped")
         for c in classified:

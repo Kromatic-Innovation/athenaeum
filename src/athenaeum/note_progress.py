@@ -81,7 +81,7 @@ _FOOTNOTE = re.compile(r"\[\^[^\]\s]+\]:?")
 _LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
 #: ``{key of the note: {"q <question>": [blocks], "p <page>": [lines], "m <page>": []}}``, all
-#: hashes; "m" is for a page the note made.
+#: hashes; "m" is for a page the note made. ``"x": []`` says that it wrote one outside the wiki.
 _Entries = dict[str, dict[str, list[str]]]
 
 
@@ -237,9 +237,16 @@ class NoteProgress:
         return bool(added) and self._marks(_lines(text)).issuperset(added or ())
 
     @property
-    def made_pages(self) -> bool:
-        """Whether an earlier run made a page from this note."""
-        return any(what.startswith("m ") for what in self._before)
+    def has_written(self) -> bool:
+        """Whether an earlier run wrote a page from this note: then it is not one that nothing
+        was made from, whatever this run makes of it."""
+        return any(what.startswith(("m ", "p ")) for what in self._before)
+
+    @property
+    def private_names(self) -> set[str]:
+        """What stands for the pages outside the wiki that an earlier run wrote. While it is
+        not empty, no public question may quote the note."""
+        return {"a page in a private place"} if "x" in self._before else set()
 
     def made(self, uid: str) -> bool:
         """Whether an earlier run made the page *uid* from this note."""
@@ -281,6 +288,8 @@ class NoteProgress:
             if not line.startswith("#") and any(map(str.isalnum, line)) and line not in self._had
         ]
         page = self._page(path, text)
+        if self._outside(path):
+            self._put((), ["x"], private=True)
         if self._makes:
             self._put((), [f"m{page[1:]}"], private=self._outside(path))
         if more:
