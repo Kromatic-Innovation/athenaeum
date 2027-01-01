@@ -606,6 +606,8 @@ _PLAIN_RULE = 1
 #: How long a page was left alone before it is remembered: on a disk with a coarse clock a
 #: change right after the read could leave the same stamp.
 _SETTLED_NS = 2_000_000_000
+#: ExFAT and FAT store no time finer than this.
+_COARSE_NS = 10_000_000
 
 
 def _plain_list(store: StorageFacade) -> tuple[Area, str]:
@@ -641,13 +643,21 @@ def _forget_plain(store: StorageFacade) -> None:
 def _stamps(store: StorageFacade) -> dict[str, list[int]]:
     """The stamp of each page in ``wiki/`` that has one to trust.
 
-    A link has none. Nor has a page whose change time equals its modified time: ExFAT and FAT
-    keep no change time and give the other one, so a page rewritten there with its old size
-    and time keeps its whole stamp. Elsewhere the two differ for every page that was put in
-    place by a rename, as athenaeum writes them; any other is read each time."""
+    A link has none. ExFAT and FAT keep no change time and give the modified time for it, so a
+    page rewritten there with its old size and time keeps its whole stamp. A page with equal
+    times therefore has none either, unless another page on its disk shows that the disk keeps
+    change times: one that differs from the modified time and is finer than those disks store.
+    (Linux can show a differing one on them until it reads the disk again.) On a disk that does
+    keep them, equal times are common: on Linux one tick of the clock can cover the write and
+    the rename. A second change in that tick is what :data:`_SETTLED_NS` is for."""
     pages = dir_view(store.directory("wiki")).pages
-    found = pages.stamps(unreadable=lambda _name, _exc: None, leave_out_links=True) or {}
-    return {name: list(stamp) for name, stamp in found.items() if stamp[0] != stamp[1]}
+    disks: dict[str, int] = {}
+    found = (
+        pages.stamps(unreadable=lambda _name, _exc: None, leave_out_links=True, devices=disks)
+        or {}
+    )
+    keeps = {disks.get(n) for n, s in found.items() if s[0] != s[1] and s[1] % _COARSE_NS}
+    return {n: list(s) for n, s in found.items() if s[0] != s[1] or disks.get(n, -1) in keeps}
 
 
 def private_type_in_wiki(

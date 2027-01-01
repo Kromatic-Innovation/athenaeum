@@ -185,7 +185,8 @@ storage:
   for a time. `athenaeum doctor` names the page. To find such a page a run looks at every page once,
   and after that only at those that changed: the cache keeps the names of the others, with their
   times, size and inode. On a disk that keeps no change time of its own, as with ExFAT or FAT,
-  every run looks at all of them. The list of notes that failed (`wiki/_stuck_files.json`) does
+  every run looks at all of them. It knows such a disk by every page there having its modified
+  time as its change time. The list of notes that failed (`wiki/_stuck_files.json`) does
   not name such a note; that is kept in the cache of this machine. A note over a size, call or time
   limit is not moved to `wiki/_quarantine/` when it has such a type or none: it stays in
   `raw/` and is tried again after a week.

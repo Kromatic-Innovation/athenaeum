@@ -7,6 +7,7 @@ invented.
 from __future__ import annotations
 
 import copy
+import os
 from collections import Counter
 from datetime import timedelta
 from pathlib import Path
@@ -189,11 +190,14 @@ def test_the_history_is_walked_once_for_the_attribution_files(
         (root / folder / "one.jsonl").write_text("{}\n", encoding="utf-8")
     git(root, "add", "-Af")
     git(root, "commit", "-qm", "from before")
+    # Both spellings are one folder on a disk that ignores case, and two on one that does not.
+    spelled = {name.name for name in root.iterdir() if name.name.casefold() == "wiki"}
     with opened(root) as store:
         found = doctor.check_attribution_files(load_config(root), store)
     assert len(walks) == 1
     assert found.status == "warn"
-    assert "earlier commits hold 1 private attribution file(s) under wiki/" in found.detail
+    held = f"earlier commits hold {len(spelled)} private attribution file(s) under wiki/"
+    assert held in found.detail
 
 
 # -- a line before a check that takes long ---------------------------------------------------
@@ -253,6 +257,11 @@ def test_every_read_under_a_grant_is_a_row_though_the_grants_are_read_once(
 ) -> None:
     authz = glass._authz(tmp_path, clock)
     record = glass._grant(authz, tmp_path, clock)
+    # On Linux one tick of the clock can cover the write and the rename. Equal times prove
+    # nothing, and the file would be read each time, as is right.
+    file = tmp_path / "cache" / "access-break-glass.json"
+    was = file.stat()
+    os.utime(file, ns=(was.st_atime_ns, was.st_mtime_ns - 10**9))
     before = len(glass._rows(tmp_path))
     opens.clear()
     for _ in range(25):

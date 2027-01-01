@@ -367,6 +367,89 @@ def test_a_disk_without_a_change_time_has_every_page_read(
     assert _first(root) == path.name
 
 
+def _times(
+    monkeypatch: pytest.MonkeyPatch, tells: Any, *, other_disk: frozenset[str] = frozenset()
+) -> None:
+    """Every page has its change time as its modified time, as on Linux, where one tick of the
+    clock covers the write and the rename. *tells* gives ``(modified, changed)`` of the first
+    page instead; *other_disk* are pages on another disk than that one."""
+    from athenaeum.storage.wiki_dir import _Pages
+
+    stamps = _Pages.stamps
+
+    def same(self: Any, *args: Any, devices: Any = None, **how: Any) -> Any:
+        found = {n: (s[1] | 1, s[1] | 1, *s[2:]) for n, s in stamps(self, *args, **how).items()}
+        first = min(found)
+        found[first] = (*tells(found[first][1]), *found[first][2:])
+        if devices is not None:
+            devices.update({name: 2 if name in other_disk else 1 for name in found})
+        return found
+
+    monkeypatch.setattr(_Pages, "stamps", same)
+
+
+@pytest.mark.usefixtures("settled")
+def test_equal_times_are_trusted_on_a_disk_that_keeps_change_times(
+    root: Path, reads: Counter[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _times(monkeypatch, lambda changed: (changed - 10**9, changed))
+    assert _first(root) is None
+    reads.clear()
+    assert _first(root) is None
+    assert sum(reads.values()) == 0
+    path = root / "wiki" / "c007-kettle-7.md"
+    was = path.stat()
+    text = path.read_text(encoding="utf-8").replace("type: concept", "type: person ")
+    with path.open("r+", encoding="utf-8") as file:
+        file.write(text)
+    os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+    assert _first(root) == path.name
+
+
+def test_equal_times_of_a_moment_ago_are_not_trusted(
+    root: Path, reads: Counter[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second write in the same tick leaves the same stamp, so the wait holds here too."""
+    monkeypatch.setattr(place, "_SETTLED_NS", 10**18)
+    _times(monkeypatch, lambda changed: (changed - 10**9, changed))
+    assert _first(root) is None
+    reads.clear()
+    assert _first(root) is None
+    assert sum(reads.values()) >= MANY
+
+
+@pytest.mark.usefixtures("settled")
+def test_a_change_time_in_whole_hundredths_proves_nothing(
+    root: Path, reads: Counter[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ExFAT and FAT store no finer one. A system may show another than the modified time there
+    until it reads the disk again."""
+    _times(monkeypatch, lambda changed: (changed - 10**9, changed // 10**7 * 10**7))
+    assert _first(root) is None
+    reads.clear()
+    assert _first(root) is None
+    assert sum(reads.values()) >= MANY - 1
+
+
+@pytest.mark.usefixtures("settled")
+def test_one_disk_proves_nothing_for_another(
+    root: Path, reads: Counter[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "c007-kettle-7.md"
+    _times(monkeypatch, lambda changed: (changed - 10**9, changed), other_disk=frozenset({name}))
+    assert _first(root) is None
+    reads.clear()
+    assert _first(root) is None
+    assert set(reads) == {name}
+
+
+def test_each_page_is_given_with_its_disk(root: Path) -> None:
+    devices: dict[str, int] = {}
+    found = storage.dir_view(root / "wiki").pages.stamps(devices=devices)
+    assert found
+    assert devices == {name: (root / "wiki" / name).stat().st_dev for name in found}
+
+
 @both
 @pytest.mark.usefixtures("settled")
 def test_the_list_goes_when_no_type_is_private_any_more(
