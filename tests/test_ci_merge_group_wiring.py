@@ -260,4 +260,5 @@ def test_the_aggregate_accepts_the_skipped_scope_lint(
 ) -> None:
     (step,) = workflow["jobs"]["ci-required"]["steps"]
     env = _merge_group_env(**{**_GREEN, **overrides})
-    assert (subprocess.run(["bash", "-c", step["run"]], env=env).returncode == 0) is green
+    result = subprocess.run(["bash", "-c", step["run"]], env=env)
+    assert (result.returncode == 0) is green

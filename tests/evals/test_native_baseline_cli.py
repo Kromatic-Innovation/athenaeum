@@ -131,14 +131,16 @@ def test_hook_key_file_is_read_at_spawn_time_into_the_hook_env_only(monkeypatch,
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv(rollout.HOOK_KEY_FILE_ENV_VAR, str(key_file))
     env = rollout.build_breadcrumb_hook_env(tmp_path / "k", tmp_path / "h")
-    assert env["ANTHROPIC_API_KEY"] == "k-123"
+    from_file = env["ANTHROPIC_API_KEY"] == "k-123"
+    assert from_file
     import os
 
-    assert "ANTHROPIC_API_KEY" not in os.environ
+    exported = "ANTHROPIC_API_KEY" in os.environ
+    assert not exported
     monkeypatch.delenv(rollout.HOOK_KEY_FILE_ENV_VAR)
-    assert (
-        rollout.build_breadcrumb_hook_env(tmp_path / "k", tmp_path / "h")["ANTHROPIC_API_KEY"] == ""
-    )
+    without_file = rollout.build_breadcrumb_hook_env(tmp_path / "k", tmp_path / "h")
+    empty = without_file["ANTHROPIC_API_KEY"] == ""
+    assert empty
 
 
 def test_claude_md_is_written_into_the_scratch_cwd(monkeypatch, tmp_path) -> None:

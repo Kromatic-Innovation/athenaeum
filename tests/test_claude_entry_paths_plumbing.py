@@ -191,7 +191,8 @@ class TestBuildChildEnv:
         # bigger change than this precondition is worth. Left as a plain
         # assert, with the failure message spelling out exactly what
         # ambient condition would need to change to make it fail.
-        assert "ATHENAEUM_WITNESS_LEDGER_ENABLED" not in os.environ, (
+        inherited = "ATHENAEUM_WITNESS_LEDGER_ENABLED" in os.environ
+        assert not inherited, (
             "this test's own process already has ATHENAEUM_WITNESS_LEDGER_ENABLED "
             "set in os.environ -- unset it before running this test (e.g. you are "
             "running inside a shell manually exercising the live harness); this "
@@ -202,7 +203,8 @@ class TestBuildChildEnv:
         child_env = build_child_env(os.environ, witness_dir=tmp_path / "pw")
 
         assert child_env["ATHENAEUM_WITNESS_LEDGER_ENABLED"] == "true"
-        assert "ATHENAEUM_WITNESS_LEDGER_ENABLED" not in os.environ, (
+        leaked = "ATHENAEUM_WITNESS_LEDGER_ENABLED" in os.environ
+        assert not leaked, (
             "build_child_env leaked ATHENAEUM_WITNESS_LEDGER_ENABLED into this "
             "test process's own os.environ -- it must only ever appear in the "
             "returned child-env dict"
@@ -213,8 +215,10 @@ class TestBuildChildEnv:
         claude_config_dir = tmp_path / "claude-config"
 
         bare = build_child_env({}, witness_dir=witness_dir)
-        assert "CLAUDE_CONFIG_DIR" not in bare
-        assert "ATHENAEUM_WITNESS_LAUNCHER" not in bare
+        present = "CLAUDE_CONFIG_DIR" in bare
+        assert not present
+        present = "ATHENAEUM_WITNESS_LAUNCHER" in bare
+        assert not present
 
         full = build_child_env(
             {},

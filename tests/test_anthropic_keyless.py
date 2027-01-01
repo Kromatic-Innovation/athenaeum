@@ -359,8 +359,8 @@ def test_upstream_defaults_to_the_anthropic_api() -> None:
 
 def _check(env: dict[str, str], tmp_path: Path) -> str:
     output = tmp_path / "github_output"
-    assert keyless.check({**env, "GITHUB_OUTPUT": str(output)}) == 0
-    return output.read_text(encoding="utf-8")
+    code = keyless.check({**env, "GITHUB_OUTPUT": str(output)})
+    return output.read_text(encoding="utf-8") if code == 0 else f"check returned {code}"
 
 
 def test_check_chooses_keyless_when_the_exchange_works(
@@ -474,7 +474,8 @@ def test_the_stored_key_is_loaded_only_when_keyless_is_not_chosen(name: str) -> 
     run = [s for s in steps if "SIGN_IN_ROUTE" in s.get("env", {})]
     assert len(run) == 1
     assert '"${LAUNCH[@]}" ' in run[0]["run"]
-    assert set(auth["env"]) <= set(run[0]["env"])
+    not_passed_on = sorted(set(auth["env"]) - set(run[0]["env"]))
+    assert not_passed_on == []
     assert all(value.startswith("${{ vars.") for value in auth["env"].values())
 
 

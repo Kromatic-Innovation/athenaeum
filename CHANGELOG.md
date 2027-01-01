@@ -88,6 +88,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Fixed
+
+- A failing test assertion no longer prints the environment, tokens included: the tests that put an
+  environment into an assertion compare first and report names, and a new check in the suite finds
+  such an assertion by its syntax tree (athenaeum#4559).
+
 ## [0.40.0] - 2026-12-31
 
 **Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when
