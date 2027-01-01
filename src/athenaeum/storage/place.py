@@ -45,12 +45,14 @@ import hashlib
 import json
 import logging
 import re
+import time
 import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import athenaeum
 from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
@@ -61,7 +63,7 @@ from athenaeum.storage.attribution_key import AttributionKeyError, stored_attrib
 from athenaeum.storage.backend import ANY, BackendKeyError
 from athenaeum.storage.declared_type import raw_file_types
 from athenaeum.storage.facade import StorageFacade, as_store
-from athenaeum.storage.local import LocalRefusal, cache_root, probe
+from athenaeum.storage.local import Area, LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.paths import PathRefused, is_within_path, names_within
 from athenaeum.storage.routing import (
@@ -597,16 +599,84 @@ def left_by_older_versions(
     return kept, made
 
 
-def private_type_in_wiki(store: StorageFacade, config: dict[str, Any] | None) -> str | None:
+#: How pages are judged below. To be counted up when a page may be private that was not.
+_PLAIN_RULE = 1
+#: How long a page was left alone before it is remembered: on a disk with a coarse clock a
+#: change right after the read could leave the same stamp.
+_SETTLED_NS = 2_000_000_000
+
+
+def _plain_list(store: StorageFacade) -> tuple[Area, str]:
+    """Where this machine keeps the pages :func:`private_type_in_wiki` found harmless."""
+    area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
+    return area, f"plain-pages-{store_key(store)}.json"
+
+
+def _read_plain(store: StorageFacade, judged_by: list[Any]) -> dict[str, Any]:
+    """Each page found harmless by the rule *judged_by* -> its stamp then. Empty, so that
+    every page is read, when the list is missing, damaged or of another rule."""
+    try:
+        area, name = _plain_list(store)
+        said = json.loads(area.read(name)) if area.present(name) else {}
+    except (OSError, ValueError, RecursionError, LocalRefusal):
+        return {}
+    if not isinstance(said, dict) or said.get("judged_by") != judged_by:
+        return {}
+    pages = said.get("pages")
+    return pages if isinstance(pages, dict) else {}
+
+
+def _stamps(store: StorageFacade) -> dict[str, list[int]]:
+    """The stamp of each page in ``wiki/``; none for a page that has none to trust."""
+    found = dir_view(store.directory("wiki")).pages.stamps(unreadable=lambda _name, _exc: None)
+    return {name: list(stamp) for name, stamp in (found or {}).items()}
+
+
+def private_type_in_wiki(
+    store: StorageFacade, config: dict[str, Any] | None, *, remember: bool = False
+) -> str | None:
     """The first page in ``wiki/`` of a type kept outside the index (athenaeum#3174). A page
-    that cannot be read may be one. Reads the start of each page until it finds one."""
+    that cannot be read may be one. Reads the start of each page until it finds one, but not
+    of a page that was found harmless before and has the same stamp (athenaeum#4574).
+
+    *remember*: write down what was found harmless. Not for a command that only looks."""
     private = types_off_the_index(config)
     if not private:
         return None
+    judged_by = [_PLAIN_RULE, athenaeum.__version__, sorted(private)]
+    before = _read_plain(store, judged_by)
+    # Taken before any page is read: a page that changes meanwhile has another one next time.
+    stamps = _stamps(store)
+    settled = time.time_ns() - _SETTLED_NS
+    plain = {name: stamp for name, stamp in stamps.items() if before.get(name) == stamp}
+    try:
+        return _first_private(store, private, stamps, plain)
+    finally:
+        keep = {n: s for n, s in plain.items() if max(s[0], s[1]) < settled}
+        if remember and keep != before:
+            _write_plain(store, {"judged_by": judged_by, "pages": keep})
+
+
+def _write_plain(store: StorageFacade, said: dict[str, Any]) -> None:
+    try:
+        area, name = _plain_list(store)
+        area.put(name, json.dumps(said).encode("utf-8"))
+    except (OSError, LocalRefusal) as exc:
+        log.warning("the list of pages already looked at was not written: %s", type(exc).__name__)
+
+
+def _first_private(
+    store: StorageFacade,
+    private: Mapping[str, str],
+    stamps: dict[str, list[int]],
+    plain: dict[str, list[int]],
+) -> str | None:
+    """The search of :func:`private_type_in_wiki`; *plain* has the pages that
+    need no look, and gets those found harmless."""
     pages = dir_view(store.directory("wiki")).files
     for found in pages.list(recursive=False, pattern="*.md"):
         name = found.key.name
-        if name.startswith("_"):
+        if name.startswith("_") or name in plain:
             continue
         data = pages.read(name, _PAGE_HEAD) or b""
         head = data.decode("utf-8", "replace")
@@ -615,6 +685,8 @@ def private_type_in_wiki(store: StorageFacade, config: dict[str, Any] | None) ->
         said, readable = raw_file_types(name, head)
         if not readable or not said.isdisjoint(private):
             return name
+        if name in stamps:
+            plain[name] = stamps[name]
     return None
 
 

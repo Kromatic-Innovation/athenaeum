@@ -439,7 +439,7 @@ def _compile_takes(rel: str, prefixes: list[str], in_memory_folder: Callable[[st
 
 def _private_types_in_wiki(store: storage.StorageFacade, config: dict[str, Any] | None) -> bool:
     try:
-        return storage.private_type_in_wiki(store, config) is not None
+        return storage.private_type_in_wiki(store, config, remember=True) is not None
     except (StorageConfigError, *raw_hold.STORAGE_ERRORS):
         return True
 

@@ -23,7 +23,8 @@ Imports only :mod:`athenaeum.storage`, which carries :class:`PageLocator`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import functools
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +82,13 @@ def extra_surface_roots(
 ) -> list[Path]:
     """The roots of the extra page surfaces beside the wiki (``[]`` when none)."""
     return [Path(root) for _, root in locator_for(store, config, location=location).surfaces]
+
+
+def extra_roots_once(
+    store: storage.StorageFacade, *, location: str | None = None
+) -> Callable[[], list[Path]]:
+    """:func:`extra_surface_roots` for a loop: looked up at the first call, and not again."""
+    return functools.cache(lambda: extra_surface_roots(store, location=location))
 
 
 def surface_name_of(locator: PageLocator, path: Path) -> str:

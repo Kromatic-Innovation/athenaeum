@@ -58,8 +58,8 @@ from athenaeum.pending_merges import (
     PendingMerge,
     find_identity_pages,
     parse_pending_merges_text,
-    resolve_source_path,
     resolve_target_page,
+    source_finder,
 )
 from athenaeum.prompt_safety import data_only_clause, defang_tag, fence_untrusted
 from athenaeum.triage_kinds import (
@@ -217,6 +217,7 @@ class _Pages:
     def __init__(self, store: StorageFacade, pages: PageMap | None) -> None:
         self._store = store
         self._map = pages or PageMap(store)
+        self._find = source_finder(store)
         self.found: dict[str, EvidencePage] = {}
 
     def path_of(self, name: str) -> Path | None:
@@ -224,7 +225,7 @@ class _Pages:
         if name not in self._map.names():
             return None
         try:
-            return resolve_source_path(name, store=self._store)
+            return self._find(name)
         except storage.AccessDenied:
             raise
         except _UNREADABLE:
@@ -293,7 +294,7 @@ class _Pages:
             if named.is_absolute() and not storage.owns_path(self._store, named):
                 # Recorded in another copy of the store: only the name counts.
                 named = Path(named.name)
-            path = resolve_source_path(str(named), store=self._store)
+            path = self._find(str(named))
         except storage.AccessDenied:
             raise
         except _UNREADABLE:

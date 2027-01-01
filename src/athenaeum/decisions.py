@@ -168,7 +168,7 @@ from athenaeum.pagination import paginate
 from athenaeum.pending_merges import (
     PendingMerge,
     parse_pending_merges,
-    resolve_source_path,
+    source_finder,
 )
 from athenaeum.policy_pack_edit_proposals import (
     POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME,
@@ -429,7 +429,7 @@ class SubjectResolver:
         self._hidden: Callable[[Path], bool] | None = None
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
-            self._resolve = lambda s: resolve_source_path(s, store=store, location=location)
+            self._resolve = source_finder(store, location=location)
             self._hidden = _more_private_than_wiki(store, location)
         self._merges: dict[str, list[str]] | None = None
         self._names: list[str] | None = None
@@ -2626,6 +2626,7 @@ def migrate_legacy_queues(
     merges = parse_pending_merges(merges_path)
     # Which surfaces are more private than the wiki does not differ by merge.
     hidden = _more_private_than_wiki(store, location) if merges else None
+    find = source_finder(store, location=location)
     for pm in merges:
         disposition = _merge_disposition(pm)
         by_id[pm.id] = disposition
@@ -2643,7 +2644,7 @@ def migrate_legacy_queues(
                     pm,
                     max_sources=max_sources_per_merge,
                     may_read=resolver.may_read,
-                    resolve=lambda s: resolve_source_path(s, store=store, location=location),
+                    resolve=find,
                     hidden=hidden,
                 ),
             }

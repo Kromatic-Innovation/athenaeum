@@ -147,9 +147,11 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
         SUPERSEDED_REASON_PREFIX,
         parse_pending_merges,
         source_content_digest,
+        source_finder,
     )
 
     wiki_path = store.directory("wiki", location=location)
+    find = source_finder(store, location=location)
 
     rulings: list[PriorRuling] = []
     # One memo for this whole load, so a page named by twenty archived
@@ -203,6 +205,7 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
                             store=store,
                             location=location,
                             page_digests=page_digests,
+                            find=find,
                         ),
                     )
                 )
