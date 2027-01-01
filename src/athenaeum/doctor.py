@@ -4406,8 +4406,11 @@ def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
         )
 
 
-#: How many seconds the figures around a run may take (athenaeum#4592).
-FIGURES_LIMIT_SEC = 300
+#: How many seconds the figures may take after a ``run`` or ``ingest``, which then holds no
+#: lock (athenaeum#4592).
+FIGURES_LIMIT_SEC = 900
+#: The same where the run lock is held: before the work of an ``ingest``.
+FIGURES_LIMIT_UNDER_LOCK_SEC = 300
 
 _UNMEASURED = ("not measured yet", "could not be measured")
 
@@ -4509,8 +4512,9 @@ def refresh_kept_figures(
     that did not save everything waits a day before it measures again. Never raises.
 
     The pages are read once for all figures. The measurement stops between two pages after
-    :data:`FIGURES_LIMIT_SEC`, or at *deadline*. The figures it has not reached stay as they
-    were, ``status`` names them, and the next measurement begins with them.
+    :data:`FIGURES_LIMIT_SEC`, with *before_work* :data:`FIGURES_LIMIT_UNDER_LOCK_SEC`, or at
+    *deadline*. The figures it has not reached stay as they were, ``status`` names them, and
+    the next measurement begins with them.
     """
     from athenaeum.status import (
         CORPUS_FIGURES,
@@ -4562,10 +4566,10 @@ def refresh_kept_figures(
         if not record_refresh_attempt(wiki, before) and a_tick:
             return False
         started = time.monotonic()
-        stop = started + FIGURES_LIMIT_SEC
+        stop = started + (FIGURES_LIMIT_UNDER_LOCK_SEC if before_work else FIGURES_LIMIT_SEC)
         if deadline is not None:
             stop = min(stop, deadline)
-        under_way = ""
+        first, under_way = left[0], ""
         try:
             texts = _top_level_page_text(store, stop=stop)
             while left:
@@ -4576,8 +4580,11 @@ def refresh_kept_figures(
                     check = globals()[checks[under_way]]
                     _page_check(under_way, store, pages, check, True, texts)
         except OutOfTime:
-            # Last: one that alone takes longer than the limit must not keep out the others.
-            record_refresh_attempt(wiki, [*left, under_way] if under_way else left)
+            # The one cut off is the next to begin with. But one that had all the time goes
+            # last: it must not keep out the others.
+            if under_way:
+                left.insert(len(left) if first == under_way else 0, under_way)
+            record_refresh_attempt(wiki, left)
             logging.getLogger(__name__).info(
                 "status figures stopped after %.0f s; `athenaeum status --scan` and "
                 "`athenaeum doctor --scan` measure them without a limit",

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -127,8 +128,17 @@ def test_a_run_measures_after_it_released_the_lock(
     assert order == ["released", "measured"]
 
 
+@pytest.mark.parametrize(
+    ("options", "seconds"),
+    [({}, 900), ({"before_work": True}, 300), ({"deadline": 200.0}, 200)],
+    ids=["no-lock-held", "under-the-lock", "deadline-of-the-run"],
+)
 def test_a_refresh_stops_between_two_pages_at_its_limit(
-    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    options: dict[str, object],
+    seconds: int,
 ) -> None:
     now = [0.0]
     monkeypatch.setattr(doctor.time, "monotonic", lambda: now[0])
@@ -136,15 +146,15 @@ def test_a_refresh_stops_between_two_pages_at_its_limit(
     real = status_mod.WikiPages.in_time
 
     def slow(stop: float | None) -> None:
-        now[0] += doctor.FIGURES_LIMIT_SEC / 10
+        now[0] += seconds / 10
         real(stop)
 
     monkeypatch.setattr(status_mod.WikiPages, "in_time", staticmethod(slow))
     with caplog.at_level("INFO"):
-        assert _refresh(root)
+        assert _refresh(root, **options)
     assert 0 < len(counted) < PAGES
     assert _kept(root) == {}
-    assert "stopped after 300 s" in caplog.text
+    assert f"stopped after {seconds} s" in caplog.text
 
 
 def test_a_refresh_that_stops_keeps_the_figures_before_it(
@@ -187,18 +197,75 @@ def _stop_in(monkeypatch: pytest.MonkeyPatch, figure: str) -> list[str]:
     return begun
 
 
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Seconds since a made-up evening, for the limit and for the times that are kept."""
+    now = [0.0]
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(doctor.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        status_mod,
+        "now_iso",
+        lambda: (start + timedelta(seconds=now[0])).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    return now
+
+
 def test_the_next_measurement_begins_with_what_was_not_reached(
-    root: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]
 ) -> None:
     relations, rejected = "page_relations", "merge_rejected_with_targets"
     begun = _stop_in(monkeypatch, rejected)
-    _refresh(root)
-    assert begun == [relations, rejected]
-    begun.clear()
-    _refresh(root)
-    # The one that took all the time comes after the one it kept out.
-    assert begun == ["corpus", rejected]
+    nights = []
+    for _ in range(3):
+        begun.clear()
+        _refresh(root)
+        nights.append(list(begun))
+        clock[0] += 86400
+    # Cut off as the second, it is the first of the next one; cut off as the first, the last.
+    assert nights == [[relations, rejected], [rejected], ["corpus", relations, rejected]]
     assert sorted(_kept(root)) == ["", relations]
+
+
+def test_each_figure_is_measured_when_one_night_has_time_for_one(
+    root: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    """The read takes 20 s and each figure 200 s, with a limit of 300 s."""
+    monkeypatch.setattr(doctor, "FIGURES_LIMIT_SEC", 300)
+    done: Counter[str] = Counter()
+    real_read, real_check = status_mod._top_level_page_text, doctor._page_check
+    real_corpus = status_mod.refresh_corpus_figures
+    stops: list[float] = []
+
+    def take(name: str) -> None:
+        if clock[0] + 200 > stops[-1]:
+            clock[0] = stops[-1]
+            raise status_mod.OutOfTime
+        clock[0] += 200
+        done[name] += 1
+
+    def read(*args: object, stop: float, **kwargs: object) -> object:
+        clock[0] += 20
+        stops.append(stop)
+        return status_mod.WikiPages(real_read(*args, **kwargs))
+
+    def check(name: str, *args: object) -> object:
+        take(name)
+        return real_check(name, *args)
+
+    def corpus(*args: object) -> None:
+        take("corpus")
+        real_corpus(*args)
+
+    monkeypatch.setattr(status_mod, "_top_level_page_text", read)
+    monkeypatch.setattr(doctor, "_page_check", check)
+    monkeypatch.setattr(status_mod, "refresh_corpus_figures", corpus)
+    for night in range(7):
+        clock[0] = night * 86400.0
+        _refresh(root)
+    assert sum(done.values()) == 7
+    assert len(done) == 3
+    assert min(done.values()) >= 2
 
 
 def test_one_figure_that_always_takes_too_long_does_not_keep_out_the_others(

@@ -152,7 +152,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   the search index, the undo copies and the status figures. Before, minutes could pass without a line
   (athenaeum#4592).
 - The figures `athenaeum run` measures for `status` and `doctor` no longer hold the run lock, read each
-  page once instead of several times, and stop after 5 minutes. `athenaeum status` then names the
+  page once instead of several times, and stop after 15 minutes, or 5 where `ingest` measures them
+  before its work. `athenaeum status` then names the
   figures that were not reached and how old they are, and the next run begins with them
   (athenaeum#4592).
 
