@@ -219,7 +219,7 @@ def test_nothing_is_kept_when_a_page_could_not_be_read(
 
     def one_unread(*args: object, **kwargs: object) -> object:
         first, *rest = real(*args, **kwargs)
-        return [(first[0], None), *rest]
+        return status_mod.WikiPages([(first[0], None), *rest])
 
     monkeypatch.setattr(status_mod, "_top_level_page_text", one_unread)
     assert "Wiki entities:        1" in _status(kb, capsys, "--scan")

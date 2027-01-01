@@ -11,7 +11,7 @@ import pytest
 from athenaeum import _cmd_run, librarian
 from athenaeum.cli import main
 
-STEPS = ["search index", "status figures", "undo copies"]
+STEPS = ["search index", "undo copies", "status figures"]
 
 
 def _lines(caplog: pytest.LogCaptureFixture) -> list[str]:

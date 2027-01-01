@@ -78,7 +78,7 @@ cycle). Nothing above L3 is imported here.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -681,13 +681,35 @@ def remove_relation(
 # ---------------------------------------------------------------------------
 
 
-def count_one_sided_relations(store: StorageFacade, *, location: str | None = None) -> int:
+def _keep_first(metas: dict[str, dict[str, object]], path: Path, text: str | None) -> None:
+    """Add the frontmatter of the page at *path* under its uid, as :func:`_index_pages_by_uid`
+    chooses between two pages with one uid: the first counts."""
+    try:
+        meta, _ = parse_frontmatter(_read_text(path) if text is None else text)
+    except _READ_ERRORS:
+        return
+    uid = meta.get("uid")
+    if isinstance(uid, str) and uid:
+        metas.setdefault(uid, meta)
+
+
+def count_one_sided_relations(
+    store: StorageFacade,
+    *,
+    location: str | None = None,
+    text_of: Callable[[str], str | None] | None = None,
+) -> int:
     """Count pairs where only ONE side records the parent/child relation
     (issue athenaeum#2535 AC7): a ``parent:`` key with no matching
     ``related`` row on the named parent, or the reverse. Read-only --
-    counts only, no further diagnosis."""
-    index = _index_pages_by_uid(store, location=location)
-    metas: dict[str, dict[str, object]] = {uid: _read_meta(path) for uid, path in index.items()}
+    counts only, no further diagnosis. Each page is read once; one of the wiki that *text_of*
+    gives the text of is not read at all."""
+    metas: dict[str, dict[str, object]] = {}
+    for path in _discover_wiki_pages(store, location=location):
+        known = None if text_of is None else text_of(path.name)
+        _keep_first(metas, path, known)
+    for path in _surface_pages(store, None):
+        _keep_first(metas, path, None)
 
     pairs: set[tuple[str, str]] = set()
     for uid, meta in metas.items():

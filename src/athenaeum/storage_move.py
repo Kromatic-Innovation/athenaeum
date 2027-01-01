@@ -834,22 +834,36 @@ def settings_of_kept_pages(config: dict[str, Any] | None) -> str:
 
 
 def _public_files(
-    config: dict[str, Any] | None, store: StorageFacade
+    config: dict[str, Any] | None,
+    store: StorageFacade,
+    text_of: Callable[[str], str | None] | None = None,
 ) -> Iterator[tuple[str, str, Callable[[], bytes | None] | None]]:
-    """``(name, location, how to read it)`` of each page :func:`plan_ruled_pages` looks at."""
+    """``(name, location, how to read it)`` of each page :func:`plan_ruled_pages` looks at.
+    A page *text_of* has the text of is not read again."""
+
+    def known(name: str) -> bytes | None:
+        text = None if text_of is None else text_of(name)
+        if text is None:
+            return _read_page(store, name, DEFAULT_ADAPTER_NAME)
+        return text.encode("utf-8")
+
     names = _page_names(store, DEFAULT_ADAPTER_NAME)
     for name in names:
-        yield name, DEFAULT_ADAPTER_NAME, partial(_read_page, store, name, DEFAULT_ADAPTER_NAME)
+        yield name, DEFAULT_ADAPTER_NAME, partial(known, name)
     for name, read, _why in _beside_the_pages(config, store, set(names)):
         yield name, DEFAULT_ADAPTER_NAME, read
     for name, location in _in_other_searchable_stores(config, store):
         yield name, location, partial(_read_page, store, name, location)
 
 
-def pages_kept_elsewhere(config: dict[str, Any] | None, store: StorageFacade) -> KeptElsewhere:
+def pages_kept_elsewhere(
+    config: dict[str, Any] | None,
+    store: StorageFacade,
+    text_of: Callable[[str], str | None] | None = None,
+) -> KeptElsewhere:
     """The public files that belong in another location: by a privacy rule, which is asked as
     :func:`plan_ruled_pages` asks it, or by where new pages of their type go. Read-only;
-    reads nothing when no setting keeps pages elsewhere."""
+    reads nothing when no setting keeps pages elsewhere, and no wiki page *text_of* gives."""
     if not settings_of_kept_pages(config):
         return KeptElsewhere({})
     rules = page_rules(config)
@@ -863,7 +877,7 @@ def pages_kept_elsewhere(config: dict[str, Any] | None, store: StorageFacade) ->
     found: Counter[tuple[str, str]] = Counter()
     otherwise: list[tuple[str, str, str]] = []
     unread = 0
-    for name, here, read in _public_files(config, store):
+    for name, here, read in _public_files(config, store, text_of):
         try:
             data = None if read is None else read()
             meta, _body = _split(data or b"")
