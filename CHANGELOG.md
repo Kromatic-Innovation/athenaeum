@@ -88,6 +88,28 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+## [0.40.1] - 2027-01-01
+
+**Summary.** 0.40.1 is a security release, and it makes 0.40.0 faster on large stores.
+
+- **Security-relevant.** Text and file names of notes meant for a private place could be committed to
+  the wiki ([GHSA-7cw4-mvrx-f4pc](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-7cw4-mvrx-f4pc)).
+  This also completes the fix for
+  [GHSA-cgfj-3wqq-pf5c](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-cgfj-3wqq-pf5c).
+  Upgrading is not enough on its own: read "What to do" in the advisory if you keep whole pages in a
+  private place, by a privacy rule, a route or a mapping, or if other programs send corrections.
+- **Faster.** `athenaeum doctor`, `athenaeum run` and the figures for `athenaeum status` read less.
+- **What changes for scripts.** A command given a folder that is no store now exits 1. Many exited 0
+  before, and some 2.
+
+**Upgrading from 0.40.0**
+
+1. Stop scheduled runs and syncing on every computer that shares the store, and upgrade all of them.
+2. If one of the cases under "Security-relevant" is yours, follow the advisory before you turn runs on
+   again. `athenaeum doctor` has a row `drop_ledger_private_notes` for one of the files it names.
+3. Turn runs and syncing on again. Coming from 0.39.1 or earlier, follow [I want to upgrade to
+   0.40.0](docs/guides/upgrading.md#i-want-to-upgrade-to-0400) and install 0.40.1.
+
 ### Fixed
 
 - A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
@@ -118,22 +140,6 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum decisions unfold` also takes back the fold of the contact records: the restored person has their records again, and the other one loses only what the merge added. When one of the records was changed since in what the merge touched, or the merge is from before this version, it changes no contact record, names the files and exits with 1; the pages are restored all the same (athenaeum#4558).
 - `athenaeum retire` names the contact files of a person that stay: `.retired` records, the record of somebody else that took their values over in a merge, and the undo copies with their end. `contact:<uid>` also finds the `.retired` records of that person and removes them with `--force-retire`; before, it called the person unknown. When something says that the private folder had contact records and it is not there or is empty, `retire` refuses a person's page unless `--force-retire` is given; and it says "committed" only on a store with git (athenaeum#4570).
 - `athenaeum repair --contact-records` no longer folds contact records because of a merge that was undone. A merge undone by an earlier version is not recognized (athenaeum#4558).
-- The records athenaeum keeps in `wiki/` about its own work, such as the drop ledger and the list of
-  deferred notes, name and quote no note that a privacy rule or a route keeps, or may keep, in a
-  private place. An id stands for the note; on your machine `athenaeum drops restore` and
-  `athenaeum drops list --include-sensitive` find it while the copy for undo is kept. `athenaeum
-  doctor` counts older rows of the drop ledger that quote such a note
-  ([Records in the wiki](docs/guides/privacy-rules.md#records-in-the-wiki)).
-- A label in a list, such as `access: [personal]`, is read on a raw note as it is on a page. A
-  question about files that no run takes, and the lists `athenaeum storage migrate` moves into the
-  wiki, have ids for private notes too. The new command `athenaeum intake unrecognised` lists such
-  files with their names.
-- A note that gave text to a page in a private place is neither named nor quoted in those records and
-  in questions, also when an earlier run on the same machine made the page.
-- `athenaeum decisions unfold` asks no question when the page was folded into one that is in a
-  private store. It says so on the terminal and exits with 1.
-- The plan of a page split is recorded without the values a privacy rule flags in the names,
-  descriptions and summary it proposes.
 - `athenaeum doctor` takes much less time on a large store: it reads each contact record once for all
   checks, and says on stderr which check comes next when one may take long. Every command reads the
   break-glass grants again only when they changed; each read under one is still logged
@@ -172,6 +178,25 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   before its work. `athenaeum status` then names the
   figures that were not reached and how old they are, and the next run begins with them
   (athenaeum#4592).
+
+### Security
+
+- The records athenaeum keeps in `wiki/` about its own work, such as the drop ledger and the list of
+  deferred notes, name and quote no note that a privacy rule or a route keeps, or may keep, in a
+  private place. An id stands for the note; on your machine `athenaeum drops restore` and
+  `athenaeum drops list --include-sensitive` find it while the copy for undo is kept. `athenaeum
+  doctor` counts older rows of the drop ledger that quote such a note
+  ([Records in the wiki](docs/guides/privacy-rules.md#records-in-the-wiki)).
+- A label in a list, such as `access: [personal]`, is read on a raw note as it is on a page. A
+  question about files that no run takes, and the lists `athenaeum storage migrate` moves into the
+  wiki, have ids for private notes too. The new command `athenaeum intake unrecognised` lists such
+  files with their names.
+- A note that gave text to a page in a private place is neither named nor quoted in those records and
+  in questions, also when an earlier run on the same machine made the page.
+- `athenaeum decisions unfold` asks no question when the page was folded into one that is in a
+  private store. It says so on the terminal and exits with 1.
+- The plan of a page split is recorded without the values a privacy rule flags in the names,
+  descriptions and summary it proposes.
 
 ## [0.40.0] - 2026-12-31
 
@@ -4289,7 +4314,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.1...HEAD
+[0.40.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.0...v0.40.1
 [0.40.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...v0.39.0
