@@ -191,6 +191,7 @@ corrections 6 routines
 corrections_envelope 0 foundation
 corrections_registry 4 records
 corrections_settings 1 settings
+correspondent 0 foundation
 decay_bucket 6 routines
 decay_sweep 6 routines
 decision_answers 7 orchestration

@@ -4243,6 +4243,29 @@ def _checks_without_store(
     )
 
 
+#: The checks that read much of a large store, and what each goes through.
+_LONG_CHECKS: dict[str, str] = {
+    "held_notes": "looking at the pages",
+    "undeclared_vault_data": "reading the contact records",
+    "contact_record_owner": "comparing the contact records with the pages",
+    "do_not_email_marks": "looking for do-not-email marks",
+    "raw_values_in_history": "reading the committed notes",
+    "attribution_files": "going through the git history",
+}
+#: From how many pages on a store is large.
+_MANY_PAGES = 2000
+
+
+def _is_large(wiki: DirView | None) -> bool:
+    """Whether *wiki* has many pages; not when it cannot be listed, which the checks say."""
+    if wiki is None:
+        return False
+    try:
+        return len(wiki.files.list(recursive=False, pattern="*.md")) >= _MANY_PAGES
+    except (OSError, local.LocalRefusal, BackendKeyError):
+        return False
+
+
 def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
     """*check*'s row, or a failed one when the store refuses the read it needs.
 
@@ -4420,6 +4443,7 @@ def run_checks(
     cli_parser: Callable[[], Any] | None = None,
     scan: bool = True,
     project_dir: Path | None = None,
+    before_long: Callable[[str], None] | None = None,
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
@@ -4435,7 +4459,8 @@ def run_checks(
     also search the home-level ``.claude.json`` real Claude Code versions
     write the user-scope registration to. ``project_dir`` is whose project and
     local Claude Code settings are read for the plugin (default:
-    ``CLAUDE_PROJECT_DIR``, else the current directory).
+    ``CLAUDE_PROJECT_DIR``, else the current directory). On a large store *before_long* is
+    given a line before each check of :data:`_LONG_CHECKS`.
     """
     knowledge_dir = store.directory()
     from athenaeum.config_core import resolve_cache_dir
@@ -4455,6 +4480,13 @@ def run_checks(
         wiki_view = None
     plugin = find_plugin_install(resolved_claude_dir, project_dir=project_dir)
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home, plugin=plugin)
+    say = before_long if before_long is not None and _is_large(wiki_view) else None
+
+    def long(name: str, check: Callable[[], CheckResult]) -> CheckResult:
+        if say is not None:
+            say(f"{name}: {_LONG_CHECKS[name]}; this can take a while")
+        return _refusable(name, check)
+
     return [
         *check_settings_file(config, knowledge_dir),
         check_package_version(fetch=fetch),
@@ -4473,7 +4505,7 @@ def run_checks(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
-        _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
+        long("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
         _refusable("queue_files", lambda: check_queue_files(store, config, knowledge_dir)),
         _refusable("unreadable_labels", lambda: check_unreadable_labels(store, config)),
         check_batch_request_errors(store, config),
@@ -4512,16 +4544,16 @@ def run_checks(
         _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         check_pages_kept_elsewhere(config, knowledge_dir / "wiki"),
-        _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
-        _refusable(
+        long("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
+        long(
             "contact_record_owner", lambda: check_contact_record_owner(config, store)
         ),
-        _refusable("do_not_email_marks", lambda: check_do_not_email_marks(config, store)),
+        long("do_not_email_marks", lambda: check_do_not_email_marks(config, store)),
         _refusable("storage_history", lambda: check_storage_history(config, store)),
         _refusable("intake_roots", lambda: check_intake_roots(config, store, resolved_cache_dir)),
         _refusable("multi_target_divergence", lambda: check_multi_target_divergence(config, store)),
-        _refusable("raw_values_in_history", lambda: check_raw_values_in_history(config, store)),
-        _refusable("attribution_files", lambda: check_attribution_files(config, store)),
+        long("raw_values_in_history", lambda: check_raw_values_in_history(config, store)),
+        long("attribution_files", lambda: check_attribution_files(config, store)),
         _refusable("queue_values", lambda: check_queue_values(config, store)),
         _refusable("quarantined_journals", lambda: check_quarantined_journals(store)),
         _refusable("deferred_journals", lambda: check_deferred_journals(store)),

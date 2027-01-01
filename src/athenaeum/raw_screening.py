@@ -439,9 +439,17 @@ def _compile_takes(rel: str, prefixes: list[str], in_memory_folder: Callable[[st
 
 def _private_types_in_wiki(store: storage.StorageFacade, config: dict[str, Any] | None) -> bool:
     try:
-        return storage.private_type_in_wiki(store, config) is not None
+        return storage.private_type_in_wiki(store, config, remember=True) is not None
     except (StorageConfigError, *raw_hold.STORAGE_ERRORS):
         return True
+
+
+def forget_pages_looked_at(
+    store: storage.StorageFacade, config: dict[str, Any] | None
+) -> None:
+    """For a run without any rule: remove the list of pages that a search for private types
+    made under an earlier one (athenaeum#4574)."""
+    _private_types_in_wiki(store, config)
 
 
 def may_belong_elsewhere(config: dict[str, Any] | None, name: str, text: str) -> bool:

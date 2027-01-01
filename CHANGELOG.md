@@ -90,6 +90,25 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
+  read each time and refused when it is missing or empty, but the same text is parsed once, and the
+  search for pages of a private type opens only pages that changed since the last run
+  (athenaeum#4574).
+- A note that asks not to email somebody and names several addresses raises one question, which
+  says how many addresses it has; answer with the names of the pages to mark `do_not_email`. So
+  does a note of your own about one address, when no page could be marked. Before, both could end
+  in `athenaeum drops list` with no question (athenaeum#4553).
+- A note that only looks like such a request ("do not email this on") is not asked about, unless
+  a caller who may not read contact details wrote it about one address. `athenaeum drops list`
+  has it, with the reason (athenaeum#4553).
+- The answer to such a question no longer marks the wrong one of two pages with the same name, and
+  a page whose name begins with a word such as "Skip" can be named. Give the uid, as in
+  `Ada Quill (aaaa0001)`, when several pages have the name (athenaeum#4553).
+- An answer that names a page without a `uid`, or one whose frontmatter is not valid, holds that
+  question alone. Before, `athenaeum ingest-answers` ended with exit code 2 and applied no other
+  answer after it (athenaeum#4553).
+- The reason put on a page marked `do_not_email` is the sentence with the request, never the whole
+  note (athenaeum#4553).
 - One byte that is not valid UTF-8 in `wiki/_pending_questions.md`, `wiki/_pending_merges.md` or one of their archives no longer stops every `athenaeum run`. The run names the file and the line, asks nothing, applies no answer, leaves the four files as they are, goes on with the rest and exits 1; a note with a question to ask waits in `raw/` until the file is repaired. `athenaeum doctor` names every such file, what to do and how many notes wait; the summary of `athenaeum ingest` and the session-start hook say that the queue is closed (athenaeum#4534).
 - A changed file that athenaeum may not read no longer stops the automatic commit: the commit leaves it out and a warning names it (athenaeum#4534).
 - One byte that is not valid UTF-8 in `_attribution_observe_report_acks.jsonl` no longer makes every note fail (athenaeum#4534).
@@ -99,6 +118,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum decisions unfold` also takes back the fold of the contact records: the restored person has their records again, and the other one loses only what the merge added. When one of the records was changed since in what the merge touched, or the merge is from before this version, it changes no contact record, names the files and exits with 1; the pages are restored all the same (athenaeum#4558).
 - `athenaeum retire` names the contact files of a person that stay: `.retired` records, the record of somebody else that took their values over in a merge, and the undo copies with their end. `contact:<uid>` also finds the `.retired` records of that person and removes them with `--force-retire`; before, it called the person unknown. When something says that the private folder had contact records and it is not there or is empty, `retire` refuses a person's page unless `--force-retire` is given; and it says "committed" only on a store with git (athenaeum#4570).
 - `athenaeum repair --contact-records` no longer folds contact records because of a merge that was undone. A merge undone by an earlier version is not recognized (athenaeum#4558).
+- `athenaeum doctor` takes much less time on a large store: it reads each contact record once for all
+  checks, and says on stderr which check comes next when one may take long. Every command reads the
+  break-glass grants again only when they changed; each read under one is still logged
+  (athenaeum#4575).
 
 ## [0.40.0] - 2026-12-31
 

@@ -181,11 +181,14 @@ from athenaeum.name_mentions import (
     quoted,
 )
 from athenaeum.note_rights import (
+    ANSWER_FOLLOWS,
+    ANSWERED_NOTES,
     KEPT_WHERE,
     NOT_LOOKED_UP,
     OPT_OUT,
     OTHER_TEXT,
     SEEN_AFTERWARDS,
+    SEVERAL,
 )
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
@@ -203,7 +206,11 @@ from athenaeum.page_names import (
 )
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
-from athenaeum.pii import detect_do_not_email_fact, mask_contact_address
+from athenaeum.pii import (
+    detect_do_not_email_fact,
+    find_do_not_email_request,
+    mask_contact_address,
+)
 from athenaeum.pii_attribution import AttributionContext
 from athenaeum.privacy_decide import UndecidedText, deciding_or_withholding, settle_text
 from athenaeum.privacy_rules import awake_rules
@@ -1148,12 +1155,38 @@ def address_questions(
 ) -> list[EscalationItem]:
     """The questions for the statements of *raw* whose subject is an address in *declined*.
 
-    Without *look_up* a request not to be emailed is always asked about, also when the
-    classifier found nothing in the note or somebody else.
+    A request not to be emailed gets here when no page could be marked for it. Without
+    *look_up* one about one address is always asked about, also when the classifier found
+    nothing in the note or somebody else. Any other is when an address stands near the request
+    (:attr:`~athenaeum.pii.DoNotEmailRequest.near`) and not each of them is marked already;
+    ``raw.not_asked`` says why it is not. A note with several addresses is one question: which
+    of them the request is about is for the owner to say (athenaeum#4553).
     """
-    fact = None if look_up else detect_do_not_email_fact(parse_frontmatter(raw.content)[1])
-    if fact is None:
-        return [address_question(name, reason, raw.ref, raw.content) for name, reason in declined]
+    body = parse_frontmatter(raw.content)[1]
+    statements = [address_question(name, reason, raw.ref, raw.content) for name, reason in declined]
+    if raw.source == ANSWERED_NOTES:
+        # The owner has seen the statement with its question. The answer is new.
+        body = body.rpartition(ANSWER_FOLLOWS)[2]
+    request = find_do_not_email_request(body)
+    fact = detect_do_not_email_fact(body)
+    if request is None or (fact is None and len(request.addresses) == 1):
+        return statements
+    if fact is None or look_up:
+        raw.not_asked = (
+            "asks not to email somebody, and the page of each address is marked already"
+            if raw.all_marked
+            else ""
+            if request.near
+            else "may ask not to email somebody, but not clearly one of the addresses in it"
+        )
+        if raw.not_asked:
+            return statements
+        # Of a note whose writer's addresses are looked up, the rest is compiled as usual.
+        more = re.search(r"\w", body.replace(request.reason, "", 1)) is not None
+        rest = statements if look_up and more else []
+        if fact is not None:
+            return [_question_about_one(fact.identifier.strip().lower(), raw), *rest]
+        return [_question_about_several(len(request.addresses), raw, look_up=look_up), *rest]
     return [
         address_question(
             fact.identifier.strip().lower(),
@@ -1165,6 +1198,17 @@ def address_questions(
     ]
 
 
+def _with_the_request_first(content: str, source_ref: str) -> str:
+    """:func:`parked`, with the request not to be emailed first when *content* is cut."""
+    body = parse_frontmatter(content)[1]
+    request = find_do_not_email_request(body)
+    if len(content) > MAX_PARKED_OBSERVATION_CHARS and request is not None:
+        head = content[: max(content.rfind(body), 0)]
+        said = cut_text(request.passage, MAX_PARKED_OBSERVATION_CHARS // 4)
+        content = f"{head}{said}\n\n[the note, from its start:]\n\n{body}"
+    return parked(content, source_ref)
+
+
 #: Frontmatter of a note that says where it came from and when, not what it is about.
 _ORIGIN_FIELDS = frozenset({"source", "sources", "observed_at", LABEL_KEY})
 
@@ -1172,9 +1216,48 @@ _ORIGIN_FIELDS = frozenset({"source", "sources", "observed_at", LABEL_KEY})
 def _says_more_than_not_to_email(content: str) -> bool:
     """Whether the note *content* has text beside the sentence with the request."""
     meta, body = parse_frontmatter(content)
-    fact = detect_do_not_email_fact(body)
-    rest = body.replace(fact.reason, "", 1) if fact is not None else ""
+    request = find_do_not_email_request(body)
+    rest = body.replace(request.reason, "", 1) if request is not None else ""
     return bool(set(meta or {}) - _ORIGIN_FIELDS) or re.search(r"\w", rest) is not None
+
+
+def _question_about_one(address: str, raw: RawFile) -> EscalationItem:
+    """The question for a request not to email *address* in a note whose writer may read it."""
+    return EscalationItem(
+        raw_ref=raw.ref,
+        entity_name=address,
+        conflict_type="classification_failed",
+        description=(
+            f"{OPT_OUT}This statement's subject ({address!r}) is an email address, and no page "
+            "was marked. Answer 'keep it' to mark the page of the person who has the address as "
+            "not to be emailed. If nobody has it, answer with the name of the person's page. "
+            "Answer 'dismiss' to drop it. The statement text follows so the fact is not "
+            f"lost:\n\n{_with_the_request_first(raw.content, raw.ref)}"
+        ),
+    )
+
+
+def _question_about_several(count: int, raw: RawFile, *, look_up: bool) -> EscalationItem:
+    """The question for a request not to be emailed in a note that names *count* addresses."""
+    unknown = (
+        "No page was marked. "
+        if look_up
+        else f"The writer of the note {NOT_LOOKED_UP} and no page was marked. "
+    )
+    more = not look_up and _says_more_than_not_to_email(raw.content)
+    return EscalationItem(
+        raw_ref=raw.ref,
+        entity_name=f"{count} email addresses",
+        conflict_type="classification_failed",
+        description=(
+            f"{OPT_OUT}This statement names {count} {SEVERAL}. {unknown}"
+            "Answer with the name of the page of each person who is not to be emailed, one name "
+            "on a line, and those pages are marked. "
+            f"{'' if look_up else SEEN_AFTERWARDS}Answer 'dismiss' to drop it"
+            f"{'. ' + OTHER_TEXT if more else ''}. The statement text follows so the fact is "
+            f"not lost:\n\n{_with_the_request_first(raw.content, raw.ref)}"
+        ),
+    )
 
 
 def address_question(
@@ -1207,7 +1290,8 @@ def address_question(
         description=(
             f"{OPT_OUT if opt_out else ''}"
             f"This statement's subject ({name!r}) is an email {found}. The statement text "
-            f"follows so the fact is not lost:\n\n{parked(content, raw_ref)}"
+            "follows so the fact is not lost:\n\n"
+            f"{(_with_the_request_first if opt_out else parked)(content, raw_ref)}"
         ),
     )
 

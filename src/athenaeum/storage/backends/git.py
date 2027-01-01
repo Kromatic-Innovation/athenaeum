@@ -2473,19 +2473,20 @@ class Repository:
                 rev = None
         return found
 
-    def added_paths(self, pattern: str, *, all_refs: bool = True) -> list[str]:
-        """Sorted paths matching the pathspec *pattern* that some commit added.
+    def added_paths(self, *patterns: str, all_refs: bool = True) -> list[str]:
+        """Sorted paths matching one of the pathspecs *patterns* that some commit added. The
+        history is walked once for all of them.
 
         With *all_refs* every ref is searched, so a path that has since left the
         checked-out branch is still found; without it, only the history of ``HEAD``.
         """
         self._ask("history.read")
-        if not pattern:
+        if not patterns or not all(patterns):
             raise ValueError("an empty pattern would match every path")
         names = _git_z(
             self.root,
             "log", *(["--all"] if all_refs else []), "--diff-filter=A", "--name-only",
-            "--format=", "-z", "--", pattern,
+            "--format=", "-z", "--", *patterns,
         )
         return sorted({name.lstrip("\n") for name in names} - {""})
 

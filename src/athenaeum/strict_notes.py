@@ -17,7 +17,7 @@ from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from athenaeum import queue_file
-from athenaeum.compile_routing import correspondent_from_raw
+from athenaeum.correspondent import correspondent_from_raw
 from athenaeum.field_constraints import check_entity_fields, load_field_constraints
 from athenaeum.intake_destination import destination_for_new_entity
 from athenaeum.models import parse_frontmatter

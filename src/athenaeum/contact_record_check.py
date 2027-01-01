@@ -10,23 +10,26 @@ Layering: routines tier.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from athenaeum import pii
-from athenaeum.models import EntityIndex, parse_frontmatter, slugify
+from athenaeum.models import EntityIndex, PageIndexRecord, slugify
+from athenaeum.pass_memo import looked
 from athenaeum.sensitivity import email_matches, phone_matches
 from athenaeum.storage import (
     AccessDenied,
     AttributionKeyError,
+    PageLocator,
     StorageFacade,
     ValueKey,
     attribution_roots_for_read,
     load_entity_index,
     read_attribution_key,
-    read_file,
     record_destination,
+    scan_checks,
 )
 
 __all__ = [
@@ -57,7 +60,7 @@ def check_contact_record_owners(
 ) -> ContactRecordReport:
     """Compare each contact record's name, and each pointer to one, with its ``uid``."""
     root = record_destination(store, config, page_type=pii.PII_ENTITY_CLASS).root
-    index = load_entity_index(store, reader=store.content_reader())
+    index, pages = _pages(store)
     records: dict[str, tuple[str, str]] = {}  # by file name: the uid and the person's name
     pointed: list[tuple[str, str, str]] = []  # whose value, in which file, and its hash
     listed: dict[str, set[str]] = {}  # by uid: the hashes of the values on their records
@@ -85,7 +88,7 @@ def check_contact_record_owners(
     found: dict[tuple[str, str], None] = {}
     other_name = 0
     for uid, label in records.values():
-        names = _names(index, uid)
+        names = _names(_meta(index, pages, uid))
         if not names or not label or slugify(label) in names:
             continue
         entry = index.lookup(label)
@@ -100,7 +103,7 @@ def check_contact_record_owners(
         uid = records.get(name, ("", ""))[0]
         if first and uid and first != uid and index.get_by_uid(first) is not None:
             found[first, uid] = None
-    shown = {uid: _shown(index, uid) for pair in found for uid in pair}
+    shown = {uid: _shown(_meta(index, pages, uid), uid) for pair in found for uid in pair}
     pairs = tuple(sorted((shown[first], shown[now]) for first, now in found))
     return ContactRecordReport(len(records), pairs, other_name, unread)
 
@@ -124,30 +127,30 @@ class MarksReport:
 def check_marks(store: StorageFacade, config: dict[str, Any] | None) -> MarksReport:
     """The do-not-email marks versions up to 0.39.1 did not see, or lost. Read-only."""
     root = record_destination(store, config, page_type=pii.PII_ENTITY_CLASS).root
-    pages = load_entity_index(store, reader=store.content_reader())
+    pages, fields = _pages(store)
     index = pii.TolerantRecordIndex(root)
 
     def state(uid: str) -> bool | None:
         """Whether *uid* is marked; ``None`` when a record or the page says that they are not,
         in so many words, or when one that may be theirs cannot be read."""
-        page = _meta(pages, uid)
+        page = _meta(pages, fields, uid)
         try:
-            records = [pii.read_bounce_record(path) for path in index.records_of(uid)]
-            joined = pii.read_person_records(index.records_of(uid))
+            known = {path: pii.read_bounce_record(path) for path in index.records_of(uid)}
+            joined = pii.read_person_records(known, known=known)
         except (OSError, ValueError):
             return None
         if pii.do_not_email_state(joined, page).marked:
             return True
-        said = any(meta.get(pii.DO_NOT_EMAIL_FIELD) is not None for meta in [page, *records])
+        said = any(meta.get(pii.DO_NOT_EMAIL_FIELD) is not None for meta in [page, *known.values()])
         return None if said else False
 
     not_seen = set()
-    for uid in [*index.uids(), *(uid for uid, _, _ in pages.uid_pages())]:
+    for uid in dict.fromkeys([*index.uids(), *(uid for uid, _, _ in pages.uid_pages())]):
         if pages.get_by_uid(uid) is None or not state(uid):
             continue
         first = pii.read_bounce_record(index.records_of(uid)[0]) if index.records_of(uid) else {}
         before = first if first.get("uid") else None
-        if not pii.do_not_email_state(before, _meta(pages, uid)).marked:
+        if not pii.do_not_email_state(before, _meta(pages, fields, uid)).marked:
             not_seen.add(uid)
 
     went: dict[str, set[str]] = {}
@@ -174,8 +177,8 @@ def check_marks(store: StorageFacade, config: dict[str, Any] | None) -> MarksRep
         elif state(uid) is False and (index.records_of(uid) or pages.get_by_uid(uid) is not None):
             lost.add(uid)
     return MarksReport(
-        not_seen=sorted(_shown(pages, uid) for uid in not_seen),
-        lost=sorted(_shown(pages, uid) for uid in lost),
+        not_seen=sorted(_shown(_meta(pages, fields, uid), uid) for uid in not_seen),
+        lost=sorted(_shown(_meta(pages, fields, uid), uid) for uid in lost),
         unjudged=unjudged,
         unread=len(index.unreadable()),
     )
@@ -199,27 +202,54 @@ def _hashes(meta: Mapping[str, Any], key: ValueKey | None) -> set[str]:
     return {key.of(str(value)) for values in lists if isinstance(values, list) for value in values}
 
 
-def _meta(index: EntityIndex, uid: str) -> dict[str, Any]:
-    page = index.get_by_uid(uid)
-    if page is None:
-        return {}
-    meta, _ = parse_frontmatter((read_file(page) or b"").decode("utf-8", "replace"))
-    return meta if isinstance(meta, dict) else {}
+#: What the checks look at on a page, beside what the index does.
+_PAGE_FIELDS = EntityIndex._INDEX_KEYS | {
+    "preferred_name",
+    pii.DO_NOT_EMAIL_FIELD,
+    "do_not_email_reason",
+    "do_not_email_date",
+}
 
 
-def _names(index: EntityIndex, uid: str) -> set[str]:
-    """The names of the page *uid*, as they are compared; empty when there is no page."""
-    meta = _meta(index, uid)
+def _pages(store: StorageFacade) -> tuple[EntityIndex, dict[Path, dict[str, Any]]]:
+    """The index of the pages, and the :data:`_PAGE_FIELDS` of each: every page is read
+    once, for both checks together in a command that only looks (athenaeum#4575)."""
+
+    def read() -> tuple[EntityIndex, dict[Path, dict[str, Any]]]:
+        reader, fields = store.content_reader(), {}
+
+        def records(locator: PageLocator) -> Iterator[tuple[Path, PageIndexRecord]]:
+            once: dict[Any, Any] = {}
+            for _key, path in locator.iter_pages():
+                with scan_checks(once):
+                    found = EntityIndex.read_page_record(path, reader=reader, keys=_PAGE_FIELDS)
+                if found is not None:
+                    fields[path] = found[1]
+                    yield path, found[0]
+
+        return load_entity_index(store, reader=reader, read_records=records), fields
+
+    return looked(("pages-with-fields", store), read)
+
+
+def _meta(index: EntityIndex, pages: Mapping[Path, dict[str, Any]], uid: str) -> dict[str, Any]:
+    """The :data:`_PAGE_FIELDS` of the page *uid*; empty when there is no page."""
+    path = index.get_by_uid(uid)
+    return {} if path is None else pages.get(path, {})
+
+
+def _names(meta: Mapping[str, Any]) -> set[str]:
+    """The names of the page with the fields *meta*, as they are compared."""
     aliases = meta.get("aliases")
     names = [meta.get("name"), meta.get("preferred_name")]
     names += aliases if isinstance(aliases, list) else []
     return {slugify(str(name)) for name in names if name}
 
 
-def _shown(index: EntityIndex, uid: str) -> str:
-    """The page *uid* by its title. A page without a uid is known by its name, so both are
-    checked: neither is shown when it may be an address or a number."""
-    title = str(_meta(index, uid).get("name") or "").strip()
+def _shown(meta: Mapping[str, Any], uid: str) -> str:
+    """The page *uid*, with the fields *meta*, by its title. A page without a uid is known by
+    its name, so both are checked: neither is shown when it may be an address or a number."""
+    title = str(meta.get("name") or "").strip()
     if _may_be_contact_data(uid):
         return "a page whose name looks like an address or a number"
     return uid if not title or _may_be_contact_data(title) else f"{title} ({uid})"

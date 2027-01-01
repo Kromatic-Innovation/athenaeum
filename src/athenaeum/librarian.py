@@ -3006,8 +3006,32 @@ class RunContext:
             self.total_created += created
             self.total_updated += updated
             self.total_escalated += escalated
+            if not path_exists(raw.path):  # done with, and not kept for the next run
+                self.log_not_asked(raw)
 
         return _done
+
+    def log_not_asked(self, raw: RawFile) -> None:
+        """A drop row that says why nobody was asked about a request in *raw* not to be
+        emailed (athenaeum#4553), beside the note's own row when nothing was made from it."""
+        if not raw.not_asked or not resolve_drop_log(self.config):
+            return
+        store = _storage.facade_for(self.knowledge_root, self.config)
+        try:
+            guard = guard_for(raw, store, self.config, root=self.knowledge_root)
+            drops_mod.record_drop(
+                store,
+                raw_ref=ledger_ref(guard, raw.ref),
+                content=ledger_text(guard, raw.content),
+                stage=drops_mod.DROP_STAGE_OTHER,
+                reason=raw.not_asked,
+                run_id=run_id_var.get(),
+                now=self.now,
+            )
+        except NotPlacedError as exc:
+            log.warning("  %s; no ledger row", exc)
+            return
+        self.total_drops += 1
 
     def entity_budget_exceeded(self) -> bool:
         """True once the entity phase has spent its share of the run window (athenaeum#440)."""
@@ -4124,6 +4148,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     raw_screening.install_raw_hold(config, run_knowledge_store(ctx))
     _move_attribution_files(run_knowledge_store(ctx), ctx.config)
     if not _storage.rules_configured(config):
+        raw_screening.forget_pages_looked_at(run_knowledge_store(ctx), config)
         return
     raw_screening.emit_hold_messages(config, run_knowledge_store(ctx))
     try:
@@ -9273,6 +9298,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     now=ctx.now,
                                 )
                                 ctx.total_drops += 1
+                            if not _edited:
+                                ctx.log_not_asked(raw)
                             if _delete_after_rows:
                                 _remove_raw_with_undo(
                                     _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)

@@ -123,6 +123,7 @@ from athenaeum.storage import (
     local,
 )
 from athenaeum.store_boundary import (
+    extra_roots_once,
     extra_surface_roots,
 )
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
@@ -1057,7 +1058,11 @@ SOURCE_DIGEST_LINE_PREFIX = "**Source digest**:"
 
 
 def resolve_source_path(
-    source: str, *, store: storage.StorageFacade, location: str | None = None
+    source: str,
+    *,
+    store: storage.StorageFacade,
+    location: str | None = None,
+    extra_roots: Callable[[], list[Path]] | None = None,
 ) -> Path | None:
     """The live file *source* names, or ``None`` when it names none.
 
@@ -1068,6 +1073,9 @@ def resolve_source_path(
     the same reason (the wiki is flat, so the basename is the stable
     identity). A relative source is resolved against *wiki_root* too, which
     :func:`_classify_source` already documents as a real stored shape.
+
+    *extra_roots* gives the roots of the extra surfaces; a caller with several sources
+    hands one on for all (:func:`source_finder`), or the settings are loaded for each.
     """
     wiki_path = store.directory("wiki", location=location)
     direct = Path(source).expanduser()
@@ -1079,7 +1087,9 @@ def resolve_source_path(
     if is_file(candidate):
         return candidate
     # athenaeum#2619: a page on an extra surface is part of the same lookup space.
-    for extra in extra_surface_roots(store, location=location):
+    if extra_roots is None:
+        extra_roots = extra_roots_once(store, location=location)
+    for extra in extra_roots():
         rel = extra / Path(source)
         if not Path(source).is_absolute() and is_file(rel):
             return rel
@@ -1092,12 +1102,24 @@ def resolve_source_path(
     return None
 
 
+def source_finder(
+    store: storage.StorageFacade, *, location: str | None = None
+) -> Callable[[str], Path | None]:
+    """:func:`resolve_source_path` for many sources: the settings are loaded once, when the
+    first one needs them (athenaeum#4574). For one pass, not to be kept."""
+    roots = extra_roots_once(store, location=location)
+    return lambda source: resolve_source_path(
+        source, store=store, location=location, extra_roots=roots
+    )
+
+
 def source_content_digest(
     sources: Iterable[str],
     *,
     store: storage.StorageFacade,
     location: str | None = None,
     page_digests: dict[Path, str] | None = None,
+    find: Callable[[str], Path | None] | None = None,
 ) -> str:
     """A stable fingerprint of what every page in *sources* CONTAINS.
 
@@ -1122,10 +1144,13 @@ def source_content_digest(
     one-shot call; a caller that reuses a memo across two different instants
     would be comparing one instant's bytes against another's, so the memo is
     deliberately the caller's to scope rather than module state.
+
+    *find* is the caller's :func:`source_finder`, for a caller with many digests to take.
     """
+    find = find or source_finder(store, location=location)
     parts: list[bytes] = []
     for source in sorted(set(sources), key=lambda s: Path(s).name):
-        path = resolve_source_path(source, store=store, location=location)
+        path = find(source)
         digest = page_digests.get(path) if page_digests is not None and path else None
         if digest is None:
             data = b""

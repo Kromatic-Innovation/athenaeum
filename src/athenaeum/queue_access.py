@@ -40,7 +40,7 @@ from athenaeum.answers import (
     parse_pending_questions,
 )
 from athenaeum.calibration import AUDIT_KIND, read_calibration_ledger
-from athenaeum.note_rights import NOT_LOOKED_UP
+from athenaeum.note_rights import is_about_an_address
 from athenaeum.page_labels import PUBLIC_REF_PREFIX, QUESTION_PREFIX, STRICTER_NOTE
 from athenaeum.pending_merges import PendingMerge, parse_pending_merges
 from athenaeum.pii import has_masked_address
@@ -181,8 +181,7 @@ class NotToldRemotely:
             return self._is_left_out(
                 conflict_type,
                 str(payload.get("source") or ""),
-                conflict_type == "classification_failed"
-                and NOT_LOOKED_UP in str(payload["question"]),
+                is_about_an_address(conflict_type, str(payload["question"])),
             )
         told = self._asked.get(str(item.get("id")))
         return not (self._may_read(DEFAULT_RULE_NAME) if told is None else told)

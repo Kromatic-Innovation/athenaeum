@@ -814,3 +814,26 @@ def test_a_scrub_names_the_one_file_it_could_not_look_at(
     err = capsys.readouterr().err
     assert name in err
     assert not [n for n in QUEUE_FILES if n != name and n in err]
+
+
+@pytest.mark.parametrize("how", ["byte-in-an-answer", "no-permission", "folder"])
+def test_a_file_that_was_readable_a_moment_ago_is_looked_at_again(tmp_path: Path, how: str) -> None:
+    root = _root(tmp_path)
+    questions, archive = root / "wiki" / QUESTIONS, root / "wiki" / QUEUE_FILES[1]
+    archive.write_text(_QUESTION)
+    assert queue_file.problem_beside(questions) is None
+    assert queue_file.problem_beside(questions) is None
+
+    if how == "folder":
+        archive.unlink()
+        archive.mkdir()
+    elif how == "no-permission":
+        _damage(root, archive.name, how)
+    else:  # the same size and the same modified time as before
+        before = archive.stat()
+        archive.write_bytes(_QUESTION.encode().replace(b"@@", b"@\xff"))
+        os.utime(archive, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    found = queue_file.problem_beside(questions)
+    assert found is not None
+    assert found.name == archive.name
