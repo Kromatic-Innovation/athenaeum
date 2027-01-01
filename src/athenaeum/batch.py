@@ -3004,7 +3004,9 @@ def process_batch_run(
                         config=resolved_config,
                         store=parent_store,
                     )
-                    progress.asked(fresh, private=st.address_escalations != fresh)
+                    progress.asked(
+                        fresh, st.address_escalations, private=st.address_escalations != fresh
+                    )
                 except Exception:
                     # Such as a private place that cannot be written: this note waits,
                     # the others of the run do not.
@@ -3470,7 +3472,7 @@ def process_batch_run(
                     config=resolved_config,
                     store=parent_store,
                 )
-            progress.asked([*fresh, *_asked], private=escalations != _asked)
+            progress.asked([*fresh, *_asked], escalations, private=escalations != _asked)
 
             # All calls for this file succeeded — apply writes (updates
             # first, then creates, matching the synchronous order).
@@ -3522,7 +3524,7 @@ def process_batch_run(
                     content = keep_pointers(_read_page_text(path), content)
                 progress.writing(path, content)
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
-                progress.wrote(path, content)
+                progress.wrote(path)
                 _wrote = True
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
@@ -3561,12 +3563,9 @@ def process_batch_run(
                         _e.name,
                         reader=content_reader_for(wiki_dir.parent, resolved_config),
                     ):
-                        if progress.made(_e.name):
-                            st.handled_no_op = True  # by an earlier run (athenaeum#4562)
-                        else:
-                            log.warning("  Refused (page already in vault %s)", _dest.vault)
-                            _link_refused = _refused_otherwise = True
-                            _private_exists = True
+                        log.warning("  Refused (page already in vault %s)", _dest.vault)
+                        _link_refused = _refused_otherwise = True
+                        _private_exists = True
                         _create_roots[-1] = None
                         _create_vaults.append(None)
                     else:
@@ -3640,7 +3639,7 @@ def process_batch_run(
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
                 )
-                progress.wrote(_create_root / entity.filename, rendered)
+                progress.wrote(_create_root / entity.filename)
                 _wrote = True
                 if _create_vault is None:
                     index.register(entity, root=_create_root)

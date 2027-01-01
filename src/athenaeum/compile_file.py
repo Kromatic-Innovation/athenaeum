@@ -490,7 +490,7 @@ def _apply_tier3_results(
                 store=store,
             )
         if progress is not None:
-            progress.asked([*fresh, *asked], private=items != asked)
+            progress.asked([*fresh, *asked], items, private=items != asked)
         return asked
 
     # athenaeum#4490, athenaeum#4562: before any page is written, so that a card or a
@@ -547,7 +547,7 @@ def _apply_tier3_results(
             progress.writing(_update_path, _update_content)
         write_page_text(_update_path, _update_content)
         if progress is not None:
-            progress.wrote(_update_path, _update_content)
+            progress.wrote(_update_path)
         result.pages_written += 1
         if _update_idx < len(updated_uids):
             _admitted_updated_uids.append(updated_uids[_update_idx])
@@ -609,13 +609,10 @@ def _apply_tier3_results(
             if vault_page_exists(
                 _dest, _e.name, reader=content_reader_for(knowledge_root, _page_config)
             ):
-                if progress is not None and progress.made(_e.name):
-                    result.handled_no_op = True  # by an earlier run (athenaeum#4562)
-                else:
-                    log.warning("  Refused (page already in vault %s)", _dest.vault)
-                    result.retain_raw = True
-                    result.skipped.append(PRIVATE_PAGE_EXISTS)
-                    result.refused_otherwise = True
+                log.warning("  Refused (page already in vault %s)", _dest.vault)
+                result.retain_raw = True
+                result.skipped.append(PRIVATE_PAGE_EXISTS)
+                result.refused_otherwise = True
                 _create_vaults.append(None)
                 _create_roots[-1] = None
             else:
@@ -725,7 +722,7 @@ def _apply_tier3_results(
             progress.writing(page_path, rendered)
         write_page_text(page_path, rendered)
         if progress is not None:
-            progress.wrote(page_path, rendered)
+            progress.wrote(page_path)
         result.pages_written += 1
         if _create_vault is None:
             index.register(entity, root=_create_root)

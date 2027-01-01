@@ -249,7 +249,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
-from athenaeum.note_progress import note_finished
+from athenaeum.note_progress import forget_absent_notes, note_finished
 from athenaeum.page_names import reset_shortened_names, shortened_names
 from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
@@ -519,10 +519,6 @@ def _path_is_dir(path: Path) -> bool:
     return _storage_local.probe(path).is_dir
 
 
-# One undo copy per object: the explicit copy below (filed in the caller's cache
-# directory) is the operation's copy, so the storage layer does not file a second one
-# (athenaeum#3790).
-@_storage.undo_operation()
 def _note_not_removed(
     ctx: RunContext,
     raw: RawFile,
@@ -554,6 +550,10 @@ def _note_not_removed(
         surface_newly_stuck(ctx, raw, crossed)
 
 
+# One undo copy per object: the explicit copy below (filed in the caller's cache
+# directory) is the operation's copy, so the storage layer does not file a second one
+# (athenaeum#3790).
+@_storage.undo_operation()
 def _remove_raw_with_undo(
     store: _storage.StorageFacade, path: Path, cache_dir: Path | None
 ) -> None:
@@ -7692,6 +7692,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
+        _progress_wiki = None if ctx.dry_run or run_subdir(ctx) else wiki_res_or_none(ctx)
+        if _progress_wiki is not None:
+            forget_absent_notes(_discovered_raw, *_progress_wiki)
         if ctx.poll_only:
             # A batch retired just now leaves no handle to fire a later tick.
             ctx.raw_files = [r for r in ctx.raw_files if r.ref in _leased_before]

@@ -5,23 +5,23 @@
 A note's questions are asked, its pages written one after the other, and its raw file is
 removed last. When something fails or the process ends on the way, the note stays in
 ``raw/`` and a later run compiles all of it again. ``wiki/_note_progress.json`` has an entry
-for each such note: which pages have its text, and which questions were asked. The file is
-gone when no note is under way.
+for each such note: the lines it added to each page, and the questions it asked.
 
-It is in the store and not in the cache, because with a synced store another machine meets
-the same page and the same note. It is committed, so it must say nothing:
+**An entry is only a hint where to look.** A page has the note's text when every line the
+note added is on it now, and a question was asked when it is in the queue or its archive now.
+Whatever else happened, such as a page put back, a sync that kept the other side or a line
+somebody changed, the text is added again. At worst a text is there twice, never lost.
 
-* An entry is a day and a set of hashes: no name, no text, no value.
-* Every hash is keyed with the SHA-256 of the note's bytes, which is not in the file.
-  Somebody without the note can check no guess against it.
-* The note itself may be public, and then a guess could be checked. So what a note did with
-  a page outside the wiki folder, or asked about a private page, and all that a private note
-  did, is kept in the cache of this machine only. Nothing in the file shows that there is
-  more. Another machine may do that part again.
+The file is in the store and not in the cache, because with a synced store another machine
+meets the same page and the same note. It is committed, and holds hashes only, each keyed
+with the SHA-256 of the note's bytes, which is not in it. So nobody without the note can read
+a name or a text from it. Somebody who knows all of a note but one value can test guesses of
+that value. What a note did with a page outside the wiki folder, or asked about a private
+page, and all that a private note did, is kept in the cache of this machine only; another
+machine may do that part again.
 
-An entry belongs to one version of a note: a note that was changed has none, and is compiled
-whole. Losing the file, or an entry, never holds a note back and never loses text. At worst
-the note's text is added again; the log says so when the file cannot be read or written.
+An entry belongs to one version of a note. It goes with the raw file, and that of a note
+which was changed or taken away goes at the start of the next run.
 
 Layering: tier 4 (records).
 """
@@ -33,12 +33,11 @@ import hmac
 import json
 import logging
 import re
-from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from athenaeum.clock import now_iso
+from athenaeum.answers import parse_block, split_question_blocks
 from athenaeum.models import EscalationItem, RawFile, match_frontmatter, parse_frontmatter
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
@@ -52,47 +51,43 @@ from athenaeum.storage import (
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
-__all__ = ["NOTE_PROGRESS_NAME", "NoteProgress", "merge_progress", "note_finished", "progress_of"]
+__all__ = [
+    "NOTE_PROGRESS_NAME",
+    "NoteProgress",
+    "forget_absent_notes",
+    "merge_progress",
+    "note_finished",
+    "progress_of",
+]
 
 log = logging.getLogger(__name__)
 
 NOTE_PROGRESS_NAME = "_note_progress.json"
-
-#: An entry not touched for this long is dropped: its note was changed or removed by hand.
-_KEPT = timedelta(days=180)
-#: A line this long stands for the text it is from. A shorter one may be in any page.
-_TELLING = 20
-#: How many lines of a page are remembered, the longest first.
-_LINES = 8
+_QUESTIONS = ("_pending_questions.md", "_pending_questions_archive.md")
 
 _FOOTNOTE = re.compile(r"\[\^[^\]\s]+\]:?")
 #: Hashes are written in letters, so that no detector takes their digits for a number.
 _LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
-_Entries = dict[str, dict[str, Any]]
+#: ``{key of the note: {"q <question>": [blocks], "p <page>": [lines]}}``, all hashes.
+_Entries = dict[str, dict[str, list[str]]]
 
 
 def _parsed(data: bytes) -> _Entries:
     """The entries in *data*. ``ValueError`` when it is not such a file."""
-    found = json.loads(data.decode("utf-8"))
-    notes = found.get("notes") if isinstance(found, dict) else None
+    notes = json.loads(data.decode("utf-8"))
     if not isinstance(notes, dict) or not all(
         isinstance(entry, dict)
-        and isinstance(entry.get("at"), str)
-        and isinstance(entry.get("did"), list)
-        and all(isinstance(mark, str) for mark in entry["did"])
+        and all(isinstance(m, list) and all(isinstance(x, str) for x in m) for m in entry.values())
         for entry in notes.values()
     ):
         raise ValueError("not a list of notes")
     return notes
 
 
-def _rendered(notes: _Entries) -> bytes:
-    return (json.dumps({"notes": notes}, indent=1, sort_keys=True) + "\n").encode("utf-8")
-
-
 def merge_progress(*sides: bytes | None) -> bytes | None:
-    """The file a merge of two changed ones leaves: what either side did was done."""
+    """The file a merge of two changed ones leaves. What is known of one page or question on
+    both sides is joined, so that more has to be there before it counts as done."""
     merged: _Entries = {}
     for side in sides:
         try:
@@ -100,42 +95,29 @@ def merge_progress(*sides: bytes | None) -> bytes | None:
         except ValueError:
             continue
         for key, entry in notes.items():
-            other = merged.get(key, {"at": "", "did": []})
-            merged[key] = {
-                "at": max(entry["at"], other["at"]),
-                "did": sorted({*entry["did"], *other["did"]}),
-            }
+            merged[key] = _joined(merged.get(key, {}), entry)
     return _rendered(merged) if merged else None
 
 
-class NoteProgress:
-    """What earlier runs did with one version of a note, and what this one does."""
+def _joined(one: dict[str, list[str]], two: dict[str, list[str]]) -> dict[str, list[str]]:
+    return {what: sorted({*one.get(what, ()), *two.get(what, ())}) for what in {*one, *two}}
 
-    def __init__(self, store: StorageFacade, raw: RawFile, location: str | None = None) -> None:
-        self._store, self._raw, self._location = store, raw, location
-        self._secret = (raw.read_hash or "").encode("ascii")
-        self._key = self._mark("note", raw.ref)
-        #: The pages written by this run: a second part of the note may still join them.
-        self._now: set[str] = set()
-        #: What is known of the note: the marks in the store's file, and in this machine's.
-        self._did = {own: self._load(own)[0].get(self._key, {}).get("did", []) for own in _BOTH}
-        self._private: bool | None = None
 
-    def _mark(self, *parts: str) -> str:
-        digest = hmac.new(self._secret, "\0".join(parts).encode("utf-8"), hashlib.sha256)
-        return digest.hexdigest()[:32].translate(_LETTERS)
+def _rendered(notes: _Entries) -> bytes:
+    return (json.dumps(notes, indent=1, sort_keys=True) + "\n").encode("utf-8")
 
-    def _known(self, *parts: str) -> bool:
-        mark = self._mark(*parts)
-        return any(mark in marks for marks in self._did.values())
 
-    # -- the two files -------------------------------------------------------
+class _File:
+    """The record in the store, or with *own* the part in the cache of this machine."""
 
-    def _load(self, own: bool) -> tuple[_Entries, str | None]:
-        """Every entry of one file, and its version. An unreadable file has no entry."""
+    def __init__(self, store: StorageFacade, location: str | None, own: bool) -> None:
+        self._store, self._location, self._own = store, location, own
+
+    def load(self) -> tuple[_Entries, str | None]:
+        """Every entry, and the version of the file. An unreadable file has no entry."""
         version = None
         try:
-            if own:
+            if self._own:
                 area, name = raw_hold.own_list(self._store, NOTE_PROGRESS_NAME, self._location)
                 return _parsed(area.read(name)), None
             meta = self._store.state.meta(NOTE_PROGRESS_NAME, location=self._location)
@@ -150,6 +132,32 @@ class NoteProgress:
             self._say("read", exc)
             return {}, version
 
+    def change(self, key: str, entry: dict[str, list[str]] | None) -> None:
+        """Make *entry* the one of the note *key*; ``None`` takes it out."""
+        for attempt in range(3):
+            notes, version = self.load()
+            if notes.get(key) == entry:
+                return
+            notes.pop(key, None)
+            if entry is not None:
+                notes[key] = entry
+            try:
+                return self._write(notes, version)
+            except Exception as exc:  # noqa: BLE001 - as for the read
+                if not isinstance(exc, ConflictError) or attempt == 2:
+                    return self._say("written", exc)
+
+    def _write(self, notes: _Entries, version: str | None) -> None:
+        if self._own:
+            area, name = raw_hold.own_list(self._store, NOTE_PROGRESS_NAME, self._location)
+            area.put(name, _rendered(notes)) if notes else area.delete(name)
+        elif notes:
+            self._store.state.put(
+                NOTE_PROGRESS_NAME, _rendered(notes), expect=version, location=self._location
+            )
+        elif version is not None:
+            self._store.state.delete(NOTE_PROGRESS_NAME, expect=version, location=self._location)
+
     def _say(self, what: str, exc: Exception) -> None:
         log.warning(
             "%s cannot be %s (%s): a note that is tried again may add its text or ask its "
@@ -159,119 +167,89 @@ class NoteProgress:
             type(exc).__name__,
         )
 
-    def _write(self, own: bool, notes: _Entries, version: str | None) -> None:
-        data = _rendered(notes)
-        if own:
-            area, name = raw_hold.own_list(self._store, NOTE_PROGRESS_NAME, self._location)
-            area.put(name, data) if notes else area.delete(name)
-            return
-        state, name = self._store.state, NOTE_PROGRESS_NAME
-        if notes:
-            state.put(name, data, expect=version, location=self._location)
-        elif version is not None:
-            state.delete(name, expect=version, location=self._location)
 
-    def _save(self, own: bool, *, done: bool = False) -> None:
-        """Put the note's entry in one file, or take it out when the note is *done*."""
-        if not self._secret:
+def _mark(secret: str, *parts: str) -> str:
+    """The keyed hash that stands for *parts*; *secret* is the SHA-256 of the note."""
+    digest = hmac.new(secret.encode("ascii"), "\0".join(parts).encode("utf-8"), hashlib.sha256)
+    return digest.hexdigest()[:32].translate(_LETTERS)
+
+
+class NoteProgress:
+    """What earlier runs did with one version of a note, and what this one does."""
+
+    def __init__(self, store: StorageFacade, raw: RawFile, location: str | None = None) -> None:
+        self._store, self._raw, self._location = store, raw, location
+        self._key = self._mark("note", raw.ref)
+        self._files = [_File(store, location, own) for own in (False, True)]
+        self._did = [dict(file.load()[0].get(self._key, {})) for file in self._files]
+        #: What earlier runs did. What this one does is for the next.
+        self._before = _joined(*self._did)
+        self._had: set[str] = set()
+        self._blocks: set[str] = set()
+
+    def _mark(self, *parts: str) -> str:
+        return _mark(self._raw.read_hash or "", *parts)
+
+    def _put(self, marks: Iterable[str], of: Iterable[str], *, private: bool) -> None:
+        """Keep *marks* as what shows that each *of* these was done."""
+        if self._raw.read_hash is None:
             return  # never read from its file: there is nothing to know it by
-        oldest = now_iso(datetime.now(timezone.utc) - _KEPT)[:10]
-        for attempt in range(3):
-            notes, version = self._load(own)
-            if done and self._key not in notes:
-                return
-            notes = {k: e for k, e in notes.items() if k != self._key and e["at"] >= oldest}
-            if not done:
-                notes[self._key] = {"at": now_iso()[:10], "did": sorted(set(self._did[own]))}
-            try:
-                self._write(own, notes, version)
-            except Exception as exc:  # noqa: BLE001 - as for the read
-                if isinstance(exc, ConflictError) and attempt < 2:
-                    continue
-                self._say("written", exc)
-            return
-
-    def _add(self, marks: Iterable[str], *, private: bool) -> None:
         own = private or self._is_private()
-        new = set(marks) - set(self._did[own])
-        if new:
-            self._did[own] = [*self._did[own], *new]
-            self._save(own)
+        self._did[own] = {**self._did[own], **dict.fromkeys(of, sorted(marks))}
+        self._files[own].change(self._key, self._did[own])
 
     def _is_private(self) -> bool:
         """Whether the note itself is private, or cannot be told not to be."""
-        if self._private is None:
-            guard = self._raw.note_guard
-            try:
-                self._private = bool(guard is not None and guard.restricted) or note_is_private(
-                    self._store, self._raw.ref, self._raw.content
-                )
-            except (OSError, ValueError):
-                self._private = True
-        return self._private
+        guard = self._raw.note_guard
+        try:
+            return bool(guard is not None and guard.restricted) or note_is_private(
+                self._store, self._raw.ref, self._raw.content
+            )
+        except (OSError, ValueError):
+            return True
 
     def finished(self) -> None:
         """The raw file is gone."""
-        for own in _BOTH:
-            if self._did[own]:
-                self._save(own, done=True)
+        for file, did in zip(self._files, self._did, strict=True):
+            if did:
+                file.change(self._key, None)
 
     # -- pages ---------------------------------------------------------------
 
-    def _lines(self, text: str | None) -> list[str]:
-        """The telling lines of the body of *text*, the longest first."""
+    def _lines(self, text: str | None) -> set[str]:
+        """The lines of the body of *text* that say something, without footnote numbers."""
         block = match_frontmatter(text or "")
         body = (text or "")[block.end() if block else 0 :]
-        lines = {_FOOTNOTE.sub("", line).strip() for line in body.splitlines()}
-        return sorted((x for x in lines if len(x) >= _TELLING), key=lambda x: (-len(x), x))
+        lines = (_FOOTNOTE.sub("", line).strip() for line in body.splitlines())
+        return {
+            self._mark("line", line)
+            for line in lines
+            if not line.startswith("#") and any(map(str.isalnum, line))
+        }
 
     def has_text(self, path: Path) -> bool:
-        """Whether an earlier run wrote this note's text to the page at *path*.
+        """Whether every line an earlier run added to the page at *path* is on it now."""
+        text = _read(path) if self._before else None
+        added = self._before.get(self._page(path, text)) if text is not None else None
+        return bool(added) and self._lines(text).issuperset(added or ())
 
-        When the process ended right at the write, the page itself is asked: it is as it
-        was before, or has a line the note added. So a page that was put back is written.
-        """
-        return any(self._did.values()) and self._has_text(path.name, _read(path))
-
-    def _has_text(self, name: str, text: str | None) -> bool:
-        if text is None:
-            return False
-        page = _page_id(name, text)
-        if page in self._now:
-            return False
-        after = self._known("after", page, text)
-        if self._known("before", page, text) and not after:
-            return False
-        return (
-            after
-            or self._known("done", page)
-            or any(self._known("line", page, line) for line in self._lines(text))
-        )
+    def _page(self, path: Path, text: str | None) -> str:
+        """A page by its uid, which outlives a rename, or else by its file name."""
+        meta = parse_frontmatter(text or "")[0] or {}
+        return f"p {self._mark('page', str(meta.get('uid') or path.name))}"
 
     def writing(self, path: Path, text: str) -> None:
         """The note is about to write *text* to the page at *path*."""
-        page, before = _page_id(path.name, text), _read(path)
-        self._now.add(page)
-        marks = [self._mark("after", page, text)]
-        if before is not None:
-            marks.append(self._mark("before", page, before))
-        had = set(self._lines(before))
-        added = [line for line in self._lines(text) if line not in had]
-        marks += [self._mark("line", page, line) for line in added[:_LINES]]
-        self._add(marks, private=self._outside(path))
+        self._had = self._lines(_read(path))
+        self._note_page(path, text)
 
-    def wrote(self, path: Path, text: str) -> None:
-        """The page at *path* has *text* now."""
-        marks, outside = [self._mark("done", _page_id(path.name, text))], self._outside(path)
-        if outside:
-            name = str((parse_frontmatter(text)[0] or {}).get("name") or "")
-            marks.append(self._mark("made", name.casefold()))
-        self._add(marks, private=outside)
+    def wrote(self, path: Path) -> None:
+        """The page is written. What the store made of the text is what counts."""
+        self._note_page(path, _read(path))
 
-    def made(self, name: str) -> bool:
-        """Whether an earlier run wrote this note's page *name* outside the wiki. Such a page
-        is found by its name only, and a page found there is not written again."""
-        return self._known("made", name.casefold())
+    def _note_page(self, path: Path, text: str | None) -> None:
+        if text is not None and (added := self._lines(text) - self._had):
+            self._put(added, [self._page(path, text)], private=self._outside(path))
 
     def _outside(self, path: Path) -> bool:
         """Whether *path* is no page of the wiki the note is compiled into."""
@@ -283,46 +261,49 @@ class NoteProgress:
 
     # -- questions -----------------------------------------------------------
 
-    @staticmethod
-    def _question(item: EscalationItem) -> tuple[str, ...]:
-        return ("question", item.entity_name, item.conflict_type, item.description)
+    def _question(self, item: EscalationItem) -> str:
+        said = (item.entity_name, item.conflict_type, item.description)
+        return f"q {self._mark('question', *said)}"
 
-    def unasked(self, items: Iterable[EscalationItem]) -> list[EscalationItem]:
-        """Those of *items* an earlier run did not ask. What is asked about a page comes
-        before the page is written, so one about a page that has the text was asked too, in
-        whatever words."""
-        if not any(self._did.values()):
-            return list(items)
+    def _in_queue(self, refs: Iterable[str] | None = None) -> set[str]:
+        """The blocks in the queue and its archive, only those from *refs* when given."""
+        found = set()
+        wanted = None if refs is None else [f"(from {ref})" for ref in refs]
+        for name in _QUESTIONS:
+            try:
+                data = self._store.queue.read(name, location=self._location)
+            except (OSError, ValueError):  # not there, or closed: then nothing was asked
+                continue
+            for block in split_question_blocks(data.decode("utf-8", "replace")):
+                head = block.split("\n", 1)[0]
+                if wanted is not None and not any(ref in head for ref in wanted):
+                    continue
+                if (question := parse_block(block, block_index=0)) is not None:
+                    found.add(self._mark("block", question.id))
+        return found
+
+    def unasked(self, items: Sequence[EscalationItem]) -> list[EscalationItem]:
+        """Those of *items* that no earlier run asked, or that are not in the queue now."""
+        if not items:
+            return []
+        self._blocks = self._in_queue([self._raw.ref])
+        asked = [self._before.get(self._question(item)) for item in items]
+        there = self._in_queue() if any(asked) else set()
         return [
             item
-            for item in items
-            if not self._known(*self._question(item)) and not self._on_page(item.compiled_page)
+            for item, blocks in zip(items, asked, strict=True)
+            if not blocks or not there.issuperset(blocks)
         ]
 
-    def _on_page(self, name: str) -> bool:
-        """Whether the page a question is about, by its *name* in the wiki, has the text."""
-        if not name:
-            return False
-        try:
-            data = self._store.pages.read(name, location=self._location)
-        except (OSError, ValueError, KeyError):  # gone, or a path outside the wiki
-            return False
-        return self._has_text(name, data.decode("utf-8", "replace"))
-
-    def asked(self, items: Iterable[EscalationItem], *, private: bool) -> None:
-        """*items* are in the queue now. *private*: without their text, which is about a
-        private page."""
-        self._add([self._mark(*self._question(item)) for item in items], private=private)
-
-
-#: The store's file, and the one in the cache of this machine.
-_BOTH = (False, True)
-
-
-def _page_id(name: str, text: str) -> str:
-    """A page by its uid, which outlives a rename, or else by its file name."""
-    meta = parse_frontmatter(text)[0]
-    return str((meta or {}).get("uid") or name)
+    def asked(
+        self, items: Sequence[EscalationItem], public: Sequence[EscalationItem], *, private: bool
+    ) -> None:
+        """*items* were asked as *public*. *private*: without their text, which is about a
+        private page. Nothing is kept unless each has a block of its own: one that was joined
+        to another question is asked again, and joined again."""
+        blocks = self._in_queue({item.raw_ref for item in public}) - self._blocks
+        if items and len(blocks) >= len(public):
+            self._put(blocks, map(self._question, items), private=private)
 
 
 def _read(path: Path) -> str | None:
@@ -345,3 +326,24 @@ def note_finished(raw: RawFile) -> None:
     """Called once the raw file of *raw* is removed."""
     if raw.progress is not None:
         raw.progress.finished()
+
+
+def forget_absent_notes(
+    raws: Iterable[RawFile], store: StorageFacade, location: str | None = None
+) -> None:
+    """Take out the entry of each note that is not among *raws*, all that are in ``raw/``, with
+    the text it was made for. Notes are read for this only while there are entries."""
+    files = [_File(store, location, own) for own in (False, True)]
+    known = [set(file.load()[0]) for file in files]
+    if not any(known):
+        return
+    try:
+        here = {
+            _mark(hashlib.sha256(raw.reader.read(raw.path)).hexdigest(), "note", raw.ref)
+            for raw in raws
+        }
+    except OSError:
+        return  # not known to be gone
+    for file, keys in zip(files, known, strict=True):
+        for key in keys - here:
+            file.change(key, None)

@@ -1628,5 +1628,5 @@ def test_a_note_tried_again_leaves_its_private_page_alone(
         assert not (root / "wiki" / NOTE_PROGRESS_NAME).exists()
         _never_public(root)
     assert pages[0] == pages[1] and len(pages[0]) == 1
-    assert compile_store(root, Reads("person"), monkeypatch, batch=batch) == 0
-    assert {found.split("/")[0] for found in holding(root, "zzkettle")} == {"vault"}
+    # A page of that name is all that can be told, so the note is kept, as before.
+    assert {found.split("/")[0] for found in holding(root, "zzkettle")} == {"raw", "vault"}

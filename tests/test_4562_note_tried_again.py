@@ -11,6 +11,7 @@ import json
 import logging
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,10 @@ from athenaeum import batch, compile_file, librarian, note_progress
 from athenaeum.librarian import run
 from athenaeum.models import EscalationItem, RawFile, WikiEntity
 from athenaeum.note_progress import NOTE_PROGRESS_NAME, NoteProgress, merge_progress
+from athenaeum.page_merge import merge_page
 from athenaeum.questions_aside import about_pages_to_come
+from athenaeum.storage import undo
+from athenaeum.tiers import tier4_escalate
 from tests.test_batch_mode import (  # noqa: F401 - the fixture is used by name
     DEFAULT_CLASSIFY_MODEL,
     _clean_env,
@@ -310,7 +314,7 @@ def test_another_machine_knows_what_was_done(
     corpus.all_once()
 
 
-@pytest.mark.parametrize("found", [b"{", b"[]", b'{"notes": {"x": 1}}', b"\xff", None])
+@pytest.mark.parametrize("found", [b"{", b"[]", b'{"x": 1}', b"\xff", None])
 def test_a_record_that_cannot_be_read_holds_nothing_back(
     corpus: Corpus, found: bytes | None, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -332,7 +336,7 @@ def test_a_record_that_cannot_be_written_holds_nothing_back(
     corpus: Corpus, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING):
-        assert corpus.run(NoteProgress, "_write") == 0
+        assert corpus.run(note_progress._File, "_write") == 0
     assert f"{NOTE_PROGRESS_NAME} cannot be written" in caplog.text
     corpus.all_once()
 
@@ -385,24 +389,33 @@ def note(corpus: Corpus) -> Callable[..., NoteProgress]:
 QUESTION = EscalationItem("s/a.md", "Jane Example", "ambiguous", "Is it Jane Example?")
 
 
+def _asked(look: NoteProgress, corpus: Corpus, *, private: bool) -> None:
+    """QUESTION goes to the queue, as ``tier4_escalate`` puts it there."""
+    assert look.unasked([QUESTION]) == [QUESTION]
+    tier4_escalate([QUESTION], corpus.queue, config={}, store=_store_over(corpus.root))
+    look.asked([QUESTION], [QUESTION], private=private)
+
+
 def test_the_record_says_nothing(corpus: Corpus, note: Callable[..., NoteProgress]) -> None:
     look = note()
     text = corpus.page.read_text() + "\nAcme Corp has sailed since spring.\n"
     look.writing(corpus.page, text)
-    look.wrote(corpus.page, text)
-    look.asked([QUESTION], private=False)
+    corpus.page.write_text(text)
+    look.wrote(corpus.page)
+    _asked(look, corpus, private=False)
 
     found = corpus.record.read_text()
-    [(key, entry)] = json.loads(found)["notes"].items()
-    assert set(entry) == {"at", "did"}
-    assert len(entry["at"]) == 10  # a day, no time
-    assert all(mark.isalpha() and len(mark) == 32 for mark in (key, *entry["did"]))
+    [(key, entry)] = json.loads(found).items()
+    assert sorted(what[:2] for what in entry) == ["p ", "q "]
+    marks = [key, *(what[2:] for what in entry), *(m for marks in entry.values() for m in marks)]
+    assert all(mark.isalpha() and len(mark) == 32 for mark in marks)
     for word in ("acme", "jane", "sessions", corpus.notes()[0].stem):
         assert word not in found.lower()
     # With the same words but without the bytes of the note, no mark comes out the same.
     guess = note(_read_hash="0" * 64)
     assert not guess.has_text(corpus.page)
     assert guess.unasked([QUESTION]) == [QUESTION]
+    assert note().has_text(corpus.page)
     assert note().unasked([QUESTION]) == []
 
 
@@ -412,20 +425,17 @@ def test_what_is_private_is_only_in_the_cache(
     away = tmp_path / "private"
     away.mkdir()
     page = away / "jane-example.md"
-    text = "---\nuid: 0123456789abcdef\n---\n\nA line that is long enough to tell.\n"
+    page.write_text("---\nuid: 0123456789abcdef\n---\n\nA line of the note.\n")
     look = note()
-    look.writing(page, text)
-    page.write_text(text)
-    look.wrote(page, text)
-    look.asked([QUESTION], private=True)
+    look.wrote(page)
+    _asked(look, corpus, private=True)
     assert not corpus.record.exists()  # not even an entry
     assert note().has_text(page)
     assert note().unasked([QUESTION]) == []
 
-    public = corpus.page.read_text()
-    look.wrote(corpus.page, public)
-    [entry] = json.loads(corpus.record.read_text())["notes"].values()
-    assert len(entry["did"]) == 1  # no more than the public page gives
+    look.wrote(corpus.page)
+    [entry] = json.loads(corpus.record.read_text()).values()
+    assert len(entry) == 1  # no more than the public page gives
     look.finished()
     assert not corpus.record.exists()
     assert not note().has_text(page)
@@ -438,34 +448,162 @@ def test_all_of_a_private_note_is_only_in_the_cache(
         restricted = True
 
     look = note(note_guard=Guard())
-    look.wrote(corpus.page, corpus.page.read_text())
+    look.wrote(corpus.page)
     assert not corpus.record.exists()
     assert note().has_text(corpus.page)
 
 
-def test_an_entry_nobody_touched_for_long_is_dropped(
+# --- only what is there now counts -------------------------------------------
+
+
+def _line_of(corpus: Corpus, path: Path) -> int:
+    return corpus.page.read_text().count(f"Merged note from sessions/{path.name}")
+
+
+def _first_try(corpus: Corpus) -> str:
+    """One try that wrote the page and then failed. The page as it was before."""
+    before = corpus.page.read_text()
+    corpus.run(corpus.target, "stamp_related_edges")
+    assert corpus.times_on_page() == 1
+    return before
+
+
+def test_a_page_put_back_and_then_edited_gets_the_text_again(corpus: Corpus) -> None:
+    before = _first_try(corpus)
+    corpus.page.write_text(before + "\nOne line by hand.\n")
+    assert corpus.run() == 0
+    assert "One line by hand." in corpus.page.read_text()
+    corpus.all_once()
+
+
+def test_a_page_put_back_and_written_by_another_note_gets_the_text_again(corpus: Corpus) -> None:
+    before = _first_try(corpus)
+    corpus.page.write_text(before)
+    [path] = corpus.notes()
+    other = path.with_name("20240409T120000Z-aabbccd7.md")
+    other.write_text("Acme Corp rows.\n")
+    assert corpus.run() == 0
+    assert [_line_of(corpus, path), _line_of(corpus, other)] == [1, 1]
+
+
+def test_an_older_version_of_the_page_gets_the_text_again(corpus: Corpus) -> None:
+    now = corpus.page.read_text()
+    corpus.page.write_text(now + "\nA line that came later.\n")
+    _first_try(corpus)
+    corpus.page.write_text(now)
+    assert corpus.run() == 0
+    corpus.all_once()
+
+
+def test_a_sync_that_kept_the_other_side_loses_nothing(corpus: Corpus) -> None:
+    base = corpus.page.read_text()
+    _first_try(corpus)
+    mine = corpus.page.read_text()
+    theirs = base.replace("Original body line.", "The line as the other machine has it.")
+    merged = merge_page(base, mine.replace("Original body line.", "Mine."), theirs)
+    assert "The line as the other machine has it." in merged.text
+    corpus.page.write_text(merged.text)
+    assert corpus.run() == 0
+    corpus.all_once()
+
+
+def test_a_heading_another_note_brought_is_no_proof(corpus: Corpus) -> None:
+    """The process ended before the page was written, then another note wrote to it."""
+
+    def say(params: dict[str, Any]) -> str:
+        said = Corpus._say(params)
+        if "## Existing page content" not in params["messages"][0]["content"]:
+            return said
+        text = json.loads(said)["ops"][0]["text"]
+        shared = "## Notes from the meetings\n\nHeard at the quay this week.\n\n"
+        return json.dumps({"ops": [{"op": "append_section", "text": shared + text}]})
+
+    client = _FakeClient(say, allow_sync=True)
+    corpus.monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    real = NoteProgress.writing
+
+    def then_end(*args: Any) -> None:
+        real(*args)
+        raise Killed
+
+    assert corpus.run(NoteProgress, "writing", then_end) == "killed"
+    assert corpus.times_on_page() == 0
+    [path] = corpus.notes()
+    path.with_name("20240409T120000Z-aabbccd7.md").write_text("Acme Corp rows.\n")
+    assert corpus.run() == 0
+    assert _line_of(corpus, path) == 1
+
+
+def test_a_question_that_is_not_in_the_queue_any_more_is_asked_again(corpus: Corpus) -> None:
+    before = _first_try(corpus)
+    corpus.page.write_text(before)
+    corpus.queue.unlink()
+    assert corpus.run() == 0
+    corpus.all_once()
+
+
+def test_a_question_that_was_answered_is_not_asked_again(corpus: Corpus) -> None:
+    _first_try(corpus)
+    archive = corpus.queue.with_name("_pending_questions_archive.md")
+    archive.write_text(corpus.queue.read_text().replace("- [ ]", "- [x]"))
+    corpus.queue.write_text("# Pending Questions\n")
+    assert corpus.run() == 0
+    assert corpus.questions() == 0
+    assert corpus.times_on_page() == 1
+
+
+def test_a_new_question_about_a_page_that_has_the_text_is_asked(
     corpus: Corpus, note: Callable[..., NoteProgress]
 ) -> None:
-    old = {"at": "2020-01-01", "did": []}
-    corpus.record.write_text(json.dumps({"notes": {"old": old}}))
-    note().asked([QUESTION], private=False)
-    assert "old" not in json.loads(corpus.record.read_text())["notes"]
+    _first_try(corpus)
+    new = replace(QUESTION, compiled_page=corpus.page.name)
+    assert note().unasked([new]) == [new]
 
 
-def test_a_merge_of_two_machines_keeps_what_either_did() -> None:
-    def side(**notes: tuple[str, list[str]]) -> bytes:
-        return json.dumps(
-            {"notes": {k: {"at": at, "did": did} for k, (at, did) in notes.items()}}
-        ).encode()
+@pytest.mark.parametrize("change", ["removed", "edited"])
+def test_the_entry_of_a_note_that_is_gone_goes_at_the_next_run(
+    corpus: Corpus, change: str
+) -> None:
+    _first_try(corpus)
+    [path] = corpus.notes()
+    if change == "removed":
+        path.unlink()
+    else:
+        path.write_text("Nothing of this kind.\n")
+        corpus.monkeypatch.setattr(
+            "anthropic.Anthropic",
+            lambda **_kwargs: _FakeClient(lambda _params: "[]", allow_sync=True),
+        )
+    assert corpus.run() == 0
+    assert not corpus.record.exists()
 
-    mine = side(a=("2026-01-02", ["x"]), b=("2026-01-01", ["y"]))
-    theirs = side(a=("2026-01-01", ["z", "x"]))
+
+def test_one_undo_copy_is_kept_of_a_removed_raw_file(corpus: Corpus) -> None:
+    copies = []
+    real = undo._put_entry
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        copies.append(f"{args} {kwargs}")
+        return real(*args, **kwargs)
+
+    corpus.monkeypatch.setattr(undo, "_put_entry", counted)
+    [path] = corpus.notes()
+    assert corpus.run() == 0
+    assert len([copy for copy in copies if path.name in copy]) == 1
+
+
+def test_a_merge_of_two_machines_asks_for_what_either_did() -> None:
+    def side(**notes: dict[str, list[str]]) -> bytes:
+        return json.dumps(notes).encode()
+
+    mine = side(a={"p one": ["x"]}, b={"q two": ["y"]})
+    theirs = side(a={"p one": ["z", "x"], "p three": ["w"]})
     merged = merge_progress(mine, theirs)
     assert merged == merge_progress(theirs, mine)
     assert merged is not None
-    assert json.loads(merged)["notes"] == {
-        "a": {"at": "2026-01-02", "did": ["x", "z"]},
-        "b": {"at": "2026-01-01", "did": ["y"]},
+    assert json.loads(merged) == {
+        "a": {"p one": ["x", "z"], "p three": ["w"]},
+        "b": {"q two": ["y"]},
     }
     assert merge_progress(None, theirs) == merge_progress(theirs)
     assert merge_progress(b"{", theirs) == merge_progress(theirs)

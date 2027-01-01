@@ -54,9 +54,12 @@ decision about Acme Corp — sits in `raw/` until the next `athenaeum run` compi
   deletes anything — retirement of a compiled raw file is the librarian's job, not intake's.
 
 A note that fails on the way stays in `raw/` and is tried again. What it already did is in
-`wiki/_note_progress.json`, as hashes without names or text, so that a page does not get its text
-twice. What it did with a private page is only in the cache of the machine. The file is gone when
-no note is under way; without it, a note's text can be added a second time but is never lost.
+`wiki/_note_progress.json`, as hashes without names or text: the lines it added to each page and the
+questions it asked. That is only a hint. A page is left alone when all of these lines are on it now, and a
+question when it is in `wiki/_pending_questions.md` or its archive now; else the text is added, or the
+question asked, again. So at worst something is there twice, never lost. What a note did with a private
+page is only in the cache of the machine. The entry of a note that was removed or changed goes at the next
+run, and the file is gone when no note is under way.
 
 ### The observation filter
 
