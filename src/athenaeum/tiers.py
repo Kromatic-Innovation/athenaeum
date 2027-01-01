@@ -179,6 +179,7 @@ from athenaeum.name_mentions import (
     own_mentions,
     quoted,
 )
+from athenaeum.note_progress import only_says_again
 from athenaeum.note_rights import (
     ANSWER_FOLLOWS,
     ANSWERED_NOTES,
@@ -9219,10 +9220,15 @@ def text_so_far(updates: Iterable[tuple[Path, str]], path: Path) -> str | None:
 def put_update(
     updates: list[tuple[Path, str]], uids: list[str], path: Path, text: str, uid: str
 ) -> None:
-    """Make *text* the note's update of the page at *path*: a page has one, for one write."""
-    for position, (page, _) in enumerate(updates):
+    """Make *text* the note's update of the page at *path*: a page has one, for one write.
+
+    An update that only says again what the page has after the one before is left out. The
+    model can get one statement twice, by a name in the note and by what it found there.
+    """
+    for position, (page, so_far) in enumerate(updates):
         if page == path:
-            updates[position] = (path, text)
+            if not only_says_again(so_far, text):
+                updates[position] = (path, text)
             return
     updates.append((path, text))
     uids.append(uid)

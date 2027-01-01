@@ -71,6 +71,7 @@ __all__ = [
     "forget_absent_notes",
     "merge_progress",
     "note_finished",
+    "only_says_again",
     "progress_of",
 ]
 
@@ -384,6 +385,13 @@ def _lines(text: str | None) -> Counter[str]:
     body = (text or "")[block.end() if block else 0 :]
     lines = (_FOOTNOTE.sub("", line).strip() for line in body.splitlines())
     return Counter(line for line in lines if line)
+
+
+def only_says_again(before: str, after: str) -> bool:
+    """Whether *after* is the page *before* with nothing new: all that was added are lines the
+    page has already, footnote numbers aside, and nothing was taken away."""
+    had, has = _lines(before), _lines(after)
+    return not had - has and has != had and set(has) == set(had)
 
 
 def _read(path: Path) -> str | None:

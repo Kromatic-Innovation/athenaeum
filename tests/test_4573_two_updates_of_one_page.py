@@ -14,6 +14,7 @@ import pytest
 from athenaeum import batch, compile_file, librarian
 from athenaeum.librarian import run
 from athenaeum.models import TokenUsage
+from athenaeum.tiers import put_update
 from tests import test_batch_deadline_4159 as late
 from tests.test_batch_mode import (  # noqa: F401 - the fixture is used by name
     DEFAULT_CLASSIFY_MODEL,
@@ -114,6 +115,44 @@ def test_the_text_of_both_updates_arrives(
 
 
 TWO_ITEMS = [("Acme Corp", NORTH), ("Acme Limited", BOATS)]
+
+
+@pytest.mark.parametrize(
+    "note, found",
+    [
+        ("Acme Corp sails north.\n", [("Acme Corp", NORTH)]),
+        ("The firm sails north.\n", [("Acme Corp", NORTH), ("Acme Limited", NORTH)]),
+    ],
+    ids=["name and item", "two items"],
+)
+def test_one_statement_that_comes_twice_is_one_line(
+    corpus: Corpus, note: str, found: list[tuple[str, str]]
+) -> None:
+    """The model is told to add what it said before, and says it again."""
+    corpus.note(note)
+    corpus.found = found
+    assert corpus.run() == 0
+    assert len(corpus.merges) == 2
+    assert corpus.count(NORTH) == 1
+    assert not corpus.notes()
+
+
+@pytest.mark.parametrize(
+    ("second", "kept"),
+    [
+        ("Old.\n\nSails[^1].\n\nSails[^2].\n\n[^1]: a\n[^2]: a\n", False),
+        ("Old.\n\nSails[^1].\n\nSails.\n\nRows.\n\n[^1]: a\n", True),
+        ("Sails[^1].\n\nSails.\n\n[^1]: a\n", True),
+        ("Old.\n\n[^1]: a\n", True),
+    ],
+    ids=["said again", "with something new", "something taken away", "only taken away"],
+)
+def test_an_update_counts_unless_it_only_says_something_again(second: str, kept: bool) -> None:
+    head, path = "---\nname: Acme Corp\n---\n\n", Path("acme.md")
+    first = head + "Old.\n\nSails[^1].\n\n[^1]: a\n"
+    updates = [(path, first)]
+    put_update(updates, ["acme1234"], path, head + second, "acme1234")
+    assert updates == [(path, head + second if kept else first)]
 
 
 def test_the_second_update_sees_what_the_first_one_made(corpus: Corpus) -> None:
