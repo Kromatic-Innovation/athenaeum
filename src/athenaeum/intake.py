@@ -87,6 +87,7 @@ from athenaeum.models import (
     coerce_source_type,
     has_unreadable_frontmatter,
     match_frontmatter,
+    note_blocks,
     opens_frontmatter,
     parse_asserter,
     parse_bucket,
@@ -732,15 +733,20 @@ def memory_is_picked(
         return False  # settings that cannot be read are reported elsewhere
 
 
-def count_picked_memories(knowledge_dir: Path, config: dict[str, Any] | None) -> int:
-    """How many memory files stay in ``raw/`` because of :func:`memory_is_picked`. For
-    ``athenaeum doctor``."""
-    found = 0
+def memories_left_out(
+    knowledge_dir: Path, config: dict[str, Any] | None
+) -> tuple[int, list[str], list[str]]:
+    """For ``athenaeum doctor``: how many memory files stay in ``raw/`` because of
+    :func:`memory_is_picked`, the names of those left out of the compile because their
+    frontmatter cannot be read, and of the others whose frontmatter cannot be read. Of the
+    second, the first counts those a rule picks by what it could read."""
+    picked = 0
+    unread: list[str] = []
+    compiled: list[str] = []
     try:
-        if not storage.label_rules(config) and not storage.whole_page_types(config):
-            return found
+        ruled = bool(storage.label_rules(config) or storage.whole_page_types(config))
     except storage.StorageConfigError:
-        return found
+        ruled = False
     for root in resolve_extra_intake_roots(knowledge_dir, config=config):
         view = storage.dir_view(root, external_roots=[default_projects_root()])
         for scope in view.files.dirs() if view.present() else ():
@@ -751,8 +757,19 @@ def count_picked_memories(knowledge_dir: Path, config: dict[str, Any] | None) ->
                     continue
                 said = (data or b"").decode("utf-8", "replace")
                 name = each.key.name.rpartition("/")[2]
-                found += memory_is_picked(config, name, parse_frontmatter(said)[0], said)
-    return found
+                meta = parse_frontmatter(said)[0]
+                out = ruled and memory_is_picked(config, name, meta, said)
+                broken = name not in _AUTO_MEMORY_SKIP_NAMES and note_blocks(said)[1] is not None
+                if broken and (out or memory_kind(name, meta) is None):
+                    unread.append(each.key.name)
+                    # Picked only when a rule could tell, not because nobody can.
+                    out = ruled and bool(
+                        storage.raw_file_rules(storage.label_rules(config), name, said)
+                    )
+                elif broken:
+                    compiled.append(each.key.name)
+                picked += out
+    return picked, sorted(unread), sorted(compiled)
 
 
 def discover_auto_memory_files(

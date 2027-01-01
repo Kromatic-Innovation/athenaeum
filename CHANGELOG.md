@@ -132,6 +132,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   checks, and says on stderr which check comes next when one may take long. Every command reads the
   break-glass grants again only when they changed; each read under one is still logged
   (athenaeum#4575).
+- A page or note whose frontmatter is not valid YAML no longer counts as private when one plain
+  `type:` line says what it is. Any doubt about the type keeps it private. `athenaeum doctor` counts
+  the files whose frontmatter cannot be read, pages among them only when a private type is set, and
+  says what to correct. It names the first 20 of each kind, and all with `--all-names`
+  (athenaeum#4576).
+- A short-lived memory counts again from the compile that sees only a link target changed
+  (`[[alice]]` to `[[bob]]`), or only a `#` line in a code block. When a merge of other pages
+  repoints a link on the compiled page, the end date moves once. Comparing a note with its page now
+  takes time in proportion to its length; before, 3,000 paragraphs with values withheld took 41 s
+  (athenaeum#4544).
+- A short-lived memory whose source has an `excerpt` or `claim` of several lines expires. Before, its
+  date moved at every compile (athenaeum#4544).
 
 ## [0.40.0] - 2026-12-31
 

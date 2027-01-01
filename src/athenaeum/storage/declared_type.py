@@ -70,8 +70,82 @@ def _types_in(meta: Any) -> set[str]:
     return found
 
 
+#: A line of a block that starts a field: a plain key, at the start of the line.
+_FIELD_LINE = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?: +(.*))?")
+#: A type that is one plain word: no quote, mark, comment, anchor, tag or second word.
+_PLAIN_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+#: Words YAML reads as something else than a text.
+_NO_TEXT = frozenset({"null", "true", "false", "yes", "no", "on", "off", "y", "n"})
+#: What opens a value that may go on below its line, and how such a value ends.
+_CLOSED_BY = {'"': '"', "'": "'", "[": "]", "{": "}"}
+#: ``type`` as the end of a key, wherever it stands. Space can stand between it and the quote
+#: that closes the key, and a comment can part it from its colon.
+_ANY_TYPE_KEY = re.compile(r"type\s*[\"']?(?:\s|#[^\n]*\n)*:")
+#: An anchor or an alias: with one, a key can be written without its letters.
+_ANCHOR_OR_ALIAS = re.compile(r"(?:^|[\s\[{,:?-])[&*][^\s,\[\]{}]")
+#: What YAML takes for the end of a line beside ``\n``.
+_OTHER_LINE_ENDS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _gives_one_plain_type(unread: str) -> bool:
+    """Whether the block *unread*, which YAML cannot read, still leaves no doubt about its
+    type (athenaeum#4576): an unquoted ``description:`` with ``: `` in it, say, above
+    ``type: concept``.
+
+    Only for a closed block of plain lines that says ``type:`` once in all, at the start of a
+    line, with one plain word. Anything that could say another type, or hide where a value
+    ends, leaves the block unread, and so private.
+    """
+    lines = [line.removesuffix("\r") for line in unread.lstrip().split("\n")]
+    ends = [n for n, line in enumerate(lines) if n and line.startswith("---")]
+    if lines[0] != "---" or not ends or lines[ends[0]] != "---":
+        return False
+    inner = lines[1 : ends[0]]
+    if _OTHER_LINE_ENDS.search("\n".join(inner)):
+        return False
+    folded = "".join(
+        char for char in unicodedata.normalize("NFKC", "\n".join(inner)) if not _is_invisible(char)
+    ).casefold()
+    # In any place and spelling, `entity_type` and a type inside another field included.
+    # A backslash can spell a key in a way this does not see.
+    if "\\" in folded or _ANCHOR_OR_ALIAS.search(folded) is not None:
+        return False
+    if len(_ANY_TYPE_KEY.findall(folded)) != 1:
+        return False
+    found = False
+    after_type = False
+    for line in inner:
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line[0] in " \t":
+            if after_type:
+                return False  # the value goes on
+            continue
+        field = _FIELD_LINE.fullmatch(line)
+        if field is None:
+            return False
+        name, value = field[1], (field[2] or "").rstrip(" ")
+        if value[:1] == "!":
+            return False  # a tag, before a value that may go on
+        closed_by = _CLOSED_BY.get(value[:1])
+        if closed_by is not None and (len(value) < 2 or not value.endswith(closed_by)):
+            return False
+        after_type = name == "type"
+        if after_type:
+            found = _PLAIN_TYPE.fullmatch(value) is not None and value.casefold() not in _NO_TEXT
+    if not found:
+        return False
+    # Another block below it may say more, or cannot be read either. It can have the end of
+    # this one as its start.
+    below = "\n".join(lines[ends[0] + 1 :])
+    return all(note_blocks(text) == ([], None) for text in (below, f"---\n{below}"))
+
+
 def declared_types(content: str) -> tuple[set[str], dict[str, Any], bool]:
-    """``(the types a note says it is, its frontmatter, whether that can be read)``."""
+    """``(the types a note says it is, its frontmatter, whether these are all its types)``.
+
+    The last is so when every block can be read, and for one that cannot but gives its type
+    beyond doubt (:func:`_gives_one_plain_type`)."""
     blocks, unread = note_blocks(content)
     found: set[str] = set()
     for block in blocks:
@@ -89,11 +163,12 @@ def declared_types(content: str) -> tuple[set[str], dict[str, Any], bool]:
                 found.update(_values(yaml.safe_load(value)))
             except yaml.YAMLError:
                 found.update(_values(value))
-    return found, meta if isinstance(meta, dict) else {}, unread is None
+    sure = unread is None or _gives_one_plain_type(unread)
+    return found, meta if isinstance(meta, dict) else {}, sure
 
 
 def raw_file_types(name: str, text: str) -> tuple[set[str], bool]:
-    """``(the types the raw file *name* with *text* gives, whether all of it can be read)``.
+    """``(the types the raw file *name* with *text* gives, whether it gives no other)``.
 
     The one answer for the compile, the screen that holds raw files out of commits, and the
     readers of raw files. *name* is the path below the raw folder; the start of a memory

@@ -1549,7 +1549,7 @@ def test_a_file_no_compile_takes_does_not_wait_and_doctor_names_the_page(
         "20240410T120000Z-aabbccd0.md",
         "list.txt",
     }
-    assert f"because wiki/{NEW} is" in _held(root)
+    assert f"kept in a private place: wiki/{NEW}" in _held(root)
 
 
 def test_the_record_of_a_batch_is_private(cache: Path) -> None:
