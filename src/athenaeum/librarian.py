@@ -3115,6 +3115,7 @@ class RunContext:
                 store,
                 raw_ref=ledger_ref(guard, raw.ref),
                 content=ledger_text(guard, raw.content),
+                note=raw.content,
                 stage=drops_mod.DROP_STAGE_OTHER,
                 reason=raw.not_asked,
                 run_id=run_id_var.get(),
@@ -9237,6 +9238,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                             _drops_store,
                                             raw_ref=_ni_ref,
                                             content=_ni_text,
+                                            note=raw.content,
                                             stage=drops_mod.DROP_STAGE_NEVER_INGEST,
                                             reason=result.skipped[-1]
                                             if result.skipped
