@@ -159,21 +159,48 @@ def refuse_folder(path: Path) -> None:
         raise QueueUnreadable(path.name, "a folder is in its place", fix=_A_FILE)
 
 
+#: What :func:`_stamp` said of each file the last time its text could be read.
+_READ_BEFORE: dict[Path, tuple[Any, ...]] = {}
+
+
+def _stamp(path: Path) -> tuple[Any, ...] | None:
+    """Changes when the file at *path* does, its permissions included; ``None`` when there is
+    no such file on disk."""
+    found = local.probe(path)
+    if not found.is_file or found.ctime_ns is None:
+        return None
+    return found.resolved, found.ino, found.size, found.mtime_ns, found.ctime_ns
+
+
 def problems_beside(path: Path) -> list[QueueUnreadable]:
     """Every file that cannot be read of the queue that the queue file *path* belongs to. A
-    folder that cannot be opened is a queue that cannot be read."""
+    folder that cannot be opened is a queue that cannot be read.
+
+    Asked before each change of the queue, so a file that could be read and has not changed
+    since is not read again: a pass over many answers would read every archive for each."""
     found = []
     try:
         with reading(path.name):
             files = storage.dir_view(path.parent).files
-            for name in QUEUE_FILES:
-                try:
-                    refuse_folder(path.parent / name)
-                except QueueUnreadable as exc:
-                    found.append(exc)
     except QueueUnreadable as exc:
         return [exc]
-    return [*found, *_problems(files)]
+    for name in QUEUE_FILES:
+        place = path.parent / name
+        try:
+            with reading(name):
+                refuse_folder(place)
+                stamp = _stamp(place)  # before the read, so a write in between is seen
+            if stamp is not None and _READ_BEFORE.get(place) == stamp:
+                continue
+            _READ_BEFORE.pop(place, None)
+            read_from(files, name)
+            if stamp is not None:
+                _READ_BEFORE[place] = stamp
+        except (FileNotFoundError, storage.NotFoundError, storage.BackendKeyError):
+            continue  # not there, or a location that has no queue
+        except QueueUnreadable as exc:
+            found.append(exc)
+    return found
 
 
 def problem_beside(path: Path) -> QueueUnreadable | None:
