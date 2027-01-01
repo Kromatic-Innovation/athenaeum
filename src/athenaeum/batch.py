@@ -92,6 +92,7 @@ from athenaeum.batch_transport import (
     execute_batch,
 )
 from athenaeum.compile_routing import (
+    PERSON_ENTITY_TYPE,
     classify_route,
     correspondent_from_raw,
     resolved_correspondent_uid,
@@ -117,6 +118,7 @@ from athenaeum.models import (
     EntityAction,
     EntityIndex,
     EscalationItem,
+    ProcessingResult,
     RawFile,
     TokenUsage,
     WikiEntity,
@@ -127,7 +129,7 @@ from athenaeum.models import (
     shown_name,
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
-from athenaeum.note_progress import note_finished, progress_of
+from athenaeum.note_progress import NoteProgress, note_finished, progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_labels import labelled
@@ -210,6 +212,7 @@ from athenaeum.structured_upsert import (
     STATUS_REFUSED,
     tier0_structured_upsert,
 )
+from athenaeum.tier0_marks import correspondent_may_be_open, record_correspondent_contact
 from athenaeum.tiers import (
     PREAMBLE_ONLY_WHY,
     TIER2_ADDRESS_RESOLVED_MARKER,
@@ -2487,7 +2490,9 @@ def process_batch_run(
             log.warning("  %s; the note stays in raw/", exc)
             st.failed = True
             continue
-        if not st.actions:
+        if not st.actions and not correspondent_may_be_open(
+            st.raw, wiki_res.store, wiki_res.location
+        ):
             log.info("  No actions needed for %s", st.raw.ref)
             st.done = True
 
@@ -3409,6 +3414,11 @@ def process_batch_run(
                     )
                     _shrunk.conflicting_claims = _kept
                     escalations.append(_shrunk)
+            _sender_index = (
+                excluded_indexes.get(wiki_res.store, resolved_config)
+                if correspondent_from_raw(st.raw).address
+                else None
+            )
             _route = classify_route(
                 correspondent_uid=resolved_correspondent_uid(
                     st.raw,
@@ -3416,9 +3426,7 @@ def process_batch_run(
                     store=wiki_res.store,
                     location=wiki_res.location,
                     config=resolved_config,
-                    excluded_index=excluded_indexes.get(wiki_res.store, resolved_config)
-                    if correspondent_from_raw(st.raw).address
-                    else None,
+                    excluded_index=_sender_index,
                 ),
                 pending_updates=pending_updates,
                 updated_uids=updated_uids,
@@ -3457,33 +3465,52 @@ def process_batch_run(
             # athenaeum#4562: and they are asked before any page is written, so that a
             # question that cannot be saved leaves every page as it was.
             progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
-            fresh = progress.unasked(escalations)
-            escalations = about_pages_to_come(fresh, new_entities)
-            if guard is not None:
-                escalations = guard.redact(escalations)
-                # The one question that stands for them may have been asked as well.
-                escalations = progress.unasked(escalations)
-            _asked = escalations
-            _demoted = sum(1 for _e in escalations if _e.conflict_type == "oversize_log_demote")
-            if escalations:
-                escalations = for_the_public_queue(
-                    parent_store,
-                    resolved_config,
-                    escalations,
-                    note=st.raw.ref,
-                    made=[*st.created, *new_entities],
-                    changed=[*st.updated_uids, *updated_uids],
-                    private_names=st.private_names | set(_private_names),
-                    index=index,
-                    location=location,
+
+            def _ask(
+                items: list[EscalationItem],
+                to_come: Sequence[WikiEntity] = (),
+                *,
+                st: _FileState = st,
+                guard: NoteGuard | None = guard,
+                progress: NoteProgress = progress,
+                made: list[WikiEntity] = new_entities,
+                changed: list[str] = updated_uids,
+                private: set[str] = st.private_names | set(_private_names),
+            ) -> int:
+                """Ask those of *items* that no earlier run asked. Returns how many. The
+                pages of *to_come* are not written yet."""
+                fresh = progress.unasked(items)
+                asked = about_pages_to_come(fresh, to_come)
+                if guard is not None:
+                    # The one question that stands for them may have been asked as well.
+                    asked = progress.unasked(guard.redact(asked))
+                items = asked
+                if items:
+                    items = for_the_public_queue(
+                        parent_store,
+                        resolved_config,
+                        items,
+                        note=st.raw.ref,
+                        made=[*st.created, *made],
+                        changed=[*st.updated_uids, *changed],
+                        private_names=private,
+                        index=index,
+                        location=location,
+                    )
+                    tier4_escalate(
+                        items,
+                        wiki_dir / "_pending_questions.md",
+                        config=resolved_config,
+                        store=parent_store,
+                    )
+                progress.asked([*fresh, *asked], items, private=items != asked)
+                # athenaeum#1248: counted by conflict_type, as on the synchronous transport.
+                result.oversize_log_demoted += sum(
+                    1 for item in asked if item.conflict_type == "oversize_log_demote"
                 )
-                tier4_escalate(
-                    escalations,
-                    wiki_dir / "_pending_questions.md",
-                    config=resolved_config,
-                    store=parent_store,
-                )
-            progress.asked([*fresh, *_asked], escalations, private=escalations != _asked)
+                return len(items)
+
+            _asked = _ask(escalations, new_entities)
 
             # All calls for this file succeeded — apply writes (updates
             # first, then creates, matching the synchronous order).
@@ -3662,20 +3689,36 @@ def process_batch_run(
                 else:  # athenaeum#3174: a vault page's title and file name are not logged
                     log.info("  Created: 1 page in vault %s", _create_vault)
 
+            # athenaeum#4588: the address of the note's sender, as on the synchronous path.
+            _sender = ProcessingResult(st.raw)
+            _late: list[EscalationItem] = []
+            record_correspondent_contact(
+                _sender,
+                raw=st.raw,
+                created_people=[
+                    e for e in written_entities
+                    if str(e.type).strip().casefold() == PERSON_ENTITY_TYPE
+                ],
+                escalations=_late,
+                store=wiki_res.store,
+                location=wiki_res.location,
+                knowledge_store=parent_store,
+                index=index,
+                config=resolved_config,
+                excluded_index=_sender_index,
+            )
+            st.handled_no_op |= _sender.handled_no_op
+            if _sender.retain_raw:
+                st.retain_raw = True
+                result.refused.append(st.raw)
+            _asked += _ask(_late)
+
             result.created += len(written_entities)
             # Issue athenaeum#1949: a refused misroute is never counted as an
             # update — it never reached disk, same posture as the synchronous
             # transport's `result.updated` exclusion.
             result.updated += len(_applied_updated_uids) + len(st.updated_uids)
-            result.escalated += len(escalations)
-            # Issue athenaeum#1248: derived from `escalations` by conflict_type,
-            # mirroring athenaeum.compile_file._apply_tier3_results on the
-            # synchronous transport — covers BOTH this file's batched merge_ids
-            # escalations and its finalize-time sync_merges escalations, since
-            # both were folded into the same `escalations` list above. Issue
-            # athenaeum#2550 removed the sibling oversize_suppressed/
-            # oversize_split counting that used to sit here.
-            result.oversize_log_demoted += _demoted
+            result.escalated += _asked
             result.skipped += len(st.skipped)
             if _private_exists:
                 result.kept_notes[st.raw.ref] = (

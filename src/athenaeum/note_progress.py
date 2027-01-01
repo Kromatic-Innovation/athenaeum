@@ -5,7 +5,8 @@
 A note's questions are asked, its pages written one after the other, and its raw file is
 removed last. When something fails or the process ends on the way, the note stays in
 ``raw/`` and a later run compiles all of it again. ``wiki/_note_progress.json`` has an entry
-for each such note: the lines it added to each page, and the questions it asked.
+for each such note: the lines it added to each page, which pages it made, and the questions
+it asked.
 
 **An entry is only a hint where to look.** A page has the note's text when every line the
 note added is on it now, and a question was asked when it is in the queue or its archive now.
@@ -70,7 +71,8 @@ _FOOTNOTE = re.compile(r"\[\^[^\]\s]+\]:?")
 #: Hashes are written in letters, so that no detector takes their digits for a number.
 _LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
-#: ``{key of the note: {"q <question>": [blocks], "p <page>": [lines]}}``, all hashes.
+#: ``{key of the note: {"q <question>": [blocks], "p <page>": [lines], "m <page>": []}}``, all
+#: hashes; "m" is for a page the note made.
 _Entries = dict[str, dict[str, list[str]]]
 
 
@@ -186,6 +188,7 @@ class NoteProgress:
         #: What earlier runs did. What this one does is for the next.
         self._before = _joined(*self._did)
         self._had: Counter[str] = Counter()
+        self._makes = False
         self._blocks: set[str] = set()
 
     def _mark(self, *parts: str) -> str:
@@ -224,6 +227,15 @@ class NoteProgress:
         added = self._before.get(self._page(path, text)) if text is not None else None
         return bool(added) and self._marks(_lines(text)).issuperset(added or ())
 
+    @property
+    def made_pages(self) -> bool:
+        """Whether an earlier run made a page from this note."""
+        return any(what.startswith("m ") for what in self._before)
+
+    def made(self, uid: str) -> bool:
+        """Whether an earlier run made the page *uid* from this note."""
+        return f"m {self._mark('page', uid)}" in self._before
+
     def _marks(self, lines: Iterable[str]) -> set[str]:
         return {self._mark("line", line) for line in lines}
 
@@ -234,7 +246,8 @@ class NoteProgress:
 
     def writing(self, path: Path, text: str) -> None:
         """The note is about to write *text* to the page at *path*."""
-        self._had = _lines(_read(path))
+        before = _read(path)
+        self._makes, self._had = before is None, _lines(before)
         self._note_page(path, text)
 
     def wrote(self, path: Path) -> None:
@@ -252,9 +265,11 @@ class NoteProgress:
             for line in more
             if not line.startswith("#") and any(map(str.isalnum, line)) and line not in self._had
         ]
+        page = self._page(path, text)
+        if self._makes:
+            self._put((), [f"m{page[1:]}"], private=self._outside(path))
         if more:
-            added = self._marks(telling or more)
-            self._put(added, [self._page(path, text)], private=self._outside(path))
+            self._put(self._marks(telling or more), [page], private=self._outside(path))
 
     def _outside(self, path: Path) -> bool:
         """Whether *path* is no page of the wiki the note is compiled into."""

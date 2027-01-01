@@ -823,7 +823,7 @@ class TestAmbiguityIsPreserved:
     def test_a_surface_write_that_raises_never_fails_the_compile(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
-        """Fail-open: the wiki writes have already landed, so this cannot raise."""
+        """The wiki writes have already landed, so this does not raise."""
 
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("contacts surface is read-only")
@@ -842,6 +842,8 @@ class TestAmbiguityIsPreserved:
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert (knowledge / "wiki" / result.created[0].filename).is_file()  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
+        # The note is kept for the next run (athenaeum#4588).
+        assert result.retain_raw  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------

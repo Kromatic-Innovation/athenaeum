@@ -254,9 +254,9 @@ def hold_for_private_page(
     strict = not apart and raw is not None and declared_location(raw.content, config) is not None
     if (strict and escalations) or any(item.entity_name in private for item in escalations):
         return PAGE_FAILED
-    # Only the transport with *constraints* records the address of a correspondent, and it
-    # may ask about it after the pages are written. Whether it will is not known yet.
-    if escalations or (constraints and correspondent_from_raw(raw).address):
+    # The address of a correspondent is recorded once the person has a page, and only then is
+    # it known whether there is a question about it.
+    if escalations or correspondent_from_raw(raw).address:
         queue_file.require_to_ask(None if raw is None else raw.ref)
     for entity in entities:
         try:

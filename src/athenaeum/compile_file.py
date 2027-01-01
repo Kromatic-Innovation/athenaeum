@@ -14,7 +14,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar, cast
@@ -113,7 +113,11 @@ from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPL
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
 from athenaeum.stuck_ledger import PRIVATE_PAGE_EXISTS, PRIVATE_STORE_AWAY
-from athenaeum.tier0_marks import record_correspondent_contact, tier0_marks
+from athenaeum.tier0_marks import (
+    correspondent_may_be_open,
+    record_correspondent_contact,
+    tier0_marks,
+)
 from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
@@ -459,10 +463,13 @@ def _apply_tier3_results(
 
     progress = None if raw is None else progress_of(raw, _wres.store, _wres.location)
 
-    def _ask(items: list[EscalationItem]) -> list[EscalationItem]:
-        """Tier 4: put those of *items* in the queue that no earlier run asked."""
+    def _ask(
+        items: list[EscalationItem], to_come: Sequence[WikiEntity] = ()
+    ) -> list[EscalationItem]:
+        """Tier 4: put those of *items* in the queue that no earlier run asked. The pages of
+        *to_come* are not written yet."""
         fresh = items if progress is None else progress.unasked(items)
-        asked = about_pages_to_come(fresh, new_entities)
+        asked = about_pages_to_come(fresh, to_come)
         if guard is not None:  # their text goes on the card (athenaeum#4490)
             asked = guard.redact(asked)
             if progress is not None:  # the one question that stands for them
@@ -495,7 +502,7 @@ def _apply_tier3_results(
 
     # athenaeum#4490, athenaeum#4562: before any page is written, so that a card or a
     # question that cannot be saved leaves every page as it was.
-    escalations = _ask(escalations)
+    escalations = _ask(escalations, new_entities)
 
     _admitted_updated_uids: list[str] = []
     _uids_from_before: list[str] = []
@@ -1687,7 +1694,11 @@ def process_one(
             result.person_hint_decisions = sorted(
                 (uid, tier, verdict) for uid, (tier, verdict) in hint_decisions.items()
             )
-            if address_escalations or incoming_handles:
+            if (
+                address_escalations
+                or incoming_handles
+                or correspondent_may_be_open(raw, _wres.store, _wres.location)
+            ):
                 # Issue athenaeum#1126: the raw file is unlinked after this run
                 # regardless of outcome (below, on the write path) — if the ONLY
                 # classification for this file was a declined address, the

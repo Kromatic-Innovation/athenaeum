@@ -42,7 +42,11 @@ from athenaeum.compile_routing import (
 )
 from athenaeum.contact_patterns import HardBounceFact
 from athenaeum.intake import Tier0Outcome
-from athenaeum.intake_destination import page_is_private, private_place_of_page
+from athenaeum.intake_destination import (
+    destination_for_new_entity,
+    page_is_private,
+    private_place_of_page,
+)
 from athenaeum.models import (
     EntityIndex,
     EscalationItem,
@@ -52,6 +56,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.note_progress import progress_of
 from athenaeum.note_rights import NOT_LOOKED_UP, rights_of
 from athenaeum.page_names import page_uid
 from athenaeum.person_registry import PERSON_TYPE, PersonRegistry
@@ -74,6 +79,7 @@ from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
     MISSING,
     DiscardedPlacement,
+    PageLocator,
     ReadOnlySurfaceError,
     note_discard,
     off_page_fields,
@@ -1067,6 +1073,49 @@ def _correspondent_question(raw: RawFile, ref: CorrespondentRef) -> EscalationIt
     )
 
 
+def correspondent_may_be_open(
+    raw: RawFile, store: _storage.StorageFacade, location: str | None = None
+) -> bool:
+    """Whether *raw* names its correspondent, and an earlier run made a page from it and then
+    failed or ended (athenaeum#4588). That run may not have come to the address, so the note is
+    not done when there is nothing else to do for it."""
+    if not correspondent_from_raw(raw).address:
+        return False
+    return progress_of(raw, store, location).made_pages
+
+
+def _people_made_before(
+    raw: RawFile,
+    index: EntityIndex,
+    store: _storage.StorageFacade,
+    location: str | None,
+    knowledge_store: _storage.StorageFacade,
+    config: dict[str, object] | None,
+) -> list[WikiEntity]:
+    """The people whose pages earlier runs made from *raw*. For this run these pages are there
+    already, in the wiki or, out of the index, in a private place."""
+    if not correspondent_may_be_open(raw, store, location):
+        return []
+    progress = progress_of(raw, store, location)
+    dest = destination_for_new_entity(
+        WikiEntity(uid="", type=PERSON_TYPE, name=""), config, knowledge_store
+    )
+    reader = _storage.content_reader_for(root_arg(knowledge_store, "knowledge_root"), config)
+    paths = [p for uid, _, p in index.pages_of_type(PERSON_TYPE) if progress.made(uid)]
+    for folder in {*dest.whole_pages, *([dest.root] if dest.vault is not None else [])}:
+        paths += [path for _, path in PageLocator(folder, reader=reader).iter_pages()]
+    people = []
+    for path in paths:
+        meta = parse_frontmatter(read_text(path))[0] if path_exists(path) else {}
+        uid, kind = str(meta.get("uid") or ""), str(meta.get("type") or "")
+        if progress.made(uid) and kind.strip().casefold() == PERSON_TYPE:
+            aliases = meta.get("aliases")
+            named = [str(a) for a in aliases] if isinstance(aliases, list) else []
+            name = str(meta.get("name") or "")
+            people.append(WikiEntity(uid=uid, type=PERSON_TYPE, name=name, aliases=named))
+    return people
+
+
 def record_correspondent_contact(
     result: ProcessingResult,
     *,
@@ -1080,7 +1129,8 @@ def record_correspondent_contact(
     location: str | None = None,
     knowledge_store: _storage.StorageFacade | None = None,
 ) -> None:
-    """Record the correspondent's address on a page this compile just created.
+    """Record the correspondent's address on a page this compile just created, or an earlier
+    run of the same note that did not finish (:func:`_people_made_before`).
 
     Closes the half of athenaeum#859/#884 that was never built (issue
     athenaeum#1948). That design put the ``email -> contact record -> uid ->
@@ -1134,9 +1184,9 @@ def record_correspondent_contact(
     description and its ``entity_name`` — never the raw value, because
     ``_pending_questions.md`` lives in the wiki.
 
-    Fail-open, like every other observability/annotation write on this path: a
-    surface write that raises is logged and swallowed, never allowed to fail a
-    compile whose wiki writes have already landed. The step-1 resolve call
+    A surface write that raises does not fail a compile whose wiki writes have already
+    landed: it is logged, and the note is kept (``result.retain_raw``), so that the next run
+    records the address (athenaeum#4588). The step-1 resolve call
     below is wrapped the same way even though
     :func:`~athenaeum.compile_routing.resolve_correspondent_page` already
     catches internally — belt and suspenders, since this function must never
@@ -1163,11 +1213,12 @@ def record_correspondent_contact(
     ref = correspondent_from_raw(raw)
     if not ref.address:
         return
-
-    if not rights_of(raw).may_read():
-        if created_people:
-            escalations.append(_correspondent_question(raw, ref))
-        return
+    before: list[WikiEntity] = []
+    if store is not None and identity_store is not None:
+        before = _people_made_before(raw, index, store, location, identity_store, config)
+        # So that the note is not taken for a dropped one.
+        result.handled_no_op |= correspondent_may_be_open(raw, store, location)
+        created_people = [*before, *created_people]
 
     masked = mask_contact_address(ref.address)
 
@@ -1202,6 +1253,14 @@ def record_correspondent_contact(
                 ),
             )
         escalations.append(item)
+
+    if not rights_of(raw).may_read():
+        question = _correspondent_question(raw, ref)
+        if before:  # the caller knows the places of the pages of this run only
+            ask(question, "the writer of the note may not read contact details")
+        elif created_people:
+            escalations.append(question)
+        return
 
     resolved_page: Path | None = None
     try:
@@ -1378,6 +1437,8 @@ def record_correspondent_contact(
             raw.ref,
             exc_info=True,
         )
+        result.retain_raw = result.refused_otherwise = True
+        result.skipped.append("correspondent-address-not-recorded")
         return
 
     if written.outcome == OBSERVED_CONTACT_OTHER_ENTITY:
