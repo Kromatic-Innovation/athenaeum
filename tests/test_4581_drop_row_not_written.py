@@ -102,6 +102,28 @@ def test_a_note_of_which_a_part_was_left_out_stays_too(
 
 
 @both
+def test_the_next_run_adds_no_text_twice_to_the_page_of_such_a_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """Its page is written before its row."""
+    root = seed_policy(tmp_path)
+    (root / "athenaeum.yaml").write_text(SETTINGS, encoding="utf-8")
+    mixed = root / "raw" / "sessions" / "20260101T120000Z-aabbccd0.md"
+    mixed.write_text(PERSONAL + WORK, encoding="utf-8")
+    _clean_env(monkeypatch)
+    monkeypatch.setattr(librarian, "NAME_MODEL_WAITS", 0)
+    client = _FakeClient(_scripted_responder, allow_sync=True)
+    monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    with monkeypatch.context() as patch:
+        _fail_first(patch)
+        assert run(_store_over(root), batch_mode=batch) == 1
+    assert run(_store_over(root), batch_mode=batch) == 0
+    assert _notes(root) == []
+    [page] = [p for p in (root / "wiki").glob("*.md") if not p.name.startswith("_")]
+    assert page.read_text(encoding="utf-8").count("Runs the platform team.") == 1
+
+
+@both
 def test_the_row_about_a_request_nobody_was_asked_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
