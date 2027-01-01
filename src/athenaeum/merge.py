@@ -139,6 +139,7 @@ from athenaeum.page_names import (
     repeatable_id,
     with_cut_values,
 )
+from athenaeum.page_text import FENCE_RE, advance_fence
 from athenaeum.pii_attribution import AttributionContext, build_attribution_context
 from athenaeum.privacy_decide import (
     UndecidedText,
@@ -926,6 +927,68 @@ _VALUE_MAX = 80
 _SENTENCE_END_RE = re.compile(r"[.!?]\s+[A-Z]")  # no value goes on past one
 
 
+_FOOTNOTE_RE = re.compile(r"(?m)^\[\^[^\[\]\n]*\]:.*$|\[\^[^\[\]\n]*\]")
+_HEADING_RE = re.compile(r"(?m)^#.*$")
+
+
+def _said(text: str) -> str:
+    """*text* of a section without its headings, comments and footnotes.
+
+    A code block keeps its ``#`` lines and comments. One that is never closed goes on to
+    the end and keeps the ``#`` lines alone: what a page adds behind the notes follows it.
+    One pass over the lines; no mark is looked for twice.
+    """
+    lines = text.splitlines(keepends=True)
+    # The longest run that closes a fence of each kind, at a line or behind it.
+    closes = [{"`": 0, "~": 0}]
+    for line in reversed(lines):
+        runs = closes[-1]
+        mark = FENCE_RE.match(line.rstrip("\r\n"))
+        if mark is not None and not mark[2].strip() and len(mark[1]) > runs[mark[1][0]]:
+            runs = {**runs, mark[1][0]: len(mark[1])}
+        closes.append(runs)
+    closes.reverse()
+    ends = [at for at, line in enumerate(lines) if "-->" in line]
+    last_end = ends[-1] if ends else -1
+
+    out: list[str] = []
+    prose: list[str] = []
+    fence: tuple[str, int] | None = None
+    closed = commented = False
+    for at, line in enumerate(lines):
+        if fence is None or not closed:
+            line, commented = _without_comments(line, commented, more=last_end > at)
+        was = fence
+        if not commented:
+            fence = advance_fence(line, fence)
+        if was is None and fence is not None:
+            closed = closes[at + 1][fence[0]] >= fence[1]
+        if was is None and fence is None:
+            prose.append(line)
+            continue
+        out += [_HEADING_RE.sub("", "".join(prose)), line]
+        prose = []
+    return _FOOTNOTE_RE.sub("", "".join([*out, _HEADING_RE.sub("", "".join(prose))]))
+
+
+def _without_comments(line: str, commented: bool, *, more: bool) -> tuple[str, bool]:
+    """*line* without the comments in it, and whether one goes on behind it. *commented*: one
+    was open before it. *more*: a later line ends a comment; one that nothing ends is text."""
+    kept: list[str] = []
+    at = 0
+    while True:
+        if commented:
+            end = line.find("-->", at)
+            if end < 0:
+                return "".join(kept), True
+            at, commented = end + 3, False
+        start = line.find("<!--", at)
+        if start < 0 or (line.find("-->", start + 4) < 0 and not more):
+            return "".join([*kept, line[at:]]), False
+        kept.append(line[at:start])
+        at, commented = start + 4, True
+
+
 def _page_sections(body: str) -> dict[str, list[str]]:
     """The paragraphs of each member's section of *body*, by the section's header."""
     sections: dict[str, list[str]] = {}
@@ -933,11 +996,7 @@ def _page_sections(body: str) -> dict[str, list[str]]:
         if not chunk.startswith(_SECTION_START):
             continue
         header, _, text = chunk.partition("\n")
-        # Footnote definitions and comments end at their line; a heading is one line.
-        text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-        text = re.sub(r"(?m)^(?:\[\^[^\[\]\n]*\]:|#).*$|\[\^[^\[\]\n]*\]", "", text)
-        text = re.sub(r"\[\[[^\[\]\n]*\]\]", "[[]]", text)  # a fold elsewhere repoints links
-        paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", text))
+        paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", _said(text)))
         # Memories whose file names were cut out share one heading.
         sections.setdefault(header.rstrip(), []).extend(p for p in paragraphs if p)
     return sections
@@ -975,18 +1034,74 @@ def _is_filled(pieces: list[str], plain: str) -> bool:
     return True
 
 
-def _same(one: str, other: str) -> bool:
-    """Whether *other* is *one* with values put in as pointers, or back.
+#: So many times the length of the texts are read to pair them; then they count as changed.
+_PAIRING_READS = 20
 
-    Two texts that both have pointers are compared as they stand.
+
+def _whole_words(pieces: list[str]) -> list[str]:
+    """The words of *pieces* no value can be a part of."""
+    words: list[str] = []
+    for at, piece in enumerate(pieces):
+        found = piece.split()
+        if at and not piece[:1].isspace():
+            found = found[1:]
+        if at < len(pieces) - 1 and not piece[-1:].isspace():
+            found = found[:-1]
+        words += found
+    return words
+
+
+def _pairs(marked: dict[str, list[str]], plain: list[str]) -> dict[str, str]:
+    """For each text, one of the other side that is the same with values put in as pointers.
+
+    *marked* are the texts with pointers, with their pieces. A text with none is left out.
+    Each is looked up by the word of it that the fewest texts of *plain* have. The reading is
+    bounded (:data:`_PAIRING_READS`), so texts made of the same words can be left out too.
     """
-    if one == other:
-        return True
-    for marked, plain in ((one, other), (other, one)):
-        pieces = _split_at_stand_ins(marked)
-        if len(pieces) > 1 and len(_split_at_stand_ins(plain)) == 1:
-            return _is_filled(pieces, plain)
-    return False
+    having: dict[str, list[str]] = {"": plain}
+    for text in plain:
+        for word in dict.fromkeys(text.split()):
+            having.setdefault(word, []).append(text)
+    left = _PAIRING_READS * sum(map(len, [*marked, *plain]))
+    found: dict[str, str] = {}
+    by_word: dict[str, list[str]] = {}
+    for text, pieces in marked.items():
+        word = min(_whole_words(pieces), key=lambda w: len(having.get(w, ())), default="")
+        by_word.setdefault(word, []).append(text)
+        for other in having.get(word, ()):
+            left -= len(other)
+            if left < 0:
+                return found
+            if _is_filled(pieces, other):
+                found[text] = other
+                found.setdefault(other, text)
+                break
+    for text in plain:
+        candidates = () if text in found else ("", *dict.fromkeys(text.split()))
+        for other in (t for word in candidates for t in by_word.get(word, ())):
+            left -= len(text)
+            if left < 0:
+                return found
+            if _is_filled(marked[other], text):
+                found[text] = other
+                break
+    return found
+
+
+def _paired(ones: Iterable[str], others: Iterable[str]) -> dict[str, str]:
+    """For each text of *ones* and *others*, the text of the other side that is the same with
+    values put in as pointers, or back. Two texts that both have pointers are no pair."""
+    found: dict[str, str] = {}
+    sides = [
+        {text: _split_at_stand_ins(text) for text in dict.fromkeys(texts)}
+        for texts in (ones, others)
+    ]
+    for with_marks, without in (sides, sides[::-1]):
+        marked = {text: pieces for text, pieces in with_marks.items() if len(pieces) > 1}
+        plain = [text for text, pieces in without.items() if len(pieces) == 1]
+        if marked and plain:
+            found.update(_pairs(marked, plain))
+    return found
 
 
 def _edited_sections(old: str, new: str) -> set[str]:
@@ -999,17 +1114,15 @@ def _edited_sections(old: str, new: str) -> set[str]:
     before, after = _page_sections(old), _page_sections(new)
     all_before = {p for paragraphs in before.values() for p in paragraphs}
     all_after = {p for paragraphs in after.values() for p in paragraphs}
+    renamed = _paired((h for h in before if h not in after), (h for h in after if h not in before))
     edited = set()
     for header, paragraphs in after.items():
-        shown = next((h for h in before if _same(h, header)), "")
+        shown = header if header in before else renamed.get(header, "")
         gone = [p for p in before.get(shown, ()) if p not in all_after]
         come = [p for p in paragraphs if p not in all_before]
-        if (
-            (not shown and not paragraphs)  # only a heading to go by
-            or any(not any(_same(p, q) for q in gone) for p in come)
-            or any(not any(_same(p, q) for q in come) for p in gone)
-        ):
-            edited.add(header)
+        same = _paired(gone, come) if gone and come else {}
+        if (not shown and not paragraphs) or any(p not in same for p in (*gone, *come)):
+            edited.add(header)  # with no paragraph there is only the heading to go by
     return edited
 
 

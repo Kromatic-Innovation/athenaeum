@@ -25,6 +25,7 @@ from athenaeum.comparator import widen_dimension
 from athenaeum.dimensions import build_registry
 from athenaeum.init import init_knowledge_dir
 from athenaeum.intake import discover_auto_memory_files
+from athenaeum.merge_resolution import rewrite_inbound_wikilinks
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.storage.markers import pointer_text
@@ -258,7 +259,20 @@ def _pointer(n: int) -> str:
         ("Ring " + _pointer(12) + " now.", "Ring 555-010-0177 now.", False),
         ("Ship it.[^src-1]", "Ship it.[^src-2]\n\n[^src-2]: a note", False),
         ("Ship it.\n\n<!-- checked -->", "## Plan\n\nShip   it.", False),
-        ("See [[old-page]].", "See [[new-page]].", False),  # repointed by a fold
+        ("Owner this week: [[alice]].", "Owner this week: [[bob]].", True),
+        ("Owner: [[alice|her]].", "Owner: [[bob|her]].", True),
+        ("Owner: [[alice]].", "Owner:  [[alice]].", False),
+        ("```sh\n# port 80\nrun\n```", "```sh\n# port 81\nrun\n```", True),
+        ("~~~\n\n# a\n\n~~~", "~~~\n\n# b\n\n~~~", True),
+        ("````\n```\n# a\n```\n````", "````\n```\n# b\n```\n````", True),
+        ("```\nrun\n# a", "```\nrun\n# b", True),  # never closed
+        ("```html\n<!--\n# a\n-->\n```", "```html\n<!--\n# b\n-->\n```", True),
+        ("```\n# a\n```", "# Plan\n\n```\n# a\n```\n\n# End", False),
+        ("Go.\n\n<!--\n```\n-->\n\n# a", "Go.\n\n<!--\n```\n-->\n\n# b", False),
+        ("```\nrun\n```\n\n# a", "```\nrun\n```\n\n# b", False),
+        ("```\nrun.\n", "```\nrun.[^src-1]\n\n[^src-1]: a note", False),
+        ("Go <!-- a --> on.", "Go <!-- b\n\nc --> on.", False),
+        ("Go <!-- a", "Go <!-- b", True),
         ("Ship it on Monday.", "Ship it on Tuesday.", True),
     ],
 )
@@ -333,6 +347,127 @@ def test_many_pointers_are_compared_quickly(tail: str) -> None:
         assert bool(merge_mod._edited_sections(one, other + tail)) is bool(tail)
 
     assert time.monotonic() - started < 5
+
+
+def _sections(*texts: str) -> str:
+    return "\n\n".join(f"## From `scope/note_{n}.md`\n\n{t}" for n, t in enumerate(texts))
+
+
+_SHAPES = {
+    "numbered": lambda n, value: f"Step {n}: ring {value} now.",
+    "alike": lambda n, value: f"Ring {value} now.",
+    "value first": lambda n, value: f"{value} is number {n}.",
+    "nothing else": lambda n, value: f"{value}",
+}
+
+
+@pytest.mark.parametrize("shape", _SHAPES.values(), ids=list(_SHAPES))
+@pytest.mark.parametrize("edit", [False, True], ids=["same", "edited"])
+def test_a_comparison_takes_steps_in_proportion_to_the_note(
+    monkeypatch: pytest.MonkeyPatch, shape: Any, edit: bool
+) -> None:
+    """Each paragraph has a value that became a pointer; the order of them is no edit."""
+    steps = [0]
+    compare = merge_mod._is_filled
+
+    def counted(pieces: list[str], plain: str) -> bool:
+        steps[0] += 1
+        return compare(pieces, plain)
+
+    monkeypatch.setattr(merge_mod, "_is_filled", counted)
+    for count in (100, 1000):
+        steps[0] = 0
+        plain = [shape(n, f"555-010-{n:04d}") for n in range(count)]
+        marked = [shape(n, _pointer(n)) for n in range(count)]
+        marked = marked[count // 2 :] + marked[: count // 2]
+        marked += ["The meeting moved."] if edit else []
+        for one, other in ((plain, marked), (marked, plain)):
+            old, new = (_sections("\n\n".join(texts)) for texts in (one, other))
+            assert bool(merge_mod._edited_sections(old, new)) is edit
+        assert steps[0] <= 8 * count
+
+
+def test_a_text_made_to_be_slow_counts_as_an_edit_and_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = [0]
+    compare = merge_mod._is_filled
+
+    def counted(pieces: list[str], plain: str) -> bool:
+        steps[0] += len(plain)
+        return compare(pieces, plain)
+
+    monkeypatch.setattr(merge_mod, "_is_filled", counted)
+    # Every whole word is in every paragraph, and the one that fits is looked at last.
+    count = 2000
+    plain = [f"call x555-010-0177-{n}" for n in range(count)]
+    marked = [f"call x{_pointer(n)}-{n}" for n in reversed(range(count))]
+    old, new = _sections("\n\n".join(plain)), _sections("\n\n".join(marked))
+
+    assert merge_mod._edited_sections(old, new)
+    assert steps[0] <= 100 * (len(old) + len(new))
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("<!-- " * 20_000, "<!-- " * 20_000 + "x"),
+        ("<!-- a -->" * 20_000 + "a", "<!-- a -->" * 20_000 + "b"),
+        ("<!--\n" * 20_000 + "a", "<!--\n" * 20_000 + "b"),
+        ("".join(f"{'`' * n}\n" for n in range(400, 2, -1)), "a"),
+        ("```\n" * 20_000 + "a", "```\n" * 20_000 + "b"),
+        ("\n " * 20_000 + "a", "\n " * 20_000 + "b"),
+    ],
+    ids=["unclosed", "one line", "lines", "fences", "many fences", "blank"],
+)
+def test_odd_marks_are_read_quickly(old: str, new: str) -> None:
+    started = time.monotonic()
+
+    assert merge_mod._edited_sections(_sections(old), _sections(new))
+
+    assert time.monotonic() - started < 10  # more than 30 s before (athenaeum#4544)
+
+
+def test_many_renamed_sections_are_compared_quickly() -> None:
+    def page(name: str) -> str:
+        return "\n\n".join(
+            f"## From `scope/{name.format(_pointer(n))}_{n}.md`\n\nText {n}." for n in range(3000)
+        )
+
+    started = time.monotonic()
+    old, new = page("old_{}"), page("new")
+    assert not merge_mod._edited_sections(old, new)
+    assert time.monotonic() - started < 10
+
+
+def test_a_link_repointed_by_a_fold_moves_the_date_once(tmp_path: Path) -> None:
+    """The fold writes the new name on the compiled page; the note keeps the old one."""
+    _weekly(tmp_path, "Owner this week: [[alice]].")
+    assert _compile(tmp_path, [A], date(2026, 6, 1)) == "2026-06-08"
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    assert rewrite_inbound_wikilinks(store, ["alice"], "alice-liddell") == 1
+    assert "[[alice-liddell]]" in _page(tmp_path).read_text(encoding="utf-8")
+
+    assert _compile(tmp_path, [A], date(2026, 6, 3)) == "2026-06-10"
+    for day in (4, 5, 9):
+        assert _compile(tmp_path, [A], date(2026, 6, day)) == "2026-06-10", day
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("Owner this week: [[alice]].", "Owner this week: [[bob]]."),
+        ("```sh\n# port 80\n```", "```sh\n# port 81\n```"),
+    ],
+)
+def test_a_changed_link_or_code_comment_moves_the_date(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    _weekly(tmp_path, old)
+    assert _compile(tmp_path, [A], date(2026, 6, 1)) == "2026-06-08"
+    _weekly(tmp_path, new)
+    for day in (3, 5):
+        assert _compile(tmp_path, [A], date(2026, 6, day)) == "2026-06-10", day
 
 
 @pytest.mark.parametrize(
