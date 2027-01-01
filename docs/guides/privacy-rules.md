@@ -707,6 +707,9 @@ on that page, and so whose the address is.**
   first in the digest, one at a time. `keep it` marks that person's page `do_not_email`, with
   the reason and the date. When nobody has the address, answer with the name of the person's
   page.
+- A note of your own that asks this about one address marks the page with that address as its
+  name or alias, or the page whose `uid` it gives. When there is none, and nothing else is asked
+  about the note, you get the same question.
 - A note that asks this and names several addresses is one question too, whoever wrote it. It
   says how many addresses there are, and the listing says whose they are, in the order of the
   note. The request may not be about all of them ("Do not email Ann, write to Bob instead"), so

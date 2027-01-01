@@ -535,8 +535,9 @@ def address_owner(
     question: str, store: storage.StorageFacade, *, location: str | None = None, note: str = ""
 ) -> str:
     """Whose the address is that *question* was asked about without looking it up
-    (:mod:`athenaeum.note_rights`): the page's name and uid, ``"nobody"``, or ``""`` for any
-    other question, and for a caller of *store* who may not read the address.
+    (:mod:`athenaeum.note_rights`), or that is not to be emailed: the page's name and uid,
+    ``"nobody"``, or ``""`` for any other question, and for a caller of *store* who may not
+    read the address.
 
     For a request not to be emailed that names several addresses, of each in *note*, the text
     the question keeps.
@@ -546,7 +547,7 @@ def address_owner(
         addresses = dict.fromkeys(a.lower() for a in contact_patterns.find_inline_emails(body))
         whose = [_whose(address, store, location) for address in addresses]
         return f"in the order of the note: {'; '.join(whose)}" if whose else ""
-    if NOT_LOOKED_UP not in question:
+    if NOT_LOOKED_UP not in question and not question.startswith(OPT_OUT):
         return ""
     return _whose(question.partition(NOT_LOOKED_UP)[0], store, location)
 

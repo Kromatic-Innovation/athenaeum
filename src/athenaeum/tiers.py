@@ -1151,8 +1151,9 @@ def address_questions(
 ) -> list[EscalationItem]:
     """The questions for the statements of *raw* whose subject is an address in *declined*.
 
-    Without *look_up* a request not to be emailed is always asked about, also when the
-    classifier found nothing in the note or somebody else. So is one in a note that names
+    A request not to be emailed gets here when no page could be marked for it. Without
+    *look_up* it is always asked about, also when the classifier found nothing in the note or
+    somebody else; with it, when no other question has the note. So is one in a note that names
     several addresses, whoever wrote it: one question for the note, since which of them the
     request is about is for the owner to say (athenaeum#4553).
     """
@@ -1165,9 +1166,11 @@ def address_questions(
         more = re.search(r"\w", body.replace(request.reason, "", 1)) is not None
         rest = statements if look_up and more else []
         return [_question_about_several(len(request.addresses), raw, look_up=look_up), *rest]
-    fact = None if look_up else detect_do_not_email_fact(body)
-    if fact is None:
+    fact = detect_do_not_email_fact(body)
+    if fact is None or (look_up and (statements or raw.source == ANSWERED_NOTES)):
         return statements
+    if look_up:
+        return [_question_about_one(fact.identifier.strip().lower(), raw)]
     return [
         address_question(
             fact.identifier.strip().lower(),
@@ -1189,6 +1192,22 @@ def _says_more_than_not_to_email(content: str) -> bool:
     request = find_do_not_email_request(body)
     rest = body.replace(request.reason, "", 1) if request is not None else ""
     return bool(set(meta or {}) - _ORIGIN_FIELDS) or re.search(r"\w", rest) is not None
+
+
+def _question_about_one(address: str, raw: RawFile) -> EscalationItem:
+    """The question for a request not to email *address* in a note whose writer may read it."""
+    return EscalationItem(
+        raw_ref=raw.ref,
+        entity_name=address,
+        conflict_type="classification_failed",
+        description=(
+            f"{OPT_OUT}This statement's subject ({address!r}) is an email address, and no page "
+            "was marked. Answer 'keep it' to mark the page of the person who has the address as "
+            "not to be emailed. If nobody has it, answer with the name of the person's page. "
+            "Answer 'dismiss' to drop it. The statement text follows so the fact is not "
+            f"lost:\n\n{parked(raw.content, raw.ref)}"
+        ),
+    )
 
 
 def _question_about_several(count: int, raw: RawFile, *, look_up: bool) -> EscalationItem:

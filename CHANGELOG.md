@@ -93,6 +93,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A note that asks not to email somebody and names several addresses raises one question, which
   says how many addresses it has. Before, it could end in `athenaeum drops list` with no question.
   Answer with the names of the pages to mark `do_not_email`, one on a line (athenaeum#4553).
+- A note of your own that asks not to email one address raises a question when no page could be
+  marked and nothing else was asked about it. Before, such a request could be lost in the same way.
+  `keep it` marks the page of the person who has the address (athenaeum#4553).
 
 ## [0.40.0] - 2026-12-31
 

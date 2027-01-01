@@ -191,6 +191,30 @@ def test_another_writer_is_told_that_the_rest_is_not_taken_up(tmp_path: Path) ->
     assert sorted(OTHER_TEXT in question for question in asked) == [False, True]
 
 
+@TRANSPORTS
+@pytest.mark.parametrize("found", [[], [{"name": V}]], ids=["nothing", "the address"])
+def test_the_owners_note_with_one_address_is_not_lost(
+    tmp_path: Path, batch: bool, found: list[dict[str, Any]]
+) -> None:
+    """No page has the address as its name, so none was marked without asking."""
+    root = _store(tmp_path / "store", V)
+    _compile(root, f"Do not email {V}.", found=found, batch=batch)
+    (item,) = _listed(root)
+    assert item["payload"]["question"].startswith("Somebody asks not to be emailed.")
+    assert item["address_belongs_to"] == f"Ada Quill ({PERSON_UID})"
+    assert V not in text_of(root, "_pending_questions.md") and _marked(root) == []
+    _answer(root, item, "keep it")
+    _ingest(root)
+    assert _marked(root) == [PERSON_PAGE] and _listed(root) == []
+
+
+def test_the_question_about_an_unknown_address_is_as_before(tmp_path: Path) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, f"Do not email {BO}.", found=[{"name": BO}])
+    (item,) = _listed(root)
+    assert "resolves to no known entity" in item["payload"]["question"]
+
+
 def test_an_address_written_twice_is_one() -> None:
     fact = detect_do_not_email_fact(f"Do not email {BO}. Again: {BO.title()}")
     assert fact is not None and (fact.identifier, fact.reason) == (BO, f"Do not email {BO}.")
