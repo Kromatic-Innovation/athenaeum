@@ -137,22 +137,81 @@ def test_one_statement_that_comes_twice_is_one_line(
     assert not corpus.notes()
 
 
+PAID = "- Paid 100 euro."
+
+
+@pytest.mark.parametrize("over", ["## ", "- "], ids=["headings", "list items"])
+def test_one_line_under_two_years_is_there_twice(corpus: Corpus, over: str) -> None:
+    """The page has both years before the note, so that line is all that each update adds."""
+    with corpus.page.open("a") as page:
+        page.write(f"\n{over}2024\n{over}2025\n")
+    line = PAID if over == "## " else f"  {PAID}"
+
+    def under(year: int) -> str:
+        op = {"op": "insert_after", "anchor": f"{over}{year}", "text": f"\n{line}"}
+        return json.dumps({"ops": [op]})
+
+    corpus.found = TWO_ITEMS
+    corpus.answers = {"north": under(2024), "boats": under(2025)}
+    assert corpus.run() == 0
+    assert f"{over}2024\n{line}\n{over}2025\n{line}\n" in corpus.page.read_text()
+    assert not corpus.notes()
+
+
+def test_an_update_that_is_left_out_is_logged(
+    corpus: Corpus, caplog: pytest.LogCaptureFixture
+) -> None:
+    corpus.found = [("Acme Corp", NORTH), ("Acme Limited", NORTH)]
+    with caplog.at_level("INFO"):
+        assert corpus.run() == 0
+    [line] = [r.getMessage() for r in caplog.records if "Left out: an update" in r.getMessage()]
+    assert "acme1234" in line and "Acme" not in line and "ails" not in line
+
+
+FOOT = "\n[^1]: a\n"
+YEARS = f"## 2024\n\n{PAID}\n\n## 2025\n\nOpen.\n"
+
+
 @pytest.mark.parametrize(
-    ("second", "kept"),
+    ("page", "first", "second", "kept"),
     [
-        ("Old.\n\nSails[^1].\n\nSails[^2].\n\n[^1]: a\n[^2]: a\n", False),
-        ("Old.\n\nSails[^1].\n\nSails.\n\nRows.\n\n[^1]: a\n", True),
-        ("Sails[^1].\n\nSails.\n\n[^1]: a\n", True),
-        ("Old.\n\n[^1]: a\n", True),
+        ("Old.\n", "Old.\n\nSails[^1].\n" + FOOT,
+         "Old.\n\nSails[^1].\n\nSails[^2].\n" + FOOT + "[^2]: a\n", False),
+        ("Old.\n", "Old.\n\nSails.\n", "Old.\n\nSails.\n\nSails.\n\nRows.\n", True),
+        ("Old.\n", "Old.\n\nSails.\n", "Sails.\n\nSails.\n", True),
+        ("Old.\n", "Old.\n\nSails.\n", "Old.\n", True),
+        ("Old.\n", "Old.\n\nSails[^1].\n" + FOOT,
+         "Old.\n\nSails[^1].\n\nSails[^2].\n" + FOOT + "[^2]: Ada said so\n", True),
+        ("Old.\n", "Old.\n\nSails.\nRows.\n", "Old.\n\nSails.\nRows.\n\nSails.\n", True),
+        ("## 2025\n\nOpen.\n", YEARS, f"{YEARS}{PAID}\n", True),
+        (f"## Log\n\n{PAID}\n", f"## Log\n\n{PAID}\n- Rows.\n",
+         f"## Log\n\n{PAID}\n- Rows.\n{PAID}\n", True),
+        ("- North\n- South\n", f"- North\n  {PAID}\n- South\n",
+         f"- North\n  {PAID}\n- South\n  {PAID}\n", True),
+        ("**2024**\n\n**2025**\n", f"**2024**\n\n{PAID}\n\n**2025**\n",
+         f"**2024**\n\n{PAID}\n\n**2025**\n\n{PAID}\n", True),
+        ("In 2024:\n\nIn 2025:\n", "In 2024:\nSails.\n\nIn 2025:\n",
+         "In 2024:\nSails.\n\nIn 2025:\nSails.\n", True),
+        ("| 2024 |\n|---|\n\n| 2025 |\n|---|\n", "| 2024 |\n|---|\n| x |\n\n| 2025 |\n|---|\n",
+         "| 2024 |\n|---|\n| x |\n\n| 2025 |\n|---|\n| x |\n", True),
+        ("2024\n----\n\n2025\n----\n", "2024\n----\nSails.\n\n2025\n----\n",
+         "2024\n----\nSails.\n\n2025\n----\nSails.\n", True),
     ],
-    ids=["said again", "with something new", "something taken away", "only taken away"],
-)
-def test_an_update_counts_unless_it_only_says_something_again(second: str, kept: bool) -> None:
-    head, path = "---\nname: Acme Corp\n---\n\n", Path("acme.md")
-    first = head + "Old.\n\nSails[^1].\n\n[^1]: a\n"
-    updates = [(path, first)]
+    ids=[
+        "said again", "with something new", "something taken away", "only taken away",
+        "another footnote", "a part of it", "another heading", "a line from before the note",
+        "another list item", "another bold label", "another label", "another table",
+        "another underlined heading",
+    ],
+)  # fmt: skip
+def test_an_update_counts_unless_it_is_the_same_in_the_same_place(
+    tmp_path: Path, page: str, first: str, second: str, kept: bool
+) -> None:
+    head, path = "---\nname: Acme Corp\n---\n\n", tmp_path / "acme.md"
+    path.write_text(head + page)
+    updates = [(path, head + first)]
     put_update(updates, ["acme1234"], path, head + second, "acme1234")
-    assert updates == [(path, head + second if kept else first)]
+    assert updates == [(path, head + (second if kept else first))]
 
 
 def test_the_second_update_sees_what_the_first_one_made(corpus: Corpus) -> None:

@@ -9222,12 +9222,14 @@ def put_update(
 ) -> None:
     """Make *text* the note's update of the page at *path*: a page has one, for one write.
 
-    An update that only says again what the page has after the one before is left out. The
-    model can get one statement twice, by a name in the note and by what it found there.
+    An update that gives the page just what the one before gave it is left out. The model can
+    get one statement twice, by a name in the note and by what it found there.
     """
     for position, (page, so_far) in enumerate(updates):
         if page == path:
-            if not only_says_again(so_far, text):
+            if only_says_again(path, so_far, text):
+                log.info("  Left out: an update that gives page %s the same again", uid)
+            else:
                 updates[position] = (path, text)
             return
     updates.append((path, text))

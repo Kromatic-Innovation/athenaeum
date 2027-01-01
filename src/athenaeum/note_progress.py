@@ -387,11 +387,72 @@ def _lines(text: str | None) -> Counter[str]:
     return Counter(line for line in lines if line)
 
 
-def only_says_again(before: str, after: str) -> bool:
-    """Whether *after* is the page *before* with nothing new: all that was added are lines the
-    page has already, footnote numbers aside, and nothing was taken away."""
-    had, has = _lines(before), _lines(after)
-    return not had - has and has != had and set(has) == set(had)
+#: A line of its own that stands over what follows, as a heading does.
+_LABEL = re.compile(r"(\*\*|__).+(\*\*|__):?|.+:")
+_LIST_ITEM = re.compile(r"([-*+]|\d+[.)])\s")
+
+
+def _placed(text: str | None) -> tuple[Counter[tuple[str, ...]], Counter[str]]:
+    """The lines of the body of *text*, each after what it stands under: its headings, a label
+    over it, the first row of its table, and for a list the line before it and the items it
+    is part of. Then the footnotes, without their numbers."""
+    block = match_frontmatter(text or "")
+    rows = (text or "")[block.end() if block else 0 :].splitlines()
+    lines: Counter[tuple[str, ...]] = Counter()
+    notes: Counter[str] = Counter()
+    headings: list[tuple[int, str]] = []
+    items: list[tuple[int, str]] = []
+    label = intro = table = ""
+    for row, following in zip(rows, [*rows[1:], ""], strict=True):
+        line = _FOOTNOTE.sub("", row).strip()
+        if not line:
+            table = ""
+            continue
+        if re.match(r"\s*\[\^[^\]\s]+\]:", row):
+            notes[line] += 1
+            continue
+        level = len(line) - len(line.lstrip("#"))
+        if re.fullmatch(r"=+|-{2,}", following.strip()) and not line.startswith(("|", "-")):
+            level = 1 if "=" in following else 2
+        indent = len(row) - len(row.lstrip())
+        if level:
+            headings = [(n, text) for n, text in headings if n < level]
+            items, label, intro = [], "", ""
+        elif _LIST_ITEM.match(line):
+            items = [(n, text) for n, text in items if n < indent]
+        elif not indent:
+            items = []
+        elif items:
+            items = [(n, text) for n, text in items if n < indent]
+        if line.startswith("|"):
+            table = table or line
+        under = [text for _, text in headings] + [label, table]
+        if items or _LIST_ITEM.match(line):
+            under += [intro, *(text for _, text in items)]
+        lines[(*under, line)] += 1
+        if level:
+            headings.append((level, line))
+        elif _LIST_ITEM.match(line):
+            items.append((indent, line))
+        elif not items:
+            intro = line
+            label = line if _LABEL.fullmatch(line) else label
+    return lines, notes
+
+
+def only_says_again(path: Path, before: str, after: str) -> bool:
+    """Whether *after*, a second update of the page at *path* by one note, adds the whole of
+    what the first one, *before*, added, in the same place, and nothing else.
+
+    Anything else counts: a line that was on the page before the note, the same line under
+    another heading or list item, or a part of it. A line too much is better than one lost."""
+    (page, page_notes), (had, had_notes) = _placed(_read(path)), _placed(before)
+    has, has_notes = _placed(after)
+    if had - has or had_notes - has_notes:
+        return False
+    return bool(has - had) and has - had == had - page and not (
+        (has_notes - had_notes) - (had_notes - page_notes)
+    )
 
 
 def _read(path: Path) -> str | None:
