@@ -22,7 +22,6 @@ Layering: L3, beside :mod:`athenaeum.contact_record_fold`.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from collections.abc import Iterator, Mapping
@@ -45,7 +44,7 @@ from athenaeum.contact_record_fold import (
     sha_of_record,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.storage import ConflictError, DirView, dir_view, require_writable_paths
+from athenaeum.storage import ConflictError, DirView, dir_view, local, require_writable_paths
 from athenaeum.storage.local import LocalRefusal
 
 log = logging.getLogger(__name__)
@@ -110,7 +109,7 @@ def _read(view: DirView, name: str) -> _Record | None:
 def _retired(view: DirView) -> Iterator[_Record]:
     for listed in view.files.list():
         name = listed.key.name
-        if name.endswith(pii.RETIRED_RECORD_SUFFIX) and not pii._in_whole_pages(name):
+        if name.endswith(pii.RETIRED_RECORD_SUFFIX) and not pii.in_whole_pages(name):
             if (record := _read(view, name)) is not None:
                 yield record
 
@@ -155,7 +154,7 @@ class _Ledger:
 
 def _ledger(root: Path) -> _Ledger:
     out = _Ledger({}, {})
-    for row in pii._read_jsonl(pii.default_record_retirement_log_path(root)):
+    for row in pii.read_record_retirements(root):
         name, op = str(row.get("retired_as") or ""), row.get("op")
         pair = (str(row.get("uid") or ""), str(row.get("folded_into") or ""))
         if op == "undo":
@@ -347,7 +346,7 @@ def undo_contact_folds(
     """
     root = contacts_directory(where)
     view, out = dir_view(root), ContactUndo()
-    if not view.present() or not pii._present(pii.default_record_retirement_log_path(root)):
+    if not view.present() or not local.probe(pii.default_record_retirement_log_path(root)).exists:
         if known:
             out.left = "the private folder they are in, or its list of folded records, is not there"
             return out
@@ -450,17 +449,15 @@ def _write(
     def write_down(op: str, **more: Any) -> None:
         row = {"v": pii.RECORD_RETIREMENT_LOG_VERSION, "at": now_iso(), "op": op}
         row |= {"reason": REASON_FOLD_UNDONE, "uid": uid, "folded_into": into}
-        line = json.dumps({**row, "canonical_record": stays.name, **more}, separators=(",", ":"))
-        pii._append_jsonl_line(
-            pii.default_record_retirement_log_path(root), line + "\n", view=view
-        )
+        row |= {"canonical_record": stays.name, **more}
+        pii.append_record_retirement(root, row, view=view)
 
     write_down("undo", leaves=_keyed(mine, into, after))
     was = {}
     for record in mine:
         if record.retired:
             first = root / _first_name(record.name)
-            free = next(path for path in pii._names_from(first) if not pii._present(path))
+            free = pii.first_free_name(first)
             was[id(record)] = record.name
             view.files.move(record.name, free.relative_to(root).as_posix())
             record.name = free.relative_to(root).as_posix()
