@@ -126,22 +126,26 @@ are asked. Read this section before the first run. The full list of changes is i
 
 ### What stops, and why
 
-- **A store that had settings stops when they are gone.** This is so when `athenaeum.yaml` is missing
-  or empty, or when its `storage:`, `privacy:` or `access:` held something and is now empty.
+- **A store that had a `storage:`, `privacy:` or `access:` section stops when it is gone.** This is so
+  when `athenaeum.yaml` is missing or empty, or when one of the three held something and is now empty.
+  Other sections do not count.
   athenaeum cannot tell a lost file from one you emptied, and the settings say what is private. `run`,
   `reindex`, `session-end`, the `privacy` commands, `decisions scrub-pii` and
   `serve --transport http` then exit `1`, and nothing is written. `recall`, `decisions list` and
   `status` still work, with a warning. The message says how to get the file back. To go on with the
   defaults, write `auto_recall: true` into a new `athenaeum.yaml`; if you emptied a section on
-  purpose, delete its line. A store that never had settings goes on as before. See
+  purpose, delete its line. A store that never had one of the three goes on as before. See
   [Write a rule](privacy-rules.md#write-a-rule).
 - **An unquoted `action: off`** under `sensitivity.routing.classes` is refused. Write `"off"` with the
   quotes.
-- **Scripts and agents cannot answer `not private` or `approve`.** These two answers need a terminal,
+- **Scripts and agents cannot answer `not private` or `approve` on a privacy question.** These two
+  answers need a terminal,
   or `--confirmed-by-owner`. See
   [When nobody is sure](privacy-rules.md#when-nobody-is-sure).
 - **Python code that indexes raw folders** has to say who calls, or it gets `NoCallerError`. Wrap the
-  call in `with acting_as(RequestContext.system("cli")):`.
+  call in `with acting_as(Caller.system("cli")):`, with `from athenaeum import Caller, acting_as`.
+- **Python code that builds `ClassifiedEntity`, `EntityAction` or `ProcessingResult`** must name its
+  arguments, because new fields stand before existing ones.
 
 ### What to do once, in this order
 
@@ -173,16 +177,14 @@ are asked. Read this section before the first run. The full list of changes is i
    `athenaeum storage lint-pii` shows the values. Copy what you need, or list what is public in
    `wiki/_pii-allowlist.yml`. Then run `athenaeum decisions scrub-pii --apply`. In the other files it
    puts pointers in place of the values and keeps them in their private place.
-9. Turn runs, syncing and `athenaeum serve` on again. After the first run, answer
-   `athenaeum decisions list`.
+9. Name a private location for withheld values, or back up `excluded/`. Without a location, the
+   records that pointers need stay in that folder, on the computer that made them. See
+   [What happens to a flagged value](privacy-rules.md#what-happens-to-a-flagged-value).
+10. Turn runs, syncing and `athenaeum serve` on again. After the first run, answer
+    `athenaeum decisions list`.
 
 Steps 7 and 8 clean files, not earlier commits. The next push sends those commits, also if nothing
 was pushed before.
-
-A pointer resolves only where its private record is. When no setting names a place for private
-values, the records stay on the computer that made them, in `excluded/`. Name a private location
-before the first run if you want them on every computer, or back that folder up. See
-[What happens to a flagged value](privacy-rules.md#what-happens-to-a-flagged-value).
 
 ### What remote callers see
 

@@ -88,13 +88,59 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-31
+
+**Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when
+it is not sure.
+
+- **New.** Privacy rules say what is private and where it goes. One ships and needs no setting. It
+  looks for email addresses, phone numbers and street addresses. A rule can also keep whole pages in
+  a private store.
+- **What changes.** A compile moves such a value to a private place and leaves a pointer. Only you
+  can let one stay, and you are asked about each that the model does not call private. A page that
+  would get a value nobody has decided about is not written (`athenaeum privacy holds`).
+- **What stops.** If a store had a `storage:`, `privacy:` or `access:` section and `athenaeum.yaml` is
+  missing or empty, nothing is written, and most commands exit 1. Other sections do not count.
+- **Security-relevant.** Remote callers get a fixed text in place of withheld values, and of flagged
+  values in notes that are not compiled yet. Log lines show addresses and numbers half masked. A
+  do-not-email mark on any contact record of a person counts. See `### Security`.
+- **Cost.** A compiled text with flagged values takes one more model call, with the small model.
+- Serving over HTTP with sign-in and `sync.mode: integrate` are still experimental.
+- It also ships an eval-harness change; it does not change behaviour.
+
+**Upgrading from 0.39.1**
+
+The guide has the details: [I want to upgrade to
+0.40.0](docs/guides/upgrading.md#i-want-to-upgrade-to-0400).
+
+1. Run `athenaeum run`, so that no old note waits. Then stop scheduled runs, syncing and
+   `athenaeum serve` on every computer that shares the store.
+2. Upgrade every one of these computers, with your extras.
+3. List values you know to be public in `wiki/_pii-allowlist.yml`, each with a `reason`.
+4. Run `athenaeum reindex` on every computer.
+5. Run `athenaeum doctor` on every computer, and follow each `fix:` line of a `WARN` or `FAIL` row.
+6. Run `athenaeum privacy settle --all --dry-run`. It only counts the values on your pages.
+7. Run `athenaeum decisions scrub-pii`, which counts the values in the files of the review queue.
+   Before you run it with `--apply`, copy what you need from the drafts in `wiki/_pending_merges.md`:
+   there it deletes email addresses and phone numbers and keeps them nowhere, also a public address or
+   a number that only looks like a phone number. `athenaeum storage lint-pii` shows the values.
+   Cleaning files does not clean earlier commits, and the next push sends them, also if nothing was
+   pushed before.
+8. Name a private location for withheld values, or back up the folder `excluded/`: without a location
+   the values stay there, on the computer that made them.
+9. Turn runs, syncing and `athenaeum serve` on again. After the first run, answer
+   `athenaeum decisions list`.
+10. If you use `sync.mode: integrate`: do not sync before every computer is upgraded. The file
+    `wiki/_store/settings-seen` of two computers is now joined and keeps the names of both; an older
+    version holds it for you instead.
+
 ### Changed
 
-- A store that had settings stops when they are gone. An empty
+- A store that had a `storage:`, `privacy:` or `access:` section stops when it is gone. An empty
   or missing `athenaeum.yaml` stops every write, `run`, `reindex` and `serve --transport
   http`; `recall`, `decisions list` and the local `serve` go on, with a warning. The message says how to restore it, or which key to write to go on with the
   defaults. A `storage:`, `privacy:` or `access:` that had content and is now empty stops them
-  too; delete its line if you emptied it on purpose. A store that never had settings goes on as
+  too; delete its line if you emptied it on purpose. A store that never had one of the three goes on as
   before. If you deleted the file on
   purpose and committed that, this stops you at the first run: write `auto_recall: true`
   into a new `athenaeum.yaml` to go on (athenaeum#4552).
@@ -285,10 +331,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index holds no raw intake note, and `athenaeum reindex` says so. Compiled pages are indexed as
   before (athenaeum#4492).
+- `ClassifiedEntity`, `EntityAction` and `ProcessingResult` have new fields that stand before existing
+  ones. Python code that builds one of them must name its arguments: by position,
+  `category_confidence`, `unwritten_why` or `relevance_drops` would be lost.
 - Python code that builds a search index over raw intake folders must set a
   caller: without one, `refresh_search_indexes`, `build_fts5_index` and
   `build_vector_index` now raise `NoCallerError`. Wrap the call in
-  `with acting_as(RequestContext.system("cli")):`. Your own script or Python
+  `with acting_as(Caller.system("cli")):`, with `from athenaeum import Caller, acting_as`. Your own script or Python
   code that passes raw intake folders without a caller stops with that error
   (athenaeum#4492).
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
@@ -4155,7 +4204,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.0...HEAD
+[0.40.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.37.0...v0.38.0
