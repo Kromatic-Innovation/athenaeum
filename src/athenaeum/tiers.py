@@ -96,7 +96,7 @@ if TYPE_CHECKING:
     from athenaeum.pii import ExcludedRecordIndex
     from athenaeum.provider import Message
 
-from athenaeum import entity_resolution, storage
+from athenaeum import entity_resolution, queue_file, storage
 from athenaeum.access.source import LABEL_KEY
 from athenaeum.comparator import _normalize_quote
 from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
@@ -297,14 +297,16 @@ def _read_text_versioned(path: Path) -> tuple[str | None, str | None]:
     ``expect=`` never replaces a file that changed in between. The text is what
     ``Path.read_text(encoding="utf-8")`` returned.
     """
+    queue_file.require(path)
     files = dir_view(path.parent).files
-    meta = files.meta(path.name)
+    with queue_file.reading(path.name):
+        meta = files.meta(path.name)
     if meta is None:
         return None, None
-    data = files.read(path.name)
-    if data is None:
+    text = queue_file.read_from(files, path.name)
+    if text is None:
         return None, None
-    return _universal_newlines(data.decode("utf-8")), meta.version
+    return _universal_newlines(text), meta.version
 
 
 def _read_text(path: Path) -> str | None:
@@ -344,7 +346,8 @@ def _rewrite_text(path: Path, rewrite: Callable[[str | None], str | None]) -> bo
 
 def _file_version(path: Path) -> str | None:
     """The version of the file at *path*, or ``None`` when there is none."""
-    meta = dir_view(path.parent).files.meta(path.name)
+    with queue_file.reading(path.name):
+        meta = dir_view(path.parent).files.meta(path.name)
     return None if meta is None else meta.version
 
 
@@ -5767,6 +5770,7 @@ def attach_contradiction_writeback_copy(
     fields at their default ``""`` — there is either no existing compiled
     page to point at (create) or the field doesn't apply.
     """
+    queue_file.require_to_ask(escalation.raw_ref)
     wiki = store.directory("wiki", location=location)
     try:
         rel = str(existing_path.relative_to(wiki))

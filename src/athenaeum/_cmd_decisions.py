@@ -45,6 +45,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, TextIO
 
+from athenaeum import queue_file
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -99,7 +100,7 @@ def _show_what_is_answered(
     """Print the question an answer to ``current`` is about, with its values now."""
     from athenaeum.privacy_questions import asked_count
 
-    queue = store.queue.read("_pending_questions.md").decode("utf-8")
+    queue = queue_file.read_from(store.queue, "_pending_questions.md") or ""
     question = next(q for q in parse_pending_questions_text(queue) if q.id == item["id"])
     print(f"question: {item['summary']}", file=out)
     print(f"values now: {asked_count(store, config, question)}", file=out)

@@ -538,7 +538,7 @@ def _attribution_key_path(contacts_root: Path) -> Path:
 
 
 #: Errors a read of store content can raise besides ``OSError``: a refused name or location.
-_READ_ERRORS = (OSError, BackendKeyError, local.LocalRefusal)
+_READ_ERRORS = (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal)
 
 #: Bounded retries for a read-modify-write that keeps losing the race to another writer.
 _MAX_RMW_ATTEMPTS = 5
@@ -1041,7 +1041,7 @@ def _page_scan(
                 return prior[1]
     try:
         text = _read_text_at(path)
-    except (*_READ_ERRORS, UnicodeDecodeError):
+    except _READ_ERRORS:
         return None
     if text is None:
         return None
@@ -1298,7 +1298,7 @@ def _resolve_source_text(path: Path) -> str | None:
     """
     try:
         return _read_text_at(path)
-    except (*_READ_ERRORS, UnicodeDecodeError):
+    except _READ_ERRORS:
         return None
 
 
@@ -3330,7 +3330,7 @@ def _parked_suspect_from_path(
 ) -> ParkedSuspect | None:
     try:
         text = _read_text_at(path)
-    except (*_READ_ERRORS, UnicodeDecodeError) as exc:
+    except _READ_ERRORS as exc:
         log.warning("pii_attribution: suspect at %s unreadable (%s); skipped", path, exc)
         return None
     if text is None:

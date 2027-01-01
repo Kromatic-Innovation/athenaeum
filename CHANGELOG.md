@@ -105,6 +105,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   answer after it (athenaeum#4553).
 - The reason put on a page marked `do_not_email` is the sentence with the request, never the whole
   note (athenaeum#4553).
+- One byte that is not valid UTF-8 in `wiki/_pending_questions.md`, `wiki/_pending_merges.md` or one of their archives no longer stops every `athenaeum run`. The run names the file and the line, asks nothing, applies no answer, leaves the four files as they are, goes on with the rest and exits 1; a note with a question to ask waits in `raw/` until the file is repaired. `athenaeum doctor` names every such file, what to do and how many notes wait; the summary of `athenaeum ingest` and the session-start hook say that the queue is closed (athenaeum#4534).
+- A changed file that athenaeum may not read no longer stops the automatic commit: the commit leaves it out and a warning names it (athenaeum#4534).
+- One byte that is not valid UTF-8 in `_attribution_observe_report_acks.jsonl` no longer makes every note fail (athenaeum#4534).
 - A failing test assertion no longer prints the environment, tokens included: the tests that put an
   environment into an assertion compare first and report names, and a new check in the suite finds
   such an assertion by its syntax tree (athenaeum#4559).

@@ -106,6 +106,7 @@ from athenaeum import (
     privacy_decide,
     privacy_questions,
     push_state,
+    queue_file,
     raw_screening,
     run_overrides,
     spend,
@@ -202,11 +203,13 @@ from athenaeum.intake_settings import (
     resolve_non_intake_sources as _resolve_non_intake_sources,
 )
 from athenaeum.intake_waiting import (
+    HELD_QUEUE,
     NOT_AUTO_MEMORY,
     OWNER_AUTO_MEMORY,
     OWNER_ENTITY,
     OWNER_STORE_INTAKE,
     POLICY_EXCLUDED,
+    batches_for_queue,
     classify_waiting,
     held_raw_refs,
     never_claimable_auto_memory,
@@ -308,6 +311,7 @@ from athenaeum.run_bookkeeping import (
     record_kept_notes,
     record_machine_failure,
     record_model_wait,
+    record_queue_waits,
     record_refused,
     record_request_errors,
     record_stuck_failure,
@@ -2564,6 +2568,13 @@ class RunContext:
     #: Why the wiki folder takes no write (disk full, read-only, folder closed), or
     #: ``None``. The run stopped there and no later phase starts.
     machine_stop: str | None = None
+    #: Which file of the decision queue cannot be read, and where (athenaeum#4534), or
+    #: ``None``. What needs the queue is left out, and the run ends with exit code 1.
+    queue_unreadable: str | None = None
+    #: The refs of the notes that could not ask their question for it.
+    waiting_for_queue: set[str] = field(default_factory=set)
+    #: Correction batches with a question to ask, carried over for the same reason.
+    batches_for_queue: set[Path] = field(default_factory=set)
     # Issue athenaeum#1135: the entity phase's own exit-reason token, mirroring the
     # ``reason=`` field it writes into ``ctx.run_profile`` (see
     # ``_run_entity_tier_phase``) -- stored here (rather than only inline in
@@ -6046,7 +6057,11 @@ def _run_correction_phase(ctx: RunContext) -> None:
     """
     pending_path = ctx.wiki_root / "_pending_questions.md"
     max_escalations = resolve_corrections_max_escalations_per_run(ctx.config)
-    if path_exists(pending_path):
+    # For the whole phase: repaired meanwhile, the questions already open are not known.
+    closed = _queue_closed(ctx)
+    if closed:
+        open_ids = set()
+    elif path_exists(pending_path):
         # Issue athenaeum#1850: the parse now happens HERE, not inside
         # corrections.open_correction_ids — that function used to import
         # athenaeum.answers itself, but answers then imported corrections
@@ -6070,6 +6085,9 @@ def _run_correction_phase(ctx: RunContext) -> None:
         # `_pending_questions.md`, not just ``escalated`` conflicts -- both
         # are "the existing human-decision surface" the design doc names,
         # and share the same correction_id dedup + §10.2 rate cap below.
+        if closed or _queue_closed(ctx):
+            ctx.batches_for_queue.add(outcome.path)
+            return False  # athenaeum#4534: not recorded, so the batch is carried over
         if result.correction_id in open_ids:
             return True  # already open -- dedup (§8/§10.2), still "recorded"
         if len(escalated_this_run) >= max_escalations and max_escalations > 0:
@@ -6240,6 +6258,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
         f"api_calls moved from {_corrections_calls_before} to {ctx.usage.api_calls}"
     )
     ctx.corrections_summary = summary
+    if ctx.out_run_stats is not None:
+        ctx.out_run_stats["batches_for_queue"] = sorted(ctx.batches_for_queue)
     if cap_hits:
         (submitter, field_name), count = max(cap_hits.items(), key=lambda kv: kv[1])
         log.warning(
@@ -7111,7 +7131,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
     # raw is moved into its wiki entry (origin-traced footnote) and git
     # rm'd; contradictory raw is held in the queue. No-op without .git.
     # Skipped entirely when retire is disabled (athenaeum#259 opt-out).
-    if ctx.retire:
+    if ctx.retire and not _queue_closed(ctx):
         _retire_start = time.monotonic()
         _retire_report = run_retire(
             ctx.merged_entries,
@@ -7278,6 +7298,8 @@ def _report_held_targeted(ctx: RunContext, named: list[RawFile]) -> None:
             continue
         if raw.ref in stuck:
             reason = "stuck"
+        elif raw.ref in ctx.waiting_for_queue:
+            reason = HELD_QUEUE
         elif raw.ref in backoff:
             reason = "backoff"
         elif raw.ref in never_ingest:
@@ -7546,6 +7568,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     )
     record_batch_holds(ctx, outcome.privacy_held)
     record_unplaced(ctx, _unplaced)
+    _record_batch_queue_waits(ctx, outcome.files.values(), outcome.failed_refs)
     record_refused(
         ctx,
         [
@@ -7570,6 +7593,13 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             len(outcome.failed_refs),
             dict(sorted(outcome.reconciliation.items())) or "{}",
         )
+
+
+def _record_batch_queue_waits(
+    ctx: RunContext, raws: Iterable[RawFile], failed: Collection[str]
+) -> None:
+    waiting = ctx.waiting_for_queue
+    record_queue_waits(ctx, [r for r in raws if r.ref in waiting and r.ref in failed])
 
 
 def _may_ask_privacy(ctx: RunContext) -> bool:
@@ -8134,6 +8164,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     record_batch_holds(ctx, outcome.privacy_held)
                     record_unplaced(ctx, _unplaced)
+                    _record_batch_queue_waits(ctx, ctx.raw_files, outcome.failed_refs)
                     record_refused(
                         ctx,
                         [
@@ -8865,6 +8896,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             elif isinstance(exc, NotPlacedError):
                                 # athenaeum#4490: waits, and is never set aside.
                                 record_unplaced(ctx, [raw], ledger=stuck_ledger)
+                            elif isinstance(exc, queue_file.QueueUnreadable):
+                                # athenaeum#4534: the same, until the queue can be read.
+                                queue_file.note_waits(raw.ref)
+                                record_queue_waits(ctx, [raw], ledger=stuck_ledger)
                             elif stuck_ledger_mod.is_machine_failure(exc):
                                 _crossed = record_machine_failure(
                                     stuck_ledger,
@@ -10350,7 +10385,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # contradictory raw is held for human confirmation. Skipped for
     # the cluster_only diagnostic mode, when retire is disabled
     # (athenaeum#259 opt-out), and a no-op without a git repo.
-    if ctx.retire and not ctx.cluster_only:
+    if ctx.retire and not ctx.cluster_only and not _queue_closed(ctx):
         _retire_start = time.monotonic()  # issue athenaeum#464
         _retire_report = run_retire(
             ctx.merged_entries,
@@ -10385,7 +10420,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # Issue athenaeum#188: re-resolve open, proposal-less pending questions
     # so a prior cap-hit / offline escalation self-heals on this
     # (budgeted) run.
-    if not ctx.dry_run:
+    if not ctx.dry_run and not _queue_closed(ctx):
         _reresolve_start = time.monotonic()  # issue athenaeum#464
         _reresolve_calls_before = ctx.usage.api_calls
         run_reresolve_pass(
@@ -11303,7 +11338,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         log.warning(
             "Failed files (will retry next run): %s", ", ".join(ctx.failed_files)
         )
-        return 1
+        # A note that waits for the queue is no failure of its own: the last check has it.
+        if ctx.queue_unreadable is None or set(ctx.failed_files) - ctx.waiting_for_queue:
+            return 1
 
     if ctx.machine_stop is not None:  # stopped before any file was tried
         return 1
@@ -11349,7 +11386,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if _librarian_refusal and not ctx.allow_degraded:
         return EXIT_LIBRARIAN_REFUSAL
 
-    return 0
+    return _with_queue_checked(ctx, 0)
 
 
 _T = TypeVar("_T")
@@ -11459,6 +11496,54 @@ _FINGERPRINT_KEEPING_PHASES = frozenset(
 )
 
 
+#: The phases whose work ends in the decision queue: their proposals, and what they pay a
+#: model for, would be lost with it.
+_PHASES_THAT_ASK = frozenset(
+    {
+        "intake_audit",
+        "name_collision",
+        "name_collision_automerge",
+        "qualified_name",
+        "wiki_dedup",
+        "privacy_review",
+        "attribution_shadow",
+    }
+)
+
+
+def _queue_closed(ctx: RunContext) -> bool:
+    """Whether a file of the decision queue cannot be read (athenaeum#4534).
+
+    Looked at each time, because a person may be repairing it. Said once in a run.
+    """
+    found = queue_file.problem_beside(ctx.wiki_root / queue_file.QUESTIONS_FILE)
+    if found is None:
+        return False
+    if ctx.queue_unreadable is None:
+        log.error(
+            "librarian-queue-unreadable: wiki/%s. The file is left as it is. This run asks "
+            "nothing and applies no answer; a note with a question to ask stays in raw/. "
+            "Repair the file, and the next run goes on with it",
+            found,
+        )
+    ctx.queue_unreadable = str(found)
+    return True
+
+
+def _with_queue_checked(ctx: RunContext, code: int) -> int:
+    """*code*, or 1 for a run that is otherwise clean and had to go without the queue.
+
+    ``out_run_stats["without_queue"]`` then says so, because such a run did everything else:
+    what it took is done, and :func:`ingest` records it.
+    """
+    if code != 0 or ctx.queue_unreadable is None:
+        return code
+    log.warning("librarian: ran without the decision queue: %s", ctx.queue_unreadable)
+    if ctx.out_run_stats is not None:
+        ctx.out_run_stats["without_queue"] = ctx.queue_unreadable
+    return 1
+
+
 def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> _T:
     """Run ``fn(ctx)`` and record its wall-clock and CPU seconds (athenaeum#3399).
 
@@ -11471,6 +11556,9 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
     each time a phase ends so every exit path carries what was measured so
     far. Never changes what ``fn`` returns or raises.
     """
+    if name in _PHASES_THAT_ASK and _queue_closed(ctx):
+        log.warning("phase %s left out: the decision queue cannot be read", name)
+        return cast(_T, None)
     start = phase_clock()
     try:
         return fn(ctx)
@@ -12048,6 +12136,8 @@ def _run_pipeline(
         log.error("%s; nothing was compiled", exc)
         return 1
 
+    _queue_closed(ctx)  # after the pull, which may have brought the file
+
     # Phase: build the shared LLM client, seed `usage`, arm the run-level
     # wall-clock deadline.
     _arm_run_deadline(ctx)
@@ -12129,7 +12219,7 @@ def _run_pipeline(
         with _deciding_privacy(ctx):  # it writes the auto-memory pages (athenaeum#4002)
             _rc = _timed_phase(ctx, "merge_only", _run_merge_only_phase)
         _timed_phase(ctx, "privacy_review", _run_privacy_review_phase)
-        return _rc
+        return _with_queue_checked(ctx, _rc)
 
     # Issue athenaeum#461: shared state hoisted above BOTH the entity phase and the
     # auto-memory block. Safe defaults so the finalize return-code logic
@@ -12153,8 +12243,11 @@ def _run_pipeline(
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     # athenaeum#3999: the phase that compiles pages, on either transport.
-    with _deciding_privacy(ctx):
+    _questions = ctx.wiki_root / queue_file.QUESTIONS_FILE
+    with _deciding_privacy(ctx), queue_file.asking(_questions) as ctx.waiting_for_queue:
         _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
+    if ctx.waiting_for_queue:
+        _queue_closed(ctx)
     _note_entity_pace(ctx)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
@@ -12202,7 +12295,7 @@ def _run_pipeline(
             surface_sync=ctx.surface_sync,
         )
         ctx.emit_run_summary()  # issue athenaeum#464
-        return 0
+        return _with_queue_checked(ctx, 0)
 
     # Phase: rule-proposal detector wiring (issue athenaeum#1063) — config-gated
     # OFF by default, so a no-op for every run until an operator opts in. Runs
@@ -12333,6 +12426,11 @@ class IngestResult:
     #: athenaeum#4192: only collected pending batches.
     poll_only: bool = False
     takeable: int = 0
+    #: athenaeum#4534: the file of the decision queue that could not be read, when that is
+    #: the only reason for exit code 1. Every file the run could take is done.
+    without_queue: str | None = None
+    #: athenaeum#4534: the same, whatever the exit code, as it was when the call began.
+    queue_unreadable: str | None = None
 
     def summary(self) -> dict[str, object]:
         """One-line JSON-serializable summary (counts + duration)."""
@@ -12353,6 +12451,8 @@ class IngestResult:
             data["waiting"] = dict(self.waiting)
         if self.set_aside:
             data["set_aside"] = dict(self.set_aside)
+        if (problem := self.without_queue or self.queue_unreadable) is not None:
+            data["queue_unreadable"] = problem
         if self.phase_durations is not None:
             data["phase_durations"] = {k: dict(v) for k, v in self.phase_durations.items()}
         return data
@@ -12571,6 +12671,7 @@ def _ingest_raw_targets(
     run_kwargs.pop("entity_changed_paths", None)
     run_kwargs.pop("targeted", None)
     exit_code = 0
+    without_queue: str | None = None
     before: dict[str, str] = {}
     if files:
         for fpath in files:
@@ -12590,6 +12691,7 @@ def _ingest_raw_targets(
             **run_kwargs,
         )
         outcomes.extend(run_stats.get("file_outcomes") or [])
+        without_queue = run_stats.get("without_queue")
     known = {str(o.get("path")) for o in outcomes}
     for fpath in files:
         ref = _raw_target_ref(raw_at.store, fpath, location=raw_at.location)
@@ -12605,7 +12707,7 @@ def _ingest_raw_targets(
                 }
             )
     processed = [rel for rel in before if not path_exists(resolved_path(knowledge_root) / rel)]
-    if exit_code == 0 and not dry_run and processed:
+    if (exit_code == 0 or without_queue is not None) and not dry_run and processed:
         stamp = dict(_load_ingest_manifest(manifest_path) or {})
         stamp_stats = dict(_load_ingest_manifest_stats(manifest_path))
         for rel in processed:
@@ -12632,6 +12734,7 @@ def _ingest_raw_targets(
         exit_code=exit_code,
         duration_ms=int((time.monotonic() - start) * 1000),
         file_outcomes=outcomes,
+        without_queue=without_queue,
     )
 
 
@@ -13216,6 +13319,7 @@ def _split_raws_by_takeable(
             if (
                 entry is not None
                 and entry.get("hash") == stuck_content_hash(raw)
+                and entry.get("last_error") != stuck_ledger_mod.QUEUE_UNREADABLE
                 and stuck_backoff_window_open(entry, base_seconds=base, now=now)
             ):
                 busy.add(raw.ref)
@@ -13400,6 +13504,16 @@ def ingest(
             del pending[rel]
             found_aside[rel] = POLICY_EXCLUDED
             excluded[rel] = key
+    # athenaeum#4534: a correction batch is no ``*.md`` and so not in the snapshot. One that
+    # an earlier run carried over for want of the queue is work once that can be read.
+    queue_problem = queue_file.problem_beside(_wiki_root / queue_file.QUESTIONS_FILE)
+    closed_by = None if queue_problem is None else str(queue_problem)
+    queue_batches = [
+        rel for rel in batches_for_queue(reported) if path_exists(knowledge_root / rel)
+    ]
+    batches_due = [] if closed_by else queue_batches
+    if closed_by:
+        found_aside.update(dict.fromkeys(queue_batches, HELD_QUEUE))
     set_aside = _merge_set_aside(
         reported, found_aside, present=before_all, classified=located
     )
@@ -13410,6 +13524,7 @@ def ingest(
     added = [k for k in added if k in pending]
     changed = [k for k in changed if k in pending]
     new_or_changed = len(added) + len(changed) + (len(jsonl) if session is None else 0)
+    new_or_changed += len(batches_due)
 
     def _counts(values: Iterable[str]) -> dict[str, int] | None:
         return dict(sorted(Counter(values).items())) or None
@@ -13432,6 +13547,7 @@ def ingest(
                 [*pending.values(), *([OWNER_ENTITY] * len(jsonl if session is None else []))]
             ),
             set_aside=_counts(set_aside.values()),
+            queue_unreadable=closed_by,
         )
 
     # Incremental fast no-op: a prior stamp exists and nothing is new/changed.
@@ -13473,6 +13589,7 @@ def ingest(
             duration_ms=int((time.monotonic() - start) * 1000),
             session=session,
             set_aside=_counts(set_aside.values()),
+            queue_unreadable=closed_by,
         )
 
     # Issue athenaeum#370 PR2: thread the auto-memory delta into ``run`` so the cluster +
@@ -13598,13 +13715,28 @@ def ingest(
                 excluded[rel] = f"{after_all.get(rel, before_all[rel])}:{policy}"
         elif owner == OWNER_STORE_INTAKE and rel in store_settled:
             handled[rel] = before_all[rel]
-    # Only a run that got somewhere records, so only it reports.
-    recorded = not dry_run and exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+    # Only a run that got somewhere records, so only it reports. One that only had to go
+    # without the decision queue took everything else (athenaeum#4534).
+    without_queue = run_stats.get("without_queue")
+    clean = exit_code == 0 or without_queue is not None
+    recorded = not dry_run and (clean or exit_code == EXIT_GRACEFUL_PARTIAL)
     if recorded:
-        set_aside = {**set_aside, **aside}
+        kept = [resolved_path(p) for p in run_stats.get("batches_for_queue") or ()]
+        if exit_code == EXIT_GRACEFUL_PARTIAL:  # it may have ended before it took them
+            kept += [resolved_path(knowledge_root / rel) for rel in queue_batches]
+        base = resolved_path(knowledge_root)
+        waits = {
+            p.relative_to(base).as_posix(): HELD_QUEUE
+            for p in kept
+            if p.is_relative_to(base) and path_exists(p)
+        }
+        set_aside = {k: v for k, v in set_aside.items() if k not in queue_batches}
+        set_aside = {**set_aside, **aside, **waits}
     else:
         new_or_changed += sum(1 for r in found_aside if reported.get(r) != found_aside[r])
-        set_aside = {k: v for k, v in reported.items() if k in before_all}
+        set_aside = {
+            k: v for k, v in reported.items() if k in before_all or k in queue_batches
+        }
     # One file, one place: what this run set aside is not also new or changed.
     new_or_changed -= sum(1 for r in aside if r in added or r in changed) if recorded else 0
     still = [
@@ -13641,7 +13773,7 @@ def ingest(
             set_aside=set_aside,
             excluded=excluded,
         )
-    if exit_code == 0 and not dry_run:
+    if clean and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)
         for rel in processed:
@@ -13699,6 +13831,8 @@ def ingest(
         did_work=bool(processed or handled.keys() - aside.keys()),
         takeable=takeable,
         poll_only=poll_only,
+        without_queue=without_queue,
+        queue_unreadable=closed_by,
     )
 
 
@@ -14103,7 +14237,7 @@ def session_end(
     # "compile ran" arm), so what gets indexed is the corpus as it stands, raw
     # intake included, and only when the index actually disagrees with it. The
     # run's exit code and message are untouched.
-    compile_failed = ingest_result.exit_code != 0
+    compile_failed = ingest_result.exit_code != 0 and ingest_result.without_queue is None
     compile_ran = not ingest_result.noop and not compile_failed
     gate_open = not dry_run
     # Issue athenaeum#3320: never run a FULL rebuild under the session-end

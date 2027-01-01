@@ -99,6 +99,7 @@ from athenaeum.merge import (
 from athenaeum.models import DEFAULT_SOURCE_TYPE, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.privacy_decide import UndecidedText
+from athenaeum.queue_file import QueueUnreadable
 from athenaeum.run_settings import (
     resolve_live_session_guard_enabled,
     resolve_live_session_guard_quiet_window_seconds,
@@ -503,6 +504,8 @@ def _unresolved_pending_text(store: StorageFacade) -> str:
                 questions_path, [pq.raw_block for pq in pending_questions]
             )
         )
+    except QueueUnreadable:
+        raise  # what it holds back is not known, so nothing may be retired
     except OSError:
         pass
     merges_path = wiki_root / "_pending_merges.md"
@@ -514,6 +517,8 @@ def _unresolved_pending_text(store: StorageFacade) -> str:
                 merges_path, [pm.raw_block for pm in pending_merges]
             )
         )
+    except QueueUnreadable:
+        raise  # what it holds back is not known, so nothing may be retired
     except OSError:
         pass
     return "\n".join(parts)
