@@ -36,6 +36,15 @@ log = logging.getLogger(__name__)
 MERGE_PROVENANCE_VERSION = 2
 
 
+#: The ``write_kind`` of a row that says pages were taken back out of a merge (athenaeum#4558).
+WRITE_KIND_UNFOLD = "unfold"
+
+#: The ``write_kind`` of a row that says contact records were folded with a merge, of the
+#: people in its ``page_uids`` (athenaeum#4558). Like the one above, it is no merge.
+WRITE_KIND_CONTACTS = "contact-records"
+
+NO_MERGE_KINDS = frozenset({WRITE_KIND_UNFOLD, WRITE_KIND_CONTACTS})
+
 #: Sidecar filename, alongside ``_pending_merges.md`` under ``wiki/``.
 MERGE_PROVENANCE_FILENAME = "_merge_provenance.jsonl"
 
@@ -66,6 +75,7 @@ def build_merge_provenance_record(
     canonical_pre_fold_undo: str | None = None,
     canonical_text_sha256: str | None = None,
     page_uids: list[dict[str, str]] | None = None,
+    unfolded: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build one merge-provenance record.
 
@@ -126,6 +136,9 @@ def build_merge_provenance_record(
       canonical kept on a human-approved fold while sources differed.
     - ``page_uids`` (athenaeum#4462): one ``{"page", "uid"}`` per page of the fold that has
       a ``uid``, the canonical included; ``page`` is the file name stem.
+    - ``unfolded`` (athenaeum#4558): on a row of the kind :data:`WRITE_KIND_UNFOLD` only, the
+      pages a direct unfold takes back out of the merge *merge_id*, as its ``folded_sources``
+      names them. Such a row has no ``source_paths``: it is no merge.
     - ``coordinates_widened``: ``{dimension_name: widened_coordinate}`` for
       every separator dimension this fold actually widened; ``{}`` when
       none were (e.g. all sources already shared the canonical's coordinate).
@@ -158,6 +171,8 @@ def build_merge_provenance_record(
     # athenaeum#4462: an undone fold is still recognized after a page got a new file name.
     if page_uids:
         record["page_uids"] = [dict(entry) for entry in page_uids]
+    if unfolded is not None:
+        record["unfolded"] = list(unfolded)
     if not applied:
         record["applied"] = False
         if error_code is not None:
@@ -209,6 +224,7 @@ def record_merge_provenance(
     canonical_pre_fold_undo: str | None = None,
     canonical_text_sha256: str | None = None,
     page_uids: list[dict[str, str]] | None = None,
+    unfolded: list[str] | None = None,
 ) -> bool:
     """Append one provenance record for an executed merge. Best-effort.
 
@@ -255,6 +271,7 @@ def record_merge_provenance(
             canonical_pre_fold_undo=canonical_pre_fold_undo,
             canonical_text_sha256=canonical_text_sha256,
             page_uids=page_uids,
+            unfolded=unfolded,
         )
         target = (
             provenance_path
@@ -317,3 +334,15 @@ def read_merge_provenance(
             continue
         records.append(record)
     return records
+
+
+def people_with_folded_records(wiki_dir: Path) -> set[str]:
+    """Whose contact records a merge folded (athenaeum#4558): the uids of those who were merged
+    away, and the page names of those who stayed."""
+    out: set[str] = set()
+    for row in read_merge_provenance(wiki_dir):
+        if row.get("write_kind") == WRITE_KIND_CONTACTS:
+            out.add(str(row.get("canonical_slug") or ""))
+            uids = (e.get("uid") for e in row.get("page_uids") or [] if isinstance(e, dict))
+            out |= {str(uid or "") for uid in uids}
+    return out - {""}

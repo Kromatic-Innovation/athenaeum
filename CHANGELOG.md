@@ -95,6 +95,38 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - In a live run, a raw file that cannot be removed ends the work on that note only. The log names the file, and the other notes go on (athenaeum#4562).
 - When one note updated the same page twice, for example because the model returned it under its name and its alias, only the last update was kept. Each update now starts from what the one before made of the page, batch and live (athenaeum#4573).
 - A note that reaches its own call or time limit between two updates of one page leaves that page alone until it is tried again, instead of writing half of what it has for it (athenaeum#4573).
+- A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
+  read each time and refused when it is missing or empty, but the same text is parsed once, and the
+  search for pages of a private type opens only pages that changed since the last run
+  (athenaeum#4574).
+- A note that asks not to email somebody and names several addresses raises one question, which
+  says how many addresses it has; answer with the names of the pages to mark `do_not_email`. So
+  does a note of your own about one address, when no page could be marked. Before, both could end
+  in `athenaeum drops list` with no question (athenaeum#4553).
+- A note that only looks like such a request ("do not email this on") is not asked about, unless
+  a caller who may not read contact details wrote it about one address. `athenaeum drops list`
+  has it, with the reason (athenaeum#4553).
+- The answer to such a question no longer marks the wrong one of two pages with the same name, and
+  a page whose name begins with a word such as "Skip" can be named. Give the uid, as in
+  `Ada Quill (aaaa0001)`, when several pages have the name (athenaeum#4553).
+- An answer that names a page without a `uid`, or one whose frontmatter is not valid, holds that
+  question alone. Before, `athenaeum ingest-answers` ended with exit code 2 and applied no other
+  answer after it (athenaeum#4553).
+- The reason put on a page marked `do_not_email` is the sentence with the request, never the whole
+  note (athenaeum#4553).
+- One byte that is not valid UTF-8 in `wiki/_pending_questions.md`, `wiki/_pending_merges.md` or one of their archives no longer stops every `athenaeum run`. The run names the file and the line, asks nothing, applies no answer, leaves the four files as they are, goes on with the rest and exits 1; a note with a question to ask waits in `raw/` until the file is repaired. `athenaeum doctor` names every such file, what to do and how many notes wait; the summary of `athenaeum ingest` and the session-start hook say that the queue is closed (athenaeum#4534).
+- A changed file that athenaeum may not read no longer stops the automatic commit: the commit leaves it out and a warning names it (athenaeum#4534).
+- One byte that is not valid UTF-8 in `_attribution_observe_report_acks.jsonl` no longer makes every note fail (athenaeum#4534).
+- A failing test assertion no longer prints the environment, tokens included: the tests that put an
+  environment into an assertion compare first and report names, and a new check in the suite finds
+  such an assertion by its syntax tree (athenaeum#4559).
+- `athenaeum decisions unfold` also takes back the fold of the contact records: the restored person has their records again, and the other one loses only what the merge added. When one of the records was changed since in what the merge touched, or the merge is from before this version, it changes no contact record, names the files and exits with 1; the pages are restored all the same (athenaeum#4558).
+- `athenaeum retire` names the contact files of a person that stay: `.retired` records, the record of somebody else that took their values over in a merge, and the undo copies with their end. `contact:<uid>` also finds the `.retired` records of that person and removes them with `--force-retire`; before, it called the person unknown. When something says that the private folder had contact records and it is not there or is empty, `retire` refuses a person's page unless `--force-retire` is given; and it says "committed" only on a store with git (athenaeum#4570).
+- `athenaeum repair --contact-records` no longer folds contact records because of a merge that was undone. A merge undone by an earlier version is not recognized (athenaeum#4558).
+- `athenaeum doctor` takes much less time on a large store: it reads each contact record once for all
+  checks, and says on stderr which check comes next when one may take long. Every command reads the
+  break-glass grants again only when they changed; each read under one is still logged
+  (athenaeum#4575).
 
 ## [0.40.0] - 2026-12-31
 
@@ -107,8 +139,8 @@ it is not sure.
 - **What changes.** A compile moves such a value to a private place and leaves a pointer. Only you
   can let one stay, and you are asked about each that the model does not call private. A page that
   would get a value nobody has decided about is not written (`athenaeum privacy holds`).
-- **What stops.** If a store had settings and `athenaeum.yaml` is missing or empty, nothing is
-  written, and most commands exit 1.
+- **What stops.** If a store had a `storage:`, `privacy:` or `access:` section and `athenaeum.yaml` is
+  missing or empty, nothing is written, and most commands exit 1. Other sections do not count.
 - **Security-relevant.** Remote callers get a fixed text in place of withheld values, and of flagged
   values in notes that are not compiled yet. Log lines show addresses and numbers half masked. A
   do-not-email mark on any contact record of a person counts. See `### Security`.
@@ -134,19 +166,21 @@ The guide has the details: [I want to upgrade to
    a number that only looks like a phone number. `athenaeum storage lint-pii` shows the values.
    Cleaning files does not clean earlier commits, and the next push sends them, also if nothing was
    pushed before.
-8. Turn runs, syncing and `athenaeum serve` on again. After the first run, answer
+8. Name a private location for withheld values, or back up the folder `excluded/`: without a location
+   the values stay there, on the computer that made them.
+9. Turn runs, syncing and `athenaeum serve` on again. After the first run, answer
    `athenaeum decisions list`.
-9. If you use `sync.mode: integrate`: do not sync before every computer is upgraded. The file
-   `wiki/_store/settings-seen` of two computers is now joined and keeps the names of both; an older
-   version holds it for you instead.
+10. If you use `sync.mode: integrate`: do not sync before every computer is upgraded. The file
+    `wiki/_store/settings-seen` of two computers is now joined and keeps the names of both; an older
+    version holds it for you instead.
 
 ### Changed
 
-- A store that had settings stops when they are gone. An empty
+- A store that had a `storage:`, `privacy:` or `access:` section stops when it is gone. An empty
   or missing `athenaeum.yaml` stops every write, `run`, `reindex` and `serve --transport
   http`; `recall`, `decisions list` and the local `serve` go on, with a warning. The message says how to restore it, or which key to write to go on with the
   defaults. A `storage:`, `privacy:` or `access:` that had content and is now empty stops them
-  too; delete its line if you emptied it on purpose. A store that never had settings goes on as
+  too; delete its line if you emptied it on purpose. A store that never had one of the three goes on as
   before. If you deleted the file on
   purpose and committed that, this stops you at the first run: write `auto_recall: true`
   into a new `athenaeum.yaml` to go on (athenaeum#4552).
@@ -337,10 +371,13 @@ The guide has the details: [I want to upgrade to
 - With a `relevance-policy.md` that cannot be read (or a folder in its place),
   the search index holds no raw intake note, and `athenaeum reindex` says so. Compiled pages are indexed as
   before (athenaeum#4492).
+- `ClassifiedEntity`, `EntityAction` and `ProcessingResult` have new fields that stand before existing
+  ones. Python code that builds one of them must name its arguments: by position,
+  `category_confidence`, `unwritten_why` or `relevance_drops` would be lost.
 - Python code that builds a search index over raw intake folders must set a
   caller: without one, `refresh_search_indexes`, `build_fts5_index` and
   `build_vector_index` now raise `NoCallerError`. Wrap the call in
-  `with acting_as(RequestContext.system("cli")):`. Your own script or Python
+  `with acting_as(Caller.system("cli")):`, with `from athenaeum import Caller, acting_as`. Your own script or Python
   code that passes raw intake folders without a caller stops with that error
   (athenaeum#4492).
 - Routing values by sensitivity class (`sensitivity.routing.enabled` with a class
@@ -384,6 +421,8 @@ The guide has the details: [I want to upgrade to
   can report numbers it missed before. `(5550100177) 48` is still reported with the
   parentheses and the 48. A long line of unformatted numbers is also
   checked much faster (athenaeum#4500).
+- A configuration that still sets `librarian.auto_apply_proposals.disagreement_trigger`, removed in
+  0.38.0, no longer gets a removed-key notice (athenaeum#3383). The setting still has no effect; delete it.
 
 ### Added
 

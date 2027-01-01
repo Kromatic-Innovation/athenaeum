@@ -77,7 +77,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 
-from athenaeum import batch_state, privacy_decide, spend, storage
+from athenaeum import batch_state, privacy_decide, queue_file, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.authority import AuthorityManifest
@@ -1383,6 +1383,8 @@ def _note_held(
     That it does not when the note ended with a *failure* of another kind, or with an *other*
     page refused: the rest of it is tried again.
     """
+    if isinstance(failure, queue_file.QueueUnreadable):
+        queue_file.note_waits(raw.ref)
     if not privacy_decide.was_held():
         return
     other |= failure is not None and not isinstance(
@@ -3815,6 +3817,8 @@ class BatchCollectResult:
         default_factory=dict
     )
     failed_refs: list[str] = field(default_factory=list)
+    #: ``ref -> note`` of every note a collected batch was about.
+    files: dict[str, RawFile] = field(default_factory=dict)
     #: Refs that update, or may be about, a page which went to a private store meanwhile
     #: (athenaeum#4486).
     #: Nothing is written for them; the raw stays on disk. No failure.
@@ -4730,6 +4734,7 @@ def collect_pending_batches(
         out.type_rejected += applied.type_rejected  # issue athenaeum#1196
         out.failed_refs.extend(applied.failed_refs)
         out.unplaced.extend(applied.unplaced)
+        out.files.update({st.raw.ref: st.raw for st in states})
         out.refused.extend(applied.refused)
         out.request_errors.update(applied.request_errors)
         out.privacy_held.update(applied.privacy_held)

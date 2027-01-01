@@ -372,12 +372,31 @@ What retirement covers, by store:
   provenance snapshot commit, then `git rm`. Recovery is within the undo
   window (`librarian.undo_window_days`), or through the storage medium after
   it; on a git store the content stays in git history.
-- **Contact records** on the excluded contacts surface — archived the same
-  way (undo copy, then snapshot commit and `git rm` on a git store), then
+- **Contact records** on the excluded contacts surface, named with
+  `contact:<uid>` — archived the same way (undo copy, then snapshot commit and
+  `git rm`; refused on a store without git), then
   dropped from the persisted contact-record index (athenaeum#2182). Like a
-  page, the record is recoverable within the undo window and through the
-  storage medium after it; retirement is for stale records, not for erasure. Retiring a page
-  settles its contact records (athenaeum#2217).
+  page, the record is recoverable within the undo window and from git history
+  after it; retirement is for stale records, not for erasure.
+- **Contact records of a retired page** — kept (athenaeum#2217). Each is renamed to
+  `<name>.md.retired` in the same private folder, where nothing reads it any more. A merge and
+  `repair --contact-records` do the same. Such a file has no end date. `contact:<uid>` with
+  `--force-retire` archives it like a live record.
+
+`retire` names the contact files of the person that stay, in the dry run and after `--apply`: the
+`.retired` ones, the record of somebody else that took their values over in a merge, and the undo
+copies with their end (athenaeum#4570). It looks into every private folder that a storage rule
+sends contact details to. When such a folder is not there although something says that it should be, or is an empty
+one although the merge ledger says that contact records of the person were folded, what stays is not
+known: the page is refused, and `--force-retire` retires it without settling the records. What says
+so is a place outside the store that the settings name, the merge ledger, the git history, the
+contact index or undo copies in the cache, or a pointer on the page. A git history that is cut off
+(a shallow clone) counts too, since it cannot tell. A folder with no record in it is treated like one
+that is not there, because a disk that is not mounted often leaves an empty folder. Without any such
+sign `retire` goes on, and says that records on a disk that is away would not be listed. It prints file names, which
+can be made from an address, to the terminal only: no log, commit message or answer over HTTP has
+them.
+
 - **Off-corpus records** — erased (above).
 
 **Erasure of the key itself is out of scope.** `athenaeum.erasure.purge_erasure_key`
@@ -642,7 +661,9 @@ days), at the end of every real `athenaeum run`.
 **What this means for recovery and erasure.** Every recovery statement in the docs
 reads the same way: within the undo window, from the undo area; after it, through
 the storage medium (git history, or a sync service's version history). A plain
-directory has no history, so after the window removed content is gone. The undo
+directory has no history, so after the window removed content is gone. Contact records are the
+exception: those of a retired page, a merge or a repair are not removed but renamed to `.retired`,
+and stay with no end date (section 2.5). The undo
 area is not an erasure path: an off-corpus erasure (section 2.5) takes no undo
 copy, and erasure hashes, the redaction ledger and the screening ledgers are
 metadata outside the window. A raw file that is retired rather than erased does

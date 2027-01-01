@@ -20,6 +20,7 @@ from here is still filtered and captured under the address operators know.
 from __future__ import annotations
 
 import copy
+import functools
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -229,13 +230,6 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "claim corroborates. Delete this key; who may act is decided by the "
         "`access:` policy, see docs/guides/access-migration.md"
     ),
-    "librarian.auto_apply_proposals.disagreement_trigger": (
-        "removed in athenaeum#4376; it was compared with the merge screen's "
-        "overturn rate, which says nothing about a resolver action. "
-        "`librarian.auto_apply_proposals.max_overturn_rate` (default 0.05) is "
-        "the highest overturned share of an action's own reviewed verdicts "
-        "that still allows a proposal; do not copy the old value into it"
-    ),
 }
 
 # The release that removed each key of :data:`_REMOVED_CONFIG_KEYS`. A notice
@@ -251,7 +245,6 @@ _REMOVED_CONFIG_KEY_RELEASES: dict[str, str] = {
     "serve.audience": "0.36.0",
     "librarian.writer_identity_enforced": "0.36.0",
     "librarian.authority_grant_implications": "0.36.0",
-    "librarian.auto_apply_proposals.disagreement_trigger": "0.38.0",
 }
 
 # Removed keys whose notice never expires: a stale copy of each one silently
@@ -590,24 +583,41 @@ STORAGE_KEYS = (
 _SECTIONS = ("storage", "privacy", "access", "serve", "recall", "librarian", "spend", "llm")
 
 
-def settings_in_text(text: str) -> tuple[dict[str, Any], str | None]:
-    """The user's own settings in *text*, and why *text* cannot be used (or ``None``)."""
+class _UnusableText(ValueError):
+    """Why a text cannot be used as settings. Raised, so that no such answer is kept."""
+
+
+@functools.lru_cache(maxsize=4)
+def _settings_of(text: str) -> dict[str, Any]:
+    """What *text* sets, parsed once per text (athenaeum#4574). Shared by every caller:
+    only :func:`settings_in_text` may have it, which gives out copies."""
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
-        return {}, f"it is not valid YAML{where}"
+        raise _UnusableText(f"it is not valid YAML{where}") from None
     except Exception:  # noqa: BLE001 - a date with month 13, `!!bool text`; may hold the value
-        return {}, BAD_VALUE
+        raise _UnusableText(BAD_VALUE) from None
     if raw is None:
-        return {}, None
+        return {}
     if not isinstance(raw, dict):
-        return {}, "it is not a list of `key: value` settings"
+        raise _UnusableText("it is not a list of `key: value` settings")
     for key in _SECTIONS:
         if raw.get(key) is not None and not isinstance(raw[key], dict):
-            return {}, f"`{key}:` must be a set of fields"
-    return raw, None
+            raise _UnusableText(f"`{key}:` must be a set of fields")
+    return raw
+
+
+def settings_in_text(text: str) -> tuple[dict[str, Any], str | None]:
+    """The user's own settings in *text*, and why *text* cannot be used (or ``None``).
+
+    The caller reads the file each time and may change what it gets: only the parsing of a
+    text seen before is saved."""
+    try:
+        return copy.deepcopy(_settings_of(text)), None
+    except _UnusableText as why:
+        return {}, str(why)
 
 
 def parse_config(text: str | None, knowledge_dir: Path) -> dict[str, Any]:

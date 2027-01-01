@@ -2036,6 +2036,11 @@ class RawFile:
     #: What earlier runs did with this note (athenaeum#4562,
     #: :class:`athenaeum.note_progress.NoteProgress`), set when its work is applied.
     progress: Any = field(default=None, repr=False, compare=False)
+    #: Whether the page of every address this note names is marked ``do_not_email``, set when
+    #: the note asks not to email somebody and its writer may know whose they are.
+    all_marked: bool = field(default=False, repr=False, compare=False)
+    #: Why nobody is asked about such a request, for the drop ledger; ``""``: no such case.
+    not_asked: str = field(default="", repr=False, compare=False)
 
     @property
     def content(self) -> str:
@@ -4438,6 +4443,17 @@ class EntityIndex:
         tuple) or ``None``.
         """
         return self._by_name.get(name.lower())
+
+    def pages_called(self, name: str) -> dict[Path, str]:
+        """The uid of every page with *name* as its name or alias, ``""`` for a page without
+        one. :meth:`lookup` gives one page, whatever their number."""
+        found = self.lookup(name)
+        paths = self._pages_named.get(name.lower(), set()) or ({found.path} if found else set())
+        uids = {path: uid for uid, path in self._by_uid.items() if path in paths}
+        for uid, others in self._uid_also.items():  # the page of a uid is the one it gives
+            paths = {self._by_uid[uid] if path in others else path for path in paths}
+            uids.setdefault(self._by_uid[uid], uid)
+        return {path: uids.get(path, "") for path in sorted(paths)}
 
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""

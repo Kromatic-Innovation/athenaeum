@@ -152,7 +152,9 @@ thread.join()
 """
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert "Exception in ASGI application" in done.stderr and "ValueError" in done.stderr
-    assert "/mcp/c***%40fernhill.example.org" in done.stderr  # the line for the request
+    # The line for the request: an older uvicorn quotes the path, a newer one writes it as it came.
+    spellings = ("/mcp/c***%40fernhill.example.org", "/mcp/c***@fernhill.example.org")
+    assert any(spelling in done.stderr for spelling in spellings)
     assert "cara.moss" not in done.stderr + done.stdout
 
 

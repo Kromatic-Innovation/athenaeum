@@ -86,7 +86,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import resolve_extra_intake_roots
@@ -492,7 +492,9 @@ def _fingerprints_already_seen(pending_path: Path, archive_path: Path | None) ->
     archived = (
         None
         if archive_path is None
-        else storage.dir_view(archive_path.parent).files.read(archive_path.name)
+        else queue_file.read_from(
+            storage.dir_view(archive_path.parent).files, archive_path.name
+        )
     )
     if archived is not None:
         # Archived blocks are no longer parsed by `parse_pending_questions`
@@ -502,7 +504,7 @@ def _fingerprints_already_seen(pending_path: Path, archive_path: Path | None) ->
         # (header + raw block verbatim + an "**Archived**:" trailer) and is
         # equally exact, since `**Fingerprint**:` is a fixed, unambiguous
         # prefix `athenaeum.answers.raise_pending_question` alone emits.
-        for line in archived.decode("utf-8").splitlines():
+        for line in archived.splitlines():
             stripped = line.strip()
             if stripped.startswith("**Fingerprint**:"):
                 seen.add(stripped.removeprefix("**Fingerprint**:").strip())

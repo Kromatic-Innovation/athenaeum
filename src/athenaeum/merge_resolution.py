@@ -73,7 +73,7 @@ from athenaeum.fold_bodies import (
 from athenaeum.fold_bodies import (
     stub_meta as _fold_stub_meta,
 )
-from athenaeum.merge_provenance import record_merge_provenance
+from athenaeum.merge_provenance import WRITE_KIND_CONTACTS, record_merge_provenance
 from athenaeum.models import (
     BUCKET_DURABILITY,
     UnreadableFrontmatterError,
@@ -109,9 +109,9 @@ from athenaeum.pending_merges import (
     read_file_bytes,
     read_file_text,
     read_text_versioned,
-    resolve_source_path,
     resolve_target_page,
     resolved_path,
+    source_finder,
     split_merge_blocks,
     widen_questions_for,
     withdraw_widen_questions_for_proposals,
@@ -334,11 +334,12 @@ def _read_only_preflight(
     *store* and *location* (athenaeum#3919) are what stored sources are looked up
     through: the store of the wiki directory *root*.
     """
+    find = source_finder(store, location=location)
     for item in paths:
         # A string is a stored ``**Sources**`` entry: resolve it the way the
         # merge itself does, so a page on an extra surface is found too.
         path = (
-            (resolve_source_path(item, store=store, location=location) or Path(item))
+            (find(item) or Path(item))
             if isinstance(item, str)
             else item
         )
@@ -2576,6 +2577,7 @@ def resolve_merge(
 
     # A source no file system can name is never read. Refused, except that a
     # rejection still closes the proposal and is recorded between the others.
+    find = source_finder(store, location=location)
     nameable = [s for s in target_pm.sources if _usable_name(s, wiki_path)]
     unusable = next((s for s in target_pm.sources if s not in nameable), None)
     if unusable is not None and decision != "reject":
@@ -2617,7 +2619,7 @@ def resolve_merge(
         from athenaeum.triage_settled import ERROR_HELD, HELD_MESSAGE, held_by
 
         touched = [
-            *(resolve_source_path(s, store=store, location=location) for s in nameable),
+            *map(find, nameable),
             resolve_target_page(target_pm.merge_target_name, store, location=location),
         ]
         if undone := undone_between_pages(wiki_path, touched):  # athenaeum#4462
@@ -2644,8 +2646,7 @@ def resolve_merge(
             _guard_pages = [
                 p
                 for p in (
-                    resolve_source_path(src, store=store, location=location)
-                    for src in target_pm.sources
+                    find(src) for src in target_pm.sources
                 )
                 if p is not None
             ]
@@ -2781,10 +2782,7 @@ def resolve_merge(
                 }
             from athenaeum.merge_drop_guard import drop_refusal
 
-            _fold_sources = [
-                str(resolve_source_path(s, store=store, location=location) or s)
-                for s in target_pm.sources
-            ]
+            _fold_sources = [str(find(s) or s) for s in target_pm.sources]
             if refusal := _label_refusal(store, _fold_sources, resolved_target):
                 return refusal
             target_pm = _with_pointers(_fold_sources, resolved_target, target_pm)
@@ -2968,10 +2966,7 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
-            _sources = [
-                str(resolve_source_path(s, store=store, location=location) or s)
-                for s in target_pm.sources
-            ]
+            _sources = [str(find(s) or s) for s in target_pm.sources]
             if refusal := _label_refusal(store, _sources, target_path):
                 return refusal
             target_pm = _with_pointers(_sources, target_path, target_pm)
@@ -3062,6 +3057,15 @@ def resolve_merge(
             )
             if contact_fold.records_folded:
                 extra_response["contact_records_folded"] = contact_fold.records_folded
+                # So that an unfold misses them when the private folder is away.
+                record_merge_provenance(
+                    root,
+                    merge_id=target_pm.id,
+                    write_kind=WRITE_KIND_CONTACTS,
+                    canonical_slug=target_path.stem,
+                    source_paths=[],
+                    page_uids=[e for e in page_uids if e["uid"] in contact_fold_types],
+                )
             if contact_fold.errors:
                 extra_response["contact_records_not_folded"] = contact_fold.errors
     elif decision == "attach-as-subpage":

@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from athenaeum import pii_attribution, storage
+from athenaeum import pii_attribution, queue_file, storage
 from athenaeum.answers import (
     KEPT_ID_PREFIX,
     PendingQuestion,
@@ -106,6 +106,8 @@ class QueueScrub:
     #: Values where the engine reads the text back, or in a question that cannot be rewritten.
     left: int = 0
     unreadable: list[str] = field(default_factory=list)
+    #: Of these, the files of which nothing could be read.
+    skipped: list[str] = field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -122,6 +124,7 @@ class QueueScrub:
         self.waiting += other.waiting
         self.left += other.left
         self.unreadable += other.unreadable
+        self.skipped += other.skipped
 
 
 def _parts(block: str, pq: PendingQuestion) -> Iterator[tuple[str, str]]:
@@ -231,14 +234,21 @@ class _Scrubber:
             view, short = storage.side_view(self.store, "raw"), name.removeprefix("raw/")
         for attempt in range(_TRIES):
             found = QueueScrub()
-            meta = view.files.meta(short)
-            data = None if meta is None else view.files.read(short)
+            try:
+                with queue_file.reading(short):
+                    meta = view.files.meta(short)
+                    data = None if meta is None else view.files.read(short)
+            except queue_file.QueueUnreadable:
+                found.unreadable.append(name)
+                found.skipped.append(name)
+                return found
             if meta is None or data is None:
                 return found
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
                 found.unreadable.append(name)
+                found.skipped.append(name)
                 return found
             new = change(text, found)
             if not self.apply or new == text:

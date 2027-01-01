@@ -20,7 +20,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum import triage_gate as gate
 from athenaeum.contact_patterns import find_inline_emails
 from athenaeum.contact_record_fold import contacts_directory, resolve_contacts_destination
@@ -50,7 +50,7 @@ _UNREADABLE = (OSError, ValueError, storage.BackendKeyError, storage.local.Local
 
 
 def _proposal(store: StorageFacade, item: Mapping[str, Any]) -> PendingMerge | None:
-    text = store.queue.read("_pending_merges.md").decode("utf-8")
+    text = queue_file.read_from(store.queue, "_pending_merges.md") or ""
     found = [p for p in parse_pending_merges_text(text) if p.id == item.get("id")]
     return found[0] if len(found) == 1 and not found[0].resolved else None
 

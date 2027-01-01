@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum import batch_state, privacy_decide, raw_screening
+from athenaeum import batch_state, privacy_decide, queue_file, raw_screening
 from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum.batch_state import is_about_the_request
@@ -323,6 +323,9 @@ def record_unplaced(
 
     def wait(entries: dict[str, dict[str, Any]], raw: Any) -> None:
         problem = getattr(getattr(raw, "note_guard", None), "page_problem", None)
+        if problem == "queue":
+            _wait_for_queue(ctx, entries, raw)
+            return
         if problem in ("refused", "file"):
             # A page that will not take the line is not the private location being away:
             # counted like any failure, and the note is set aside in the end.
@@ -356,6 +359,45 @@ def record_unplaced(
 
     # Once a run for each note, however often it failed.
     _record_waiting(ctx, list({raw.ref: raw for raw in raws}.values()), ledger, wait)
+
+
+def _wait_for_queue(ctx: Any, entries: dict[str, dict[str, Any]], raw: Any) -> None:
+    ctx.waiting_for_queue.add(raw.ref)
+    record_stuck_failure(
+        entries,
+        raw,
+        error=stuck_ledger_mod.QUEUE_UNREADABLE,
+        action=None,
+        threshold=sys.maxsize,
+        now=ctx.now,
+        wait=True,
+    )
+
+
+def record_queue_waits(
+    ctx: Any, raws: list[Any], *, ledger: dict[str, dict[str, Any]] | None = None
+) -> None:
+    """Note the notes that had a question to ask while the queue could not be read
+    (athenaeum#4534). :func:`hold_out_unworkable_raw` holds each until it can. *ledger* is
+    as for :func:`record_unplaced`."""
+    _record_waiting(ctx, raws, ledger, functools.partial(_wait_for_queue, ctx))
+
+
+def _release_queue_waits(
+    ctx: Any, ledger: dict[str, dict[str, Any]], wiki: Any
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """``(ledger, whether its notes still wait for the queue)``. Once the queue can be read
+    their entries go, so that this run takes the notes."""
+    waits = {
+        ref for ref, e in ledger.items() if e.get("last_error") == stuck_ledger_mod.QUEUE_UNREADABLE
+    }
+    if not waits:
+        return ledger, False
+    if queue_file.problem_beside(ctx.wiki_root / queue_file.QUESTIONS_FILE) is not None:
+        return ledger, True
+    ledger = {ref: entry for ref, entry in ledger.items() if ref not in waits}
+    write_stuck_ledger(wiki.store, ledger, config=ctx.config, location=wiki.location)
+    return ledger, False
 
 
 def record_refused(ctx: Any, raws: list[Any]) -> None:
@@ -669,7 +711,13 @@ def request_error_waits(
             or entry.get("hash") != stuck_content_hash(raw)
         ):
             continue
-        busy = stuck_backoff_window_open(entry, base_seconds=base, now=now)
+        # One that waits for the queue is due once that can be read; until then
+        # ``held_raw_refs`` has it.
+        busy = entry.get(
+            "last_error"
+        ) != stuck_ledger_mod.QUEUE_UNREADABLE and stuck_backoff_window_open(
+            entry, base_seconds=base, now=now
+        )
         (waiting if busy else due).add(raw.ref)
     return waiting, due
 
@@ -1265,6 +1313,7 @@ def hold_out_unworkable_raw(ctx: Any) -> tuple[int, int, int]:
         write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
     if _release_name_check_holds(ctx, ledger):
         write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
+    ledger, queue_closed = _release_queue_waits(ctx, ledger, _wres)
     ni_ledger, n_ni_reaped = _reap_for_run(ni_ledger, ctx)
     if n_ni_reaped:
         log.info(
@@ -1291,7 +1340,17 @@ def hold_out_unworkable_raw(ctx: Any) -> tuple[int, int, int]:
         entry = ledger.get(raw.ref)
         if entry is not None and entry.get("hash") == stuck_content_hash(raw):
             failures = int(entry.get("failures", 0))
-            if failures >= threshold:
+            if queue_closed and entry.get("last_error") == stuck_ledger_mod.QUEUE_UNREADABLE:
+                ctx.backoff_skipped_files.append(raw.ref)
+                ctx.waiting_for_queue.add(raw.ref)
+                log.info(
+                    "holding %s: it has a question to ask, and the decision queue cannot "
+                    "be read",
+                    raw.ref,
+                )
+                n_backoff += 1
+                held = True
+            elif failures >= threshold:
                 ctx.stuck_files.append(
                     {
                         "ref": raw.ref,

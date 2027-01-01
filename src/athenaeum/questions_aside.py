@@ -16,6 +16,7 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import queue_file
 from athenaeum.clock import now_iso
 from athenaeum.intake_destination import (
     belongs_in_a_private_place,
@@ -173,6 +174,7 @@ def for_the_public_queue(
     asked = [item for item in items if item.raw_ref == note]
     if not asked:
         return list(items)
+    queue_file.require_to_ask(note)
     places = [_place_of_new(store, config, entity) for entity in made]
     places += [
         private_place_of_page(store, config, uid, index, location=location) for uid in changed

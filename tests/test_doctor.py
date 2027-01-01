@@ -243,6 +243,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "ingest_set_aside",
         "held_notes",
         "batch_request_errors",
+        "queue_files",
         "unreadable_labels",
         "schedule",
         "interval_schedule",
@@ -1932,15 +1933,15 @@ def test_one_run_logs_a_removed_key_once(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The log line comes once per run, and the row still reports the key (athenaeum#4430)."""
+    from athenaeum import config_core
     from athenaeum.cli import main
 
     monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_offline)
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
-    key = "librarian.auto_apply_proposals.disagreement_trigger"
-    (root / "athenaeum.yaml").write_text(
-        "librarian:\n  auto_apply_proposals:\n    disagreement_trigger: 0.5\n", encoding="utf-8"
-    )
+    key = "librarian.old_switch"  # an invented one: the notice of a real one expires
+    monkeypatch.setitem(config_core._REMOVED_CONFIG_KEYS, key, "removed; delete it")
+    (root / "athenaeum.yaml").write_text("librarian:\n  old_switch: 0.5\n", encoding="utf-8")
     folders = ["--cache-dir", str(tmp_path / "cache"), "--claude-config-dir", str(tmp_path)]
     for run in (1, 2):  # a second run in the same process says it again
         with caplog.at_level(logging.WARNING):

@@ -1201,21 +1201,40 @@ def _ident(path: str | os.PathLike[str]) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino) if stat_mod.S_ISDIR(st.st_mode) else None
 
 
-def _is_one_of(path: str, files: Sequence[Path]) -> bool:
-    """Whether *path* names one of *files*: the same entry of the same directory (by the
-    directory's identity and the folded name), or the same existing file."""
+def _file_ident(path: str | os.PathLike[str]) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of whatever is at *path* (links followed), else ``None``."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _names_one_of(files: Sequence[Path]) -> Callable[[str], bool]:
+    """Whether a path names one of *files*: the same entry of the same directory (by the
+    directory's identity and the folded name), or the same existing file. *files* are looked
+    at once, for the names of one listing (athenaeum#4575)."""
     if not files:
-        return False
-    parent, name = _ident(os.path.dirname(path) or "."), os.path.basename(path).casefold()
-    for file in files:
-        if parent is not None and parent == _ident(file.parent) and name == file.name.casefold():
+        return lambda path: False
+    entries = {(_ident(file.parent), file.name.casefold()) for file in files}
+    there = {ident for file in files if (ident := _file_ident(file)) is not None}
+    parents: dict[str, tuple[int, int] | None] = {}
+
+    def names_one(path: str) -> bool:
+        folder, name = os.path.split(path)
+        if folder not in parents:
+            parents[folder] = _ident(folder or ".")
+        parent = parents[folder]
+        if parent is not None and (parent, name.casefold()) in entries:
             return True
-        try:
-            if os.path.samefile(path, file):
-                return True
-        except OSError:
-            continue
-    return False
+        return _file_ident(path) in there
+
+    return names_one
+
+
+def _is_one_of(path: str, files: Sequence[Path]) -> bool:
+    """:func:`_names_one_of` for one path."""
+    return _names_one_of(files)(path)
 
 
 def _rekeyed(metas: Sequence[Meta], namespace: str, strip: int = 0) -> list[Meta]:
@@ -1265,7 +1284,11 @@ class _Pages:
         return _rekeyed(self._view._listing(_checked_prefix(prefix), *rule), _PAGES)
 
     def stamps(
-        self, unreadable: Callable[[str, OSError], None] | None = None
+        self,
+        unreadable: Callable[[str, OSError], None] | None = None,
+        *,
+        leave_out_links: bool = False,
+        devices: dict[str, int] | None = None,
     ) -> dict[str, tuple[int, int, int, int]] | None:
         """``(mtime_ns, ctime_ns, size, inode)`` of every page ``list(hidden=True)`` names.
 
@@ -1273,7 +1296,9 @@ class _Pages:
         anything changed. Gated as the listing is. ``None`` when a ``stat`` alone cannot
         answer (a symlink, or a view that is not a directory): the caller lists instead.
         With *unreadable*, a folder that cannot be opened is handed to it and the rest
-        is answered.
+        is answered. With *leave_out_links* a symlink has no stamp, and is not followed, and
+        the rest is answered: for a caller that takes a page without a stamp for changed.
+        *devices* gets the disk of each page. It is not in the stamp: a restart can change it.
         """
         # Held for the whole walk, as in ``_listing``: it asks the facades that are alive.
         alive: list[Any] = []
@@ -1292,6 +1317,8 @@ class _Pages:
                         if entry.name == ".git":
                             continue
                         if entry.is_symlink():
+                            if leave_out_links:
+                                continue
                             return None
                         if entry.is_dir(follow_symlinks=False):
                             if descends(name):
@@ -1302,6 +1329,8 @@ class _Pages:
                             except FileNotFoundError:
                                 continue  # erased since it was listed: only this one is gone
                             found[name] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+                            if devices is not None:
+                                devices[name] = st.st_dev
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except PermissionError as exc:
@@ -1712,19 +1741,22 @@ class DirView:
         access = self._access("list", start, directory=True, alive=alive)
         if not isinstance(access.engine, _Memory):
             listed = access.engine.listing(prefix, accepts, self._guarded(descends, access))
-            return [m for m in listed if self._link_listable(m.key.name, access)]
+            facade = sys.modules.get("athenaeum.storage.facade")
+            is_ledger = _names_one_of([] if facade is None else facade._audit_ledgers())
+            return [m for m in listed if self._link_listable(m.key.name, access, is_ledger)]
         found = {m.key.name: m for m in access.engine.listing(prefix, accepts, descends)}
         for nested in self._nested_memory(start, descends, access):
             for meta in nested.listing(prefix, accepts, descends):
                 found.setdefault(meta.key.name, meta)
         return sorted(found.values(), key=lambda m: _backend.name_sort_key(m.key.name))
 
-    def _link_listable(self, name: str, access: _Access) -> bool:
+    def _link_listable(
+        self, name: str, access: _Access, is_ledger: Callable[[str], bool]
+    ) -> bool:
         """Whether a listed entry may be shown: never an open store's audit ledger, and a
         symlinked file is judged where it leads."""
         path = os.path.join(self._root, name)
-        facade = sys.modules.get("athenaeum.storage.facade")
-        if facade is not None and _is_one_of(path, facade._audit_ledgers()):
+        if is_ledger(path):
             return False
         return not os.path.islink(path) or self._may_list(path, access)
 

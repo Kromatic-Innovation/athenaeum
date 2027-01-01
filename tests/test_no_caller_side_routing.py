@@ -120,6 +120,9 @@ READ_ROOT_SITES: dict[Key, str] = {
         "turns a found record's path into the name erase_off_corpus_record takes; the erase "
         "does not use this root"
     ),
+    ("retire_targets.py", "contact_places", "resolve_contacts_root"): (
+        "lists the private folders to say which contact files stay, or that one is away"
+    ),
     ("storage_status.py", "build_status", "resolve_root"): "reports where each location is",
     ("store_access_check.py", "check_access", "resolve_root"): (
         "probes each location's root to check access to it"

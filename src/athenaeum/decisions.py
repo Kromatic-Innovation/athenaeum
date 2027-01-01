@@ -161,20 +161,21 @@ from athenaeum.dimension_proposals import list_pending_dimension_proposals
 from athenaeum.gone_merges import SHORT, GoneMerges
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
-from athenaeum.note_rights import NOT_LOOKED_UP
+from athenaeum.note_rights import is_about_an_address
 from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
 from athenaeum.pending_merges import (
     PendingMerge,
     parse_pending_merges,
-    resolve_source_path,
+    source_finder,
 )
 from athenaeum.policy_pack_edit_proposals import (
     POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME,
     list_pending_policy_pack_edit_proposals,
 )
 from athenaeum.quarantine import list_pending_quarantine
+from athenaeum.queue_file import QueueUnreadable
 from athenaeum.queue_tombstones import hidden_item_ids
 from athenaeum.relevance_policy_edit import (
     list_pending_proposals as list_pending_relevance_policy_edits,
@@ -429,7 +430,7 @@ class SubjectResolver:
         self._hidden: Callable[[Path], bool] | None = None
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
-            self._resolve = lambda s: resolve_source_path(s, store=store, location=location)
+            self._resolve = source_finder(store, location=location)
             self._hidden = _more_private_than_wiki(store, location)
         self._merges: dict[str, list[str]] | None = None
         self._names: list[str] | None = None
@@ -529,6 +530,8 @@ class SubjectResolver:
                     try:
                         for pm in parse_pending_merges(self.wiki_root / name):
                             self._merges.setdefault(pm.id, list(pm.sources))
+                    except QueueUnreadable:
+                        raise
                     except (OSError, UnicodeDecodeError, ValueError):
                         continue
         return self._merges.get(proposal_id, [])
@@ -1814,7 +1817,8 @@ def _resolve_value_refs(
         )
         if shown_as is None and _is_question(item):
             question = str(item["payload"].get("question") or "")
-            whose = address_owner(question, store, location=location)
+            note = left_out.get(str(item.get("id")), {}).get("observation", "")
+            whose = address_owner(question, store, location=location, note=note)
             if whose:
                 items[position]["address_belongs_to"] = whose
     stored = (
@@ -2212,7 +2216,12 @@ def _asked_once(decisions: list[dict], pending_path: Path, *, each: bool) -> lis
     another one when a note joins. With *each* the others stay too, with the same payload.
     """
     questions = [d for d in decisions if _is_question(d)]
-    if not any(NOT_LOOKED_UP in str(d["payload"].get("question")) for d in questions):
+    if not any(
+        is_about_an_address(
+            str(d["payload"].get("conflict_type")), str(d["payload"].get("question"))
+        )
+        for d in questions
+    ):
         return decisions
     listed = {d.get("id") for d in questions}
     together = asked_together(
@@ -2626,6 +2635,7 @@ def migrate_legacy_queues(
     merges = parse_pending_merges(merges_path)
     # Which surfaces are more private than the wiki does not differ by merge.
     hidden = _more_private_than_wiki(store, location) if merges else None
+    find = source_finder(store, location=location)
     for pm in merges:
         disposition = _merge_disposition(pm)
         by_id[pm.id] = disposition
@@ -2643,7 +2653,7 @@ def migrate_legacy_queues(
                     pm,
                     max_sources=max_sources_per_merge,
                     may_read=resolver.may_read,
-                    resolve=lambda s: resolve_source_path(s, store=store, location=location),
+                    resolve=find,
                     hidden=hidden,
                 ),
             }

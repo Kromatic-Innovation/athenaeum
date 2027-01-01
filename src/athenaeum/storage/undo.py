@@ -58,6 +58,7 @@ import yaml
 from athenaeum.clock import now_epoch
 from athenaeum.models import frontmatter_start
 from athenaeum.storage import local
+from athenaeum.storage.paths import PathRefused, is_within_path
 from athenaeum.storage.routing import Discard, Ref
 
 
@@ -98,6 +99,7 @@ __all__ = [
     "forget_undo",
     "forget_undo_for",
     "purge_undo",
+    "undo_copies_below",
     "put_undo",
     "put_undo_file",
     "put_undo_for_path",
@@ -622,6 +624,25 @@ def find_undo_for_path(
     Raises ``ValueError`` for a path no namespace of *store* owns (athenaeum#3919).
     """
     return find_undo(store.ref_for_path(path), cache_dir=cache_dir)
+
+
+def undo_copies_below(
+    root: Path | str, *, cache_dir: Path | str | None = None
+) -> Iterator[tuple[Path, float, bytes]]:
+    """``(recorded path, when (epoch), bytes)`` of each copy of a file below *root*. An entry
+    that cannot be read is passed over."""
+    for name in _area(cache_dir).list():
+        match = _ID.match(name[: -len(_SUFFIX)]) if name.endswith(_SUFFIX) else None
+        if match is None:
+            continue
+        try:
+            header, data = _read_entry(name[: -len(_SUFFIX)], cache_dir)
+            path = str(header.get("path") or "")
+            below = os.path.isabs(path) and is_within_path(path, root)
+        except (UndoError, OSError, local.LocalRefusal, PathRefused):
+            continue
+        if below:
+            yield Path(path), int(match.group("ms")) / 1000, data
 
 
 def removed_paths(since: float, *, cache_dir: Path | str | None = None) -> set[str]:
