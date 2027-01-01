@@ -12,9 +12,11 @@ from typing import Any
 
 import pytest
 
+from athenaeum import tier0_marks
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
+from athenaeum.storage import ReadOnlySurfaceError
 from tests.privacy_support import (
     COMPANY_PAGE,
     MAPPED,
@@ -533,3 +535,19 @@ def test_a_namesake_without_a_uid_or_retired_is_told_apart(tmp_path: Path) -> No
     held = text_of(root, "_pending_questions.md")
     assert "the page ada-quill.md, which has no uid" in held
     assert f"{PERSON_UID}, aaaa0007 (retired or merged)" in held and _marked(root) == []
+
+
+def test_no_page_is_marked_when_one_of_them_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path, *_args: Any, **_options: Any) -> None:
+        if path.name == THIRD_PAGE:
+            raise ReadOnlySurfaceError("read-only surface")
+
+    root = _store(tmp_path / "store", V)
+    _compile(root, INSTEAD)
+    (item,) = _listed(root)
+    _answer(root, item, "Ada Quill\nCal Rook")
+    monkeypatch.setattr(tier0_marks, "require_writable_path", refuse)
+    _ingest(root)
+    assert _marked(root) == [] and len(_listed(root)) == 1

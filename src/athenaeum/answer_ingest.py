@@ -736,9 +736,6 @@ def _mark_pages(
             try:
                 if not uid:
                     return "held", f"no page was marked; the page {path.name} has no uid"
-                if dry_run:
-                    root = store.directory()
-                    storage.require_writable_path(path, root, config, op="answer")
                 marked = mark_do_not_email(
                     uid,
                     path,

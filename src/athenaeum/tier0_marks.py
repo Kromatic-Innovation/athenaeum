@@ -871,15 +871,15 @@ def mark_do_not_email(
     # rather than reporting success on a merge that would fail to write.
     validate_wiki_meta(merged_meta, off_page=off_page_fields(config))
 
-    if dry_run:
-        return entity, True
-
     # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
     # Raises ReadOnlySurfaceError; ``process_one`` turns that into a retained
     # raw (never the "handled, delete it" no-op outcome).
     require_writable_path(
         path, root_arg(store, "knowledge_root"), config, op="tier-0 page update"
     )
+
+    if dry_run:
+        return entity, True
 
     guard = None if guard_of is None else guard_of()
     if guard is not None and not guard.accepts(read_text(path)):
