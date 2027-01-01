@@ -81,7 +81,9 @@ import sys
 import time
 import urllib.request
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -1682,6 +1684,62 @@ def _first_five(shown: list[str]) -> str:
     return ", ".join(sorted(shown)[:5]) + more
 
 
+#: How many files a row names, unless all are asked for.
+_NAMED = 20
+_ALL_NAMES: ContextVar[bool] = ContextVar("athenaeum_doctor_all_names", default=False)
+
+
+@contextmanager
+def naming_all(wanted: bool) -> Iterator[None]:
+    """``doctor --all-names``: within this context :func:`_named` leaves nothing out."""
+    token = _ALL_NAMES.set(wanted)
+    try:
+        yield
+    finally:
+        _ALL_NAMES.reset(token)
+
+
+def _named(names: list[str]) -> str:
+    """*names* for a row: the first :data:`_NAMED`, and how to see the rest."""
+    if _ALL_NAMES.get() or len(names) <= _NAMED:
+        return ", ".join(names)
+    more = len(names) - _NAMED
+    return f"{', '.join(names[:_NAMED])} and {more} more (`athenaeum doctor --all-names`)"
+
+
+def _in_quarantine(store: StorageFacade, names: list[str]) -> list[str]:
+    """Each of *names* with the id ``athenaeum quarantine release`` takes, where it has one."""
+    from athenaeum.quarantine import list_pending_quarantine
+
+    try:
+        records = list_pending_quarantine(store)
+    except (OSError, ValueError, BackendKeyError):
+        records = []
+    ids = {f"wiki/{each.get('quarantine_path')}": each.get("id") for each in records}
+    return [f"{name} (id {ids[name]})" if name in ids else f"{name} (no id)" for name in names]
+
+
+#: What makes a file in ``raw/auto-memory/`` count as a memory, for one that was corrected.
+MEMORY_ADVICE = (
+    "an auto-memory file is compiled only when `metadata:` in it has `type: feedback`, `project`, "
+    "`reference`, `user` or `recall`, or its name starts with one of these and `_`; a `type:` "
+    "outside `metadata:` alone does not count"
+)
+#: How a corrected file leaves the quarantine.
+QUARANTINE_ADVICE = (
+    "a corrected file in wiki/_quarantine/ goes back to raw/ with `athenaeum quarantine release "
+    "--id <id> --apply`; one with no id has no record there, so move it by hand to the folder "
+    "below raw/ that it is in below wiki/_quarantine/ (a run finds no note in raw/ itself)"
+)
+#: What to do about a file whose frontmatter is not valid YAML.
+UNREADABLE_ADVICE = (
+    "correct the frontmatter of the files named as one that cannot be read: a value that has "
+    "`: ` in it or starts with a backtick or another mark needs quotes around it, as often "
+    "`description:` does, and the block needs a closing `---`. A committed file is named until "
+    "the correction is committed too"
+)
+
+
 def _advice_for_private(kinds: Iterable[str]) -> list[str]:
     """What to do about held notes that belong in a private place, by the ends of *kinds*.
     Their entries are not in ``wiki/``, so no advice names the list there."""
@@ -1709,7 +1767,7 @@ def _advice_for_private(kinds: Iterable[str]) -> list[str]:
 def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> CheckResult:
     """WARN about notes that failed too often to be tried again, and about a machine that
     refuses writes: in *wiki_folder* now, or for a note at its last try. Writes nothing."""
-    from athenaeum.intake import count_picked_memories, discover_raw_files
+    from athenaeum.intake import discover_raw_files, memories_left_out
     from athenaeum.intake_waiting import HELD_STUCK, held_raw_refs
     from athenaeum.librarian import _WRITE_CHECK_BYTES
     from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
@@ -1719,7 +1777,7 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         StorageConfigError,
         label_rules,
         left_by_older_versions,
-        private_type_in_wiki,
+        private_pages_in_wiki,
         whole_page_types,
     )
     from athenaeum.stuck_ledger import (
@@ -1858,7 +1916,8 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             "make the private location writable that privacy.labels private_part, or the "
             "setting for the note's type, names"
         )
-    if memories := count_picked_memories(wiki_folder.parent, config):
+    memories, unread_memories, broken_memories = memories_left_out(wiki_folder.parent, config)
+    if memories:
         parts.append(
             f"{memories} memory file(s) that a privacy rule picks, or whose type is kept in a "
             "location outside the index, stay in raw/: no page is made of them"
@@ -1866,6 +1925,16 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         fixes.append(
             "nothing, if that is what you want; otherwise change the label or type of those "
             "files, or the rule"
+        )
+    if unread_memories:
+        parts.append(
+            f"{len(unread_memories)} auto-memory file(s) are not compiled, because their "
+            f"frontmatter cannot be read: {_named(unread_memories)}"
+        )
+    if broken_memories:
+        parts.append(
+            f"the frontmatter of {len(broken_memories)} other auto-memory file(s) cannot be read: "
+            + _named(broken_memories)
         )
     try:
         candidates = load_quarantine_candidates(store)
@@ -1910,20 +1979,45 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
         )
         fixes.append("let `athenaeum run` finish once on this machine, with this cache folder")
     try:
-        page = private_type_in_wiki(store, config)
+        pages = private_pages_in_wiki(store, config)
     except (OSError, StorageConfigError, local.LocalRefusal, BackendKeyError):
-        page = None  # told above, or by the row about the settings
-    if page is not None:
+        pages = []  # told above, or by the row about the settings
+    typed = [f"wiki/{page.name}" for page in pages if page.why == "type"]
+    unread_pages = [f"wiki/{page.name}" for page in pages if page.why == "unreadable"]
+    broken_pages = [f"wiki/{p.name}" for p in pages if p.broken and p.why != "unreadable"]
+    wait = "new notes that give a type are committed only once they are compiled, because "
+    if typed:
         parts.append(
-            f"new notes are committed only once they are compiled, because wiki/{page} is, or may "
-            "be, of a type that is kept in a private place"
+            f"{wait}{len(typed)} page(s) are of a type that is kept in a private place: "
+            + _named(typed)
         )
         fixes.append(
-            "move that page (docs/modules/routing.md, Whole pages in a vault), or repair its "
-            "frontmatter if it cannot be read. Until then cache/undo has the only copy of a "
-            "compiled note"
+            "move those pages (docs/modules/routing.md, Whole pages in a vault). Until then "
+            "cache/undo has the only copy of a compiled note"
         )
-    aside, made = left_by_older_versions(store, config)
+    if unread_pages:
+        parts.append(
+            f"{wait}the frontmatter of {len(unread_pages)} page(s) cannot be read, so each may be "
+            "of a type that is kept in a private place: "
+            + _named(unread_pages)
+        )
+    if broken_pages:
+        parts.append(
+            f"the frontmatter of {len(broken_pages)} page(s) cannot be read, though their type "
+            f"is known: {_named(broken_pages)}"
+        )
+    aside, made, unread_aside = left_by_older_versions(store, config)
+    if unread_aside:
+        parts.append(
+            f"the frontmatter of {len(unread_aside)} file(s) in wiki/_quarantine/ cannot be read: "
+            + _named(_in_quarantine(store, unread_aside))
+        )
+    if unread_pages or broken_pages or unread_memories or broken_memories or unread_aside:
+        fixes.append(UNREADABLE_ADVICE)
+    if unread_memories:
+        fixes.append(MEMORY_ADVICE)
+    if unread_aside:
+        fixes.append(QUARANTINE_ADVICE)
     if aside or made:
         parts.append(
             f"{len(aside)} file(s) in wiki/_quarantine/ and {len(made)} memory page(s) "
@@ -3532,6 +3626,7 @@ def check_raw_values_in_history(
         UNLISTED_CLASS,
         UNPLACED_CLASS,
         UNREAD_CLASS,
+        UNREADABLE_BLOCK_CLASS,
         committed_raw_with_values,
     )
 
@@ -3562,6 +3657,7 @@ def check_raw_values_in_history(
     refused = broken = linked = False
     filtered: list[str] = []
     typed: list[str] = []
+    blocks: list[str] = []
     for shown, classes in found:
         refused = refused or REFUSED_CLASS in classes
         broken = broken or classes in ([UNREAD_CLASS], [UNLISTED_CLASS])
@@ -3576,6 +3672,8 @@ def check_raw_values_in_history(
             unread.append(shown)
         elif classes == [PRIVATE_TYPE_CLASS]:
             typed.append(shown)
+        elif classes == [UNREADABLE_BLOCK_CLASS]:
+            blocks.append(shown)
         else:
             holding.append(f"{shown} ({', '.join(classes)})")
     problems: list[str] = []
@@ -3585,6 +3683,12 @@ def check_raw_values_in_history(
             f"{len(typed)} committed raw file(s) give a type kept in a private place: "
             + _some(typed)
         )
+    if blocks:
+        problems.append(
+            f"the frontmatter of {len(blocks)} committed raw file(s) cannot be read, so each may "
+            f"give a type kept in a private place: {_named(blocks)}"
+        )
+        fixes.append(UNREADABLE_ADVICE)
     if holding:
         problems.append(
             f"{len(holding)} committed raw file(s) hold a routed or discarded value: "

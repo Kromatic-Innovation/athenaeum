@@ -174,19 +174,22 @@ storage:
   full-width letters and invisible characters. A list, or a text with commas, other marks or the
   word "and" or "or" between the types, counts when one of its values is such a type; so do `entity_type`, `metadata.type`, a `type` in any
   record of a note in JSON, and the start of an auto-memory file's name. When the frontmatter or
-  a record cannot be read, the note is kept. A letter of
+  a record cannot be read, the note is kept, except when its block has one `type:` line in all, at
+  the start of a line and with one plain word, and nothing else in it could give another type: then
+  that word counts. A letter of
   another alphabet that looks the same is another letter: such a type is not recognised. Two
   rules for one type in two spellings are refused when they name different places.
 - **A kept note is only in `raw/`.** Nothing is written from it, or from a page for a private
   location that could not be made, and athenaeum does not commit the note while it is there. While
-  `wiki/` holds a page of such a type, or one whose frontmatter cannot be read, every new note
-  waits to be committed until it is compiled, because it may be about that page. Compiled notes
+  `wiki/` holds a page of such a type, or one whose frontmatter and type cannot be read, every new
+  note waits to be committed until it is compiled, because it may be about that page. Compiled notes
   then leave `raw/` without having been in git, and only the undo folder of the cache has a copy
-  for a time. `athenaeum doctor` names the page. To find such a page a run looks at every page once,
-  and after that only at those that changed: the cache keeps the names of the others, with their
-  times, size and inode. On a disk that keeps no change time of its own, as with ExFAT or FAT,
-  every run looks at all of them. It knows such a disk by every page there having its modified
-  time as its change time. The list of notes that failed (`wiki/_stuck_files.json`) does
+  for a time. `athenaeum doctor` names these pages, and says which need their frontmatter
+  corrected. To find such a page a run looks at every page once, and after that only at those that
+  changed: the cache keeps the names of the others, with their times, size and inode. On a disk that
+  keeps no change time of its own, as with ExFAT or FAT, every run looks at all of them. It knows
+  such a disk by every page there having its modified time as its change time. The list of notes
+  that failed (`wiki/_stuck_files.json`) does
   not name such a note; that is kept in the cache of this machine. A note over a size, call or time
   limit is not moved to `wiki/_quarantine/` when it has such a type or none: it stays in
   `raw/` and is tried again after a week.

@@ -81,6 +81,12 @@ def add_doctor_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Home directory to check the `athenaeum schedule` state under, and to search for a "
         "home-level .claude.json MCP registration; default: the real home directory.",
     )
+    doctor_parser.add_argument(
+        "--all-names",
+        action="store_true",
+        help="Name every file whose frontmatter cannot be read or whose type is kept in a "
+        "private place. Without it a row names the first 20 and counts the rest.",
+    )
     doctor_parser.set_defaults(func=cmd_doctor)
 
 
@@ -149,8 +155,9 @@ def _doctor(args: argparse.Namespace) -> int:
             str(exc), config, wiki_folder=knowledge_root / "wiki", **options
         )
     else:
-        results = doctor.run_checks(
-            store, scan=bool(getattr(args, "scan", False)), before_long=_say, **options
-        )
+        with doctor.naming_all(bool(getattr(args, "all_names", False))):
+            results = doctor.run_checks(
+                store, scan=bool(getattr(args, "scan", False)), before_long=_say, **options
+            )
     print(doctor.format_report(results))
     return doctor.exit_code(results)
