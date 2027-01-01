@@ -124,6 +124,29 @@ def test_the_next_run_adds_no_text_twice_to_the_page_of_such_a_note(
 
 
 @both
+def test_the_row_of_a_note_that_changed_while_it_was_compiled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """It stays in any case; the row of its left-out item is all that is missing."""
+    root = seed_policy(tmp_path)
+    mixed = root / "raw" / "sessions" / "20260101T120000Z-aabbccd0.md"
+    mixed.write_text(PERSONAL + WORK, encoding="utf-8")
+    other = mixed.with_name("20260102T120000Z-aabbccd1.md")
+    other.write_text(PERSONAL, encoding="utf-8")
+    changed = RawFile.changed_on_disk
+
+    def edited(self: RawFile) -> bool:
+        return self.path.name == mixed.name or changed(self)
+
+    monkeypatch.setattr(RawFile, "changed_on_disk", edited)
+    with monkeypatch.context() as patch:
+        asked = _fail_first(patch)
+        assert run_policy(root, monkeypatch, batch=batch)[0] == 1
+    assert asked == [f"sessions/{mixed.name}", f"sessions/{other.name}"]
+    assert _notes(root) == [mixed.name]
+
+
+@both
 def test_the_row_about_a_request_nobody_was_asked_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:

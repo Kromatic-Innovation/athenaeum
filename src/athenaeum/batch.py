@@ -2928,6 +2928,9 @@ def process_batch_run(
                 _record(st, _item_rows(st), _guard(st.raw))
             except NotPlacedError as exc:
                 log.warning("  %s; no drop row", exc)
+            except Exception:  # noqa: BLE001 -- logged below (athenaeum#4581)
+                log_failure(log, st.raw)
+                result.failed_refs.append(st.raw.ref)
 
     finalized_any = False
     for st in _in_order():

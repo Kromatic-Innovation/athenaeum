@@ -102,6 +102,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A live run goes on when a row of the drop ledger cannot be written: only that note fails, stays in
   `raw/` and is tried again, as in batch. The raw file of a note of which a part was left out is now
   removed after its rows are written (athenaeum#4581).
+- A batch run goes on as well when that row is of a note that changed on disk while it was compiled
+  (athenaeum#4581).
 - A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
   read each time and refused when it is missing or empty, but the same text is parsed once, and the
   search for pages of a private type opens only pages that changed since the last run
