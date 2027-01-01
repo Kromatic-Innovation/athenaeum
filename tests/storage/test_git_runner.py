@@ -771,8 +771,8 @@ def test_the_object_reader_starts_git_like_the_runner_and_ends_it(
         assert reader.read(b"0" * 40) is None  # no such object: git goes on
         assert reader.read(oid) == b"kept\n"
     (_, runner), (proc, ours) = started
-    for same in ("options", "env", "start_new_session"):
-        assert ours[same] == runner[same]
+    differs = [k for k in ("options", "env", "start_new_session") if ours[k] != runner[k]]
+    assert differs == []
     assert proc.returncode == 0  # ended by itself, not killed
 
 

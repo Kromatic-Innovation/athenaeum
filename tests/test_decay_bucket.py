@@ -874,7 +874,7 @@ class TestDurableWritesNoValidUntil:
             tmp_path,
             "20260510T120000Z-deadbeef.md",
             bucket="durable",
-            valid_until="2027-06-30",
+            valid_until="2099-12-31",
         )
         entry = merge_cluster_row(
             _row("c-1840-h2", durable),
@@ -887,7 +887,7 @@ class TestDurableWritesNoValidUntil:
         # The page acquires no bound at all -- neither declared nor derived.
         assert entry.valid_until == ""
         assert "valid_until" not in render_merged_entry(entry)
-        assert "2027-06-30" not in render_merged_entry(entry)
+        assert "2099-12-31" not in render_merged_entry(entry)
 
         # Positive control: the identical member under ``daily`` DOES keep
         # its declared bound, so the suppression above is the durable gate
@@ -896,13 +896,13 @@ class TestDurableWritesNoValidUntil:
             tmp_path,
             "20260510T120000Z-deadbeee.md",
             bucket="daily",
-            valid_until="2027-06-30",
+            valid_until="2099-12-31",
         )
         control = merge_cluster_row(
             _row("c-1840-h3", daily), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert control is not None
-        assert control.valid_until == "2027-06-30"
+        assert control.valid_until == "2099-12-31"
 
     def test_unbucketed_page_has_no_valid_until(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md")

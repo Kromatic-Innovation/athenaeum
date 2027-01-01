@@ -205,6 +205,7 @@ wa2-models,tests/test_4511_first_name_mentions.py
 wa2-models,tests/test_4511_hint_consult.py
 wl1-wl3-librarian,tests/test_4511_namesake_note.py
 wb03-pii-attribution,tests/test_4513_resumed_hint.py
+wx-shared,tests/test_4559_environ_in_asserts.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -459,6 +460,7 @@ wa2-models,tests/test_disambiguation.py
 wb07-decisions-verdicts,tests/test_distinct_reopen_4226.py
 wb22-subjects-owner,tests/test_do_not_email_divergence.py
 wl1-wl3-librarian,tests/test_do_not_email_mark.py
+wa2-models,tests/test_do_not_email_several_4553.py
 wb27-cli-ledgers,tests/test_docs_cli_commands.py
 wx-shared,tests/test_docs_design_status.py
 wx-shared,tests/test_docs_structure.py
@@ -1082,6 +1084,7 @@ wx-shared,tests/test_underdetermined_sentence_split.py
 wl1-wl3-librarian,tests/test_undo_history_none_writers_3790.py
 wb04-pending-merges,tests/test_undone_folds.py
 wb11-fold-repair,tests/test_unfold.py
+wb11-fold-repair,tests/test_unfold_contact_records_4558.py
 wx-shared,tests/test_unreferenced_definitions.py
 wb05-mcp-memory,tests/test_unusable_config_file.py
 wb29-uncovered-modules,tests/test_usage_report.py

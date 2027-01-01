@@ -134,7 +134,8 @@ def test_hook_key_file_is_read_at_spawn_time_into_the_hook_env_only(monkeypatch,
     assert env["ANTHROPIC_API_KEY"] == "k-123"
     import os
 
-    assert "ANTHROPIC_API_KEY" not in os.environ
+    exported = "ANTHROPIC_API_KEY" in os.environ
+    assert not exported
     monkeypatch.delenv(rollout.HOOK_KEY_FILE_ENV_VAR)
     assert (
         rollout.build_breadcrumb_hook_env(tmp_path / "k", tmp_path / "h")["ANTHROPIC_API_KEY"] == ""
