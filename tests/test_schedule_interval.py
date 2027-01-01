@@ -346,7 +346,8 @@ class TestTick:
         assert rc == 0, err
         assert (tmp_path / "consulted").exists()
         assert seen == [SECRET]
-        assert "ANTHROPIC_API_KEY" not in os.environ
+        exported = "ANTHROPIC_API_KEY" in os.environ
+        assert not exported
 
     @pytest.mark.parametrize("fire", [False, True])
     def test_cached_key_source_is_read_only_on_a_fire(

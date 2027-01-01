@@ -367,6 +367,21 @@ def _host_config_dir(env: Mapping[str, str]) -> Path:
     return Path(explicit) if explicit else Path.home() / ".claude"
 
 
+def _require_credentials_file(source: Path) -> None:
+    """Raise :class:`HarnessAuthError` when the last credential route is missing too.
+
+    Its own function so that the failure's traceback shows no environment
+    (athenaeum#4559).
+    """
+    if not source.is_file():
+        raise HarnessAuthError(
+            "no credential for the isolated claude config dir: set "
+            f"{_OAUTH_TOKEN_ENV} (from `claude setup-token`; the macOS route), "
+            f"or {_API_KEY_ENV}, or point {HOST_CONFIG_DIR_ENV} at a config dir "
+            f"holding {_CREDENTIALS_FILENAME}"
+        )
+
+
 def seed_isolated_config_dir(config_dir: Path, *, workdir: Path, env: Mapping[str, str]) -> str:
     """Make *config_dir* an authenticated, onboarded, folder-trusting isolated
     Claude config dir WITHOUT carrying any host settings or hooks (athenaeum#2588).
@@ -397,13 +412,7 @@ def seed_isolated_config_dir(config_dir: Path, *, workdir: Path, env: Mapping[st
         state["customApiKeyResponses"] = {"approved": [env[_API_KEY_ENV][-20:]], "rejected": []}
     else:
         source = _host_config_dir(env) / _CREDENTIALS_FILENAME
-        if not source.is_file():
-            raise HarnessAuthError(
-                "no credential for the isolated claude config dir: set "
-                f"{_OAUTH_TOKEN_ENV} (from `claude setup-token`; the macOS route), "
-                f"or {_API_KEY_ENV}, or point {HOST_CONFIG_DIR_ENV} at a config dir "
-                f"holding {_CREDENTIALS_FILENAME}"
-            )
+        _require_credentials_file(source)
         target = config_dir / _CREDENTIALS_FILENAME
         target.write_bytes(source.read_bytes())
         target.chmod(0o600)

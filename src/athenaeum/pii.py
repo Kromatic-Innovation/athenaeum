@@ -4593,6 +4593,10 @@ RETIRED_RECORD_SUFFIX = ".retired"
 RETIRED_AT_FIELD = "retired_at"
 RETIRED_REASON_FIELD = "retired_reason"
 
+#: What a fold changed on the record it folded this one into, so that the undo takes back
+#: exactly that (athenaeum#4558). Written by :mod:`athenaeum.contact_record_fold`.
+FOLD_UNDO_FIELD = "fold_undo"
+
 #: Append-only ledger of retirements, under the contacts surface root.
 RECORD_RETIREMENT_LOG_FILENAME = "_contact_record_retirements.jsonl"
 RECORD_RETIREMENT_LOG_VERSION = 1
@@ -4772,6 +4776,7 @@ EXCLUDED_RECORD_BOOKKEEPING_FIELDS: frozenset[str] = frozenset(
         FOLDED_INTO_FIELD,
         RETIRED_AT_FIELD,
         RETIRED_REASON_FIELD,
+        FOLD_UNDO_FIELD,
         "source",
         "observed_at",
         "valid_until",

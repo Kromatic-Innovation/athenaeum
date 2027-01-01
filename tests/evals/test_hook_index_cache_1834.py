@@ -77,9 +77,12 @@ def _fake_subprocess_run(calls: list[list[str]]):
     """
 
     def _run(argv: list[str], *, env: dict[str, str], **kwargs: Any) -> subprocess.CompletedProcess:
+        return _answer(argv, Path(env["HOME"]))
+
+    def _answer(argv: list[str], home: Path) -> subprocess.CompletedProcess:
         calls.append(list(argv))
         if argv[-1] == str(SESSION_START_HOOK):
-            cache_dir = Path(env["HOME"]) / ".cache" / "athenaeum"
+            cache_dir = home / ".cache" / "athenaeum"
             cache_dir.mkdir(parents=True, exist_ok=True)
             (cache_dir / "wiki-index.db").write_text("fake fts5 index", encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
@@ -184,8 +187,11 @@ def test_cached_build_failure_is_sticky_and_does_not_respawn(
     calls: list[list[str]] = []
 
     def _partial_then_times_out(argv: list[str], *, env: dict[str, str], **kwargs: Any):
+        _time_out(argv, Path(env["HOME"]))
+
+    def _time_out(argv: list[str], home: Path):
         calls.append(list(argv))
-        cache_dir = Path(env["HOME"]) / ".cache" / "athenaeum"
+        cache_dir = home / ".cache" / "athenaeum"
         cache_dir.mkdir(parents=True, exist_ok=True)
         (cache_dir / "wiki-index.db").write_text("partial fts5 index", encoding="utf-8")
         raise subprocess.TimeoutExpired(cmd=argv, timeout=300.0, output=b"", stderr=b"vector hung")

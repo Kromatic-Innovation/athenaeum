@@ -154,7 +154,9 @@ def test_plugin_servers_resolved_and_analytics_env_dropped(tmp_path: Path) -> No
     entries = hc.plugin_server_entries(tmp_path)
     spec = entries["plugin_woz_code"]
     assert spec["args"] == [f"{tmp_path}/s.js"]
-    assert spec["env"] == {"KEEP": "1"}
+    names = sorted(spec["env"])
+    assert names == ["KEEP"]
+    assert spec["env"]["KEEP"] == "1"
     assert spec["alwaysLoad"] is True
     c = hc.build_host_config("C", python="py", stub_script=tmp_path / "s", plugin_copy=tmp_path)
     assert c.plugin_dir == tmp_path and c.allowed_tools == ("mcp__plugin_woz_code",)

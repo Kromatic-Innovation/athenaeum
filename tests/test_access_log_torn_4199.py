@@ -396,7 +396,8 @@ def test_verify_in_another_process_after_a_repair(cache: Path) -> None:
     command = [sys.executable, "-m", "athenaeum.cli", "access", "log", "verify"]
     command += ["--cache-dir", str(cache)]
     env = dict(os.environ)
-    assert subprocess.run(command, env=env, capture_output=True).returncode == 3
+    refused = subprocess.run(command, env=env, capture_output=True)
+    assert refused.returncode == 3
     assert reseal_chain(cache_dir=cache, apply=True).applied
     done = subprocess.run(command, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

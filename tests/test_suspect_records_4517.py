@@ -499,6 +499,7 @@ def test_placing_after_the_person_was_merged_into_another(
         ("waits", 1, True),
         ("waits", 2, False),
         ("waits", 2, True),
+        ("placed", 1, False),
         ("placed", 1, True),
         ("placed", 2, False),
         ("placed", 2, True),
@@ -512,11 +513,9 @@ def test_a_value_placed_after_a_merge_that_was_undone(
     merges: int,
     again: bool,
 ) -> None:
-    """Ada is somebody else again. The owner takes her value off the contact record of the
-    other person, and it is not lost.
-
-    Not here: placed before one merge and not again after its undo. An undo does not bring her
-    contact record back, so the value is in the ``.retired`` file only."""
+    """Ada is somebody else again. Placed before the merge, the value is on her own contact
+    record again and nowhere else (athenaeum#4558). Placed after it, the owner takes it off the
+    contact record of the other person, and it is not lost."""
     (root / "wiki" / BOB_PAGE).write_text(page(BOB_UID, "person", "Bob Green"), encoding="utf-8")
     suspect = met(root, monkeypatch)
     if first == "placed":
@@ -529,6 +528,13 @@ def test_a_value_placed_after_a_merge_that_was_undone(
     for gone, _ in reversed(chain):
         undo(root, gone)
     compile_store(root, Model({}), monkeypatch)
+    if first == "placed":
+        if again:
+            assert place(root, suspect, "own") == 0
+        records = [name for name in copies(root, VALUE) if "/_attribution/" not in name]
+        (filed,) = [name for name in records if "sensitivity/" not in name]
+        assert pii.uid_on_record(root / filed) == PERSON_UID
+        return
     if again:
         capsys.readouterr()
         assert place(root, suspect, "own") == 1
