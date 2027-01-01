@@ -209,7 +209,9 @@ def test_a_refused_page_of_a_stricter_note(
     for _ in range(2):
         with pytest.MonkeyPatch.context() as patch:
             if why == "type":  # an earlier step replaces a type the store does not know
-                patch.setattr(wiki_write_guard, "resolve_admitted_wiki_types", lambda *a, **k: {"x"})
+                patch.setattr(
+                    wiki_write_guard, "resolve_admitted_wiki_types", lambda *a, **k: {"x"}
+                )
             compile_store(root, Finds(made), patch, batch=batch)
     _nowhere(root, "zzsecret", "Neo Newcomer")
     ledger = root / "wiki" / LEDGERS[why]
