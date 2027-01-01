@@ -1174,7 +1174,7 @@ def address_questions(
             if raw.all_marked
             else ""
             if request.near
-            else "may ask not to email somebody, but no address stands near that request"
+            else "may ask not to email somebody, but not clearly one of the addresses in it"
         )
         if raw.not_asked:
             return statements

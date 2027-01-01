@@ -717,9 +717,10 @@ on that page, and so whose the address is.**
   question stays.
 - When several pages have the name you answer with, none is marked. Answer with the uid, or with
   both as the listing writes them: `Ada Quill (aaaa0001)`.
-- You are not asked when the page of each address is marked already, or when no address stands in
-  the sentence with the request, or in the one before or after it. `athenaeum drops list` has such
-  a note, with the reason. This does not hold for a note about one address from a caller who may
+- You are not asked when the page of each address is marked already, or when the note does not say
+  clearly that the request is about one of them: an address stands in the sentence with the
+  request, next to it or in a list under it, or the writer speaks of himself ("do not email me")
+  or of "this address". `athenaeum drops list` has a note you are not asked about, with the reason. This does not hold for a note about one address from a caller who may
   not read contact details: you are asked about each. Only requests in English are recognised.
 - Such an answer takes up the request alone. When the note has other text, the question says
   so, and the reply to your answer names the file that keeps the note,

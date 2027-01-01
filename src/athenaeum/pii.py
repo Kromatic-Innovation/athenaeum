@@ -1545,18 +1545,31 @@ _DO_NOT_EMAIL_OPTOUT_RE = re.compile(
 #: ask nobody to leave a person alone: to pass something on, or to have left something else.
 _THING = r"(?:this|that|it|these|those)"
 _NOT_A_REQUEST_RE = re.compile(
-    rf"\be-?mail {_THING}(?:\s+(?:on|out|to|around|file|document|message|e-?mail|note|report)\b"
-    r"|\s*[.,;!?](?:\s|$)|\s*$)"
-    r"|\byou(?:['\u2019]ve| have| had)? opted out\b"
+    rf"\be-?mail {_THING}(?:\s+(?:on|out|to|around|file|document|message|note|report"
+    r"|e-?mail(?! address))\b|\s*[.,;!?](?:\s|$)|\s*$)"
+    r"|\b(?:you|anyone who|everyone who)(?:['\u2019]ve| have| has| had)?"
+    r"(?: (?:previously|already|recently|once|not|never))* (?:opted out|asked)\b"
     r"|\bopted out of (?!.{0,40}\b(?:e-?mail|mail|newsletter|messages?|marketing|contact|outreach"
-    r"|campaign|communications?|updates|list|everything|all)\w*\b)",
+    r"|campaign|communications?|updates|hearing|sequence|subscription|list|everything|all)\w*\b)",
     re.I,
 )
-#: A request of whoever wrote the text, whose address can be anywhere in it.
+#: A request of whoever wrote the text, or one about "this address": the address can be
+#: anywhere in the text. Not "do not email me the file".
 _OF_THE_WRITER_RE = re.compile(
-    r"\be-?mail (?:me|us)(?:\s+(?:again|any ?more|ever)\b|\s*[.,;!?](?:\s|$)|\s*$)", re.I
+    r"\be-?mail (?:me|us)\b(?!\s+(?:an?|the|your|my|his|her|their|this|that|it|these|those"
+    r"|any(?! ?more)|passwords?|files?|attachments?|documents?|copies|invoices?)\b)"
+    r"|\be-?mail (?:(?:this|that|these|those|the above|the following|the listed) )"
+    r"(?:e-?mail )?(?:address(?:es)?|persons?|people|contacts?)\b"
+    r"|\bI(?:['\u2019]ve| have| had)?(?: (?:already|previously|also|just))* (?:opted out|asked)\b",
+    re.I,
 )
-_SENTENCE_BREAK_RE = re.compile(r"[.!?](?=\s|$)")
+#: The address right before "opted out": whatever was left, it is that person who left it.
+_ADDRESS_BEFORE_RE = re.compile(r"@[^\s@]+\W*(?:\s+(?:has|have|had|already|also|just))*\s*$", re.I)
+#: The start of a list, or of a line with an address.
+_LIST_RE = re.compile(r"\s*(?:(?:[-*+\u2022]|\d+[.)])\s|[<(]?[^\s@]+@[^\s@]+\.[^\s@]+)")
+_SENTENCE_BREAK_RE = re.compile(  # not after "Dr." or the last letter of "Ph.D."
+    r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bProf)(?<!\.[A-Z])[.!?](?=\s|$)"
+)
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
 
@@ -1609,19 +1622,33 @@ def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
         for match in phrase.finditer(text):
             start, end, passage = _around(text, match.start(), match.end())
             other = _NOT_A_REQUEST_RE.search(text, start, end)
-            if other is not None and other.start() < match.end() and match.start() < other.end():
+            if (
+                other is not None
+                and other.start() < match.end()
+                and match.start() < other.end()
+                and _ADDRESS_BEFORE_RE.search(text[start : match.start()]) is None
+            ):
                 continue
-            if find_inline_emails(passage) or _OF_THE_WRITER_RE.search(text, match.start(), end):
+            speaks = _OF_THE_WRITER_RE.search(text, start, end)
+            about_all = speaks and speaks.start() < match.end() and match.start() < speaks.end()
+            if about_all or find_inline_emails(passage):
                 return DoNotEmailRequest(found, text[start:end].strip(), True, passage.strip())
     return DoNotEmailRequest(found, reason, False, reason)
 
 
 def _around(text: str, start: int, end: int) -> tuple[int, int, str]:
     """Where the sentence of ``text[start:end]`` begins and ends, and that sentence with the one
-    before and after it. A blank line ends a paragraph, but not after a colon."""
+    before and after it. A blank line ends a paragraph, but not after a colon, nor between the
+    request and a list, or as a heading and what is under it."""
     gaps = [m for m in _BLANK_LINE_RE.finditer(text) if text[: m.start()].rstrip()[-1:] != ":"]
     first = max((m.end() for m in gaps if m.end() <= start), default=0)
-    last = min((m.start() for m in gaps if m.start() >= end), default=len(text))
+    after = [m for m in gaps if m.start() >= end]
+    line = text[text.rfind("\n", 0, start) + 1 : end]
+    if after and (line.lstrip().startswith("#") or _LIST_RE.match(text, after[0].end())):
+        # Nothing but the rest of its line may stand between the request and the blank line.
+        if "\n" not in text[end : after[0].start()].strip():
+            del after[0]
+    last = after[0].start() if after else len(text)
     cuts = [first, *(m.end() for m in _SENTENCE_BREAK_RE.finditer(text, first, last)), last]
     at = max(n for n, cut in enumerate(cuts) if cut <= start)
     to = next(n for n, cut in enumerate(cuts) if cut >= end)

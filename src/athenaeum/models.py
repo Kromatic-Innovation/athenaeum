@@ -4441,15 +4441,16 @@ class EntityIndex:
         """
         return self._by_name.get(name.lower())
 
-    def pages_called(self, name: str) -> dict[str, Path]:
-        """Every page with *name* as its name or alias, by uid; by its file's name for a page
-        without one. :meth:`lookup` gives one page, whatever their number."""
+    def pages_called(self, name: str) -> dict[Path, str]:
+        """The uid of every page with *name* as its name or alias, ``""`` for a page without
+        one. :meth:`lookup` gives one page, whatever their number."""
         found = self.lookup(name)
         paths = self._pages_named.get(name.lower(), set()) or ({found.path} if found else set())
         uids = {path: uid for uid, path in self._by_uid.items() if path in paths}
-        for uid, others in self._uid_also.items():
-            uids.update({path: uid for path in others if path in paths})
-        return {uids.get(path, path.stem): path for path in sorted(paths)}
+        for uid, others in self._uid_also.items():  # the page of a uid is the one it gives
+            paths = {self._by_uid[uid] if path in others else path for path in paths}
+            uids.setdefault(self._by_uid[uid], uid)
+        return {path: uids.get(path, "") for path in sorted(paths)}
 
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""

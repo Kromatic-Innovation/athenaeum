@@ -690,18 +690,17 @@ def _apply_opt_out(
     """
     from athenaeum.models import parse_frontmatter
     from athenaeum.pii import find_do_not_email_request, find_inline_emails
-    from athenaeum.tier0_marks import mark_do_not_email
 
     if SEVERAL in pq.question:
         return _mark_the_named(pq, statement, answer_body, store, index, config)
     uid = _page_of_the_address(pq, answer_body, store, location)
     path = index.get_by_uid(uid) if index is not None and uid else None
+    pages = {path: uid} if path is not None else {}
     if index is not None and not uid and not pq.answered_by_agent:
-        named = _pages_named(index, answer_body)
-        if len(named) > 1:
-            return "held", _which_page(named)
-        uid, path = next(iter(named.items()), ("", None))
-    if path is None:
+        pages = _pages_named(index, answer_body)
+        if len(pages) > 1:
+            return "held", _which_page(pages)
+    if not pages:
         return "held", (
             "no page was marked; answer with the name of the page of the person who asks "
             "not to be emailed"
@@ -716,44 +715,82 @@ def _apply_opt_out(
     reason = "asked for in a note" if request is None else request.reason
     for address in find_inline_emails(reason):
         reason = reason.replace(address, "the address")
-    try:
-        marked = mark_do_not_email(
-            uid,
-            path,
-            reason=cut_text(reason, 300),
-            observed_at=(meta or {}).get("observed_at") or pq.created_at,
-            store=store,
-            config=config,
-        )
-    except storage.ReadOnlySurfaceError as exc:
-        return "held", str(exc)
-    if marked is None:
-        return "held", "the page has no frontmatter to mark"
-    return "marked", "the page is marked do_not_email" + ("" if marked[1] else ", as it was before")
+    observed = (meta or {}).get("observed_at") or pq.created_at
+    return _mark_pages(pages, cut_text(reason, 300), observed, store, config)
+
+
+def _mark_pages(
+    pages: dict[Path, str],
+    reason: str,
+    observed_at: object,
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+) -> tuple[str, str]:
+    """Mark *pages*, which are given with their uids: all of them, or none when one of them
+    cannot be marked. What is wrong with a page holds its question and stops no other."""
+    from athenaeum.tier0_marks import mark_do_not_email
+
+    changed = 0
+    for dry_run in (True, False):
+        for path, uid in pages.items():
+            try:
+                if not uid:
+                    return "held", f"no page was marked; the page {path.name} has no uid"
+                if dry_run:
+                    root = store.directory()
+                    storage.require_writable_path(path, root, config, op="answer")
+                marked = mark_do_not_email(
+                    uid,
+                    path,
+                    reason=reason,
+                    observed_at=observed_at,
+                    store=store,
+                    config=config,
+                    dry_run=dry_run,
+                )
+            except storage.ReadOnlySurfaceError as exc:
+                return "held", str(exc)
+            except ValueError:  # pydantic's too; its text quotes the page
+                return "held", f"the page {path.name} has frontmatter that is not valid"
+            if marked is None:
+                return "held", f"the page {path.name} has no frontmatter to mark"
+            changed += marked[1] and not dry_run
+    return "marked", (
+        f"marked do_not_email: {len(pages)} page(s)"
+        f"{'' if changed == len(pages) else f', {len(pages) - changed} of them before'}"
+    )
 
 
 #: A name with the uid behind it, as the listing writes whose an address is.
 _NAME_AND_UID = re.compile(r"(?P<name>.*?)\s*\((?P<uid>[^()\s]+)\)")
 
 
-def _pages_named(index: "EntityIndex", said: str) -> dict[str, Path]:
-    """The pages *said* names, by uid: by name or alias, by uid, or by both as the listing
+def _pages_named(index: "EntityIndex", said: str) -> dict[Path, str]:
+    """The pages *said* names, with their uids: by name or alias, by uid, or by both as the listing
     writes them. More than one when several have the name."""
     for wanted in dict.fromkeys((said.strip(), said.strip().rstrip("."))):
         if pages := index.pages_called(wanted) if wanted else {}:
             return pages
         both = _NAME_AND_UID.fullmatch(wanted)
-        uid = both["uid"] if both else wanted
-        path = index.get_by_uid(uid) if uid else None
-        if path is not None and (both is None or uid in index.pages_called(both["name"])):
-            return {uid: path}
+        given = both["uid"] if both else wanted
+        for uid in dict.fromkeys((given, given.lower())):
+            path = index.get_by_uid(uid) if uid else None
+            if path is not None and (both is None or path in index.pages_called(both["name"])):
+                return {path: uid}
     return {}
 
 
-def _which_page(pages: dict[str, Path]) -> str:
+def _which_page(pages: dict[Path, str]) -> str:
+    from athenaeum.models import is_tombstone, parse_frontmatter
+
+    shown = []
+    for path, uid in pages.items():
+        gone = is_tombstone(parse_frontmatter(read_text(path) or "")[0])
+        said = uid or f"the page {path.name}, which has no uid and cannot be marked"
+        shown.append(f"{said}{' (retired or merged)' if gone else ''}")
     return (
         f"no page was marked; {len(pages)} pages have that name, so answer with the uid of the "
-        f"one that is meant: {', '.join(sorted(pages))}"
+        f"one that is meant: {', '.join(shown)}"
     )
 
 
@@ -781,9 +818,8 @@ def _mark_the_named(
     not the sentence, which can name the others.
     """
     from athenaeum.models import parse_frontmatter
-    from athenaeum.tier0_marks import mark_do_not_email
 
-    found: dict[str, Path] = {}
+    found: dict[Path, str] = {}
     unknown = index is None or pq.answered_by_agent != ""
     for line in filter(str.strip, answer_body.splitlines() if index is not None else ()):
         said = line.strip().removeprefix("- ")
@@ -805,21 +841,9 @@ def _mark_the_named(
             "to be emailed, one name on a line"
         )
     meta, _ = parse_frontmatter(statement)
-    for uid, path in found.items():
-        try:
-            marked = mark_do_not_email(
-                uid,
-                path,
-                reason=f"asked for in a note about several addresses (question {pq.id})",
-                observed_at=(meta or {}).get("observed_at") or pq.created_at,
-                store=store,
-                config=config,
-            )
-        except storage.ReadOnlySurfaceError as exc:
-            return "held", str(exc)
-        if marked is None:
-            return "held", "a page that was named has no frontmatter to mark"
-    return "marked", f"marked do_not_email: {len(found)} page(s)"
+    reason = f"asked for in a note about several addresses (question {pq.id})"
+    observed = (meta or {}).get("observed_at") or pq.created_at
+    return _mark_pages(found, reason, observed, store, config)
 
 
 #: What stands between two names on one line of an answer.

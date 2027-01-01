@@ -289,13 +289,15 @@ def test_a_name_of_two_pages_marks_neither(tmp_path: Path, text: str, alias: boo
     queue = root / "wiki" / "_pending_questions.md"
     held = queue.read_text()
     assert _marked(root) == [] and not _is_marked(root, other)
-    assert f"aaaa0007, {PERSON_UID}" in held or f"{PERSON_UID}, aaaa0007" in held
+    assert f"{PERSON_UID}, aaaa0007" in held
     queue.write_text(held.replace("\nAda Quill\n", f"\nAda Quill ({PERSON_UID})\n"))
     _ingest(root)
     assert _marked(root) == [PERSON_PAGE] and not _is_marked(root, other)
 
 
-@pytest.mark.parametrize("says", [PERSON_UID, f"Ada Quill ({PERSON_UID})", "Quill, Ada"])
+@pytest.mark.parametrize(
+    "says", [PERSON_UID, PERSON_UID.upper(), f"Ada Quill ({PERSON_UID})", "Quill, Ada"]
+)
 def test_the_form_of_the_listing_names_a_page(tmp_path: Path, says: str) -> None:
     root = _store(tmp_path / "store", V)
     others = [_add(root, "aaaa0008", "Quill"), _add(root, "aaaa0009", "Ada")]
@@ -338,6 +340,10 @@ ORDINARY = {
     "passwords, one": f"From: {V}\n\nReminder: don't email passwords to anybody.",
     "signature": MAIL + "Confidential. You must not email this on.",
     "thread": MAIL + "Lunch on Tuesday.\n> please don't email the client before then",
+    "you can opt out": f"Sale now on. You can opt out at any time. Write to {V} or {BO}.",
+    "if you have opted out": f"If you have already opted out, ignore this. {V}, {BO}",
+    "anyone who": f"Anyone who has opted out gets no mail. Questions: {V} or {BO}.",
+    "me the file": MAIL + "Please do not email me the file.",
 }
 REQUESTS = {
     "next sentence": f"Ada and Bo wrote. Do not email them. They are {V} and {BO}.",
@@ -345,6 +351,18 @@ REQUESTS = {
     "opted out": f"{V} and {BO} opted out of our newsletter.",
     "by the writer": MAIL + "Please do not email me again.",
     "second phrase": MAIL + f"Do not email this on.\n\nAlso, do not email {BO}.",
+    "heading": f"## Do not email\n\n- Ada Quill {V}\n- Bo Lark {BO}",
+    "line before the addresses": f"Do not email these people.\n\n{V}\n{BO}",
+    "line before a list": f"Please do not email.\n\n1. {V}\n2. {BO}",
+    "above": f"{V}\n{BO}\n\nDo not email the above addresses.",
+    "I opted out": MAIL + "I have opted out.",
+    "I asked": MAIL + "I asked to unsubscribe last month.",
+    "me or others": MAIL + "Please do not email me or my colleagues.",
+    "me about": MAIL + "Please don't email me about offers.",
+    "this address": MAIL + "Please do not email this address again.",
+    "this email address": MAIL + "Please do not email this email address.",
+    "out of hearing": f"{V} and {BO} have opted out of calls from us.",
+    "abbreviations": f"Do not email Dr. Lark, Ph.D. at his address {V} or {BO}.",
     "curly": f"Don\u2019t email {V} or {BO}.",
 }
 
@@ -360,7 +378,7 @@ def test_an_ordinary_note_is_not_asked_about_and_is_in_the_drop_log(
     capsys.readouterr()
     main(["drops", "list", "--path", str(root)])
     said = capsys.readouterr().out
-    assert said.count("no address stands near that request") == 1 and V not in said
+    assert said.count("not clearly one of the addresses in it") == 1 and V not in said
 
 
 @TRANSPORTS
@@ -373,7 +391,7 @@ def test_it_is_in_the_drop_log_when_the_rest_went_to_a_page(tmp_path: Path, batc
         assert compile_store(root, model, patch, batch=batch) == 0
     assert "It moved." in text_of(root, COMPANY_PAGE)
     (row,) = (root / "wiki" / "_drops.jsonl").read_text().splitlines()
-    assert "no address stands near" in json.loads(row)["reason"]
+    assert "not clearly one of the addresses" in json.loads(row)["reason"]
 
 
 @pytest.mark.parametrize("text", REQUESTS.values(), ids=list(REQUESTS))
@@ -459,3 +477,55 @@ def test_the_reason_is_the_sentence_of_the_request(tmp_path: Path, remote: bool)
     _ingest(root)
     meta, _ = parse_frontmatter(text_of(root, PERSON_PAGE))
     assert meta["do_not_email_reason"] == "Do not email the address (also the address)."
+
+
+NO_UID = "---\ntype: person\nname: {}\n---\n\nBody.\n"
+NOT_VALID = "---\nuid: aaaa0006\ntype: person\nname: {}\ntags: 5\n---\n\nBody.\n"
+
+
+@pytest.mark.parametrize("text", [NO_UID, NOT_VALID], ids=["no uid", "not valid"])
+@pytest.mark.parametrize("several", [True, False], ids=["several", "one"])
+def test_a_page_that_cannot_be_marked_holds_its_question_alone(
+    tmp_path: Path, text: str, several: bool
+) -> None:
+    root = _store(tmp_path / "store", V)
+    (root / "wiki" / "zed.md").write_text(text.format("Zed Yarrow"), encoding="utf-8")
+    other = f"Do not email {OTHER_EMAIL} or {BO}."
+    _compile(root, INSTEAD if several else f"Do not email {BO}.", other, remote=True)
+    items = _listed(root)
+    queue = text_of(root, "_pending_questions.md")
+    assert len(items) == 2 and queue.count("## [") == 2
+    (bad,) = [i for i in items if _mentions(root, i, "Ada Quill" if several else None)]
+    (good,) = [i for i in items if i["id"] != bad["id"]]
+    _answer(root, bad, "Ada Quill\nZed Yarrow" if several else "Zed Yarrow")
+    _answer(root, good, "Cal Rook")
+    for _ in range(2):
+        assert main(["ingest-answers", "--path", str(root)]) in (0, None)
+    assert _marked(root) == [THIRD_PAGE]
+    assert "zed.md" in text_of(root, "_pending_questions.md")
+    assert [i["id"] for i in _listed(root)] == [bad["id"]]
+    assert text_of(root, "zed.md") == text.format("Zed Yarrow")
+
+
+def _mentions(root: Path, item: dict[str, Any], name: str | None) -> bool:
+    """Whether *item* is the question whose note has *name*; ``None``: about one address."""
+    if name is None:
+        return "email addresses" not in item["payload"]["question"]
+    block = text_of(root, "_pending_questions.md").split("\n## [")
+    source = item["payload"]["source"]
+    return any(source in part and name in part for part in block)
+
+
+def test_a_namesake_without_a_uid_or_retired_is_told_apart(tmp_path: Path) -> None:
+    root = _store(tmp_path / "store", V)
+    (root / "wiki" / "ada-quill.md").write_text(NO_UID.format("Ada Quill"), encoding="utf-8")
+    gone = page("aaaa0007", "person", "Ada Quill")
+    gone = gone.replace("type: person", "type: person\nstatus: retired")
+    (root / "wiki" / "aaaa0007-ada.md").write_text(gone, encoding="utf-8")
+    _compile(root, INSTEAD)
+    (item,) = [i for i in _listed(root) if "not to be emailed" in str(i["payload"])]
+    _answer(root, item, "Ada Quill")
+    _ingest(root)
+    held = text_of(root, "_pending_questions.md")
+    assert "the page ada-quill.md, which has no uid" in held
+    assert f"{PERSON_UID}, aaaa0007 (retired or merged)" in held and _marked(root) == []
