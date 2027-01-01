@@ -33,6 +33,7 @@ import hmac
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -184,7 +185,7 @@ class NoteProgress:
         self._did = [dict(file.load()[0].get(self._key, {})) for file in self._files]
         #: What earlier runs did. What this one does is for the next.
         self._before = _joined(*self._did)
-        self._had: set[str] = set()
+        self._had: Counter[str] = Counter()
         self._blocks: set[str] = set()
 
     def _mark(self, *parts: str) -> str:
@@ -216,22 +217,14 @@ class NoteProgress:
 
     # -- pages ---------------------------------------------------------------
 
-    def _lines(self, text: str | None) -> set[str]:
-        """The lines of the body of *text* that say something, without footnote numbers."""
-        block = match_frontmatter(text or "")
-        body = (text or "")[block.end() if block else 0 :]
-        lines = (_FOOTNOTE.sub("", line).strip() for line in body.splitlines())
-        return {
-            self._mark("line", line)
-            for line in lines
-            if not line.startswith("#") and any(map(str.isalnum, line))
-        }
-
     def has_text(self, path: Path) -> bool:
         """Whether every line an earlier run added to the page at *path* is on it now."""
         text = _read(path) if self._before else None
         added = self._before.get(self._page(path, text)) if text is not None else None
-        return bool(added) and self._lines(text).issuperset(added or ())
+        return bool(added) and self._marks(_lines(text)).issuperset(added or ())
+
+    def _marks(self, lines: Iterable[str]) -> set[str]:
+        return {self._mark("line", line) for line in lines}
 
     def _page(self, path: Path, text: str | None) -> str:
         """A page by its uid, which outlives a rename, or else by its file name."""
@@ -240,7 +233,7 @@ class NoteProgress:
 
     def writing(self, path: Path, text: str) -> None:
         """The note is about to write *text* to the page at *path*."""
-        self._had = self._lines(_read(path))
+        self._had = _lines(_read(path))
         self._note_page(path, text)
 
     def wrote(self, path: Path) -> None:
@@ -248,7 +241,18 @@ class NoteProgress:
         self._note_page(path, _read(path))
 
     def _note_page(self, path: Path, text: str | None) -> None:
-        if text is not None and (added := self._lines(text) - self._had):
+        if text is None:
+            return
+        # A heading, a rule or a line that was there before proves little, so they count only
+        # when the note added nothing else.
+        more = _lines(text) - self._had
+        telling = [
+            line
+            for line in more
+            if not line.startswith("#") and any(map(str.isalnum, line)) and line not in self._had
+        ]
+        if more:
+            added = self._marks(telling or more)
             self._put(added, [self._page(path, text)], private=self._outside(path))
 
     def _outside(self, path: Path) -> bool:
@@ -304,6 +308,14 @@ class NoteProgress:
         blocks = self._in_queue({item.raw_ref for item in public}) - self._blocks
         if items and len(blocks) >= len(public):
             self._put(blocks, map(self._question, items), private=private)
+
+
+def _lines(text: str | None) -> Counter[str]:
+    """The lines of the body of *text*, and how often each is there, without footnote numbers."""
+    block = match_frontmatter(text or "")
+    body = (text or "")[block.end() if block else 0 :]
+    lines = (_FOOTNOTE.sub("", line).strip() for line in body.splitlines())
+    return Counter(line for line in lines if line)
 
 
 def _read(path: Path) -> str | None:

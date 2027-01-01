@@ -534,6 +534,30 @@ def test_a_heading_another_note_brought_is_no_proof(corpus: Corpus) -> None:
     assert _line_of(corpus, path) == 1
 
 
+@pytest.mark.parametrize(
+    "added", ["## Heard at the quay", "---", "***", "Original body line."],
+    ids=["heading", "rule", "stars", "a line that is there"],
+)
+def test_an_update_of_nothing_but_little_lines_is_not_added_at_every_try(
+    corpus: Corpus, added: str
+) -> None:
+    def say(params: dict[str, Any]) -> str:
+        if "## Existing page content" in params["messages"][0]["content"]:
+            return json.dumps({"ops": [{"op": "append_section", "text": added}]})
+        return Corpus._say(params)
+
+    client = _FakeClient(say, allow_sync=True)
+    corpus.monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    there = corpus.page.read_text().splitlines().count(added)
+    corpus.run(corpus.target, "stamp_related_edges")
+    page = corpus.page.read_bytes()
+    assert page.decode().splitlines().count(added) == there + 1
+    corpus.run(corpus.target, "stamp_related_edges")
+    assert corpus.page.read_bytes() == page
+    assert corpus.run() == 0
+    assert corpus.page.read_bytes() == page
+
+
 def test_a_question_that_is_not_in_the_queue_any_more_is_asked_again(corpus: Corpus) -> None:
     before = _first_try(corpus)
     corpus.page.write_text(before)
