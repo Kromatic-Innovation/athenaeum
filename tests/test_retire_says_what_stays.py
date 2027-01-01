@@ -542,7 +542,9 @@ def test_a_history_that_is_cut_off_is_a_sign(
     git(tmp_path, "clone", "-q", "--depth", "1", f"file://{whole}", str(root))
     capsys.readouterr()
     assert retire(root, ADA) == 1
-    assert "history here is cut off" in said(capsys)
+    refusal = said(capsys)
+    assert "history here is cut off" in refusal
+    assert "you removed them yourself, --force-retire is right" in " ".join(refusal.split())
 
 
 def test_the_history_is_asked_last_and_once(

@@ -644,7 +644,8 @@ def _check_places(
                 STORE_PAGE,
                 f"{'; '.join(problems)}. Bring it back, or pass --force-retire to "
                 "retire the page without it: contact records there then stay as they are, and "
-                "have to be looked for by hand",
+                "have to be looked for by hand. If it never had a record, or you removed them "
+                "yourself, --force-retire is right: nothing is left behind",
             )
         )
     if any(split_token(token.strip())[0] == STORE_CONTACT for token in tokens):
