@@ -787,6 +787,7 @@ exits 2 for a page that is neither folded nor superseded.
 - the same merge proposed again (`propose-fold`, or by the engine) is a new
   proposal with a new id, and the pair is asked about in a new question. The
   answer you gave before the undo is not applied to either;
+- the contact records of that person are live again, as they were before the merge (see below);
 - only a person can fold the pages together again. With every automatic setting
   on, the pair goes to the queue. That also holds for a page that one of them was
   folded into since.
@@ -799,6 +800,27 @@ as it is.
 `superseded_claim` holds the passage of each page. If more people may read the retired page
 than the other one, a fixed sentence stands for the other page's passage, and the outcome of
 the answer says so.
+
+**Contact records go back with the page.** A merge folds the contact records of the person who
+is merged away into the record of the one who stays. Since this is written down on the folded
+record, `unfold --apply` takes exactly that back:
+
+- what came on the record of the person who stayed since the merge stays there. A bounce from
+  after the merge goes with its address;
+- a do-not-email mark from after the merge is then on both records, because nothing says whose
+  it is. Take it off the one it is not about;
+- if the name of the restored file is taken by now, it gets `-2` at the end.
+
+When athenaeum cannot tell what belongs to whom, it changes no contact record, says why, names
+the files and exits with 1. The pages are restored all the same. This is so for a merge from
+before this was written down, for a field or a text from the merge that was edited since, for a
+record that cannot be read or is gone, and when another person who is still merged into the same
+one has the same address, mark or field value: unfold that one first. Settle what it names and run
+the same command again. That also finishes a run that was stopped.
+
+After an unfold, `athenaeum repair --contact-records` does not fold the two people's records
+together on the ground of that merge, also when the page is deleted later. An unfold by an
+earlier version left no record of it, so there it still does.
 
 **Undoing a supersession.** `athenaeum decisions unfold PAGE --apply` on a page
 that was retired by the answer "A supersedes B", or by athenaeum itself, takes back all

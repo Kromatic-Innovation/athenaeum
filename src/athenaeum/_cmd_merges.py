@@ -69,7 +69,7 @@ from athenaeum._cli_shared import (
     exit_when_compile_disabled,
 )
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.merge_provenance import read_merge_provenance
+from athenaeum.merge_provenance import WRITE_KIND_UNFOLD, read_merge_provenance
 from athenaeum.models import match_frontmatter
 from athenaeum.pending_merges import (
     _universal_newlines,
@@ -1284,6 +1284,7 @@ def _cmd_provenance(args: argparse.Namespace) -> int:
         canonical_slug=getattr(args, "canonical_slug", None),
         merge_id=merge_id,
     )
+    records = [r for r in records if r.get("write_kind") != WRITE_KIND_UNFOLD]
     if args.json:
         sys.stdout.write(json.dumps(records) + "\n")
         return 0
@@ -1308,8 +1309,9 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     earlier run could not undo in full. Dry-run by default: reports what
     would happen and writes nothing; ``--apply`` performs it. Exit 1 when something is
     left, named with the reason: a part of a supersession, a fold that only got a proposal,
-    a link that two folds share (athenaeum#4462). Exit 2 when the page is neither folded
-    nor superseded.
+    a link that two folds share (athenaeum#4462), contact records it cannot tell apart
+    (athenaeum#4558). On a restored page whose contact records wait it goes on with them.
+    Exit 2 when the page is neither folded nor superseded.
     """
     from athenaeum import supersession_undo, unfold
     from athenaeum.fold_bodies import FoldBodyAgedOut, is_body_stripped
@@ -1343,6 +1345,11 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 f"{', '.join(names)} there: copy it over the page beside it to have the page whole "
                 "again"
             )
+            if waiting := unfold.waiting_contact_records(store, args.page):
+                msg += (
+                    ". The contact records that were folded with it are left as they are, too: "
+                    + ", ".join(waiting)
+                )
             return _emit(
                 {"ok": False, "kind": "fold", "error": msg, "store": location, "texts": names},
                 f"error: {msg}",
@@ -1373,6 +1380,9 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             plan = "restore directly" if direct else f"queue a proposal ({reason})"
             if direct and is_body_stripped(meta, _body):
                 plan += " (the body comes back from the undo area, within the undo window)"
+            if direct and record is not None and canonical_path is not None:
+                contacts = unfold.undo_contacts(store, path, canonical_path, record, apply=False)
+                plan += _contacts_said(contacts, would=True)
             return _emit(
                 {"ok": True, "kind": kind, "page": path.name, "applied": False, "plan": plan},
                 f"Dry-run -- would {plan}: {path.name} (folded into {canonical}). "
@@ -1387,7 +1397,8 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
         finally:
             lock.release()
-        said = f"{result.action}: {path.name} ({result.details})"
+        contacts = result.details.pop("contact_records", {})
+        said = f"{result.action}: {path.name} ({result.details})" + _contacts_said(contacts)
         left = ""
         if result.action != unfold.UNFOLD_DIRECT:
             left = (
@@ -1401,6 +1412,10 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             )
         if left:
             said += f"\nnot done: {left}"
+        if contacts:
+            result.details["contact_records"] = contacts
+        if contacts.get("left"):
+            left = "; ".join(filter(None, [left, _contacts_left(contacts)]))
         held: dict[str, Any] = {}
         merge_id = str(result.details.get("merge_id") or "")
         if settled_kind(store, merge_id) == KIND_MERGE and still_settled(store, merge_id):
@@ -1428,6 +1443,32 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             said,
             1 if left else 0,
         )
+    if not meta.get("superseded_by"):
+        # Live again, and its contact records may still wait (athenaeum#4558).
+        lock = None
+        if apply:
+            lock = _acquire_or_exit(facade_for(knowledge_root), args, load_config(knowledge_root))
+            if isinstance(lock, int):
+                return lock
+        try:
+            contacts = unfold.resume_contacts(store, wiki_root, path, apply=apply)
+        finally:
+            if lock is not None:
+                lock.release()
+        if contacts:
+            left = _contacts_left(contacts) if contacts.get("left") else ""
+            return _emit(
+                {
+                    "ok": not left,
+                    "kind": "fold",
+                    "page": path.name,
+                    "applied": apply,
+                    "details": {"contact_records": contacts},
+                    **({"error": left} if left else {}),
+                },
+                f"{path.name} is live already" + _contacts_said(contacts, would=not apply),
+                1 if left and apply else 0,
+            )
     kind = "supersession"
     if apply:
         lock = _acquire_or_exit(facade_for(knowledge_root), args, load_config(knowledge_root))
@@ -1462,6 +1503,27 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
         )
     msg = f"{path.name} is neither a folded page nor a superseded page; nothing to reverse"
     return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
+
+
+def _contacts_left(contacts: dict[str, Any]) -> str:
+    files = ", ".join(contacts.get("files") or [])
+    if contacts.get("stopped"):
+        return (
+            f"the contact records were taken back only in part ({contacts['left']}, see the log). "
+            f"Nothing is lost: run the command again. It is about: {files}"
+        )
+    return f"no contact record was changed: {contacts['left']}" + (
+        f". Look at these files beside the contact records: {files}" if files else ""
+    )
+
+
+def _contacts_said(contacts: dict[str, Any], *, would: bool = False) -> str:
+    """What is said of the contact records of an unfolded page (athenaeum#4558)."""
+    if contacts.get("left"):
+        return f"\nnot done: {_contacts_left(contacts)}"
+    if names := contacts.get("restored"):
+        return f"\ncontact records {'to restore' if would else 'restored'}: {', '.join(names)}"
+    return ""
 
 
 def _taken_back_lines(name: str, taken: dict[str, Any]) -> list[str]:
@@ -1691,7 +1753,8 @@ def _add_unfold_subparser(sub: argparse._SubParsersAction) -> argparse.ArgumentP
             "it. The ruling and the answer behind a fold are taken back with it. Dry-run by "
             "default; --apply to write. Exits 1 and names what is left when something could not "
             "be undone: part of a supersession (run it again to go on), a page that only got a "
-            "question because its canonical page changed, or a link that two folds share."
+            "question because its canonical page changed, a link that two folds share, or contact "
+            "records that cannot be told apart (run it again when that is settled)."
         ),
     )
     add_path_json_args(unfold_p)

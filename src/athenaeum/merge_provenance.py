@@ -36,6 +36,9 @@ log = logging.getLogger(__name__)
 MERGE_PROVENANCE_VERSION = 2
 
 
+#: The ``write_kind`` of a row that says pages were taken back out of a merge (athenaeum#4558).
+WRITE_KIND_UNFOLD = "unfold"
+
 #: Sidecar filename, alongside ``_pending_merges.md`` under ``wiki/``.
 MERGE_PROVENANCE_FILENAME = "_merge_provenance.jsonl"
 
@@ -66,6 +69,7 @@ def build_merge_provenance_record(
     canonical_pre_fold_undo: str | None = None,
     canonical_text_sha256: str | None = None,
     page_uids: list[dict[str, str]] | None = None,
+    unfolded: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build one merge-provenance record.
 
@@ -126,6 +130,9 @@ def build_merge_provenance_record(
       canonical kept on a human-approved fold while sources differed.
     - ``page_uids`` (athenaeum#4462): one ``{"page", "uid"}`` per page of the fold that has
       a ``uid``, the canonical included; ``page`` is the file name stem.
+    - ``unfolded`` (athenaeum#4558): on a row of the kind :data:`WRITE_KIND_UNFOLD` only, the
+      pages a direct unfold takes back out of the merge *merge_id*, as its ``folded_sources``
+      names them. Such a row has no ``source_paths``: it is no merge.
     - ``coordinates_widened``: ``{dimension_name: widened_coordinate}`` for
       every separator dimension this fold actually widened; ``{}`` when
       none were (e.g. all sources already shared the canonical's coordinate).
@@ -158,6 +165,8 @@ def build_merge_provenance_record(
     # athenaeum#4462: an undone fold is still recognized after a page got a new file name.
     if page_uids:
         record["page_uids"] = [dict(entry) for entry in page_uids]
+    if unfolded is not None:
+        record["unfolded"] = list(unfolded)
     if not applied:
         record["applied"] = False
         if error_code is not None:
@@ -209,6 +218,7 @@ def record_merge_provenance(
     canonical_pre_fold_undo: str | None = None,
     canonical_text_sha256: str | None = None,
     page_uids: list[dict[str, str]] | None = None,
+    unfolded: list[str] | None = None,
 ) -> bool:
     """Append one provenance record for an executed merge. Best-effort.
 
@@ -255,6 +265,7 @@ def record_merge_provenance(
             canonical_pre_fold_undo=canonical_pre_fold_undo,
             canonical_text_sha256=canonical_text_sha256,
             page_uids=page_uids,
+            unfolded=unfolded,
         )
         target = (
             provenance_path

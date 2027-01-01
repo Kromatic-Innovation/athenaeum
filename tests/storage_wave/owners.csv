@@ -1081,6 +1081,7 @@ wx-shared,tests/test_underdetermined_sentence_split.py
 wl1-wl3-librarian,tests/test_undo_history_none_writers_3790.py
 wb04-pending-merges,tests/test_undone_folds.py
 wb11-fold-repair,tests/test_unfold.py
+wb11-fold-repair,tests/test_unfold_contact_records_4558.py
 wx-shared,tests/test_unreferenced_definitions.py
 wb05-mcp-memory,tests/test_unusable_config_file.py
 wb29-uncovered-modules,tests/test_usage_report.py

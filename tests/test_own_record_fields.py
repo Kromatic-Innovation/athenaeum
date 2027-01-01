@@ -119,6 +119,8 @@ def _fold(root: Path) -> None:
         index=pii.ExcludedRecordIndex(root / "excluded"),
     )
     assert folded.canonical_records_minted == 1
+    # Its note for the undo: back under a name the scan reads (athenaeum#4558).
+    absorbed.with_name("person-old.md.retired").rename(absorbed)
     keep = _record(root, text.format("person-bo", "bo@example.org"), "person-bo.md")
     copy = _record(root, text.format("person-bo", "bo2@example.org"), "copy.md")
     summary = contact_record_fold.fold_duplicate_record(

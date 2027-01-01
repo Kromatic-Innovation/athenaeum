@@ -88,6 +88,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Fixed
+
+- `athenaeum decisions unfold` also takes back the fold of the contact records: the restored person has their records again, and the other one loses only what the merge added. When it cannot tell, as for a merge from before this version, it changes no contact record, names the files and exits with 1; the pages are restored all the same (athenaeum#4558).
+- `athenaeum repair --contact-records` no longer folds contact records because of a merge that was undone. A merge undone by an earlier version is not recognized (athenaeum#4558).
+
 ## [0.40.0] - 2026-12-31
 
 **Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when
