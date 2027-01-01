@@ -1567,8 +1567,9 @@ _OF_THE_WRITER_RE = re.compile(
 _ADDRESS_BEFORE_RE = re.compile(r"@[^\s@]+\W*(?:\s+(?:has|have|had|already|also|just))*\s*$", re.I)
 #: The start of a list, or of a line with an address.
 _LIST_RE = re.compile(r"\s*(?:(?:[-*+\u2022]|\d+[.)])\s|[<(]?[^\s@]+@[^\s@]+\.[^\s@]+)")
-_SENTENCE_BREAK_RE = re.compile(  # not after "Dr." or the last letter of "Ph.D."
-    r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bProf)(?<!\.[A-Z])[.!?](?=\s|$)"
+_SENTENCE_BREAK_RE = re.compile(  # not after "Dr.", "Ph.D." or the number of a list
+    r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bProf)(?<!\.[A-Z])"
+    r"(?<!\n\d)(?<!\n\d\d)[.!?](?=\s|$)"
 )
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 

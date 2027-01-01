@@ -978,11 +978,9 @@ def _apply_reingest_answer(
     answer_text = answer_body(pq)
     if not answer_text:
         return "dismissed", "empty answer — nothing re-submitted"
-    asks_to_stop = pq.question.startswith(OPT_OUT) and index_of is not None and not lost_note
     token = None if lost_note else _parse_reingest_dismissal(answer_text)
-    if asks_to_stop and index_of is not None:
-        if token is not None and not _drops_the_request(pq, answer_text, index_of()):
-            token = None
+    if pq.question.startswith(OPT_OUT) and index_of is not None and not lost_note:
+        token = "dismiss" if _drops_the_request(pq, answer_text, index_of()) else None
     if token is not None:
         return "dismissed", f"answer {token!r} directs no page write — nothing re-submitted"
 

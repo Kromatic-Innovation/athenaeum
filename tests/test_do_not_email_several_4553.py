@@ -131,6 +131,7 @@ def test_the_drop_log_still_lists_the_note(tmp_path: Path, batch: bool, remote: 
         ("ada quill and Cal Rook.", [PERSON_PAGE, THIRD_PAGE]),
         ("Ada Quill\nAda Quill", [PERSON_PAGE]),
         ("dismiss", []),
+        ("Dismiss, we settled it by phone", []),
     ],
 )
 def test_the_answer_marks_the_pages_it_names(
@@ -378,7 +379,11 @@ def test_an_ordinary_note_is_not_asked_about_and_is_in_the_drop_log(
     capsys.readouterr()
     main(["drops", "list", "--path", str(root)])
     said = capsys.readouterr().out
-    assert said.count("not clearly one of the addresses in it") == 1 and V not in said
+    # What holds no phrase like a request at all has the row of the note alone.
+    assert said.count("not clearly one of the addresses in it") == int(
+        "opted" in text or "ot email" in text
+    )
+    assert V not in said
 
 
 @TRANSPORTS
@@ -480,7 +485,7 @@ def test_the_reason_is_the_sentence_of_the_request(tmp_path: Path, remote: bool)
 
 
 NO_UID = "---\ntype: person\nname: {}\n---\n\nBody.\n"
-NOT_VALID = "---\nuid: aaaa0006\ntype: person\nname: {}\ntags: 5\n---\n\nBody.\n"
+NOT_VALID = "---\nuid: aaaa0006\ntype: person\nname: {}\nfield_sources: 5\n---\n\nBody.\n"
 
 
 @pytest.mark.parametrize("text", [NO_UID, NOT_VALID], ids=["no uid", "not valid"])
