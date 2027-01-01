@@ -109,7 +109,8 @@ def test_build_breadcrumb_hook_env_python_can_import_athenaeum(tmp_path: Path) -
     sys.path.
     """
     env = build_breadcrumb_hook_env(tmp_path / "knowledge", tmp_path / "hook_home")
-    assert "PYTHONPATH" in env
+    has_pythonpath = "PYTHONPATH" in env
+    assert has_pythonpath
     assert Path(env["PYTHONPATH"]).is_absolute()
     proc = subprocess.run(
         [env["PYTHON"], "-c", "import athenaeum"],

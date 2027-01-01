@@ -1650,6 +1650,11 @@ def _names_from(preferred: Path) -> Iterator[Path]:
         yield preferred.with_name(f"{preferred.stem}-{n}{preferred.suffix}")
 
 
+def first_free_name(preferred: Path) -> Path:
+    """*preferred*, or the same name with the first number that is not taken."""
+    return next(path for path in _names_from(preferred) if not _present(path))
+
+
 def _is_record_for(
     path: Path, uid: str | None, identifier: str | None, *, damaged: bool = False
 ) -> bool:
@@ -1839,7 +1844,7 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     return sorted(
         root / meta.key.name
         for meta in dir_view(root).pages.list(hidden=True)
-        if not _in_whole_pages(meta.key.name)
+        if not in_whole_pages(meta.key.name)
     )
 
 
@@ -1849,7 +1854,7 @@ def retired_contact_records(contacts_root: Path) -> Iterator[dict[str, Any]]:
     files = dir_view(Path(contacts_root)).files
     for listed in files.list():
         name = listed.key.name
-        if not name.endswith(RETIRED_RECORD_SUFFIX) or _in_whole_pages(name):
+        if not name.endswith(RETIRED_RECORD_SUFFIX) or in_whole_pages(name):
             continue
         try:
             meta, _ = parse_frontmatter((files.read(name) or b"").decode("utf-8"))
@@ -1860,7 +1865,7 @@ def retired_contact_records(contacts_root: Path) -> Iterator[dict[str, Any]]:
         yield meta if isinstance(meta, dict) else {}
 
 
-def _in_whole_pages(name: str) -> bool:
+def in_whole_pages(name: str) -> bool:
     """Whether *name*, below a private location, is a page a privacy rule sent there whole
     (athenaeum#4486). It has the uid of its person and is no contact record. Nor is, in the
     folder of those pages itself, the text that a folded one had before."""
@@ -1878,7 +1883,7 @@ def contact_record_stamps(
     stamps = dir_view(root).pages.stamps(unreadable)
     if stamps is None:
         return None
-    return {name: stamp for name, stamp in stamps.items() if not _in_whole_pages(name)}
+    return {name: stamp for name, stamp in stamps.items() if not in_whole_pages(name)}
 
 
 def _log_collision_summary(
@@ -4593,6 +4598,10 @@ RETIRED_RECORD_SUFFIX = ".retired"
 RETIRED_AT_FIELD = "retired_at"
 RETIRED_REASON_FIELD = "retired_reason"
 
+#: What a fold changed on the record it folded this one into, so that the undo takes back
+#: exactly that (athenaeum#4558). Written by :mod:`athenaeum.contact_record_fold`.
+FOLD_UNDO_FIELD = "fold_undo"
+
 #: Append-only ledger of retirements, under the contacts surface root.
 RECORD_RETIREMENT_LOG_FILENAME = "_contact_record_retirements.jsonl"
 RECORD_RETIREMENT_LOG_VERSION = 1
@@ -4610,6 +4619,20 @@ def default_uid_record_path(contacts_root: Path, uid: str) -> Path:
 def default_record_retirement_log_path(contacts_root: Path) -> Path:
     """``<contacts_root>/_contact_record_retirements.jsonl``."""
     return Path(contacts_root) / RECORD_RETIREMENT_LOG_FILENAME
+
+
+def read_record_retirements(contacts_root: Path) -> list[dict[str, Any]]:
+    """The rows of the ledger of retired contact records, oldest first; none when it is not
+    there."""
+    return _read_jsonl(default_record_retirement_log_path(contacts_root))
+
+
+def append_record_retirement(
+    contacts_root: Path, row: Mapping[str, Any], *, view: "storage.DirView"
+) -> None:
+    """Add *row* to the ledger of retired contact records. *view* is of *contacts_root*."""
+    line = json.dumps(row, separators=(",", ":")) + "\n"
+    _append_jsonl_line(default_record_retirement_log_path(contacts_root), line, view=view)
 
 
 def _retired_path_for(record_path: Path) -> Path:
@@ -4772,6 +4795,7 @@ EXCLUDED_RECORD_BOOKKEEPING_FIELDS: frozenset[str] = frozenset(
         FOLDED_INTO_FIELD,
         RETIRED_AT_FIELD,
         RETIRED_REASON_FIELD,
+        FOLD_UNDO_FIELD,
         "source",
         "observed_at",
         "valid_until",

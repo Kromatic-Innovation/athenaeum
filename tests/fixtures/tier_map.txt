@@ -176,6 +176,7 @@ contact_patterns 2 policy
 contact_record_check 6 routines
 contact_record_fold 6 routines
 contact_record_repair 6 routines
+contact_record_undo 6 routines
 contact_surface_lint 7 orchestration
 content_hashing 0 foundation
 context 5 recall

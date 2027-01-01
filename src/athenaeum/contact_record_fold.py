@@ -74,8 +74,11 @@ repair, which needs :mod:`athenaeum.pending_merges`' target resolver, lives in
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
+import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,6 +103,10 @@ if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
+
+#: What goes wrong with one record and does not stop the next one. A refused write is not
+#: among them.
+_ONE_RECORD = (OSError, ValueError, TypeError, KeyError, AttributeError, ConflictError)
 
 #: Bounded retries for a read-modify-write that loses a compare-and-swap.
 _MAX_RETRIES = 5
@@ -152,6 +159,16 @@ _PER_IDENTIFIER_FACT_FIELDS: tuple[str, ...] = (
 #: Provenance stamped on a folded value that carried no ``field_sources``
 #: entry of its own on the absorbed record.
 FOLD_SOURCE = "script:contact-record-fold"
+
+#: What a fold and the retirement after it write on the folded record.
+FOLD_STAMPS = frozenset(
+    {
+        pii.FOLDED_INTO_FIELD,
+        pii.RETIRED_AT_FIELD,
+        pii.RETIRED_REASON_FIELD,
+        pii.FOLD_UNDO_FIELD,
+    }
+)
 
 #: ``reason`` strings written to the retirement ledger.
 REASON_MERGE_FOLD = "merge-fold"
@@ -809,6 +826,129 @@ def fold_duplicate_record(
 
 
 # ---------------------------------------------------------------------------
+# What a fold writes down for its undo (athenaeum#4558)
+# ---------------------------------------------------------------------------
+
+
+def _change(before: Any, after: Any) -> dict[str, Any]:
+    """What leads from the value *before* to *after*: ``in`` by key, ``added`` and ``replaced``
+    items, or what it ``was`` and is ``now``. :mod:`athenaeum.contact_record_undo` reads it."""
+    if isinstance(after, Mapping) and (before is None or isinstance(before, Mapping)):
+        there = before or {}
+        every = {**there, **after}
+        names = [n for n in every if n not in there or there[n] != after.get(n)]
+        return {"in": {name: _change(there.get(name), after.get(name)) for name in names}}
+    if isinstance(after, list):
+        had = before if isinstance(before, list) else [] if before is None else [before]
+        gone = [item for item in had if item not in after]
+        return {"added": [item for item in after if item not in had], "replaced": gone}
+    return {"was": before, "now": after}
+
+
+def fold_notes(meta: Mapping[str, Any], into: str) -> list[dict[str, Any]]:
+    """The notes on a folded record about its fold into the record of *into*, oldest first."""
+    notes = meta.get(pii.FOLD_UNDO_FIELD)
+    listed = notes if isinstance(notes, list) else []
+    return [note for note in listed if isinstance(note, dict) and note.get("into") == into]
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _plain(value: Any) -> Any:
+    """*value* in a form that JSON can sort: YAML reads an unquoted date or number as one, also
+    as a key, and keys of two kinds have no order."""
+    if isinstance(value, Mapping):
+        pairs = [[f"{type(key).__name__} {key}", _plain(item)] for key, item in value.items()]
+        return {"keys": sorted(pairs, key=lambda pair: str(pair[0]))}
+    if isinstance(value, list | tuple):
+        return [_plain(item) for item in value]
+    return value if isinstance(value, str | int | float | None) else str(value)
+
+
+def _sha_of(value: Any) -> str:
+    """A hash of *value*, whatever YAML made of it."""
+    return _sha(json.dumps(_plain(value)))
+
+
+def sha_of_record(meta: Mapping[str, Any], body: str) -> str:
+    """A hash of all a folded record says, without what a fold and its undo write on it."""
+    own = {name: value for name, value in meta.items() if name not in FOLD_STAMPS}
+    return _sha_of([own, body.strip()])
+
+
+def sha_of_marks(meta: Mapping[str, Any]) -> str:
+    """A hash of the do-not-email mark of a record, with the fields beside it."""
+    return _sha_of({k: v for k, v in meta.items() if str(k).startswith(pii.DO_NOT_EMAIL_FIELD)})
+
+
+def sha_about(meta: Mapping[str, Any], folded: Mapping[str, Any]) -> str:
+    """A hash of all the record *meta* says about the addresses and numbers of *folded*: where
+    it lists them, as written, where they are from, and the facts about them."""
+    keys = _identifier_keys(folded)
+    for name in _PER_IDENTIFIER_FACT_FIELDS:
+        keys |= {_fact_identifier(entry) for entry in _fact_entries(folded, name)}
+    for name in FOLD_FIELDS:
+        keys |= {_value_key(name, value) for value in _field_values(folded, name)}
+    sources = meta.get("field_sources")
+    said: list[Any] = []
+    for name in FOLD_FIELDS:
+        said += [[name, v] for v in _field_values(meta, name) if _value_key(name, v) in keys]
+        entries = sources.get(name) if isinstance(sources, Mapping) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, Mapping) and _value_key(name, entry.get("value", "")) in keys:
+                said.append([name, entry])
+    for name in _PER_IDENTIFIER_FACT_FIELDS:
+        said += [[name, e] for e in _fact_entries(meta, name) if _fact_identifier(e) in keys]
+    return _sha_of(sorted(_sha_of(one) for one in said))
+
+
+def _notes_for(
+    prior: list[dict[str, Any]],
+    plan: _CanonicalPlan,
+    into: str,
+    view: DirView,
+    absorbed: Mapping[str, Any],
+    absorbed_body: str,
+) -> list[dict[str, Any]]:
+    """The notes the absorbed record gets before *plan* is written.
+
+    *prior* are there when an earlier fold was stopped. The last one holds when the record
+    that stays is as that fold left it, and does not when it is as that fold found it. Else
+    nobody knows whether it was written, and the note says so.
+    """
+    found, notes = _sha(plan.before), list(prior)
+    if notes and found != notes[-1].get("after"):
+        last = notes.pop()
+        notes += [] if found == last.get("before") else [{**last, "unsure": True}]
+    if notes and not plan.changed:
+        return notes
+    meta, _ = parse_frontmatter(plan.before)
+    # Its uid and the flag of a private record stay on the record that stays.
+    own = {"uid", contact_patterns.PII_FLAG}
+    before, after = (
+        {name: value for name, value in fields.items() if name not in own}
+        for fields in (meta, plan.merged)
+    )
+    note = {
+        "into": into,
+        "key": secrets.token_hex(16),
+        "record": _record_view(view, plan.path)[1],
+        "at": now_iso(),
+        "before": found,
+        "after": _sha(plan.text if plan.changed else plan.before),
+        "folded": sha_of_record(absorbed, absorbed_body),
+        "about": sha_about(plan.merged, absorbed),
+        "marks": sha_of_marks(plan.merged),
+        "fields": _change(before, after)["in"] if plan.changed else {},
+        "text": plan.added_text,
+        "minted": plan.minted,
+    }
+    return [*notes, note]
+
+
+# ---------------------------------------------------------------------------
 # The fold primitive
 # ---------------------------------------------------------------------------
 
@@ -864,6 +1004,12 @@ class _CanonicalPlan:
     verdicts: list[Any]
     minted: bool
     changed: bool
+    before: str = ""  # the text read, "" for a minted one
+    added_text: str = ""  # what the absorbed record added below the fields
+
+    @property
+    def text(self) -> str:
+        return render_frontmatter(self.merged) + "\n" + self.body
 
 
 def _plan_canonical_fold(
@@ -878,7 +1024,7 @@ def _plan_canonical_fold(
     attribution_context: "pii_attribution.AttributionContext | None",
 ) -> _CanonicalPlan:
     """Read the canonical record (at its version) and merge the absorbed values onto it."""
-    root = root_view.root
+    root, text = root_view.root, ""
     canonical_path = preferred_record(index.all_by_uid(canonical_uid), canonical_uid)
     version: str | None = None
     if canonical_path is None:
@@ -938,6 +1084,8 @@ def _plan_canonical_fold(
         verdicts=list(verdicts),
         minted=minted,
         changed=bool(added or facts or more) or (unnamed and not minted),
+        before=text,
+        added_text=body.strip().removeprefix(canonical_body.strip()).strip(),
     )
 
 
@@ -972,9 +1120,10 @@ def fold_contact_record(
     # Issue athenaeum#2621: a read-only contacts surface is never folded into.
     require_writable_paths([root], root.parent, op="contact-record fold")
     summary = ContactFoldSummary()
-    absorbed_text, _absorbed_version = _read_record(dir_view(root), absorbed_path)
+    absorbed_text, absorbed_version = _read_record(dir_view(root), absorbed_path)
     absorbed_meta, absorbed_body = parse_frontmatter(absorbed_text)
     absorbed_meta = absorbed_meta if isinstance(absorbed_meta, dict) else {}
+    prior = written = fold_notes(absorbed_meta, canonical_uid)
 
     for attempt in range(_MAX_RETRIES):
         plan = _plan_canonical_fold(
@@ -991,7 +1140,22 @@ def fold_contact_record(
         summary.values_added = plan.added
         summary.facts_carried = plan.facts
         summary.canonical_records_minted = int(plan.minted and plan.changed)
-        if dry_run or not plan.changed:
+        if dry_run:
+            break
+        # Written first, so that a fold stopped after the next write can be taken back too.
+        notes = _notes_for(
+            prior, plan, canonical_uid, dir_view(root), absorbed_meta, absorbed_body
+        )
+        if notes != written:
+            view, name = _record_view(dir_view(root), absorbed_path)
+            there = absorbed_meta.get(pii.FOLD_UNDO_FIELD)
+            kept = [n for n in (there if isinstance(there, list) else []) if n not in prior]
+            noted = render_frontmatter({**absorbed_meta, pii.FOLD_UNDO_FIELD: [*kept, *notes]})
+            absorbed_version = view.pages.put(
+                name, (noted + "\n" + absorbed_body).encode("utf-8"), expect=absorbed_version
+            )
+            written = notes
+        if not plan.changed:
             break
         view, name = _record_view(dir_view(root), plan.path)
         try:
@@ -999,7 +1163,7 @@ def fold_contact_record(
             # only at the version it was read at.
             view.pages.put(
                 name,
-                (render_frontmatter(plan.merged) + "\n" + plan.body).encode("utf-8"),
+                plan.text.encode("utf-8"),
                 expect=plan.version,
             )
             break
@@ -1087,7 +1251,7 @@ def fold_absorbed_contact_records(
                         attribution_context=attribution_context,
                     )
                 )
-            except (OSError, UnicodeDecodeError, ValueError) as exc:
+            except _ONE_RECORD as exc:
                 summary.errors.append(f"{type(exc).__name__} folding a record of an absorbed uid")
                 log.warning(
                     "contact-record fold failed for one absorbed record (%s): %s",
@@ -1375,7 +1539,7 @@ def settle_removed_uid_records(
                 summary.records_retired += 1
                 if not dry_run:
                     pii.retire_contact_record(contacts_root, path, folded_into=None, reason=reason)
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
+        except _ONE_RECORD as exc:
             summary.errors.append(f"{type(exc).__name__} settling a removed uid's record")
             log.warning(
                 "contact-record settle failed for one record of a removed uid (%s): %s",

@@ -481,7 +481,8 @@ def _keychain_runner(calls: list[Any], result: Any) -> Any:
 def test_keychain_token_unset_service_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lc.sys, "platform", "darwin")
     lc._op_token_from_keychain(runner=lambda *a, **k: pytest.fail("ran"))
-    assert "OP_SERVICE_ACCOUNT_TOKEN" not in os.environ
+    token_set = "OP_SERVICE_ACCOUNT_TOKEN" in os.environ
+    assert not token_set
 
 
 def test_keychain_token_read_wins_via_security_cli(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -542,7 +543,8 @@ def test_keychain_token_non_macos_is_no_token(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
     lc._op_token_from_keychain(runner=lambda *a, **k: pytest.fail("ran"))
-    assert "OP_SERVICE_ACCOUNT_TOKEN" not in os.environ
+    token_set = "OP_SERVICE_ACCOUNT_TOKEN" in os.environ
+    assert not token_set
 
 
 def test_op_read_refuses_without_a_service_account_token() -> None:
@@ -1123,7 +1125,8 @@ def test_api_key_in_config_env_is_exported_for_the_ingest(
     local.secret("config_env", cache_dir=cache).write(b"ANTHROPIC_API_KEY=k\n")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     _rebuild(kroot, cache, FakeAthenaeum()).execute()
-    assert os.environ.get("ANTHROPIC_API_KEY") == "k"
+    from_file = os.environ.get("ANTHROPIC_API_KEY") == "k"
+    assert from_file
     assert "key=yes" in _log(cache)
 
 
