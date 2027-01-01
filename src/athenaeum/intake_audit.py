@@ -450,22 +450,20 @@ def _keyed_fingerprint(reason: str, group_key: str, group_id: str) -> str:
 _HEAD_BYTES = 1 << 16
 
 
-def public_names(
-    store: storage.StorageFacade, paths: list[Path], raw_dir: Path
-) -> dict[Path, str]:
-    """What a question calls each file of *paths*: its path below the raw folder, or an id when
-    it belongs in a private place, or may (:mod:`athenaeum.note_names`)."""
-    names = {path: path.relative_to(raw_dir).as_posix() for path in paths}
+def public_names(store: storage.StorageFacade, files: Any, names: list[str]) -> list[str]:
+    """What a question calls each file of *names*, paths below the raw folder, which *files*
+    reads: the path, or an id when it belongs in a private place, or may
+    (:mod:`athenaeum.note_names`)."""
     if not storage.rules_configured(storage.store_config(store)):
         return names
-    files = storage.dir_view(raw_dir).files
-    for path, name in names.items():
+    shown = []
+    for name in names:
         try:
             head = files.read(name, _HEAD_BYTES) or b""
         except (OSError, local.LocalRefusal, storage.BackendKeyError):
             head = b""
-        names[path] = public_ref(store, name, head.decode("utf-8", "replace"))
-    return names
+        shown.append(public_ref(store, name, head.decode("utf-8", "replace")))
+    return shown
 
 
 def _render_raise_text(
@@ -605,7 +603,11 @@ def raise_unclaimed_files(
             summary["already_open_groups"] += 1
             already_open_files += len(paths)
             continue
-        shown = list(public_names(names_of, paths, raw_dir).values())
+        shown = public_names(
+            names_of,
+            storage.dir_view(raw_dir).files,
+            [path.relative_to(raw_dir).as_posix() for path in paths],
+        )
         folder = group_key
         if any(map(is_note_id, shown)):
             # The name of a folder can say as much as that of a file, but for the source's own,

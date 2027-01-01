@@ -4139,7 +4139,14 @@ def load_parked_corrections(
     fail-open discipline as :func:`athenaeum.stuck_ledger.load_stuck_ledger`
     -- a parse error must never wedge a run; at worst a parked correction is
     re-parked (not lost) the next time its batch is (re)submitted."""
-    return {**_parked_here(store, location), **_parked_in_wiki(store, location)}
+    try:
+        data = dir_view(store.directory("wiki", location=location)).files.read(
+            PARKED_CORRECTIONS_FILENAME
+        )
+        raw = {} if data is None else json.loads(data.decode("utf-8"))
+    except (*_READ_ERRORS, ValueError):
+        raw = {}
+    return {**_parked_here(store, location), **(raw if isinstance(raw, dict) else {})}
 
 
 def _may_be_private(store: storage.StorageFacade) -> bool:
@@ -4164,21 +4171,6 @@ def _keep_here(
     if rows != _parked_here(store, location):
         area, name = storage.raw_hold.own_list(store, PARKED_CORRECTIONS_FILENAME, location)
         area.put(name, json.dumps(rows, sort_keys=True).encode("utf-8"))
-
-
-def _parked_in_wiki(
-    store: storage.StorageFacade, location: str | None
-) -> dict[str, dict[str, Any]]:
-    try:
-        data = dir_view(store.directory("wiki", location=location)).files.read(
-            PARKED_CORRECTIONS_FILENAME
-        )
-        if data is None:
-            return {}
-        raw = json.loads(data.decode("utf-8"))
-    except (*_READ_ERRORS, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
 
 
 

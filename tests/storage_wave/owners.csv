@@ -599,6 +599,7 @@ wa1-config,tests/test_large_store_reads_4574.py
 wx-shared,tests/test_ledger_opens.py
 wb05-mcp-memory,tests/test_ledger_rows.py
 wb18-relevance-rules,tests/test_ledger_rows_more.py
+wb15-raw-recovery,tests/test_ledger_rows_split.py
 wb07-decisions-verdicts,tests/test_ledger_yaml_dates_callers.py
 wb23-spend-batch,tests/test_legacy_ledger_migration_open_store.py
 wl1-wl3-librarian,tests/test_librarian.py

@@ -92,7 +92,9 @@ def cmd_intake_unrecognised(args: argparse.Namespace) -> int:
         config = storage.load_config(knowledge_root)
         store = storage.facade_for(knowledge_root, config)
         found = intake_audit.find_unclaimed_raw_files(store, store, config)
-        names = intake_audit.public_names(store, [f.path for f in found], knowledge_root / "raw")
+        raw_dir = knowledge_root / "raw"
+        refs = [each.path.relative_to(raw_dir).as_posix() for each in found]
+        names = intake_audit.public_names(store, storage.dir_view(raw_dir).files, refs)
     except (
         OSError,
         ValueError,
@@ -102,10 +104,8 @@ def cmd_intake_unrecognised(args: argparse.Namespace) -> int:
     ) as exc:
         print(f"intake unrecognised: could not run ({type(exc).__name__})", file=sys.stderr)
         return EXIT_COULD_NOT_RUN
-    for each in found:
-        name = names[each.path]
+    for each, ref, name in zip(found, refs, names, strict=True):
         also = f"  {name}" if is_note_id(name) else ""
-        ref = each.path.relative_to(knowledge_root / "raw").as_posix()
         print(f"raw/{ref}  {each.reason}{also}")
     print(f"{len(found)} file(s) that no compile run takes.")
     return 0

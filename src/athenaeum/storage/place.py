@@ -59,7 +59,7 @@ from athenaeum.models import has_unreadable_frontmatter, note_blocks, parse_fron
 from athenaeum.page_labels import held_back
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
-from athenaeum.storage import local
+from athenaeum.storage import local, raw_hold
 from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import ANY, BackendKeyError
 from athenaeum.storage.declared_type import memory_kind, raw_file_types
@@ -130,6 +130,8 @@ __all__ = [
     "gives_private_type",
     "why_private",
     "left_by_older_versions",
+    "gave_to_private_page",
+    "note_gives_to_private_page",
     "raw_note_refs",
     "raw_text",
     "whole_page_stores",
@@ -1062,16 +1064,49 @@ def note_is_private(store: Any, raw_ref: str, content: str = "", *, whole: bool 
 
     It does by the type it gives, by a label that a privacy rule picks or that is stricter than
     none, and when what it says cannot be read. It may when a rule asks for a label or a type
-    that it does not give. A memory file counts only when it is picked: the others are compiled
-    into public pages. *content* is the text of the note, or a part of it; without it the file
-    is read. With *whole* false, what the part does not say is not known, for a memory file too."""
+    that it does not give. One that gave text to a page in a private store does too
+    (:func:`gave_to_private_page`). A memory file counts only when it is picked: the others are
+    compiled into public pages. *content* is the text of the note, or a part of it; without it
+    the file is read. With *whole* false, what the part does not say is not known, for a memory
+    file too."""
     if not isinstance(store, StorageFacade):
         return False
     config = store_config(store)
     if not rules_configured(config):
         return False
     texts = [content] if content else texts_of_raw_note(store, raw_ref) or [""]
-    return any(_may_be_private(config, raw_ref, text, whole) for text in texts)
+    return any(
+        _may_be_private(config, raw_ref, text, whole) for text in texts
+    ) or gave_to_private_page(store, raw_ref)
+
+
+#: The notes of which this machine made, or began to make, text in a private store.
+_GAVE_LIST = "_notes_of_private_pages.json"
+
+
+def gave_to_private_page(store: StorageFacade, raw_ref: str) -> bool:
+    """Whether a run on this machine put text of the note *raw_ref* on a page in a private
+    store. The note itself need not say so, and the page does not name its note."""
+    return raw_ref in _notes_of_private_pages(store)
+
+
+def _notes_of_private_pages(store: StorageFacade) -> list[str]:
+    area, name = raw_hold.own_list(store, _GAVE_LIST)
+    try:
+        found = json.loads(area.read(name))
+    except (OSError, ValueError, LocalRefusal):
+        return []
+    return [ref for ref in found if isinstance(ref, str)] if isinstance(found, list) else []
+
+
+def note_gives_to_private_page(store: StorageFacade, raw_ref: str) -> None:
+    """Remember that of the note *raw_ref*. Called before the page is written, so that a run
+    that is stopped after it leaves the answer. Notes that are gone are forgotten."""
+    before = _notes_of_private_pages(store)
+    if raw_ref not in before:
+        area, name = raw_hold.own_list(store, _GAVE_LIST)
+        kept = [ref for ref in before if texts_of_raw_note(store, ref)]
+        area.put(name, json.dumps([*kept, raw_ref]).encode("utf-8"))
 
 
 def _may_be_private(

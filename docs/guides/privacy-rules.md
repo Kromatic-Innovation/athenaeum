@@ -1030,7 +1030,9 @@ The files athenaeum writes about its own work, such as `wiki/_drops.jsonl`, are 
 are committed with it. They do not name or quote a note that belongs, or may belong, in a private
 place. That is each note that is not committed by the list above, for a rule, a `storage.routes`
 entry or a `storage.mapping` entry that keeps whole pages elsewhere, and each one stricter than
-`unlabelled` under a label order.
+`unlabelled` under a label order. It is also each note that gave text to a page in a private place,
+whatever the note says of itself. Only the machine that made the page knows that, until its cache is
+cleared.
 
 - The drop ledger has an id such as `withheld-note:` and 24 letters in the place of the file name,
   and no text. So have the lists of slow notes, of shape rules and of adapters.

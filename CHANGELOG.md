@@ -128,6 +128,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   question about files that no run takes, and the lists `athenaeum storage migrate` moves into the
   wiki, have ids for private notes too. The new command `athenaeum intake unrecognised` lists such
   files with their names.
+- A note that gave text to a page in a private place is neither named nor quoted in those records and
+  in questions, also when an earlier run on the same machine made the page.
 - `athenaeum decisions unfold` asks no question when the page was folded into one that is in a
   private store. It says so on the terminal and exits with 1.
 - The plan of a page split is recorded without the values a privacy rule flags in the names,
