@@ -20,6 +20,7 @@ from athenaeum.models import EntityIndex, PageIndexRecord, opens_frontmatter, sl
 from athenaeum.pass_memo import looked
 from athenaeum.sensitivity import email_matches, phone_matches
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     AccessDenied,
     AttributionKeyError,
     PageLocator,
@@ -60,7 +61,8 @@ def check_contact_record_owners(
     store: StorageFacade, config: dict[str, Any] | None
 ) -> ContactRecordReport:
     """Compare each contact record's name, and each pointer to one, with its ``uid``."""
-    root = record_destination(store, config, page_type=pii.PII_ENTITY_CLASS).root
+    place = record_destination(store, config, page_type=pii.PII_ENTITY_CLASS)
+    root, among_pages = place.root, place.location == DEFAULT_ADAPTER_NAME
     index, pages = _pages(store)
     records: dict[str, tuple[str, str]] = {}  # by file name: the uid and the person's name
     pointed: list[tuple[str, str, str]] = []  # whose value, in which file, and its hash
@@ -74,9 +76,11 @@ def check_contact_record_owners(
             unread += 1
             continue
         if not meta:
-            # Its fields do not parse. A file with no block for them is no contact record:
-            # with no private place set, the files of ``_schema/`` are looked at too.
-            unread += opens_frontmatter((read_file(path) or b"").decode("utf-8", "replace"))
+            # Its fields do not parse, or it has none. In a private place every file is a
+            # record; among the pages one without a block for them is not, as in ``_schema/``.
+            unread += not among_pages or opens_frontmatter(
+                (read_file(path) or b"").decode("utf-8", "replace")
+            )
             continue
         held = meta.get("held_in")
         if isinstance(held, Mapping):

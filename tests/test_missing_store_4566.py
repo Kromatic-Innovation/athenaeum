@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -102,3 +104,76 @@ def test_a_store_that_has_only_a_part_of_it_is_still_read(tmp_path: Path, has: s
     else:
         (tmp_path / has).mkdir()
     assert main(["privacy", "holds", "--path", str(tmp_path)]) == 0
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["audit"],
+        ["drain", "--yes", "--max-usd", "5"],
+        ["decisions", "recompare"],
+        ["description", "backfill"],
+        ["dedupe", "persons", "--find"],
+        ["dedupe", "wiki-pages"],
+        ["privacy", "settle", "--all"],
+        ["privacy", "scrub", "--all", "--apply"],
+    ],
+    ids=lambda argv: " ".join(argv[:2]),
+)
+def test_a_command_that_is_switched_off_says_so_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_DISABLED", "compile")
+    assert main([*argv, "--path", str(tmp_path / "nope")]) == 0
+    said = json.loads(capsys.readouterr().out)
+    assert (said["noop"], said["reason"]) == (True, "disabled")
+
+
+@pytest.mark.parametrize("argv", [["privacy", "holds"], ["privacy", "scrub", "--all"]])
+def test_a_command_the_switch_does_not_stop_still_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_DISABLED", "compile")
+    assert main([*argv, "--path", str(tmp_path / "nope")]) == 1
+
+
+@pytest.mark.parametrize("name", ["corrections-trust-dryrun", "decisions count"])
+def test_a_missing_default_store_is_refused_too(
+    tmp_path: Path, name: str
+) -> None:
+    run = subprocess.run(
+        [sys.executable, "-m", "athenaeum", *name.split()],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert (run.returncode, run.stdout) == (1, "")
+    assert f"Knowledge directory not found: {tmp_path / 'knowledge'}" in run.stderr
+
+
+def test_a_folder_in_or_around_a_store_is_not_to_be_made_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = tmp_path / "mine"
+    (store / "wiki" / "people").mkdir(parents=True)
+    (store / "raw").mkdir()
+    for given in (store / "wiki", store / "wiki" / "people", store / "nope"):
+        assert main(["decisions", "count", "--path", str(given)]) == 1
+        said = capsys.readouterr().err
+        assert f"It is in the store {store}: give that with --path." in said
+        assert "init" not in said
+
+    assert main(["decisions", "count", "--path", str(tmp_path)]) == 1
+    said = capsys.readouterr().err
+    assert "Give the folder of your store with --path." in said
+    assert "init" not in said
+
+    assert main(["decisions", "count", "--path", str(tmp_path / "new")]) == 1
+    assert f"athenaeum init --path {tmp_path / 'new'}" in capsys.readouterr().err

@@ -814,23 +814,35 @@ def _alike(path: str) -> str:
 
 def _end_of(path: str, links: dict[str, str], root: Path) -> str | None:
     """Where *path* leads in the repository at *root* by the committed *links* (by their
-    :func:`_alike` name), ``None`` for a place outside it.
+    :func:`_alike` name), ``None`` for a place outside it. One step at a time, as the system
+    does it: ``..`` after a link goes up from where the link leads.
 
     Raises:
         RecursionError: the links lead back to themselves.
     """
-    for _ in range(_MAX_LINKS):
-        parts = path.split("/")
-        heads = ("/".join(parts[:n]) for n in range(1, len(parts) + 1))
-        at = next((head for head in heads if _alike(head) in links), None)
-        if at is None:
-            return "" if path == "." else path
-        rest = parts[at.count("/") + 1 :]
-        path = os.path.join(root, os.path.dirname(at), links[_alike(at)], *rest)
-        path = os.path.relpath(os.path.normpath(path), root)
-        if path.split("/")[0] == "..":
-            return None
-    raise RecursionError
+    steps, here, followed = path.split("/")[::-1], list[str](), 0
+    while steps:
+        step = steps.pop()
+        if step == ".." and here:
+            here.pop()
+        elif step in ("..", "/"):  # out of the repository, perhaps back in
+            top = root.parent if step == ".." else "/"
+            back = os.path.relpath(os.path.normpath(os.path.join(top, *steps[::-1])), root)
+            if back.split("/")[0] == "..":
+                return None
+            steps = [] if back == "." else back.split("/")[::-1]
+        elif step != ".":
+            here.append(step)
+            target = links.get(_alike("/".join(here)))
+            if target is not None:
+                followed += 1
+                if followed > _MAX_LINKS:
+                    raise RecursionError
+                here.pop()
+                steps += [part for part in target.split("/") if part][::-1]
+                if target.startswith("/"):
+                    here, steps = [], [*steps, "/"]
+    return "/".join(here)
 
 
 #: As many as the system follows before it calls it a loop.

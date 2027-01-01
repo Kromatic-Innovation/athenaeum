@@ -635,6 +635,18 @@ def test_doctor_counts_no_file_that_is_no_contact_record(tmp_path: Path) -> None
     assert "could not be read" not in _row(root).detail
 
 
+@pytest.mark.parametrize(
+    "data",
+    [b"", b"uid: aaaa0001\npii: true\n", b"--\nuid: aaaa0001\n---\n", b"\x00\x01\xff\xfe"],
+    ids=["empty", "no-line-before", "two-dashes", "binary"],
+)
+def test_doctor_counts_a_broken_record_in_the_private_place(root: Path, data: bytes) -> None:
+    """Every file there is a record, whatever became of it (athenaeum#4567)."""
+    (root / "vault").mkdir(exist_ok=True)
+    (root / "vault" / "contact-x.md").write_bytes(data)
+    assert "0 contact record(s) checked; 1 could not be read" in _row(root).detail
+
+
 def test_doctor_takes_a_new_name_of_a_page_for_nothing_else(root: Path) -> None:
     with opened(root) as store:
         file_for(store, root, JOE, "Joseph Brown")

@@ -309,7 +309,7 @@ def _count(args: argparse.Namespace) -> int:
     return 0
 
 
-@exit_when_compile_disabled("privacy")
+@exit_when_compile_disabled("privacy settle")
 def _settle(args: argparse.Namespace) -> int:
     """``settle``. Exit codes: 0 every value is decided; 1 no model, no such page, or some
     values are not decided."""
@@ -500,4 +500,4 @@ _KEPT_WHERE = (
 
 
 #: ``scrub --apply`` writes pages, so it stops where compiling is switched off.
-_apply_scrub = exit_when_compile_disabled("privacy")(_scrub)
+_apply_scrub = exit_when_compile_disabled("privacy scrub --apply")(_scrub)

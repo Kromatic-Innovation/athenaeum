@@ -1708,6 +1708,8 @@ def _linked_history(tmp_path: Path, links: dict[str, str]) -> tuple[dict, Path]:
     (kb / "raw").rename(kb / "intake")
     (kb / "intake" / "src").mkdir(parents=True, exist_ok=True)
     (kb / "intake" / "src" / "a.md").write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
+    (kb / "intake" / "below").mkdir()
+    (kb / "intake" / "below" / "b.md").write_text("nothing\n", encoding="utf-8")
     for name, target in links.items():
         (kb / name).parent.mkdir(parents=True, exist_ok=True)
         (kb / name).symlink_to(target)
@@ -1743,8 +1745,10 @@ def test_doctor_follows_the_raw_link_that_is_committed(
         {"raw/src": "../middle/src", "middle": "intake"},
         {"raw/src/a.md": "../../intake/src/a.md"},
         {"raw": "middle", "middle": "intake"},
+        {"raw/src": "../wiki/deep/../src", "wiki/deep": "../intake/below"},
+        {"raw/src": "../../kb/intake/src"},
     ],
-    ids=["folder", "through-another-link", "file", "chain"],
+    ids=["folder", "through-another-link", "file", "chain", "up-from-a-link", "out-and-back"],
 )
 def test_doctor_follows_a_committed_link_to_the_value(
     open_test_store, tmp_path: Path, links: dict[str, str]

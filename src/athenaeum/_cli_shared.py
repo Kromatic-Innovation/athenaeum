@@ -208,24 +208,46 @@ def no_store_there(args: argparse.Namespace) -> bool:
     Asked once, before any command: one that reads a folder with nothing in it finds nothing
     wrong there, and one that writes makes a store of it.
     """
+    from athenaeum.killswitch import is_disabled
+
     name = command_name(args)
-    if {name, name.split(" ")[0]} & (NO_STORE_NEEDED | REFUSES_ITSELF):
+    names = {name, name.split(" ")[0]} | ({f"{name} --apply"} if _applies(args) else set())
+    if names & (NO_STORE_NEEDED | REFUSES_ITSELF):
         return False
-    given = getattr(args, "path", None) or getattr(args, "knowledge_root", None)
-    if not isinstance(given, Path):
+    if names & _SWITCHED_OFF_WITH_COMPILE and is_disabled("compile"):
+        return False  # the command says that, and does nothing
+    asked = [getattr(args, attr) for attr in ("path", "knowledge_root") if hasattr(args, attr)]
+    if not asked or (not any(asked) and getattr(args, "wiki_root", None) is not None):
         return False
+    given = (next(filter(None, asked), None) or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     if any(local.probe(given / part).exists for part in _PARTS_OF_A_STORE):
         return False
     missing = not local.probe(given).exists
+    around = next((p for p in given.parents if _is_whole_store(p)), None)
+    advice = "Give the folder of your store with --path."
+    if around is not None:
+        advice = f"It is in the store {around}: give that with --path."
+    elif missing:  # one that is there may have a store in it
+        advice += f" To make a new one there, run 'athenaeum init --path {given}'."
     print(
         f"Knowledge directory not found: {given}"
         if missing
         else f"Not a knowledge directory: {given} (it has none of {', '.join(_PARTS_OF_A_STORE)})",
-        f"Give the folder of your store with --path, or run 'athenaeum init --path {given}' first.",
+        advice,
         sep="\n",
         file=sys.stderr,
     )
     return True
+
+
+def _applies(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "apply", False))
+
+
+def _is_whole_store(folder: Path) -> bool:
+    """Whether *folder* has pages and something else a store has: any folder may have a ``wiki``."""
+    there = [part for part in _PARTS_OF_A_STORE if local.probe(folder / part).exists]
+    return "wiki" in there and len(there) > 1
 
 
 def linked_wiki_refused(command: str, folder: Path) -> bool:
@@ -543,6 +565,9 @@ def disabled_noop(command: str, cache_dir: Path | None = None) -> int:
 
 _Command = Callable[[argparse.Namespace], int]
 
+#: The commands, or groups of them, that :func:`exit_when_compile_disabled` decorates.
+_SWITCHED_OFF_WITH_COMPILE: set[str] = set()
+
 
 def exit_when_compile_disabled(command: str) -> Callable[[_Command], _Command]:
     """Decorate a command entry point: a disabled compile aspect exits like ``run``.
@@ -551,8 +576,10 @@ def exit_when_compile_disabled(command: str) -> Callable[[_Command], _Command]:
     that is already off is never raced by non-model work. The builder-level
     :class:`athenaeum.killswitch.DisabledError` stays as the backstop (a switch
     flipped mid-command); it is caught here too. Both return
-    :func:`disabled_noop`'s exit code.
+    :func:`disabled_noop`'s exit code. *command* is the name a direct call reports: of the
+    command, of a group all of whose commands stop, or with `` --apply`` when only that does.
     """
+    _SWITCHED_OFF_WITH_COMPILE.add(command)
 
     def decorate(fn: _Command) -> _Command:
         @functools.wraps(fn)
