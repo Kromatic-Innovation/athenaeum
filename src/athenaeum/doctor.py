@@ -3526,6 +3526,7 @@ def check_raw_values_in_history(
     """
     from athenaeum.raw_screening import (
         FILTERED_CLASS,
+        LOOP_CLASS,
         PARENT_GIT_CLASS,
         PRIVATE_TYPE_CLASS,
         REFUSED_CLASS,
@@ -3562,12 +3563,15 @@ def check_raw_values_in_history(
     refused = broken = linked = False
     filtered: list[str] = []
     typed: list[str] = []
+    loops: list[str] = []
     for shown, classes in found:
         refused = refused or REFUSED_CLASS in classes
         broken = broken or classes in ([UNREAD_CLASS], [UNLISTED_CLASS])
         linked = linked or classes == [UNPLACED_CLASS]
         if classes == [FILTERED_CLASS]:
             filtered.append(shown)
+        elif classes == [LOOP_CLASS]:
+            loops.append(shown)
         elif classes == [REFUSED_CLASS, UNLISTED_CLASS]:
             closed.append(shown)
         elif classes == [UNLISTED_CLASS]:
@@ -3597,6 +3601,9 @@ def check_raw_values_in_history(
         )
     if unread:
         problems.append(f"{len(unread)} committed raw file(s) could not be read: {_some(unread)}")
+    if loops:
+        problems.append(f"{len(loops)} committed link(s) lead back to themselves: {_some(loops)}")
+        fixes.append("replace a link that leads back to itself with the folder it was for")
     if unlisted:
         problems.append(
             f"git could not list what is committed under: {', '.join(unlisted)} "

@@ -1971,7 +1971,7 @@ raw file before it is screened, and a value already committed stays in history."
 ``athenaeum doctor`` lists raw files that are already committed and hold a routed
 or discarded value, by path and class only. It also warns about committed raw files
 git could not read, and raw folders git could not list: those are not known to be
-clean.
+clean. A link in ``raw/`` is followed as it was committed, whatever the disk has now.
 
 **Outside the guarantee.** Raw intake addressed to a shared store
 (``raw/_stores/``) and answer files (``raw/answers/``) are not held: they are

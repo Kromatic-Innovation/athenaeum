@@ -127,6 +127,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#4566).
 - `athenaeum doctor` no longer counts pages without frontmatter, such as the files `athenaeum init`
   puts in `wiki/_schema/`, as contact records that could not be read (athenaeum#4567).
+- The `raw_values_in_history` row of `athenaeum doctor` follows every link in `raw/` as it was
+  committed. It said `ok` without a look when the link on the disk was another one, was inside
+  `raw/`, or was spelled otherwise, and it called a loop a link out of the repository
+  (athenaeum#4522).
 
 ## [0.40.0] - 2026-12-31
 

@@ -45,8 +45,10 @@ file, git and process access goes through :mod:`athenaeum.storage`.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import os
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -121,6 +123,7 @@ REFUSED_CLASS = "history not readable by this caller: run as the owner"
 UNREAD_CLASS = "could not be read"
 UNLISTED_CLASS = "could not be listed"
 UNPLACED_CLASS = "cannot be placed in the repository"
+LOOP_CLASS = "is a link that leads back to itself"
 FILTERED_CLASS = "is filtered by the parent repository"
 PARENT_GIT_CLASS = "is a .git in a parent folder that git did not read"
 REACH_TEXT = (
@@ -805,13 +808,74 @@ def _spellings(repo: Any, rel: str) -> list[str]:
     return built
 
 
-def _leads_to(repo: Any, rel: str) -> str:
-    """The repository-relative folder the link at *rel* leads to; else *rel*."""
-    root = local.probe(repo.root).resolved
-    there = local.probe(repo.root / rel).resolved
-    if there == root or not is_within_path(there, root):
-        return rel
-    return there.relative_to(root).as_posix()
+def _alike(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def _end_of(path: str, links: dict[str, str], root: Path) -> str | None:
+    """Where *path* leads in the repository at *root* by the committed *links* (by their
+    :func:`_alike` name), ``None`` for a place outside it.
+
+    Raises:
+        RecursionError: the links lead back to themselves.
+    """
+    for _ in range(_MAX_LINKS):
+        parts = path.split("/")
+        heads = ("/".join(parts[:n]) for n in range(1, len(parts) + 1))
+        at = next((head for head in heads if _alike(head) in links), None)
+        if at is None:
+            return "" if path == "." else path
+        rest = parts[at.count("/") + 1 :]
+        path = os.path.join(root, os.path.dirname(at), links[_alike(at)], *rest)
+        path = os.path.relpath(os.path.normpath(path), root)
+        if path.split("/")[0] == "..":
+            return None
+    raise RecursionError
+
+
+#: As many as the system follows before it calls it a loop.
+_MAX_LINKS = 40
+
+
+def _follow_links(
+    repo: Any,
+    roots: dict[str, str],
+    committed: dict[str, str],
+    wanted: Callable[[str], bool],
+) -> list[tuple[str, list[str]]]:
+    """Add to *committed* the files behind the links in it that are *wanted*, and behind those
+    of *roots* that are links, all as ``HEAD`` holds them, whatever the disk has by now
+    (athenaeum#4522). Returns the rows of links with nothing behind them to read. Names are
+    compared without case, as the file system may do it."""
+    targets = repo.committed_link_targets()
+    links = {_alike(path): target for path, target in targets.items()}
+    files = [(path, _alike(path)) for path in repo.committed_files()]
+    todo = [(path, rel) for path, rel in committed.items() if path in targets and wanted(rel)]
+    rows: list[tuple[str, list[str]]] = []
+    for root, prefix in roots.items():
+        if _alike(root) in links:
+            todo.append((root, prefix))
+        elif any(alike.startswith(f"{_alike(root)}/") for _, alike in files):
+            rows.append((prefix, [UNPLACED_CLASS]))  # a folder there, a link on the disk
+    for link, rel in todo:  # a link found behind a link is added on the way
+        try:
+            end, why = _end_of(link, links, repo.root), UNPLACED_CLASS
+        except RecursionError:
+            end, why = None, LOOP_CLASS
+        if end is None:
+            committed.pop(link, None)
+            rows.append((rel, [why]))
+            continue
+        under, depth = _alike(end), end.count("/") + 1 if end else 0
+        for path, alike in files:
+            if path in committed or not (
+                not under or alike == under or alike.startswith(f"{under}/")
+            ):
+                continue
+            committed[path] = "/".join([rel, *path.split("/")[depth:]])
+            if path in targets:
+                todo.append((path, committed[path]))
+    return rows
 
 
 def _unusable_parent(knowledge_dir: Path, here: Path) -> list[tuple[str, list[str]]]:
@@ -820,19 +884,6 @@ def _unusable_parent(knowledge_dir: Path, here: Path) -> list[tuple[str, list[st
         return []
     holder = next((p for p in here.parents if has_repository(p)), None)
     return [] if holder is None else [(str(holder), [PARENT_GIT_CLASS])]
-
-
-def _linked_root(repo: Any, under: str, prefix: str) -> list[tuple[str, list[str]]]:
-    """The row for a raw root that leads out of the repository: nothing once git no
-    longer holds it."""
-    try:
-        held = repo.committed_files()
-    except (HistoryError, PermissionError):
-        return [(prefix, [UNLISTED_CLASS])]
-    root = under + prefix
-    if any(path == root or path.startswith(f"{root}/") for path in held):
-        return [(prefix, [UNPLACED_CLASS])]
-    return []
 
 
 #: Listed for a committed raw file that gives a type kept in a private place (athenaeum#3174).
@@ -882,26 +933,51 @@ def committed_raw_with_values(
     found: list[tuple[str, list[str]]] = []
     #: path in the repository, as committed -> path under the knowledge directory
     committed: dict[str, str] = {}
+    links: set[str] = set()  # those of them that are links
+    roots: dict[str, str] = {}  # the raw roots that are links, the same way round
     for prefix in prefixes:
         try:
+            held: list[str] = []
             for there in _spellings(repo, under + prefix):
-                held = repo.committed_files(there)
+                held = repo.committed_files(there, links=links)
                 if there in held:  # the raw root is a committed link: read where it leads
-                    there = _leads_to(repo, there)
-                    held = repo.committed_files(there)
+                    links.discard(there)
+                    roots[there] = prefix
+                    continue
                 for path in held:
                     committed[path] = prefix + path[len(there) :]
-        except ValueError:  # the raw root leads out of the repository
-            found.extend(_linked_root(repo, under, prefix))
+            if not held and local.probe(repo.root / under / prefix).is_symlink:
+                roots[under + prefix] = prefix  # perhaps committed in another spelling
+        except ValueError:  # the raw root on disk leads out of the repository, or loops
+            roots[under + prefix] = prefix
         except HistoryError:
             found.append((prefix, [UNLISTED_CLASS]))
-        except PermissionError:  # storage's AccessDenied
+        except storage.AccessDenied:
             # Fail closed: history that cannot be read is reported, never read as clean.
             found.append((prefix, [REFUSED_CLASS, UNLISTED_CLASS]))
         except (local.LocalRefusal, storage.BackendKeyError):
             raise
         except OSError:
             found.append((prefix, [UNLISTED_CLASS]))
+    not_followed: dict[str, list[str]] = {}
+    if roots or links:
+        in_scope = functools.partial(raw_hold.in_scope, excluded=excluded, prefixes=prefixes)
+        refused: list[str] | None = None
+        try:
+            found.extend(_follow_links(repo, roots, committed, in_scope))
+        except storage.AccessDenied:  # reported, as above
+            refused = [REFUSED_CLASS]
+        except (local.LocalRefusal, storage.BackendKeyError):
+            raise
+        except (HistoryError, OSError):
+            refused = []
+        if refused is not None:
+            found.extend((prefix, [*refused, UNLISTED_CLASS]) for prefix in roots.values())
+            not_followed = {
+                committed[link]: refused or [UNREAD_CLASS]
+                for link in links
+                if in_scope(committed[link])
+            }
     names = {
         path: rel
         for path, rel in sorted(committed.items(), key=lambda item: item[1])
@@ -944,6 +1020,8 @@ def committed_raw_with_values(
         raise
     except (HistoryError, OSError):  # git could not be asked, or not started part way
         rows.extend((rel, [UNREAD_CLASS]) for rel in names.values() if rel not in looked)
+    named = {rel for rel, _ in rows}  # what a link itself holds says more
+    rows.extend(row for row in not_followed.items() if row[0] not in named)
     return found + sorted(rows)
 
 
