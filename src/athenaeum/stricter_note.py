@@ -488,6 +488,13 @@ class NoteGuard:
         self._untold = self._named = True
         self.place()
 
+    def _owes_a_question(self) -> bool:
+        """Whether the card has something the owner was not told, from this run or, for a
+        note that waited in ``raw/``, from an earlier one."""
+        if self._untold or self._id is not None:
+            return self._untold
+        return bool((self._recorded() or {}).get("untold"))
+
     def redact(self, escalations: Sequence[EscalationItem]) -> list[EscalationItem]:
         """The questions that may be raised for this note: none of them with its text.
 
@@ -501,7 +508,7 @@ class NoteGuard:
                 question that points to it.
         """
         items = list(escalations)
-        if items and self.restricted:
+        if self.restricted and (items or self._owes_a_question()):
             try:
                 queue_file.require_to_ask()
             except queue_file.QueueUnreadable as exc:

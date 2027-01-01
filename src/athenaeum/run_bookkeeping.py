@@ -362,6 +362,7 @@ def record_unplaced(
 
 
 def _wait_for_queue(ctx: Any, entries: dict[str, dict[str, Any]], raw: Any) -> None:
+    ctx.waiting_for_queue.add(raw.ref)
     record_stuck_failure(
         entries,
         raw,
@@ -710,7 +711,13 @@ def request_error_waits(
             or entry.get("hash") != stuck_content_hash(raw)
         ):
             continue
-        busy = stuck_backoff_window_open(entry, base_seconds=base, now=now)
+        # One that waits for the queue is due once that can be read; until then
+        # ``held_raw_refs`` has it.
+        busy = entry.get(
+            "last_error"
+        ) != stuck_ledger_mod.QUEUE_UNREADABLE and stuck_backoff_window_open(
+            entry, base_seconds=base, now=now
+        )
         (waiting if busy else due).add(raw.ref)
     return waiting, due
 
@@ -1335,6 +1342,7 @@ def hold_out_unworkable_raw(ctx: Any) -> tuple[int, int, int]:
             failures = int(entry.get("failures", 0))
             if queue_closed and entry.get("last_error") == stuck_ledger_mod.QUEUE_UNREADABLE:
                 ctx.backoff_skipped_files.append(raw.ref)
+                ctx.waiting_for_queue.add(raw.ref)
                 log.info(
                     "holding %s: it has a question to ask, and the decision queue cannot "
                     "be read",

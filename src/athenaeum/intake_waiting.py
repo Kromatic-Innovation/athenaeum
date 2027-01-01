@@ -17,7 +17,7 @@ from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage, stuck_ledger
+from athenaeum import queue_file, storage, stuck_ledger
 from athenaeum.intake import (
     AUTO_MEMORY_FILE_RE,
     RAW_FILE_RE,
@@ -38,6 +38,8 @@ HELD_STUCK = "stuck"
 HELD_NEVER_INGEST = "never-ingest"
 #: Held for privacy, and nothing that decides about it has changed (athenaeum#4002).
 HELD_PRIVACY = "privacy"
+#: It has a question to ask, and the decision queue cannot be read (athenaeum#4534).
+HELD_QUEUE = "decision-queue"
 NO_SOURCE_DIRECTORY = "no-source-directory"
 NESTED_TOO_DEEP = "nested-too-deep"
 COMPILED_EXEMPT = "compiled-exempt"
@@ -63,7 +65,8 @@ def held_raw_refs(
 
     A raw is held while its content still hashes to the ledger entry that held
     it: stuck at *stuck_threshold* failures, or refused by a never-ingest class. One held
-    for privacy waits until something that decides about it changes.
+    for privacy waits until something that decides about it changes, and one with a question
+    to ask while the decision queue cannot be read.
     Backoff and batch leases end on their own, so they are not listed.
     """
     stuck = stuck_ledger.load_stuck_ledger(wiki_store, location)
@@ -72,6 +75,10 @@ def held_raw_refs(
     held: dict[str, str] = {}
     if not stuck and not refused and not memory:
         return held
+    closed = (
+        any(e.get("last_error") == stuck_ledger.QUEUE_UNREADABLE for e in stuck.values())
+        and queue_file.problem(wiki_store.queue, location=location) is not None
+    )
     for raw in raws:
         path = getattr(raw, "path", None)
         if path is not None and memory.held(
@@ -89,6 +96,13 @@ def held_raw_refs(
             and int(entry.get("failures", 0)) >= stuck_threshold
         ):
             held[raw.ref] = HELD_STUCK
+        elif (
+            closed
+            and entry is not None
+            and entry.get("hash") == digest
+            and entry.get("last_error") == stuck_ledger.QUEUE_UNREADABLE
+        ):
+            held[raw.ref] = HELD_QUEUE
         elif never is not None and never.get("hash") == digest:
             held[raw.ref] = HELD_NEVER_INGEST
     return held

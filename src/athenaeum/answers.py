@@ -113,6 +113,7 @@ def _files_of(path: Path):
 
 def read_text(path: Path) -> str | None:
     """The UTF-8 text of *path*, or ``None`` when there is no such file."""
+    queue_file.refuse_folder(path)
     return queue_file.read_from(_files_of(path), path.name)
 
 

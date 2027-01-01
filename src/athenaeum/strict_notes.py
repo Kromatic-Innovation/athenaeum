@@ -17,6 +17,7 @@ from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from athenaeum import queue_file
+from athenaeum.compile_routing import correspondent_from_raw
 from athenaeum.field_constraints import check_entity_fields, load_field_constraints
 from athenaeum.intake_destination import destination_for_new_entity
 from athenaeum.models import parse_frontmatter
@@ -248,12 +249,14 @@ def hold_for_private_page(
     question about the page itself counts.
 
     Raises:
-        QueueUnreadable: there is a question to ask and the queue cannot take it.
+        QueueUnreadable: there is, or may be, a question to ask and the queue cannot take it.
     """
     strict = not apart and raw is not None and declared_location(raw.content, config) is not None
     if (strict and escalations) or any(item.entity_name in private for item in escalations):
         return PAGE_FAILED
-    if escalations:
+    # Only the transport with *constraints* records the address of a correspondent, and it
+    # may ask about it after the pages are written. Whether it will is not known yet.
+    if escalations or (constraints and correspondent_from_raw(raw).address):
         queue_file.require_to_ask(None if raw is None else raw.ref)
     for entity in entities:
         try:

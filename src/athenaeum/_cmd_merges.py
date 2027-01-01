@@ -78,6 +78,7 @@ from athenaeum.pending_merges import (
     read_file_text,
     resolved_path,
 )
+from athenaeum.queue_file import QueueUnreadable, require
 from athenaeum.queue_scrub import QueueScrub, queue_path, scrub_queue
 from athenaeum.storage import (
     BackendKeyError,
@@ -943,12 +944,16 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
     # Opened first so the queue rewrite is gated by the store of this root (athenaeum#3853).
     store = facade_for(knowledge_root, config)
     try:
+        require(merges_path)  # all four files, also those without a proposal to look at
         result = scrub_pending_merges(
             merges_path,
             allowlist_path=getattr(args, "allowlist", None),
             apply=getattr(args, "apply", False),
             config=config,
         )
+    except QueueUnreadable as exc:
+        print(f"error: could not read the decision queue: wiki/{exc}", file=sys.stderr)
+        return 1
     except (OSError, UnicodeDecodeError) as exc:
         # An unreadable/undecodable sidecar is an operator-fixable condition
         # (permissions, a truncated write, a non-UTF-8 byte), not a bug — and
@@ -1007,7 +1012,7 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
             )
             + "\n"
         )
-        return 0
+        return 1 if queue.skipped else 0
 
     # Counts, never the values themselves: this command exists to get contact
     # data OUT of a file under wiki/, so echoing it to a terminal (and into
@@ -1051,7 +1056,7 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
             "allowlisted value is left untouched."
         )
     _print_queue_scrub(queue)
-    return 0
+    return 1 if queue.skipped else 0
 
 
 def _print_queue_scrub(queue: QueueScrub) -> None:
@@ -1085,6 +1090,12 @@ def _print_queue_scrub(queue: QueueScrub) -> None:
             file=sys.stderr,
         )
     for where in queue.unreadable:
+        if where in queue.skipped:
+            print(
+                f"error: {queue_path(where)} cannot be read, so nobody looked for values in it",
+                file=sys.stderr,
+            )
+            continue
         print(f"NOTE: {queue_path(where)} was left as it is.", file=sys.stderr)
 
 

@@ -1211,8 +1211,13 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             # athenaeum#4242: a tick for answers alone is not a reasoning run.
             and trigger_reason != "answers"
             and not result.poll_only
-            and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL)
-            and (result.did_work or not result.takeable)
+            and (
+                # athenaeum#4534: all but the decision queue is done, and another run
+                # before its repair would find nothing else to do.
+                result.without_queue is not None
+                or result.exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+                and (result.did_work or not result.takeable)
+            )
         ):
             _record_ingest_trigger_completion(args.cache_dir)
     print(json.dumps(summary))
@@ -1220,7 +1225,14 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         for row in result.file_outcomes:
             detail = f"  ({row['reason']})" if row.get("reason") else ""
             print(f"{row['outcome']:<20} {row['path']}{detail}", file=sys.stderr)
-    if not args.dry_run and result.exit_code == 0:
+    if result.without_queue is not None:
+        print(
+            f"ingest: exit 1 only because the decision queue cannot be read: "
+            f"wiki/{result.without_queue}. {result.compiled} file(s) compiled; a note with a "
+            "question to ask waits until the file is repaired.",
+            file=sys.stderr,
+        )
+    if not args.dry_run and (result.exit_code == 0 or result.without_queue is not None):
         _refresh_ingest_figures(args, cfg, started)
     return result.exit_code
 

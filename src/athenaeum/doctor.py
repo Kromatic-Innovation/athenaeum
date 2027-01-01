@@ -1951,20 +1951,29 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
 
 
-def check_queue_files(knowledge_dir: Path) -> CheckResult:
-    """Whether the files of the decision queue can be read (athenaeum#4534)."""
+def check_queue_files(store: StorageFacade, config: dict, knowledge_dir: Path) -> CheckResult:
+    """Whether the files of the decision queue can be read (athenaeum#4534), and how many notes
+    wait because one cannot."""
     from athenaeum import queue_file
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.stuck_ledger import QUEUE_UNREADABLE, load_stuck_ledger, notes_waiting
 
-    found = queue_file.problem_beside(knowledge_dir / "wiki" / queue_file.QUESTIONS_FILE)
-    if found is None:
+    found = queue_file.problems_beside(knowledge_dir / "wiki" / queue_file.QUESTIONS_FILE)
+    if not found:
         return CheckResult("queue_files", "ok", "the decision queue can be read")
+    try:
+        raws = discover_raw_files(store, config, reader=store.content_reader())
+        waiting = f"{notes_waiting(load_stuck_ledger(store), raws, QUEUE_UNREADABLE)} note(s)"
+    except (OSError, ValueError, local.LocalRefusal):
+        waiting = "a number of notes that cannot be told now"
     return CheckResult(
         "queue_files",
         "fail",
-        f"wiki/{found}. Until it is repaired a run asks nothing and applies no answer, and a "
-        "note with a question to ask waits in raw/",
-        "open the file and correct that line, or take the last good version from a backup or "
-        "from git; no athenaeum command writes to it meanwhile",
+        "; ".join(f"wiki/{one}" for one in found)
+        + ". Until this is repaired a run asks nothing and applies no answer. Waiting in raw/ "
+        f"with a question to ask: {waiting}",
+        "; ".join(f"wiki/{one.name}: {one.fix}" for one in found)
+        + ". No athenaeum command writes to the queue meanwhile",
     )
 
 
@@ -4465,7 +4474,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
         _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
-        _refusable("queue_files", lambda: check_queue_files(knowledge_dir)),
+        _refusable("queue_files", lambda: check_queue_files(store, config, knowledge_dir)),
         _refusable("unreadable_labels", lambda: check_unreadable_labels(store, config)),
         check_batch_request_errors(store, config),
         check_run_lock(knowledge_dir, config),

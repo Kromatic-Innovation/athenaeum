@@ -203,6 +203,7 @@ from athenaeum.intake_settings import (
     resolve_non_intake_sources as _resolve_non_intake_sources,
 )
 from athenaeum.intake_waiting import (
+    HELD_QUEUE,
     NOT_AUTO_MEMORY,
     OWNER_AUTO_MEMORY,
     OWNER_ENTITY,
@@ -6029,7 +6030,9 @@ def _run_correction_phase(ctx: RunContext) -> None:
     """
     pending_path = ctx.wiki_root / "_pending_questions.md"
     max_escalations = resolve_corrections_max_escalations_per_run(ctx.config)
-    if _queue_closed(ctx):
+    # For the whole phase: repaired meanwhile, the questions already open are not known.
+    closed = _queue_closed(ctx)
+    if closed:
         open_ids = set()
     elif path_exists(pending_path):
         # Issue athenaeum#1850: the parse now happens HERE, not inside
@@ -6055,7 +6058,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         # `_pending_questions.md`, not just ``escalated`` conflicts -- both
         # are "the existing human-decision surface" the design doc names,
         # and share the same correction_id dedup + §10.2 rate cap below.
-        if _queue_closed(ctx):
+        if closed or _queue_closed(ctx):
             return False  # athenaeum#4534: not recorded, so the batch is carried over
         if result.correction_id in open_ids:
             return True  # already open -- dedup (§8/§10.2), still "recorded"
@@ -7265,6 +7268,8 @@ def _report_held_targeted(ctx: RunContext, named: list[RawFile]) -> None:
             continue
         if raw.ref in stuck:
             reason = "stuck"
+        elif raw.ref in ctx.waiting_for_queue:
+            reason = HELD_QUEUE
         elif raw.ref in backoff:
             reason = "backoff"
         elif raw.ref in never_ingest:
@@ -11301,13 +11306,11 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         log.warning(
             "Failed files (will retry next run): %s", ", ".join(ctx.failed_files)
         )
-        return 1
+        # A note that waits for the queue is no failure of its own: the last check has it.
+        if ctx.queue_unreadable is None or set(ctx.failed_files) - ctx.waiting_for_queue:
+            return 1
 
     if ctx.machine_stop is not None:  # stopped before any file was tried
-        return 1
-
-    if ctx.queue_unreadable is not None:
-        log.warning("librarian: ran without the decision queue: %s", ctx.queue_unreadable)
         return 1
 
     # athenaeum#4190: a cut name check left files for a later run, with progress.
@@ -11351,7 +11354,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if _librarian_refusal and not ctx.allow_degraded:
         return EXIT_LIBRARIAN_REFUSAL
 
-    return 0
+    return _with_queue_checked(ctx, 0)
 
 
 _T = TypeVar("_T")
@@ -11496,8 +11499,17 @@ def _queue_closed(ctx: RunContext) -> bool:
 
 
 def _with_queue_checked(ctx: RunContext, code: int) -> int:
-    """*code*, or 1 for a run that is otherwise clean and had to go without the queue."""
-    return 1 if code == 0 and ctx.queue_unreadable is not None else code
+    """*code*, or 1 for a run that is otherwise clean and had to go without the queue.
+
+    ``out_run_stats["without_queue"]`` then says so, because such a run did everything else:
+    what it took is done, and :func:`ingest` records it.
+    """
+    if code != 0 or ctx.queue_unreadable is None:
+        return code
+    log.warning("librarian: ran without the decision queue: %s", ctx.queue_unreadable)
+    if ctx.out_run_stats is not None:
+        ctx.out_run_stats["without_queue"] = ctx.queue_unreadable
+    return 1
 
 
 def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> _T:
@@ -12382,6 +12394,9 @@ class IngestResult:
     #: athenaeum#4192: only collected pending batches.
     poll_only: bool = False
     takeable: int = 0
+    #: athenaeum#4534: the file of the decision queue that could not be read, when that is
+    #: the only reason for exit code 1. Every file the run could take is done.
+    without_queue: str | None = None
 
     def summary(self) -> dict[str, object]:
         """One-line JSON-serializable summary (counts + duration)."""
@@ -12402,6 +12417,8 @@ class IngestResult:
             data["waiting"] = dict(self.waiting)
         if self.set_aside:
             data["set_aside"] = dict(self.set_aside)
+        if self.without_queue is not None:
+            data["queue_unreadable"] = self.without_queue
         if self.phase_durations is not None:
             data["phase_durations"] = {k: dict(v) for k, v in self.phase_durations.items()}
         return data
@@ -12620,6 +12637,7 @@ def _ingest_raw_targets(
     run_kwargs.pop("entity_changed_paths", None)
     run_kwargs.pop("targeted", None)
     exit_code = 0
+    without_queue: str | None = None
     before: dict[str, str] = {}
     if files:
         for fpath in files:
@@ -12639,6 +12657,7 @@ def _ingest_raw_targets(
             **run_kwargs,
         )
         outcomes.extend(run_stats.get("file_outcomes") or [])
+        without_queue = run_stats.get("without_queue")
     known = {str(o.get("path")) for o in outcomes}
     for fpath in files:
         ref = _raw_target_ref(raw_at.store, fpath, location=raw_at.location)
@@ -12654,7 +12673,7 @@ def _ingest_raw_targets(
                 }
             )
     processed = [rel for rel in before if not path_exists(resolved_path(knowledge_root) / rel)]
-    if exit_code == 0 and not dry_run and processed:
+    if (exit_code == 0 or without_queue is not None) and not dry_run and processed:
         stamp = dict(_load_ingest_manifest(manifest_path) or {})
         stamp_stats = dict(_load_ingest_manifest_stats(manifest_path))
         for rel in processed:
@@ -12681,6 +12700,7 @@ def _ingest_raw_targets(
         exit_code=exit_code,
         duration_ms=int((time.monotonic() - start) * 1000),
         file_outcomes=outcomes,
+        without_queue=without_queue,
     )
 
 
@@ -13265,6 +13285,7 @@ def _split_raws_by_takeable(
             if (
                 entry is not None
                 and entry.get("hash") == stuck_content_hash(raw)
+                and entry.get("last_error") != stuck_ledger_mod.QUEUE_UNREADABLE
                 and stuck_backoff_window_open(entry, base_seconds=base, now=now)
             ):
                 busy.add(raw.ref)
@@ -13647,8 +13668,11 @@ def ingest(
                 excluded[rel] = f"{after_all.get(rel, before_all[rel])}:{policy}"
         elif owner == OWNER_STORE_INTAKE and rel in store_settled:
             handled[rel] = before_all[rel]
-    # Only a run that got somewhere records, so only it reports.
-    recorded = not dry_run and exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+    # Only a run that got somewhere records, so only it reports. One that only had to go
+    # without the decision queue took everything else (athenaeum#4534).
+    without_queue = run_stats.get("without_queue")
+    clean = exit_code == 0 or without_queue is not None
+    recorded = not dry_run and (clean or exit_code == EXIT_GRACEFUL_PARTIAL)
     if recorded:
         set_aside = {**set_aside, **aside}
     else:
@@ -13690,7 +13714,7 @@ def ingest(
             set_aside=set_aside,
             excluded=excluded,
         )
-    if exit_code == 0 and not dry_run:
+    if clean and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)
         for rel in processed:
@@ -13748,6 +13772,7 @@ def ingest(
         did_work=bool(processed or handled.keys() - aside.keys()),
         takeable=takeable,
         poll_only=poll_only,
+        without_queue=without_queue,
     )
 
 
@@ -14152,7 +14177,7 @@ def session_end(
     # "compile ran" arm), so what gets indexed is the corpus as it stands, raw
     # intake included, and only when the index actually disagrees with it. The
     # run's exit code and message are untouched.
-    compile_failed = ingest_result.exit_code != 0
+    compile_failed = ingest_result.exit_code != 0 and ingest_result.without_queue is None
     compile_ran = not ingest_result.noop and not compile_failed
     gate_open = not dry_run
     # Issue athenaeum#3320: never run a FULL rebuild under the session-end

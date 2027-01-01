@@ -367,18 +367,24 @@ when they are tried again: `Nothing compiled: 2 raw file(s) found, all on hold.
 ### When the decision queue cannot be read
 
 The queue is four files in `wiki/`: `_pending_questions.md`, `_pending_merges.md` and the
-archive of each. When one of them is not UTF-8 text or may not be read, the run
-logs `librarian-queue-unreadable` with the file and the line, and exits `1` at its end
+archive of each. When one of them is not UTF-8 text, may not be read, or
+is a folder or a link out of `wiki/`, the run logs `librarian-queue-unreadable` with the file and the line, and exits `1` at its end
 (athenaeum#4534). Until the file is repaired:
 
 - no question is asked, no answer is applied and nothing is archived; the four files keep their
   bytes;
-- a note that raises a question stays in `raw/`. No page is written from it, and later runs do
+- a note that raises a question stays in `raw/`, and so does one that names its correspondent,
+  because its compile may ask whose address that is. No page is written from it, and later runs do
   not ask a model about it. The first run after the repair takes it;
-- every other note is compiled as usual.
+- every other note is compiled as usual. `athenaeum ingest` records it as taken and, when the queue
+  is the only reason for exit code `1`, has `queue_unreadable` in its summary. Later calls with
+  nothing else to take do no run and exit `0`.
 
-`athenaeum doctor` and `athenaeum decisions list` name the file and the line. Correct that line,
-or take the last good version from git or a backup. An empty file is an empty queue.
+A run that is cut short still exits `75` or `3`, as without this fault.
+
+`athenaeum doctor` names every such file, says what to do about each and how many notes wait;
+`athenaeum decisions list` names the first. `athenaeum decisions scrub-pii` refuses, with exit code
+`1`. An empty file is an empty queue.
 
 ## `athenaeum entity`
 

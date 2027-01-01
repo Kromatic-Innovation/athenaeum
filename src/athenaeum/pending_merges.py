@@ -201,6 +201,7 @@ def read_file_bytes(path: Path) -> bytes:
 
 def file_present(path: Path) -> bool:
     """Whether a file exists at *path* (store content: the queue sidecars)."""
+    queue_file.refuse_folder(path)
     door, name = file_door(path)
     with queue_file.reading(name):
         return door.meta(name) is not None

@@ -31,8 +31,10 @@ __all__ = [
     "note_waits",
     "problem",
     "problem_beside",
+    "problems_beside",
     "read_from",
     "reading",
+    "refuse_folder",
     "require",
     "require_to_ask",
 ]
@@ -46,16 +48,24 @@ QUEUE_FILES = (
 )
 
 
+_RESTORE = "put back the last good version from git or a backup"
+_RIGHTS = "give the account that runs athenaeum the right to read and write it"
+_A_FILE = "put the file itself there"
+_ENCODING = "save it again as UTF-8 text, or " + _RESTORE
+
+
 class QueueUnreadable(OSError):
     """A queue file is there and cannot be read. The message names the file and the line, and
     never the folder or any of the text. It has no ``errno``: no note is at fault, and the
     disk may be well."""
 
-    def __init__(self, name: str, why: str, line: int | None = None) -> None:
+    def __init__(self, name: str, why: str, line: int | None = None, fix: str = _RESTORE) -> None:
         where = name if line is None else f"{name}, line {line},"
         super().__init__(f"{where} cannot be read: {why}")
         self.name = name
         self.line = line
+        #: What a person can do about it.
+        self.fix = fix
 
 
 def _line_at(data: bytes, offset: int) -> int:
@@ -77,9 +87,13 @@ def decode(name: str, data: bytes) -> str:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise QueueUnreadable(name, "it is not UTF-8 text", _line_at(data, exc.start)) from None
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            raise QueueUnreadable(name, "it is UTF-16, not UTF-8 text", 1, _ENCODING) from None
+        fix = f"correct that line, or {_RESTORE}"
+        line = _line_at(data, exc.start)
+        raise QueueUnreadable(name, "it is not UTF-8 text", line, fix) from None
     if b"\0" in data[:4]:
-        raise QueueUnreadable(name, "it is not UTF-8 text", 1)
+        raise QueueUnreadable(name, "it is not UTF-8 text", 1, _ENCODING)
     return text
 
 
@@ -91,11 +105,17 @@ def reading(name: str) -> Iterator[None]:
         yield
     except (QueueUnreadable, storage.AccessDenied, FileNotFoundError):
         raise
+    except storage.BackendKeyError as exc:
+        # A refused path is its cause. With none, the store only has no queue here.
+        if name not in QUEUE_FILES or exc.__cause__ is None:
+            raise
+        raise QueueUnreadable(name, "it is a link out of the folder", fix=_A_FILE) from None
     except (OSError, local.LocalRefusal) as exc:
         if name not in QUEUE_FILES:
             raise
         why = getattr(exc, "strerror", None) or type(exc).__name__
-        raise QueueUnreadable(name, str(why)) from None
+        fix = _RIGHTS if isinstance(exc, PermissionError) else _RESTORE
+        raise QueueUnreadable(name, str(why), fix=fix) from None
 
 
 def read_from(door: Any, name: str, **where: Any) -> str | None:
@@ -110,29 +130,54 @@ def read_from(door: Any, name: str, **where: Any) -> str | None:
     return None if data is None else decode(name, data)
 
 
-def problem(files: Any, **where: Any) -> QueueUnreadable | None:
-    """The first queue file that is there and cannot be read through *files*, the files of a
-    wiki folder (``dir_view(...).files``) or the queue of a store (``store.queue``, for which
-    *where* can name the ``location``)."""
+def _problems(files: Any, **where: Any) -> Iterator[QueueUnreadable]:
     for name in QUEUE_FILES:
         try:
             read_from(files, name, **where)
         except (FileNotFoundError, storage.NotFoundError, storage.BackendKeyError):
             continue  # not there, or a location that has no queue
         except QueueUnreadable as exc:
-            return exc
-    return None
+            yield exc
 
 
-def problem_beside(path: Path) -> QueueUnreadable | None:
-    """:func:`problem` for the queue that the queue file *path* belongs to. A folder that
-    cannot be opened is a queue that cannot be read."""
+def problem(files: Any, **where: Any) -> QueueUnreadable | None:
+    """The first queue file that is there and cannot be read through *files*, the files of a
+    wiki folder (``dir_view(...).files``) or the queue of a store (``store.queue``, for which
+    *where* can name the ``location``)."""
+    return next(_problems(files, **where), None)
+
+
+def refuse_folder(path: Path) -> None:
+    """Refuse a folder that stands at *path*, the place of a queue file. A read finds no file
+    there, and a write would fail once the pages of a note are written.
+
+    Raises:
+        QueueUnreadable: it is a folder.
+    """
+    if path.name in QUEUE_FILES and local.probe(path).is_dir:
+        raise QueueUnreadable(path.name, "a folder is in its place", fix=_A_FILE)
+
+
+def problems_beside(path: Path) -> list[QueueUnreadable]:
+    """Every file that cannot be read of the queue that the queue file *path* belongs to. A
+    folder that cannot be opened is a queue that cannot be read."""
+    found = []
     try:
         with reading(path.name):
             files = storage.dir_view(path.parent).files
+            for name in QUEUE_FILES:
+                try:
+                    refuse_folder(path.parent / name)
+                except QueueUnreadable as exc:
+                    found.append(exc)
     except QueueUnreadable as exc:
-        return exc
-    return problem(files)
+        return [exc]
+    return [*found, *_problems(files)]
+
+
+def problem_beside(path: Path) -> QueueUnreadable | None:
+    """The first of :func:`problems_beside`."""
+    return next(iter(problems_beside(path)), None)
 
 
 def require(path: Path) -> None:
