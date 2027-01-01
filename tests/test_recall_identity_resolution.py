@@ -174,7 +174,7 @@ def corpus(tmp_path: Path) -> Path:
             "identifier_validity:\n"
             "  - identifier: alex@example.org\n"
             "    valid_from: '2026-01-01'\n"
-            "    valid_until: '2026-12-31'\n"
+            "    valid_until: '2099-12-31'\n"
         ),
     )
     return knowledge
@@ -321,7 +321,7 @@ class TestResolvedHandleCarriesFactFields:
         assert entry["observed_at"] == "2026-06-01"
         assert entry["bounced"] is False
         assert entry["valid_from"] == "2026-01-01"
-        assert entry["valid_until"] == "2026-12-31"
+        assert entry["valid_until"] == "2099-12-31"
 
     def test_bounced_value_reports_bounced_true(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"

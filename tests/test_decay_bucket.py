@@ -936,13 +936,13 @@ class TestDeclaredValidUntilIsNeverOverridden:
             tmp_path,
             "20260510T120000Z-deadbeef.md",
             bucket="daily",
-            valid_until="2026-12-31",
+            valid_until="2099-12-31",
         )
         entry = merge_cluster_row(
             _row("c-1840-j", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
-        assert entry.valid_until == "2026-12-31"
+        assert entry.valid_until == "2099-12-31"
         assert entry.valid_until != "2026-05-11"
 
     def test_per_source_bound_is_byte_identical_with_and_without_a_bucket(
