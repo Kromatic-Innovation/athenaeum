@@ -569,3 +569,48 @@ def test_no_page_is_marked_when_one_of_them_is_read_only(
     monkeypatch.setattr(tier0_marks, "require_writable_path", refuse)
     _ingest(root)
     assert _marked(root) == [] and len(_listed(root)) == 1
+
+
+@WRITERS
+@pytest.mark.parametrize(
+    ("text", "asked"),
+    [
+        (BOTH, "2 email"),
+        (INSTEAD, "2 email"),
+        (f"Cal Rook likes marmalade. His desk has {V} and {BO}.", ""),
+    ],
+    ids=["two", "instead", "no request"],
+)
+def test_a_note_that_names_its_page_by_uid_asks_the_same_live_and_in_batch(
+    tmp_path: Path, remote: bool, text: str, asked: str
+) -> None:
+    """athenaeum#4589: a live run went straight to the page and asked nothing."""
+    questions = {}
+    for batch in (False, True):
+        root = _store(tmp_path / f"batch-{batch}", V)
+        _compile(root, _note(text, uid=THIRD_UID), batch=batch, remote=remote)
+        questions[batch] = [item["payload"]["question"] for item in _listed(root)]
+        assert _marked(root) == []
+    assert questions[False] == questions[True]
+    assert len(questions[False]) == (1 if asked else 0)
+    assert all(asked in question for question in questions[False])
+
+
+@TRANSPORTS
+def test_a_request_about_one_address_still_marks_the_page_of_the_uid(
+    tmp_path: Path, batch: bool
+) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, _note(f"Do not email {BO}.", uid=THIRD_UID), batch=batch)
+    assert _marked(root) == [THIRD_PAGE] and _listed(root) == []
+
+
+def test_the_update_of_the_page_is_made_beside_the_question(tmp_path: Path) -> None:
+    root = _store(tmp_path / "store", V)
+    _ask(_serve(root, remote=False), "remember", content=_note(BOTH, uid=THIRD_UID))
+    with pytest.MonkeyPatch.context() as patch:
+        model = _Reader([], {"# Cal": "Likes marmalade."}, "ot email")
+        assert compile_store(root, model, patch) == 0
+    assert text_of(root, THIRD_PAGE).count("Likes marmalade.") == 1
+    assert len(_listed(root)) == 1
+    assert list((root / "raw").rglob("*.md")) == []

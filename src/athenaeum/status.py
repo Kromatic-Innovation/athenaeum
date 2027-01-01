@@ -72,6 +72,7 @@ import hashlib
 import logging
 import time
 from collections import Counter
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -184,6 +185,8 @@ class StatusInfo(TypedDict):
     pages_naming_private_count: int | None
     pages_listed: bool
     corpus_measured_at: str | None
+    # What the last measurement did not reach, as a sentence; ``None`` when it reached all.
+    figures_not_reached: str | None
     #: The wiki lists and holds no page.
     no_pages: bool
     pages_skipped: int
@@ -635,32 +638,74 @@ def scan_unmarked_sentences(
 PageTexts = list[tuple[str, "str | None"]]
 
 
+class OutOfTime(Exception):
+    """A walk over the pages reached the time it has to stop at (athenaeum#4592)."""
+
+
+class WikiPages(PageTexts):
+    """The pages of one read, for every figure that needs them all. With *stop*, a
+    ``time.monotonic`` value, going over them past it raises :class:`OutOfTime`."""
+
+    def __init__(self, rows: Iterable[tuple[str, str | None]] = (), stop: float | None = None):
+        super().__init__(rows)
+        self.stop = stop
+        #: When the read began: of two measurements the one that began later is newer.
+        self.began = time.time()
+        self._texts: dict[str, str | None] | None = None
+
+    @staticmethod
+    def in_time(stop: float | None) -> None:
+        if stop is not None and time.monotonic() >= stop:
+            raise OutOfTime
+
+    def __iter__(self) -> Iterator[tuple[str, str | None]]:
+        for row in super().__iter__():
+            self.in_time(self.stop)
+            yield row
+
+    def text(self, name: str) -> str | None:
+        """The text of the page *name*; ``None`` when it was not read."""
+        self.in_time(self.stop)
+        if self._texts is None:
+            self._texts = dict(super().__iter__())
+        return self._texts.get(name)
+
+
 def _top_level_page_text(
-    store: storage.StorageFacade, *, location: str | None = None
-) -> PageTexts:
+    store: storage.StorageFacade, *, location: str | None = None, stop: float | None = None
+) -> WikiPages:
     """Every page directly inside the store's wiki (no sub-directories), read once.
 
     One directory view serves the whole walk: building one per page cost more than
-    the reads (athenaeum#4255).
+    the reads (athenaeum#4255). Past *stop* it raises :class:`OutOfTime`.
     """
     wiki_dir = store.directory("wiki", location=location)
     try:
         if not dir_view(wiki_dir).present():
-            return []
+            return WikiPages()
         door = dir_view(wiki_dir).pages
         names = sorted(m.key.name for m in door.list() if "/" not in m.key.name)
     except (AccessDenied, local.LocalRefusal, BackendKeyError):
         raise
     except OSError as exc:  # closed to reading for now: nothing to measure
         log.warning("status: the wiki could not be listed (%s)", type(exc).__name__)
-        return []
-    found: PageTexts = []
+        return WikiPages()
+    found = WikiPages(stop=stop)
+    gone = []
     for name in names:
+        WikiPages.in_time(stop)
         try:
             data = door.read(name)
-            found.append((name, None if data is None else data.decode("utf-8")))
+            if data is None:
+                gone.append(name)
+            else:
+                found.append((name, data.decode("utf-8")))
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             found.append((name, None))
+    # A page removed since the list was made is no page. A wiki that shows none at all now is
+    # one that went away, such as an unmounted volume: then they count as unread.
+    if gone and not wiki_page_names(dir_view(wiki_dir)):
+        found.extend((name, None) for name in gone)
     return found
 
 
@@ -683,6 +728,8 @@ class CorpusScan:
     naming_private: list[str] | None = None
     #: See :func:`_kept_elsewhere`; ``None`` when it could not be told.
     kept_elsewhere: dict[str, Any] | None = None
+    #: See :attr:`WikiPages.began`.
+    began: float = 0.0
 
 
 def _usable_front_matter(text: str) -> bool:
@@ -746,14 +793,14 @@ def _pages_naming_private(
 
 
 def _kept_elsewhere(
-    store: storage.StorageFacade, config: dict[str, Any]
+    store: storage.StorageFacade, config: dict[str, Any], read: WikiPages
 ) -> dict[str, Any] | None:
     """How many files of the wiki a setting keeps in another location, and under which
     settings that was counted. ``None`` when it could not be told."""
     from athenaeum.storage_move import pages_kept_elsewhere, settings_of_kept_pages
 
     try:
-        found = pages_kept_elsewhere(config, store)
+        found = pages_kept_elsewhere(config, store, read.text)
         rows = [[what, to, count] for (what, to), count in sorted(found.pages.items())]
         otherwise = Counter((kind, to) for _name, kind, to in found.otherwise)
         return {
@@ -776,11 +823,17 @@ def _kept_elsewhere(
         return None
 
 
-def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusScan:
-    """Count the entities, the recompile backlog and the uncited pages in one walk."""
-    read = _top_level_page_text(store)
+def scan_corpus(
+    store: storage.StorageFacade, config: dict[str, Any], read: WikiPages | None = None
+) -> CorpusScan:
+    """Count the entities, the recompile backlog and the uncited pages in one walk, over the
+    pages in *read* when they were read before."""
+    if read is None:
+        read = _top_level_page_text(store)
     measurable = any(text is not None for _name, text in read)
-    pages = [(n, t) for n, t in read if t is None or _usable_front_matter(t)]
+    pages = WikiPages(
+        ((n, t) for n, t in read if t is None or _usable_front_matter(t)), read.stop
+    )
     by_type: dict[str, int] = {}
     count = 0
     for _name, text in pages:
@@ -815,7 +868,8 @@ def scan_corpus(store: storage.StorageFacade, config: dict[str, Any]) -> CorpusS
         len(read) - len(pages),
         measurable,
         _pages_naming_private(store, config, pages),
-        _kept_elsewhere(store, config),
+        _kept_elsewhere(store, config, read),
+        read.began,
     )
 
 
@@ -869,10 +923,55 @@ def refresh_attempted(wiki: Path) -> bool:
         return False
 
 
-def record_refresh_attempt(wiki: Path) -> bool:
-    """Record that a measurement begins; ``False`` when that cannot be saved."""
+def unreached_figures(wiki: Path) -> list[str]:
+    """The figures the last measurement around a ``run`` or ``ingest`` did not reach before
+    its limit, in the order the next one takes them (athenaeum#4592). Not one that was
+    measured since."""
+
+    def measured(name: str) -> str:
+        if name == CORPUS_FIGURES:
+            return corpus_figures_age(wiki)[0]
+        kept = kept_check_figure(wiki, name)
+        return "" if kept is None else kept[2]
+
     try:
-        _figures_state(wiki, "-attempt").put({"at": now_iso()}, expect=local.ANY)
+        stored = _figures_state(wiki, "-attempt").get()
+        value = stored.value if stored is not None else None
+        names = value.get("unreached") if isinstance(value, dict) else None
+        if not isinstance(value, dict) or not isinstance(names, list):
+            return []
+        return [name for name in map(str, names) if measured(name) < str(value["at"])]
+    except (OSError, ValueError, KeyError, RecursionError, local.LocalRefusal):
+        return []
+
+
+def _unreached_line(wiki: Path) -> str | None:
+    """Which figures are old because the last measurement stopped at its limit, and how old."""
+    said = []
+    for name in unreached_figures(wiki):
+        if name == CORPUS_FIGURES:
+            at, label = corpus_figures_age(wiki)[0], "page figures"
+        else:
+            kept = kept_check_figure(wiki, name)
+            at, label = "" if kept is None else kept[2], f"{name} of `athenaeum doctor`"
+        said.append(f"{label} ({figure_age(at) if at else 'never measured'})")
+    if not said:
+        return None
+    return (
+        f"Not reached by the last measurement, which stopped at its time limit: {', '.join(said)}. "
+        "The next run begins with them; `athenaeum status --scan` and `athenaeum doctor --scan` "
+        "have no limit."
+    )
+
+
+def record_refresh_attempt(wiki: Path, unreached: Sequence[str] = ()) -> bool:
+    """Record that a measurement begins, or that it stopped before *unreached*; ``False``
+    when that cannot be saved."""
+    value: dict[str, Any] = {"at": now_iso()}
+    if unreached:
+        value["unreached"] = list(unreached)
+    try:
+        _figures_state(wiki, "-attempt").put(value, expect=local.ANY)
     except (OSError, ValueError, local.LocalRefusal) as exc:
         log.debug("status: measurement attempt not recorded (%s)", type(exc).__name__)
         return False
@@ -886,16 +985,46 @@ def clear_refresh_attempt(wiki: Path) -> None:
         log.debug("status: measurement attempt not cleared (%s)", type(exc).__name__)
 
 
-def keep_check_figure(wiki: Path, name: str, status: str, detail: str) -> None:
+#: The name of the figures :func:`refresh_corpus_figures` keeps, beside those of the checks.
+CORPUS_FIGURES = "corpus"
+
+
+def _put_newer(state: local.State, value: dict[str, Any], began: float) -> None:
+    """Keep *value*, of a measurement that began at *began*, unless one that began later is
+    kept: two can run at a time (athenaeum#4592). A time to come is no time."""
+    for _ in range(5):
+        expect: Any = None
+        try:
+            stored = state.get()
+        except (ValueError, RecursionError):  # damaged: replaced
+            stored, expect = None, local.ANY
+        if stored is not None:
+            expect = stored.version
+            other = stored.value.get("began") if isinstance(stored.value, dict) else None
+            if isinstance(other, (int, float)) and began < other <= time.time():
+                return
+        try:
+            state.put({**value, "began": began}, expect=expect)
+            return
+        except local.VersionConflict:
+            continue  # another one was kept meanwhile: look at it
+    log.debug("status: figures not kept, others were kept each time")
+
+
+def keep_check_figure(
+    wiki: Path, name: str, status: str, detail: str, began: float | None = None
+) -> None:
     """Keep the outcome of a ``doctor`` check that read every page (athenaeum#4255).
 
-    *detail* must hold counts only.
+    *detail* must hold counts only. *began* is when the pages were read, now by default.
     """
     if not _may_keep():
         return
     value = {"measured_at": now_iso(), "status": status, "detail": detail}
     try:
-        _figures_state(wiki, f"-{name}").put(value, expect=local.ANY)
+        _put_newer(
+            _figures_state(wiki, f"-{name}"), value, time.time() if began is None else began
+        )
     except (OSError, ValueError, local.LocalRefusal) as exc:
         log.debug("doctor: figure not kept (%s)", type(exc).__name__)
 
@@ -951,7 +1080,7 @@ def _keep_figures(
         "kept_elsewhere": scan.kept_elsewhere,
     }
     try:
-        _figures_state(wiki).put(value, expect=local.ANY)
+        _put_newer(_figures_state(wiki), value, scan.began)
     except (OSError, ValueError, local.LocalRefusal) as exc:
         log.debug("status: corpus figures not kept (%s)", type(exc).__name__)
 
@@ -1011,11 +1140,18 @@ def corpus_figures_age(wiki: Path) -> tuple[str, float]:
     return ("", 0.0) if kept is None else (kept["measured_at"], kept["seconds"])
 
 
-def refresh_corpus_figures(store: storage.StorageFacade, wiki: Path) -> None:
-    """Measure the corpus figures and keep them."""
+def refresh_corpus_figures(
+    store: storage.StorageFacade,
+    wiki: Path,
+    read: WikiPages | None = None,
+    started: float | None = None,
+) -> None:
+    """Measure the corpus figures and keep them. *read* are the pages when the caller has
+    read them, which it began at *started*."""
     config = load_config(wiki.parent)
-    started = time.monotonic()
-    scan = scan_corpus(store, config)
+    if started is None:
+        started = time.monotonic()
+    scan = scan_corpus(store, config, read)
     block = build_page_recompile_backlog(
         scan.recompile,
         threshold_chars=resolve_page_size_threshold_chars(config),
@@ -1547,6 +1683,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         "pages_skipped": skipped,
         "scan_failed": scan_failed,
         "no_pages": no_pages,
+        "figures_not_reached": _unreached_line(wiki_root),
         "corpus_measured_at": (
             now_iso() if measured is not None else kept["measured_at"] if kept else None
         ),
@@ -1696,6 +1833,8 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     measured = _measured_line(info)
     if measured is not None:
         lines.append(measured)
+    if info.get("figures_not_reached"):
+        lines.append(str(info["figures_not_reached"]))
 
     lines.append(f"Raw files pending:    {info['raw_pending']}")
     if info.get("held_drops"):

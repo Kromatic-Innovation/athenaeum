@@ -234,7 +234,8 @@ def _has_private_notes(config: dict[str, Any] | None) -> bool:
 def _mark_private(
     store: _storage.StorageFacade, config: dict[str, Any] | None, ledger: dict[str, dict[str, Any]]
 ) -> None:
-    """Mark the entries about notes that belong, or may belong, in a private place."""
+    """Mark the entries about notes that belong, or may belong, in a private place, or that
+    gave text to a page there."""
     settings = config or _storage.store_config(store)
     ruled = _has_private_notes(settings)
     for ref, entry in ledger.items():
@@ -242,6 +243,7 @@ def _mark_private(
         if ruled and (
             stuck_ledger_mod.is_private_label(str(entry.get("last_error")))
             or raw_screening.may_belong_elsewhere(settings, ref, _storage.raw_text(store, ref))
+            or _storage.gave_to_private_page(store, ref)
         ):
             entry["private"] = True
 
@@ -1052,17 +1054,20 @@ def _quarantine_and_surface(
     candidate entry) or ``False`` on failure (the caller leaves it in place,
     retry-eligible).
 
-    A note that belongs in a private place, or may, is not moved: the folder of quarantined
-    notes is in ``wiki/`` and is committed. It stays in ``raw/`` and is tried again after
-    :data:`_PRIVATE_RETRY_DAYS` days (athenaeum#3174).
+    A note that belongs in a private place, or may, or that gave text to a page in one, is not
+    moved: the folder of quarantined notes is in ``wiki/`` and is committed. It stays in
+    ``raw/`` and is tried again after :data:`_PRIVATE_RETRY_DAYS` days (athenaeum#3174).
     """
     try:
         said = raw.content
     except (OSError, ValueError, RawFileTooLargeError):
         said = ""  # too large to read: its type is not known
     # athenaeum#4490: a label is read from the frontmatter of a note that is too large, too.
-    if must_stay_in_raw(ctx.config, raw) or raw_screening.may_belong_elsewhere(
-        ctx.config, raw.ref, said
+    wiki = wiki_res_or_none(ctx)
+    if (
+        must_stay_in_raw(ctx.config, raw)
+        or raw_screening.may_belong_elsewhere(ctx.config, raw.ref, said)
+        or (wiki is not None and _storage.gave_to_private_page(wiki.store, raw.ref))
     ):
         base = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
         later = base + timedelta(days=_PRIVATE_RETRY_DAYS)
@@ -1070,8 +1075,8 @@ def _quarantine_and_surface(
             escalated=False, kept_private=True, retry_after=later.strftime("%Y-%m-%dT%H:%M:%SZ")
         )
         log.warning(
-            "%s exceeded its %s bound and stays in raw/: its page may belong in a private "
-            "place, or its label is stricter than text with none, so the note is not moved "
+            "%s exceeded its %s bound and stays in raw/: a page of it is, or may belong, in a "
+            "private place, or its label is stricter than text with none, so it is not moved "
             "into wiki/. It is tried again in %d days",
             raw.ref,
             bound,

@@ -542,14 +542,15 @@ class TestSyncTransportWiring:
         page_names = sorted(p.stem for p in wiki.glob("*.md") if not p.name.startswith("_"))
         assert page_names == ["bracklemoor"]
         assert result.created == []
-        # 2, not 1: the multi-token key "Bracklemoor Transit Study" is
+        # Two updates, one page: the multi-token key "Bracklemoor Transit Study" is
         # ALSO tier-1 mention-matched directly in the raw content (that
         # mechanism is unconditional and predates this issue), so this one
         # raw file drives two separate update actions against the SAME
         # uid -- the pre-existing mention-match, and this issue's new
-        # fold. Both touch one page; no second page is minted, which is
-        # the invariant this test exists to prove.
-        assert sorted(result.updated) == ["bt-uid-1", "bt-uid-1"]
+        # fold. Both touch one page, which is written once with both
+        # (athenaeum#4573); no second page is minted, which is the
+        # invariant this test exists to prove.
+        assert result.updated == ["bt-uid-1"]
         assert "Phase two extends the survey." in (wiki / "bracklemoor.md").read_text(
             encoding="utf-8"
         )
@@ -618,10 +619,9 @@ class TestBatchTransportWiring:
         page_names = sorted(p.stem for p in wiki.glob("*.md") if not p.name.startswith("_"))
         assert page_names == ["bracklemoor"]
         assert result.created == 0
-        # 2, not 1 -- see the sync-transport test's identical comment: the
-        # multi-token mention match and this issue's fold both touch the
-        # SAME one page.
-        assert result.updated == 2
+        # See the sync-transport test's identical comment: the multi-token
+        # mention match and this issue's fold both touch the SAME one page.
+        assert result.updated == 1
         assert result.escalated == 0
         assert "Phase two extends the survey." in (wiki / "bracklemoor.md").read_text(
             encoding="utf-8"

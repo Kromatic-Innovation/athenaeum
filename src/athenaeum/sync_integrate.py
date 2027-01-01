@@ -27,8 +27,9 @@ merges list by :func:`athenaeum.record_merge.merge_records`, a regenerated file
 by taking the remote side (the compile regenerates it), and **everything else
 keeps the remote version and is reported held** -- every file under ``_store/``
 (but the settings record, athenaeum#4552, which keeps the names of both sides)
-and any path nothing has a rule for. A contested page unit also keeps the
-remote value (``merge_page`` does that). Nothing here calls a model. The held
+and any path nothing has a rule for. The record of notes under way
+(:mod:`athenaeum.note_progress`) keeps the entries of both sides. A contested page
+unit also keeps the remote value (``merge_page`` does that). Nothing here calls a model. The held
 list is returned and written into the merge commit (section 6.3), and each held
 *page* is filed as a ``held-page`` decision in the owning store's queue
 (athenaeum#2995, :func:`make_held_filer`) before that commit is written, so its
@@ -77,6 +78,7 @@ from athenaeum import access, storage
 from athenaeum.erasure import erasure_commit_line, erasure_marks
 from athenaeum.merge_settings import resolve_structured_upsert
 from athenaeum.models import StructuredUpsertSpec, generate_uid, parse_frontmatter
+from athenaeum.note_progress import NOTE_PROGRESS_NAME, merge_progress
 from athenaeum.page_merge import merge_page
 from athenaeum.record_merge import KIND_PENDING_MERGES, merge_derived, merge_records
 from athenaeum.run_settings import resolve_push_branch, resolve_push_remote
@@ -675,6 +677,8 @@ def _classify(path: str, roots: tuple[PageRoot, ...]) -> tuple[str, PageRoot | N
         return "unregistered", None
     if pure.name == "_pending_merges.md":
         return "record", root
+    if pure.name == NOTE_PROGRESS_NAME:
+        return "note-progress", root
     if pure.name == "_index.md":
         return "derived", root
     if pure.suffix == ".md" and not pure.name.startswith("_"):
@@ -751,6 +755,8 @@ def _merge(
         readable = base_ok and mine_ok and theirs_ok
         if kind == "settings-record":
             final[path] = storage_local.merge_settings_records(mine, theirs)
+        elif kind == "note-progress":
+            final[path] = merge_progress(mine, theirs)
         elif kind == "store":
             final[path] = theirs
             held.append(_held_item(HELD_STORE_FILE, ("config-never-merged",), blobs))

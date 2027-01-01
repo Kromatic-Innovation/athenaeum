@@ -47,6 +47,7 @@ from athenaeum.models import (
     render_frontmatter,
     text_start,
 )
+from athenaeum.note_names import new_id
 from athenaeum.page_labels import (
     NOTE_FILE_HEADING,
     QUESTION_PREFIX,
@@ -359,6 +360,10 @@ class NoteGuard:
         if self._questions or self._named:
             text = f"{text.rstrip()}\n\n## {NOTE_FILE_HEADING}\n\n{self.ref}\n"
         return text
+
+    def public_id(self) -> str:
+        """The id of this note in the records of the wiki; it writes no card."""
+        return new_id(self._store, self.ref)
 
     def public_name(self) -> str:
         """What a file that is kept or committed calls this note: its own ref, or, for a
@@ -848,9 +853,10 @@ def kept_apart(guard: NoteGuard | None) -> bool:
 
 
 def private_ref(guard: NoteGuard | None) -> str | None:
-    """The ref that stands for the note of *guard* where names are kept or served; ``None``
-    for a note no stricter than text with no label."""
-    return guard.ref if guard is not None and guard.restricted else None
+    """What stands for the note of *guard* where names are kept or served: an id
+    (:mod:`athenaeum.note_names`), never the name of its file. ``None`` for a note no stricter
+    than text with no label."""
+    return guard.public_id() if guard is not None and guard.restricted else None
 
 
 def log_failure(logger: logging.Logger, raw: RawFile) -> None:

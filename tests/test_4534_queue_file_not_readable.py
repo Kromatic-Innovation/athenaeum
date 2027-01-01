@@ -556,14 +556,13 @@ def test_a_note_from_somebody_is_on_its_page_once_and_its_sender_is_asked_about(
     before = _pages(root)
 
     assert [run(_store_over(root), batch_mode=batch) for _ in range(2)] == [1, 1]
-    if not batch:  # the other transport never asks this question
-        assert _pages(root) == before
+    assert _pages(root) == before
 
     (root / "wiki" / QUESTIONS).write_bytes(_REPAIRED)
     assert run(_store_over(root), batch_mode=batch) == 0
     assert _pages(root)["acme1234-acme-corp.md"].count("Merged note from") == 1
     asked = [q.entity for q in parse_pending_questions(root / "wiki" / QUESTIONS)]
-    assert asked.count("Dana Quill") == (0 if batch else 1)
+    assert asked.count("Dana Quill") == 1
     assert not _raw(root)
 
 

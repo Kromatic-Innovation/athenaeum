@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -295,16 +296,130 @@ def test_purge_with_no_area_is_a_noop(tmp_path: Path) -> None:
     assert undo.purge_undo(None, cache_dir=tmp_path / "cache", now=NOW) == []
 
 
+def _fill(cache: Path, expired: int, fresh: int = 1) -> Path:
+    """An area with that many entries, and its directory."""
+    local.area(undo.UNDO_AREA_KIND, cache_dir=cache).put("notes.txt", b"keep")
+    area = _area_dir(cache)
+    for n in range(expired + fresh):
+        ms = int((NOW - (30 if n < expired else 1) * DAY) * 1000) + n
+        (area / f"{ms:015d}-{n:08x}.undo").write_bytes(b'{"ref": null, "path": "/x"}\nbody')
+    return area
+
+
+@pytest.fixture
+def directory_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Each directory opened or listed from here on."""
+    seen: list[str] = []
+    for name in ("open", "scandir", "listdir"):
+
+        def counted(*args: Any, _real: Any = getattr(os, name), **kwargs: Any) -> Any:
+            seen.append(_real.__name__)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(os, name, counted)
+    yield seen
+
+
+def test_a_purge_reads_no_more_directories_for_more_entries(
+    tmp_path: Path, directory_reads: list[str]
+) -> None:
+    """athenaeum#4592: each entry was checked against each store location again."""
+    for n in range(10):
+        (tmp_path / f"store{n}").mkdir()
+        local.register_store_location(tmp_path / f"store{n}")
+    reads = []
+    for expired, fresh in ((2, 1), (200, 1), (200, 500)):
+        cache = tmp_path / f"cache-{expired}-{fresh}"
+        _fill(cache, expired, fresh)
+        directory_reads.clear()
+        assert len(undo.purge_undo(None, cache_dir=cache, now=NOW)) == expired
+        reads.append(len(directory_reads))
+    assert reads[0] == reads[1] == reads[2]
+
+
+def test_a_store_location_costs_one_directory_read_and_not_the_way_up(
+    tmp_path: Path, directory_reads: list[str]
+) -> None:
+    cache = tmp_path / "cache"
+    _fill(cache, 1)
+    area = local.area(undo.UNDO_AREA_KIND, cache_dir=cache)
+    reads = []
+    for n in range(12):
+        (tmp_path / f"store{n}").mkdir()
+        local.register_store_location(tmp_path / f"store{n}")
+        directory_reads.clear()
+        assert area.present("notes.txt")
+        reads.append(len(directory_reads))
+    assert reads[11] - reads[0] == 11
+
+
+def test_a_purge_stopped_halfway_leaves_a_usable_area(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _root, cache = _open(tmp_path, "none")
+    store.put(PAGE, SECRET)
+    area = _fill(cache, 5, 0)
+    kept = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW)
+    unlink, done = os.unlink, []
+
+    def stopped(*args: Any, **kwargs: Any) -> None:
+        if len(done) == 2:
+            raise KeyboardInterrupt
+        done.append(args)
+        unlink(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            undo.purge_undo(None, cache_dir=cache, now=NOW)
+
+    assert len(list(area.glob("*.undo"))) == 4
+    assert undo.read_undo(kept, cache_dir=cache) == SECRET
+    assert len(undo.purge_undo(None, cache_dir=cache, now=NOW)) == 3
+    assert {p.name for p in area.iterdir()} == {f"{kept}.undo", "notes.txt"}
+
+
+def test_a_purge_of_an_area_inside_a_store_removes_nothing(tmp_path: Path) -> None:
+    area = _fill(tmp_path / "cache", 3)
+    local.register_store_location(tmp_path)
+    with pytest.raises(local.LocalRefusal):
+        undo.purge_undo(None, cache_dir=tmp_path / "cache", now=NOW)
+    assert len(list(area.glob("*.undo"))) == 4
+
+
+def test_delete_all_takes_the_names_delete_takes_and_follows_no_link(tmp_path: Path) -> None:
+    area_dir = _fill(tmp_path / "cache", 0, 0)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a").write_text("keep")
+    (area_dir / "link").symlink_to(outside)
+    (area_dir / "leaf").symlink_to(outside / "a")
+    area = local.area(undo.UNDO_AREA_KIND, cache_dir=tmp_path / "cache")
+    area.put("sub/a", b"x")
+
+    area.delete_all(["leaf", "sub/a", "gone", "nowhere/a"])
+    for name in ("link/a", "../outside/a", "/etc/hosts"):
+        with pytest.raises(local.LocalRefusal):
+            area.delete_all([name])
+
+    assert (outside / "a").read_text() == "keep"
+    assert area.list() == ["notes.txt"]
+
+
 # -- nightly wiring ----------------------------------------------------------------------
 
 
-def test_nightly_run_purges_the_area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nightly_run_purges_the_area(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     store, root, cache = _open(tmp_path, "none")
     store.put(PAGE, SECRET)
     undo.put_undo(store, PAGE, cache_dir=cache, now=time.time() - 30 * DAY)
     kept = undo.put_undo(store, PAGE, cache_dir=cache)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-    _cmd_run._purge_undo_area(store, cache)
+    with caplog.at_level("INFO"):
+        _cmd_run._purge_undo_area(store, cache)
+    assert caplog.messages == ["removing 1 expired undo entries", "purged 1 expired undo entries"]
     assert [p.name for p in _area_dir(cache).iterdir()] == [kept + ".undo"]
 
 

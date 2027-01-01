@@ -125,8 +125,8 @@ def guard_entity_write_type(
     free-text tag (e.g. ``"tier3-create"`` / ``"batch"``) recorded on the
     ledger entry for traceability; it never affects the admission decision.
 
-    *private_ref* is the ref of a note stricter than text with no label
-    (athenaeum#4490). Then no copy is parked and the record names the ref, not the
+    *private_ref* is the id of a note stricter than text with no label
+    (athenaeum#4490). Then no copy is parked and the record has the id, not the
     page or its file: the caller keeps the raw file.
 
     Never touches an existing page: this guard only runs at a NEW-entity

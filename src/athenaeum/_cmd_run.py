@@ -15,7 +15,8 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -281,6 +282,20 @@ def _record_intake_roots(store: StorageFacade) -> None:
         )
 
 
+@contextmanager
+def _step_after_the_run(name: str) -> Iterator[None]:
+    """Log when a step after the last phase starts and how long it took (athenaeum#4592):
+    one can take minutes, and the first two hold the run lock."""
+    from athenaeum.clock import log_step_done, phase_clock
+
+    logging.getLogger(__name__).info("step after the run/%s starts", name)
+    start = phase_clock()
+    try:
+        yield
+    finally:
+        log_step_done(f"after the run/{name}", start)
+
+
 def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> None:
     """Purge undo entries older than the one undo window (athenaeum#3617).
 
@@ -292,13 +307,18 @@ def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> Non
 
     from athenaeum.storage import load_config, purge_undo
 
+    log = logging.getLogger(__name__)
     try:
-        purged = purge_undo(load_config(store.directory()), cache_dir=cache_dir)
+        purged = purge_undo(
+            load_config(store.directory()),
+            cache_dir=cache_dir,
+            before=lambda count: log.info("removing %d expired undo entries", count),
+        )
     except Exception as exc:  # noqa: BLE001 - a purge failure must not fail the run
-        logging.getLogger(__name__).warning("undo-area purge failed (non-fatal): %s", exc)
+        log.warning("undo-area purge failed (non-fatal): %s", exc)
         return
     if purged:
-        logging.getLogger(__name__).info("purged %d expired undo entries", len(purged))
+        log.info("purged %d expired undo entries", len(purged))
 
 
 def _refresh_status_figures(
@@ -548,11 +568,13 @@ def _run_command(args: argparse.Namespace) -> int:
         # Asked for again: this run may have recorded linked intake folders, which a
         # store opened before that does not read.
         store = storage.facade_for(knowledge_root)
-        refresh_index_after_run(store, cache_dir, wiki=wiki_root)
-        _refresh_status_figures(
-            store, lambda: dir_view(knowledge_root / "wiki"), args, started, rc
-        )
-        _purge_undo_area(store, cache_dir)
-        return rc
+        with _step_after_the_run("search index"):
+            refresh_index_after_run(store, cache_dir, wiki=wiki_root)
+        with _step_after_the_run("undo copies"):
+            _purge_undo_area(store, cache_dir)
     finally:
         lock.release()
+    # They only read, and can take minutes: nobody waits for the lock meanwhile.
+    with _step_after_the_run("status figures"):
+        _refresh_status_figures(store, lambda: dir_view(knowledge_root / "wiki"), args, started, rc)
+    return rc

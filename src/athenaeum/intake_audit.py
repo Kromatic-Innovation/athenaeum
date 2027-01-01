@@ -103,6 +103,7 @@ from athenaeum.intake_settings import (
     resolve_raw_file_max_bytes,
 )
 from athenaeum.models import ContentReader, RawFile, parse_frontmatter
+from athenaeum.note_names import NO_ID, id_of, is_note_id, new_id, public_ref
 from athenaeum.queue_privacy import raise_question
 from athenaeum.storage import load_config, local
 
@@ -438,20 +439,56 @@ def _group_fingerprint(reason: str, group_key: str) -> str:
     return "unclaimed-" + hashlib.sha256(payload).hexdigest()[:16]
 
 
+def _keyed_fingerprint(reason: str, group_key: str, group_id: str) -> str:
+    """The same for a group with private files, by the id of its folder; by *group_key* when
+    the folder is that of a source, or there is no key for an id."""
+    keyed = "/" in group_key and group_id != NO_ID
+    return _group_fingerprint(reason, group_id if keyed else group_key)
+
+
+#: How much of a file is read to see what it says of itself.
+_HEAD_BYTES = 1 << 16
+
+
+def public_names(store: storage.StorageFacade, files: Any, names: list[str]) -> list[str]:
+    """What a question calls each file of *names*, paths below the raw folder, which *files*
+    reads: the path, or an id when it belongs in a private place, or may
+    (:mod:`athenaeum.note_names`)."""
+    if not storage.rules_configured(storage.store_config(store)):
+        return names
+    shown = []
+    for name in names:
+        try:
+            head = files.read(name, _HEAD_BYTES) or b""
+        except (OSError, local.LocalRefusal, storage.BackendKeyError):
+            head = b""
+        shown.append(public_ref(store, name, head.decode("utf-8", "replace")))
+    return shown
+
+
 def _render_raise_text(
-    reason: str, group_key: str, paths: list[Path], raw_dir: Path, fingerprint: str
+    reason: str, folder: str, shown: list[str], fingerprint: str
 ) -> tuple[str, str]:
-    """Build the ``(question, context)`` pair for one raised group."""
-    count = len(paths)
-    display = sorted(str(Path("raw") / p.relative_to(raw_dir)) for p in paths)
+    """Build the ``(question, context)`` pair for one raised group: *shown* is what its files
+    are called, and *folder* where they are."""
+    count = len(shown)
+    hidden = sum(map(is_note_id, shown))
+    display = sorted(name if is_note_id(name) else f"raw/{name}" for name in shown)
     sample = display[:_MAX_SAMPLE_PATHS]
     remainder = count - len(sample)
     sample_lines = "\n".join(f"  - {s}" for s in sample)
     if remainder > 0:
         sample_lines += f"\n  - ... (+{remainder} more)"
 
+    if hidden:
+        sample_lines += (
+            f"\n\n{hidden} of them belong, or may belong, in a private place, so this text has "
+            "ids for them. On the machine with the files, `athenaeum intake unrecognised` lists "
+            "their names."
+        )
+
     question = (
-        f"{count} raw intake file(s) under raw/{group_key}/ were not "
+        f"{count} raw intake file(s) under raw/{folder}/ were not "
         f"recognised by discovery this run ({reason}) -- what should happen "
         "to them?"
     )
@@ -519,6 +556,7 @@ def raise_unclaimed_files(
     raw_location: str | None = None,
     archive_path: Path | None = None,
     now: datetime | None = None,
+    store: storage.StorageFacade | None = None,
 ) -> dict[str, Any]:
     """Raise one pending decision per ``(reason, group_key)`` in *unclaimed*.
 
@@ -534,6 +572,9 @@ def raise_unclaimed_files(
     newly raised this call) or the files belonging to an
     ``already_open_groups`` group (its group was already pending/resolved).
     Asserted below and logged loudly on violation, never silently trusted.
+
+    *store* has the settings that say which files are private, and the key of their ids
+    (default: *raw_store*).
     """
     summary: dict[str, Any] = {
         "unclaimed_files": len(unclaimed),
@@ -553,22 +594,36 @@ def raise_unclaimed_files(
 
     existing_fingerprints = _fingerprints_already_seen(pending_path, archive_path)
     already_open_files = 0
+    names_of = store or raw_store
 
     for (reason, group_key), paths in sorted(groups.items()):
         fingerprint = _group_fingerprint(reason, group_key)
-        if fingerprint in existing_fingerprints:
+        keyed = _keyed_fingerprint(reason, group_key, id_of(names_of, group_key))
+        if not existing_fingerprints.isdisjoint({fingerprint, keyed}):
             summary["already_open_groups"] += 1
             already_open_files += len(paths)
             continue
-        question, context = _render_raise_text(reason, group_key, paths, raw_dir, fingerprint)
+        shown = public_names(
+            names_of,
+            storage.dir_view(raw_dir).files,
+            [path.relative_to(raw_dir).as_posix() for path in paths],
+        )
+        folder = group_key
+        if any(map(is_note_id, shown)):
+            # The name of a folder can say as much as that of a file, but for the source's own,
+            # and anybody can try names against a hash that has no key.
+            folder = group_key.split("/")[0]
+            shown = [n if is_note_id(n) else f"{folder}/.../{n.rpartition('/')[2]}" for n in shown]
+            fingerprint = _keyed_fingerprint(reason, group_key, new_id(names_of, group_key))
+        question, context = _render_raise_text(reason, folder, shown, fingerprint)
         result = raise_question(
             raw_store,
             None,
             pending_path,
             question,
             context,
-            entity=f"unclaimed raw intake: {group_key}",
-            source=f"raw/{group_key}",
+            entity=f"unclaimed raw intake: {folder}",
+            source=f"raw/{folder}",
             now=now,
             fingerprint=fingerprint,
         )
@@ -653,4 +708,5 @@ def run_intake_audit(
         raw_location=raw_location,
         archive_path=archive_path,
         now=now,
+        store=wiki_store,
     )
