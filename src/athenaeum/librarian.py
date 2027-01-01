@@ -1875,6 +1875,19 @@ def _spend_ceiling_keys() -> list[str]:
     ]
 
 
+def _listed_notes(store: _storage.StorageFacade, refs: list[str]) -> list[str]:
+    """*refs* as a list for a file of the wiki; notes that may be private are only counted."""
+    private, text_of = _storage.note_is_private, _storage.raw_text
+    named = [ref for ref in refs if not private(store, ref, text_of(store, ref))]
+    lines = [f"- {ref}" for ref in named]
+    if hidden := len(refs) - len(named):
+        lines.append(
+            f"- {hidden} that belong, or may belong, in a private place (not named here; "
+            "`athenaeum status` counts them)"
+        )
+    return lines
+
+
 def _write_deferred_manifest(
     store: _storage.StorageFacade,
     deferred_refs: list[str],
@@ -1991,7 +2004,7 @@ def _write_deferred_manifest(
         "",
         "## Deferred raw files",
         "",
-        *[f"- {ref}" for ref in deferred_refs],
+        *_listed_notes(store, deferred_refs),
     ]
     if beyond_window:
         lines.append(
@@ -2003,7 +2016,7 @@ def _write_deferred_manifest(
         lines += [
             "## Failed this run (retried next run)",
             "",
-            *[f"- {ref}" for ref in failed_refs],
+            *_listed_notes(store, failed_refs),
             "",
         ]
     from athenaeum.store_decisions import open_store_scope
@@ -9388,6 +9401,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                             _drops_store,
                                             raw_ref=ledger_ref(_ledger_guard, raw.ref),
                                             content=ledger_text(_ledger_guard, _rd.excerpt),
+                                            note=raw.content,
                                             stage=drops_mod.DROP_STAGE_OTHER,
                                             reason=_rd.reason,
                                             run_id=run_id_var.get(),
@@ -9409,6 +9423,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                         _drops_store,
                                         raw_ref=ledger_ref(_ledger_guard, raw.ref),
                                         content=ledger_text(_ledger_guard, _quote),
+                                        note=raw.content,
                                         stage=_drop_stage,
                                         reason=_drop_reason,
                                         run_id=run_id_var.get(),

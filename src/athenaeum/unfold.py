@@ -171,6 +171,8 @@ _WIKILINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(\|[^\[\]\n]*)?\]\]")
 #: :class:`UnfoldResult.action` values.
 UNFOLD_DIRECT = "direct"
 UNFOLD_QUEUED = "queued"
+#: The page it was folded into is in a private store: nothing is done and nobody is asked.
+UNFOLD_PRIVATE = "private"
 
 #: Repair-debt counters sidecar, under the resolved cache dir (mirrors
 #: :mod:`athenaeum.zero_yield`'s ``STATE_NAME`` convention exactly — a single
@@ -185,7 +187,8 @@ class UnfoldResult:
 
     ``action`` is :data:`UNFOLD_DIRECT` (tombstone cleared, links re-pointed
     in place) or :data:`UNFOLD_QUEUED` (a human-adjudicated proposal was
-    raised; the tombstone itself is untouched). ``details`` always explains
+    raised; the tombstone itself is untouched) or :data:`UNFOLD_PRIVATE`. ``details``
+    always explains
     why, same "no silent no-ops" discipline
     :mod:`athenaeum.verdict_effects` documents for its own ``EffectResult``.
     """
@@ -392,6 +395,22 @@ def can_unfold_directly(
     if current_hash != canonical_hash and _untouched_version(record, canonical_path) is None:
         return False, "canonical_modified_since_fold"
     return True, "fresh"
+
+
+def target_is_private(
+    store: storage.StorageFacade, record: dict[str, Any] | None, canonical_slug: str
+) -> bool:
+    """Whether the page *canonical_slug*, which is not in the wiki, is in a private store, or
+    may be: one that cannot be looked into. Its name then goes into no question."""
+    config = storage.store_config(store)
+    named = (record or {}).get("page_uids") or []
+    uids = {str(e.get("uid") or "") for e in named if e.get("page") == canonical_slug}
+    try:
+        if any(storage.private_page_with(store, config, uid) for uid in uids - {""}):
+            return True
+    except (*_READ_ERRORS, storage.StorageConfigError, storage.AccessDenied):
+        return True
+    return storage.private_page_called(store, config, canonical_slug)
 
 
 # ---------------------------------------------------------------------------
@@ -1103,6 +1122,15 @@ def unfold_page(
             details=details,
         )
 
+    if canonical_path is None and target_is_private(store, record, canonical_slug):
+        _record_unfold_outcome(cache_dir, direct=False)
+        return UnfoldResult(
+            action=UNFOLD_PRIVATE,
+            tombstone_path=str(tombstone_path),
+            canonical_slug=canonical_slug,
+            details={"reason": "target_is_private"},
+        )
+
     diff_text: str | None = None
     if (
         canonical_path is not None
@@ -1144,6 +1172,7 @@ def unfold_page(
 
 __all__ = [
     "UNFOLD_DIRECT",
+    "UNFOLD_PRIVATE",
     "UNFOLD_QUEUED",
     "REPAIR_DEBT_COUNTERS_NAME",
     "UnfoldResult",

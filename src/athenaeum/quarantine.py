@@ -71,6 +71,7 @@ from typing import Any, NamedTuple
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
+from athenaeum.note_names import public_ref
 from athenaeum.storage import ConflictError, DirView, Store, StoreKey, dir_view, local
 
 log = logging.getLogger(__name__)
@@ -535,12 +536,13 @@ def record_attempt(
     res = _resolve(store, wiki_store, location=location)
     ops = res.ops
     created_at = now_iso()
+    ref = public_ref(wiki_store, raw.ref, storage.raw_text(wiki_store, raw.ref))
     record = {
         "v": QUARANTINE_LEDGER_VERSION,
         "kind": ATTEMPT_KIND,
-        "id": quarantine_item_id(raw.ref, created_at),
+        "id": quarantine_item_id(ref, created_at),
         "created_at": created_at,
-        "ref": raw.ref,
+        "ref": ref,
         "source": raw.source,
         **attempt,
     }

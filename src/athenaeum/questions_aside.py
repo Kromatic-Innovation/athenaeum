@@ -32,6 +32,7 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageConfigError,
     available_adapters,
+    gave_to_private_page,
     is_sensitive,
     require_whole_page_place,
     types_off_the_index,
@@ -179,7 +180,7 @@ def for_the_public_queue(
     places += [
         private_place_of_page(store, config, uid, index, location=location) for uid in changed
     ]
-    if private_names:
+    if private_names or gave_to_private_page(store, note):  # the second: by an earlier run
         places.append(_only_private_location(config))
     kept_in = [place for place in places if place is not None]
     if not kept_in:

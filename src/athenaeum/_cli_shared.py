@@ -188,7 +188,7 @@ REFUSES_ITSELF = frozenset(
         "authority lint",
         "claims",
         "ingest",
-        "intake",
+        "intake check",
         "pii-restore",
         "recall",
         "recompile",
@@ -618,7 +618,8 @@ def _acquire_or_exit(
 
     Returns an acquired :class:`~athenaeum.storage.runlock.RunLock` on success (the
     caller must ``release()`` it, ideally in a ``finally``), or the
-    :data:`EXIT_LOCK_HELD` exit code after printing the holder to stderr.
+    :data:`EXIT_LOCK_HELD` exit code after printing the holder to stderr; or 1 when the
+    knowledge folder does not exist, which is then not made (athenaeum#4592).
     The ``--wait`` flag overrides the resolved default timeout. *default_wait*
     is what a command waits when neither ``--wait``, ``ATHENAEUM_LOCK_TIMEOUT``
     nor ``librarian.lock_timeout`` says (0 = fail fast; athenaeum#3362).
@@ -632,6 +633,10 @@ def _acquire_or_exit(
     from athenaeum.storage import LockHeld, RunLock
 
     knowledge_dir = store.directory()
+    if not local.probe(knowledge_dir).exists:
+        # The lock would make the folder, and a mistyped path then looks like a store.
+        print(f"Knowledge directory not found: {knowledge_dir}", file=sys.stderr)
+        return 1
     wait = getattr(args, "wait", None)
     if wait is None:
         wait = resolve_lock_timeout(config, default=default_wait)

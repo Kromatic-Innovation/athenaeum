@@ -30,6 +30,7 @@ from athenaeum.storage import (
     declared_types,
     fold_type,
     label_not_told,
+    note_gives_to_private_page,
     note_is_private,
     page_rule_for,
     types_off_the_index,
@@ -258,10 +259,12 @@ def hold_for_private_page(
     # it known whether there is a question about it.
     if escalations or correspondent_from_raw(raw).address:
         queue_file.require_to_ask(None if raw is None else raw.ref)
+    gives = bool(private)
     for entity in entities:
         try:
             if destination_for_new_entity(entity, config, store).vault is None:
                 continue
+            gives = True
         except (ReadOnlySurfaceError, StorageConfigError):
             continue  # answered where the page is written
         rendered = entity.render()
@@ -276,4 +279,6 @@ def hold_for_private_page(
         rules = load_field_constraints(store, location=location) if constraints else None
         if rules and list(check_entity_fields(meta, rules, body=body, path=entity.filename)):
             return PAGE_FAILED
+    if gives and raw is not None:
+        note_gives_to_private_page(store, raw.ref)
     return None
