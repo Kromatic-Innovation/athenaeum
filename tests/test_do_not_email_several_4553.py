@@ -346,6 +346,11 @@ ORDINARY = {
     "you can opt out": f"Sale now on. You can opt out at any time. Write to {V} or {BO}.",
     "if you have opted out": f"If you have already opted out, ignore this. {V}, {BO}",
     "anyone who": f"Anyone who has opted out gets no mail. Questions: {V} or {BO}.",
+    "us, use the form": f"Please don't email us; use the form. Press: {V} or {BO}",
+    "us, at this mailbox": f"Do not email us at this mailbox. Press: {V} or {BO}",
+    "customers who": f"We removed customers who opted out. Contact {V} or {BO}.",
+    "people who": f"We keep a list of people who have opted out.\n\n{V}, {BO}",
+    "dental plan": MAIL + "I asked to opt out of the dental plan. Lunch?",
     "me the file": MAIL + "Please do not email me the file.",
 }
 REQUESTS = {
@@ -358,6 +363,15 @@ REQUESTS = {
     "line before the addresses": f"Do not email these people.\n\n{V}\n{BO}",
     "line before a list": f"Please do not email.\n\n1. {V}\n2. {BO}",
     "above": f"{V}\n{BO}\n\nDo not email the above addresses.",
+    "us, before it": f"We are {V} and {BO}. Please do not email us.",
+    "us, in the sentence": f"Do not email us at {V} or {BO}.",
+    "people who, named": f"People who opted out: {V}, {BO}",
+    "whoever opted out": f"Do not email people who opted out.\n\n- {V}\n- {BO}",
+    "asked to opt out of mail": f"{V} and {BO} asked to opt out of our newsletter.",
+    "not be contacted by email": f"{V} should not be contacted by email. {BO} is fine.",
+    "not contact by email": f"We should not contact {V} or {BO} by email.",
+    "not be emailed": f"{V} and {BO} must not be emailed.",
+    "me large files": MAIL + "Don't email me large files, use the share.",
     "I opted out": MAIL + "I have opted out.",
     "I asked": MAIL + "I asked to unsubscribe last month.",
     "me or others": MAIL + "Please do not email me or my colleagues.",
@@ -528,13 +542,17 @@ def test_a_namesake_without_a_uid_or_retired_is_told_apart(tmp_path: Path) -> No
     gone = page("aaaa0007", "person", "Ada Quill")
     gone = gone.replace("type: person", "type: person\nstatus: retired")
     (root / "wiki" / "aaaa0007-ada.md").write_text(gone, encoding="utf-8")
+    old = page("aaaa0008", "person", "Ada Quill")
+    old = old.replace("type: person", "type: person\nsuperseded_by: ada-quill")
+    (root / "wiki" / "aaaa0008-ada.md").write_text(old, encoding="utf-8")
     _compile(root, INSTEAD)
     (item,) = [i for i in _listed(root) if "not to be emailed" in str(i["payload"])]
     _answer(root, item, "Ada Quill")
     _ingest(root)
     held = text_of(root, "_pending_questions.md")
     assert "the page ada-quill.md, which has no uid" in held
-    assert f"{PERSON_UID}, aaaa0007 (retired or merged)" in held and _marked(root) == []
+    assert f"{PERSON_UID}, aaaa0007 (retired or merged), aaaa0008 (superseded)" in held
+    assert _marked(root) == []
 
 
 def test_no_page_is_marked_when_one_of_them_is_read_only(

@@ -778,13 +778,15 @@ def _pages_named(index: "EntityIndex", said: str) -> dict[Path, str]:
 
 
 def _which_page(pages: dict[Path, str]) -> str:
-    from athenaeum.models import is_tombstone, parse_frontmatter
+    from athenaeum.models import is_tombstone, parse_frontmatter, parse_superseded_by
 
     shown = []
     for path, uid in pages.items():
-        gone = is_tombstone(parse_frontmatter(read_text(path) or "")[0])
+        meta, _ = parse_frontmatter(read_text(path) or "")
+        gone = " (superseded)" if parse_superseded_by(meta) else ""
+        gone = " (retired or merged)" if is_tombstone(meta) else gone
         said = uid or f"the page {path.name}, which has no uid and cannot be marked"
-        shown.append(f"{said}{' (retired or merged)' if gone else ''}")
+        shown.append(f"{said}{gone}")
     return (
         f"no page was marked; {len(pages)} pages have that name, so answer with the uid of the "
         f"one that is meant: {', '.join(shown)}"

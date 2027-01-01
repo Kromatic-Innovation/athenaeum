@@ -1526,7 +1526,8 @@ def resolve_identifier(
 #: "must not be emailed", "should not be contacted by email". Matches the
 #: maecenas opt-out migration's exact wording (issue athenaeum#1121).
 _DO_NOT_EMAIL_INSTRUCTION_RE = re.compile(
-    r"\b(?:do not|don['\u2019]?t|must not|should not) (?:e-?mail\b|contact\b.{0,40}\bemail)",
+    r"\b(?:do not|don['\u2019]?t|must not|should not) (?:e-?mail\b|contact\b.{0,80}\bemail"
+    r"|be (?:e-?mailed\b|contacted (?:by|via|through) e-?mail\b))",
     re.I,
 )
 
@@ -1549,20 +1550,25 @@ _NOT_A_REQUEST_RE = re.compile(
     r"|e-?mail(?! address))\b|\s*[.,;!?](?:\s|$)|\s*$)"
     r"|\b(?:you|anyone who|everyone who)(?:['\u2019]ve| have| has| had)?"
     r"(?: (?:previously|already|recently|once|not|never))* (?:opted out|asked)\b"
-    r"|\bopted out of (?!.{0,40}\b(?:e-?mail|mail|newsletter|messages?|marketing|contact|outreach"
-    r"|campaign|communications?|updates|hearing|sequence|subscription|list|everything|all)\w*\b)",
+    r"|\b(?:opted|asked to opt) out of (?!.{0,40}\b(?:e-?mail|mail|newsletter|messages?|marketing"
+    r"|contact|outreach|campaign|communications?|updates|hearing|sequence"
+    r"|subscription|list|everything|all)\w*\b)",
     re.I,
 )
 #: A request of whoever wrote the text, or one about "this address": the address can be
 #: anywhere in the text. Not "do not email me the file".
 _OF_THE_WRITER_RE = re.compile(
-    r"\be-?mail (?:me|us)\b(?!\s+(?:an?|the|your|my|his|her|their|this|that|it|these|those"
+    r"\be-?mail me\b(?!\s+(?:an?|the|your|my|his|her|their|this|that|it|these|those"
     r"|any(?! ?more)|passwords?|files?|attachments?|documents?|copies|invoices?)\b)"
     r"|\be-?mail (?:(?:this|that|these|those|the above|the following|the listed) )"
     r"(?:e-?mail )?(?:address(?:es)?|persons?|people|contacts?)\b"
     r"|\bI(?:['\u2019]ve| have| had)?(?: (?:already|previously|also|just))* (?:opted out|asked)\b",
     re.I,
 )
+#: "Us", such as the sender of a newsletter, whose own addresses come after the request.
+_US_RE = re.compile(r"\be-?mail us\b", re.I)
+#: People in general: "we removed customers who opted out".
+_WHOEVER_RE = re.compile(r"\bwho(?: have| has| had)?(?: \w+)? opted out\b", re.I)
 #: The address right before "opted out": whatever was left, it is that person who left it.
 _ADDRESS_BEFORE_RE = re.compile(r"@[^\s@]+\W*(?:\s+(?:has|have|had|already|also|just))*\s*$", re.I)
 #: The start of a list, or of a line with an address.
@@ -1630,6 +1636,14 @@ def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
                 and _ADDRESS_BEFORE_RE.search(text[start : match.start()]) is None
             ):
                 continue
+            # Of these only an address in the sentence counts, or for "us" also one before it.
+            whoever = _WHOEVER_RE.search(text, start, match.end())
+            if whoever is not None and whoever.end() > match.start():
+                passage = text[start:end]
+            elif _US_RE.match(text, match.end() - len("email")) or _US_RE.match(
+                text, match.end() - len("e-mail")
+            ):
+                passage = passage[: passage.index(text[start:end]) + end - start]
             speaks = _OF_THE_WRITER_RE.search(text, start, end)
             about_all = speaks and speaks.start() < match.end() and match.start() < speaks.end()
             if about_all or find_inline_emails(passage):
