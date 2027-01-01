@@ -606,7 +606,8 @@ def test_two_pages_of_one_merge_do_not_wait_for_each_other(
     waits = facts and first == ADA
     assert unfold(root, first) == (1 if waits else 0)
     assert unfold(root, BOB if first == ADA else ADA) == 0
-    assert not waits or unfold(root, first) == 0
+    if waits:
+        assert unfold(root, first) == 0
     assert {name: says(text) for name, text in vault(root).items()} == before
 
 

@@ -529,7 +529,8 @@ def test_a_value_placed_after_a_merge_that_was_undone(
         undo(root, gone)
     compile_store(root, Model({}), monkeypatch)
     if first == "placed":
-        assert not again or place(root, suspect, "own") == 0
+        if again:
+            assert place(root, suspect, "own") == 0
         records = [name for name in copies(root, VALUE) if "/_attribution/" not in name]
         (filed,) = [name for name in records if "sensitivity/" not in name]
         assert pii.uid_on_record(root / filed) == PERSON_UID
