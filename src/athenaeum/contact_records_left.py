@@ -36,6 +36,7 @@ from athenaeum.storage import (
     DirView,
     HistoryError,
     is_within_path,
+    local,
     repository,
     undo_copies_below,
 )
@@ -112,8 +113,12 @@ def look_at(
     )
 
 
+def _has_ledger(root: Path) -> bool:
+    return local.probe(pii.default_record_retirement_log_path(root)).exists
+
+
 def _has_records(view: DirView) -> bool:
-    if pii._present(pii.default_record_retirement_log_path(view.root)):
+    if _has_ledger(view.root):
         return True
     return any(".md" in listed.key.name for listed in view.files.list())
 
@@ -166,8 +171,7 @@ def _problem(place: ContactPlace, tie: ContactTie, *, first: bool) -> str | None
             sign = "the page says that a value of it is kept there"
         sign = sign or place.history()
         return f"the private folder {root} {place.gone}, and {sign}" if sign else None
-    listed = pii.default_record_retirement_log_path(root)
-    if first and tie.known and not pii._present(listed):
+    if first and tie.known and not _has_ledger(root):
         return (
             f"the private folder {root} has no list of folded records, although a merge "
             "folded some of this person, so it may be the wrong one"
@@ -179,7 +183,7 @@ def _put_away(view: DirView) -> Iterator[tuple[Path, _Record | None]]:
     """Each ``.retired`` record, with ``None`` for one that cannot be read."""
     for listed in view.files.list():
         name = listed.key.name
-        if name.endswith(pii.RETIRED_RECORD_SUFFIX) and not pii._in_whole_pages(name):
+        if name.endswith(pii.RETIRED_RECORD_SUFFIX) and not pii.in_whole_pages(name):
             yield view.root / name, _readable(view, name)
 
 
@@ -257,7 +261,7 @@ def contacts_left(
             values |= _look_in(place, uid, out, renaming=moved, removed=removed)
         for path, at, data in undo_copies_below(place.view.root, cache_dir=cache_dir):
             meta, _ = parse_frontmatter(data.decode("utf-8", "replace"))
-            if not any(pii._in_whole_pages(part) for part in path.parts):
+            if not any(pii.in_whole_pages(part) for part in path.parts):
                 theirs = str(meta.get("uid") or "") == uid
                 copies.append((at, theirs, _identifier_keys(meta)))
     for _, theirs, keys in copies:
@@ -291,7 +295,7 @@ def _look_in(
             continue
         values |= _identifier_keys(read.meta)
         if path not in removed:
-            out.files.append(place.name(pii._retired_path_for(path) if renaming else path))
+            out.files.append(place.name(pii.retired_path_for(path) if renaming else path))
     for path, record in _put_away(view):
         if record is None:
             out.unread.append(place.name(path))

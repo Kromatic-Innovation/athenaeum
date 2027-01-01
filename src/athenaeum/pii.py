@@ -4635,7 +4635,8 @@ def append_record_retirement(
     _append_jsonl_line(default_record_retirement_log_path(contacts_root), line, view=view)
 
 
-def _retired_path_for(record_path: Path) -> Path:
+def retired_path_for(record_path: Path) -> Path:
+    """The name *record_path* gets when it is retired: the first one that is not taken."""
     candidate = record_path.with_name(record_path.name + RETIRED_RECORD_SUFFIX)
     n = 1
     while _present(candidate):
@@ -4695,7 +4696,7 @@ def retire_contact_record(
     meta, body = parse_frontmatter(_read_page_text(src))
     meta = meta if isinstance(meta, dict) else {}
     when = at if at is not None else now_iso()
-    target = _retired_path_for(src)
+    target = retired_path_for(src)
     dir_view(src.parent).files.move(src.name, target.name)
     stamped = dict(meta)
     if folded_into is not None:
