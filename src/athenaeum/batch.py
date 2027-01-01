@@ -2867,6 +2867,7 @@ def process_batch_run(
                 facade_for(wiki_dir.parent, config),
                 raw_ref=ledger_ref(guard, st.raw.ref),
                 content=ledger_text(guard, text),
+                note=st.raw.content,
                 stage=stage,
                 reason=reason,
                 run_id=run_id_var.get(),

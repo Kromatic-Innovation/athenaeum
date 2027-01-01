@@ -55,7 +55,7 @@ from athenaeum.storage import (
     ConflictError,
     dir_view,
     location_of,
-    note_is_private,
+    location_of_note,
     raw_hold,
     store_config,
     types_off_the_index,
@@ -240,12 +240,14 @@ class NoteProgress:
         return [self._mark("seen", json.dumps(self._did[False], sort_keys=True))]
 
     def _is_private(self) -> bool:
-        """Whether the note itself is private, or cannot be told not to be."""
+        """Whether the note itself is private, or cannot be read. One that only may be, by a
+        rule for what it does not say, has its entry in the store: that holds hashes only, and
+        another machine needs it."""
         guard = self._raw.note_guard
         try:
-            return bool(guard is not None and guard.restricted) or note_is_private(
-                self._store, self._raw.ref, self._raw.content
-            )
+            if guard is not None and guard.restricted:
+                return True
+            return location_of_note(self._store, self._raw.ref, self._raw.content) is not None
         except (OSError, ValueError):
             return True
 

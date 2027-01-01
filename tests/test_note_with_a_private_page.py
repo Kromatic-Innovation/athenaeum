@@ -19,6 +19,7 @@ import pytest
 from athenaeum import batch as batch_mod
 from athenaeum import librarian
 from athenaeum.models import TokenUsage
+from athenaeum.note_names import WITHHELD_TEXT, is_note_id
 from athenaeum.note_progress import ALREADY_WRITTEN
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.storage import facade_for, load_config
@@ -53,6 +54,7 @@ class _Finds(Model):
     def __init__(self, found: list[dict[str, Any]], merge: str = "More.") -> None:
         super().__init__({})
         self.found, self.text = found, merge
+        self.meanwhile: Callable[[], Any] | None = None
 
     def respond(self, params: dict[str, Any]) -> str:
         user = params["messages"][0]["content"]
@@ -62,6 +64,8 @@ class _Finds(Model):
             ops = [{"op": "append_section", "text": self.text}] if self.text else []
             return json.dumps({"ops": ops})
         if params["model"] == DEFAULT_CLASSIFY_MODEL:
+            if self.meanwhile is not None:
+                self.meanwhile()
             return json.dumps(self.found)
         return super().respond(params)
 
@@ -97,15 +101,19 @@ def _stopped(root: Path, way: str, found: list[dict[str, Any]]) -> None:
 
 
 def _again(
-    root: Path, way: str, found: list[dict[str, Any]], reader: Any, elsewhere: bool = False
-) -> None:
+    root: Path, way: str, found: list[dict[str, Any]], reader: Any, elsewhere: bool = False,
+    meanwhile: Callable[[], Any] | None = None,
+) -> None:  # fmt: skip
     """The next run. *way* ``collected``: its batch ends after the run that sent it.
-    *elsewhere*: with the cache of another machine, which has seen nothing yet."""
+    *elsewhere*: with the cache of another machine, which has seen nothing yet. *meanwhile*
+    happens while the classifier has the note."""
     with pytest.MonkeyPatch.context() as patch:
         if elsewhere:
             patch.setenv("ATHENAEUM_CACHE_DIR", str(root.parent / "another-cache"))
         if way != "collected":
-            assert compile_store(root, _Finds(found), patch, batch=way == "batch") == 0
+            model = _Finds(found)
+            model.meanwhile = meanwhile
+            assert compile_store(root, model, patch, batch=way == "batch") == 0
             return
         client = _Finds(found).client
         people, settings = PersonRegistry(root / "wiki"), load_config(root)
@@ -120,6 +128,8 @@ def _again(
         past = time.monotonic() - 1
         sent = deadline._apply(root, client, TokenUsage(), reader, deadline=past)
         assert len(sent.in_flight_refs) == 1
+        if meanwhile is not None:
+            meanwhile()
         client.batches._never_end = False
         deadline._collect(root, client, TokenUsage(), reader)
 
@@ -138,11 +148,13 @@ def _queue(root: Path) -> str:
 @WAYS
 @MACHINES
 @pytest.mark.parametrize("said", [f"He keeps the {WORD}.", ""], ids=["a statement", "no text"])
+@pytest.mark.parametrize("typed", [False, True], ids=["no type", "an open type"])
 def test_the_row_about_a_statement_names_the_note_and_the_reason_only(
-    tmp_path: Path, cache: Path, way: str, said: str, elsewhere: bool, content_reader: Any,  # noqa: F811
+    tmp_path: Path, cache: Path, way: str, said: str, typed: bool,  # noqa: F811
+    elsewhere: bool, content_reader: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:  # fmt: skip
-    root = _root(tmp_path, TEXT)
+    root = _root(tmp_path, f"---\ntype: note\n---\n\n{TEXT}" if typed else TEXT)
     _stopped(root, way, [BO, RULE])
     caplog.clear()
     with caplog.at_level("INFO"):
@@ -150,7 +162,10 @@ def test_the_row_about_a_statement_names_the_note_and_the_reason_only(
 
     rows = [json.loads(line) for line in (root / "wiki" / "_drops.jsonl").open()]
     [row] = [row for row in rows if row["reason"] == ALREADY_WRITTEN]
-    assert row["excerpt"] == "" and row["raw_ref"].startswith("sessions/")
+    if typed and elsewhere:  # nothing there says that the note may not be named
+        assert row["excerpt"] == "" and row["raw_ref"].startswith("sessions/")
+    else:
+        assert row["excerpt"] == WITHHELD_TEXT and is_note_id(row["raw_ref"])
     assert _public(root) == []
     [line] = [r.getMessage() for r in caplog.records if ALREADY_WRITTEN in r.getMessage()]
     assert "Bo" not in line and WORD not in line
@@ -245,7 +260,37 @@ def test_a_note_another_machine_began_may_have_a_private_page(
     _again(root, way, [kim], content_reader, elsewhere)
 
     quiet = private and elsewhere
+    # With a rule for a type, a note that gives none may be of that type.
+    hidden = quiet or apart is ROUTE
     assert _queue(root).count("- [ ]") == 1
     assert (WORD in _queue(root)) is not quiet
     [row] = [json.loads(line) for line in (root / "wiki" / "_drops.jsonl").open()]
-    assert (WORD in row["excerpt"]) is not quiet
+    assert (WORD in row["excerpt"]) is not hidden
+    assert is_note_id(row["raw_ref"]) is (apart is ROUTE)
+
+
+@WAYS
+def test_the_row_of_a_note_edited_meanwhile_is_judged_by_what_was_compiled(
+    tmp_path: Path, cache: Path, way: str, content_reader: Any  # noqa: F811
+) -> None:
+    """It gave no type, so it may be a private one. The text that came in since gives one."""
+    root = _root(tmp_path, TEXT)
+    schema = root / "wiki" / "_schema"
+    schema.mkdir(exist_ok=True)
+    (schema / "relevance-policy.md").write_text(
+        "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | concept | | |\n"
+    )
+    [raw] = (root / "raw").rglob("*.md")
+
+    def edited() -> None:
+        raw.write_text("---\ntype: note\n---\n\nAn open note.\n")
+
+    left = RULE | {"name": "Brass key", "entity_type": "concept"}
+    _again(root, way, [BO, left], content_reader, meanwhile=edited)
+
+    assert raw.exists() and _public(root) == []
+    drops = root / "wiki" / "_drops.jsonl"
+    rows = [json.loads(line) for line in drops.open()] if drops.exists() else []
+    assert all(is_note_id(row["raw_ref"]) for row in rows)
+    # A batch collected later leaves the changed note alone, for the next run to compile.
+    assert len(rows) == (0 if way == "collected" else 1)
