@@ -802,21 +802,35 @@ than the other one, a fixed sentence stands for the other page's passage, and th
 the answer says so.
 
 **Contact records go back with the page.** A merge folds the contact records of the person who
-is merged away into the record of the one who stays. Since this is written down on the folded
-record, `unfold --apply` takes exactly that back:
+is merged away into the record of the one who stays, and writes down what it changed. `unfold
+--apply` takes exactly that back. What came on the record of the person who stayed since, and has
+nothing to do with the other person, stays there. If the name of the restored file is taken by
+now, it gets `-2` at the end.
 
-- what came on the record of the person who stayed since the merge stays there. A bounce from
-  after the merge goes with its address;
-- a do-not-email mark from after the merge is then on both records, because nothing says whose
-  it is. Take it off the one it is not about;
-- if the name of the restored file is taken by now, it gets `-2` at the end.
+A do-not-email mark stays on both records when nothing says whose it is: one from after the
+merge, one that was changed since, or a bare `true` on a record that was changed since. The
+command says so. Take the mark off the record it is not about.
 
-When athenaeum cannot tell what belongs to whom, it changes no contact record, says why, names
-the files and exits with 1. The pages are restored all the same. This is so for a merge from
-before this was written down, for a field or a text from the merge that was edited since, for a
-record that cannot be read or is gone, and when another person who is still merged into the same
-one has the same address, mark or field value: unfold that one first. Settle what it names and run
-the same command again. That also finishes a run that was stopped.
+In each of these cases athenaeum changes no contact record, says why, names the files and exits
+with 1. The pages are restored all the same:
+
+- the merge is from before this was written down;
+- the folded record was changed, cannot be read, or is not where it was;
+- the record of the person who stayed says something else now about an address or number of the
+  other one, for example a bounce from after the merge, or a field or text from the merge was
+  edited;
+- a person who was merged into the same one later has the same address, mark or field value. That
+  one has to be unfolded first, even if you want to keep that merge; you can merge them again
+  afterwards.
+
+Settle what it names and run the same command again, as often as needed. That also finishes a
+run that was stopped. To settle it by hand, give the folded file its old name back, take
+`folded_into`, `retired_at`, `retired_reason` and `fold_undo` out of it, and take what is theirs
+off the other record.
+
+If the merge brought a do-not-email mark, a nightly run copies it to the page of the person who
+stayed. That page has then changed since the merge, so the command only queues a question: undo
+such a merge before the next run.
 
 After an unfold, `athenaeum repair --contact-records` does not fold the two people's records
 together on the ground of that merge, also when the page is deleted later. An unfold by an

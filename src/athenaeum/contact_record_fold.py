@@ -75,6 +75,7 @@ repair, which needs :mod:`athenaeum.pending_merges`' target resolver, lives in
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
@@ -153,6 +154,16 @@ _PER_IDENTIFIER_FACT_FIELDS: tuple[str, ...] = (
 #: Provenance stamped on a folded value that carried no ``field_sources``
 #: entry of its own on the absorbed record.
 FOLD_SOURCE = "script:contact-record-fold"
+
+#: What a fold and the retirement after it write on the folded record.
+FOLD_STAMPS = frozenset(
+    {
+        pii.FOLDED_INTO_FIELD,
+        pii.RETIRED_AT_FIELD,
+        pii.RETIRED_REASON_FIELD,
+        pii.FOLD_UNDO_FIELD,
+    }
+)
 
 #: ``reason`` strings written to the retirement ledger.
 REASON_MERGE_FOLD = "merge-fold"
@@ -839,8 +850,46 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def sha_of_record(meta: Mapping[str, Any], body: str) -> str:
+    """A hash of all a folded record says, without what a fold and its undo write on it."""
+    own = {name: value for name, value in meta.items() if name not in FOLD_STAMPS}
+    return _sha(json.dumps([own, body.strip()], sort_keys=True, default=str))
+
+
+def sha_of_marks(meta: Mapping[str, Any]) -> str:
+    """A hash of the do-not-email mark of a record, with the fields beside it."""
+    marks = {k: v for k, v in meta.items() if str(k).startswith(pii.DO_NOT_EMAIL_FIELD)}
+    return _sha(json.dumps(marks, sort_keys=True, default=str))
+
+
+def sha_about(meta: Mapping[str, Any], folded: Mapping[str, Any]) -> str:
+    """A hash of all the record *meta* says about the addresses and numbers of *folded*: where
+    it lists them, as written, where they are from, and the facts about them."""
+    keys = _identifier_keys(folded)
+    for name in _PER_IDENTIFIER_FACT_FIELDS:
+        keys |= {_fact_identifier(entry) for entry in _fact_entries(folded, name)}
+    for name in FOLD_FIELDS:
+        keys |= {_value_key(name, value) for value in _field_values(folded, name)}
+    sources = meta.get("field_sources")
+    said: list[Any] = []
+    for name in FOLD_FIELDS:
+        said += [[name, v] for v in _field_values(meta, name) if _value_key(name, v) in keys]
+        entries = sources.get(name) if isinstance(sources, Mapping) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, Mapping) and _value_key(name, entry.get("value", "")) in keys:
+                said.append([name, entry])
+    for name in _PER_IDENTIFIER_FACT_FIELDS:
+        said += [[name, e] for e in _fact_entries(meta, name) if _fact_identifier(e) in keys]
+    return _sha(json.dumps(sorted(json.dumps(s, sort_keys=True, default=str) for s in said)))
+
+
 def _notes_for(
-    prior: list[dict[str, Any]], plan: _CanonicalPlan, into: str, view: DirView
+    prior: list[dict[str, Any]],
+    plan: _CanonicalPlan,
+    into: str,
+    view: DirView,
+    absorbed: Mapping[str, Any],
+    absorbed_body: str,
 ) -> list[dict[str, Any]]:
     """The notes the absorbed record gets before *plan* is written.
 
@@ -867,7 +916,9 @@ def _notes_for(
         "at": now_iso(),
         "before": found,
         "after": _sha(plan.text if plan.changed else plan.before),
-        "marked": pii.do_not_email_state(meta).marked,
+        "folded": sha_of_record(absorbed, absorbed_body),
+        "about": sha_about(plan.merged, absorbed),
+        "marks": sha_of_marks(plan.merged),
         "fields": _change(before, after)["in"] if plan.changed else {},
         "text": plan.added_text,
         "minted": plan.minted,
@@ -1070,7 +1121,9 @@ def fold_contact_record(
         if dry_run:
             break
         # Written first, so that a fold stopped after the next write can be taken back too.
-        notes = _notes_for(prior, plan, canonical_uid, dir_view(root))
+        notes = _notes_for(
+            prior, plan, canonical_uid, dir_view(root), absorbed_meta, absorbed_body
+        )
         if notes != written:
             view, name = _record_view(dir_view(root), absorbed_path)
             there = absorbed_meta.get(pii.FOLD_UNDO_FIELD)

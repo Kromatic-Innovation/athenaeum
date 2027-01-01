@@ -39,6 +39,12 @@ MERGE_PROVENANCE_VERSION = 2
 #: The ``write_kind`` of a row that says pages were taken back out of a merge (athenaeum#4558).
 WRITE_KIND_UNFOLD = "unfold"
 
+#: The ``write_kind`` of a row that says contact records were folded with a merge, of the
+#: people in its ``page_uids`` (athenaeum#4558). Like the one above, it is no merge.
+WRITE_KIND_CONTACTS = "contact-records"
+
+NO_MERGE_KINDS = frozenset({WRITE_KIND_UNFOLD, WRITE_KIND_CONTACTS})
+
 #: Sidecar filename, alongside ``_pending_merges.md`` under ``wiki/``.
 MERGE_PROVENANCE_FILENAME = "_merge_provenance.jsonl"
 

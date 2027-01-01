@@ -928,63 +928,64 @@ def _contacts_place(store: storage.StorageFacade) -> storage.Destination | None:
     return resolve_contacts_destination(store, storage.root_config(store))
 
 
-def undo_contacts(
-    store: storage.StorageFacade,
-    page: Path,
-    canonical_path: Path,
-    record: dict[str, Any],
-    *,
-    apply: bool,
-) -> dict[str, Any]:
-    """Take the contact records of *page* back out of those of the page it was folded into.
+def _folded_by_ledger(wiki_dir: Path) -> set[str]:
+    """The uids of the people whose contact records were folded with a merge."""
+    return {
+        str(entry.get("uid") or "")
+        for row in merge_provenance.read_merge_provenance(wiki_dir)
+        if row.get("write_kind") == merge_provenance.WRITE_KIND_CONTACTS
+        for entry in row.get("page_uids") or []
+        if isinstance(entry, dict)
+    }
 
-    ``{}`` when there are none, ``{"restored": names}``, or ``{"left": why, "files": names}``
-    when nothing was changed. A failure is told and does not stop the unfold.
+
+def undo_contacts(
+    store: storage.StorageFacade, wiki_dir: Path, page: Path, *, apply: bool
+) -> dict[str, Any]:
+    """Take the contact records of the live *page* back out of those they are folded into.
+
+    Which ones is read from the ledger and the files of the private folder, not from the other
+    page, so it goes on after a stop or a refusal whatever became of that page. ``{}`` when
+    there are none, else ``restored`` with the names, or ``left`` with the reason and ``files``.
+    A failure is told and does not stop the unfold.
     """
-    from athenaeum.contact_record_undo import undo_contact_fold
+    from athenaeum.contact_record_undo import undo_contact_folds
 
     try:
-        uid, into = (
-            str(parse_frontmatter(_read_text_versioned(path)[0])[0].get("uid") or "").strip()
-            for path in (page, canonical_path)
-        )
-        place = _contacts_place(store)
-        if place is None:
+        meta, _ = parse_frontmatter(_read_text_versioned(page)[0])
+        uid, place = str(meta.get("uid") or "").strip(), _contacts_place(store)
+        if place is None or not uid:
             return {}
-        done = undo_contact_fold(place, uid, into, since=str(record.get("ts") or ""), apply=apply)
+        known = uid in _folded_by_ledger(wiki_dir)
+        done = undo_contact_folds(place, uid, known=known, apply=apply)
     except (*_READ_ERRORS, ValueError, ConflictError) as exc:
         log.warning("contact records of an unfolded page: %s: %s", type(exc).__name__, exc)
         return {"left": f"they cannot be read ({type(exc).__name__}, see the log)"}
+    out: dict[str, Any] = {"restored": done.restored} if done.restored else {}
+    if done.both_marked:
+        out["mark_on_both"] = True
     if done.left:
-        stopped = {"stopped": True} if done.stopped else {}
-        return {"left": done.left, "files": done.files, **stopped}
-    return {"restored": done.restored} if done.restored else {}
+        out |= {"left": done.left, "files": done.files}
+        out |= {"stopped": True} if done.stopped else {}
+    return out
 
 
-def resume_contacts(
-    store: storage.StorageFacade, wiki_dir: Path, page: Path, *, apply: bool
-) -> dict[str, Any]:
-    """:func:`undo_contacts` for a *page* that an earlier unfold made live; ``{}`` when its last
-    merge was not unfolded, or nothing is left to do."""
-    for row in reversed(merge_provenance.read_merge_provenance(wiki_dir)):
-        if row.get("write_kind") != merge_provenance.WRITE_KIND_UNFOLD:
-            continue
-        if not any(_source_matches(str(raw), store, page) for raw in row.get("unfolded") or []):
-            continue
-        slug = str(row.get("canonical_slug") or "")
-        record, canonical = find_fold_record(store, page, slug), _path_for_slug(store, slug)
-        if record is None or canonical is None:
-            return {}
-        return undo_contacts(store, page, canonical, record, apply=apply)
-    return {}
+def waiting_contact_records(
+    store: storage.StorageFacade, wiki_dir: Path, page: str
+) -> list[str]:
+    """The names of the folded contact records of the person whose uid or page name is *page*."""
+    from athenaeum.contact_record_undo import folded_records_of
 
-
-def waiting_contact_records(store: storage.StorageFacade, page: str) -> list[str]:
-    """The names of the retired contact records of the person whose page is called *page*."""
-    from athenaeum.contact_record_undo import retired_records_of
-
-    place = _contacts_place(store)
-    return [] if place is None else retired_records_of(place, Path(page).name.removesuffix(".md"))
+    place, name = _contacts_place(store), Path(page).name.removesuffix(".md")
+    if place is None:
+        return []
+    uids = {name} | {
+        str(entry.get("uid") or "")
+        for row in merge_provenance.read_merge_provenance(wiki_dir)
+        for entry in row.get("page_uids") or []
+        if isinstance(entry, dict) and entry.get("page") == name
+    }
+    return [found for uid in sorted(uids - {""}) for found in folded_records_of(place, uid)]
 
 
 # ---------------------------------------------------------------------------
@@ -1103,7 +1104,7 @@ def unfold_page(
         # Other pages of the same merge that are not restored yet (athenaeum#4362).
         if others := _unfolded_slugs(record, dir_view(canonical_path.parent))[1]:
             details["still_folded"] = others
-        if contacts := undo_contacts(store, tombstone_path, canonical_path, record, apply=True):
+        if contacts := undo_contacts(store, canonical_path.parent, tombstone_path, apply=True):
             details["contact_records"] = contacts
         _record_unfold_outcome(cache_dir, direct=True)
         return UnfoldResult(

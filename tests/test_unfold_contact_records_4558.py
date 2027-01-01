@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ import pytest
 from athenaeum import pii
 from athenaeum.cli import main
 from athenaeum.contact_record_check import check_marks
-from athenaeum.contact_record_undo import undo_contact_fold
+from athenaeum.contact_record_undo import undo_contact_folds
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import ConflictError, DirView, load_config
 from tests.privacy_support import MAPPED, opened, page, seed
@@ -182,15 +183,49 @@ def test_a_mark_that_was_changed_since(root: Path, now: Any) -> None:
     assert fields(hers)["do_not_email"] == MARK and fields(his).get("do_not_email") == now
 
 
-def test_a_bounce_from_after_the_fold_goes_with_the_address(root: Path) -> None:
-    hers = record(root, "ada.md", ADA, emails=[HERS])
+def test_a_bare_mark_that_may_be_about_either_stays_on_both(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hers = record(root, "ada.md", ADA, emails=[HERS], do_not_email=True)
     his = record(root, "joe.md", JOE, emails=[HIS])
     merge(root, PAGES[ADA], PAGES[JOE])
-    his_end = {"identifier": HIS, "valid_until": "2021-01-01"}
-    edit(his, identifier_validity=[*ENDED, his_end])
+    edit(his, do_not_email=True, do_not_email_reason="he asked")
+    capsys.readouterr()
     assert unfold(root, ADA) == 0
-    assert fields(hers)["identifier_validity"] == ENDED
-    assert fields(his)["identifier_validity"] == [his_end]
+    assert fields(hers)["do_not_email"] is fields(his)["do_not_email"] is True
+    assert "on the records of both" in capsys.readouterr().out
+
+
+def test_a_bare_mark_on_an_untouched_record_goes_back(root: Path) -> None:
+    record(root, "ada.md", ADA, emails=[HERS], do_not_email=True)
+    his = record(root, "joe.md", JOE, emails=[HIS])
+    merge(root, PAGES[ADA], PAGES[JOE])
+    assert unfold(root, ADA) == 0 and "do_not_email" not in fields(his)
+
+
+@pytest.mark.parametrize("address_taken_off", [False, True])
+@pytest.mark.parametrize("name", ["identifier_validity", "contact_classification"])
+def test_an_older_fact_of_his_does_not_take_the_place_of_hers(
+    root: Path, name: str, address_taken_off: bool
+) -> None:
+    """He had an open entry, or a weaker class, for her address."""
+    hers, his = (
+        ({"valid_until": "2020-01-01"}, {"valid_until": None})
+        if name == "identifier_validity"
+        else ({"usage_class": "observed"}, {"usage_class": "provider"})
+    )
+    record(root, "ada.md", ADA, emails=[HERS], **{name: [{"identifier": HERS, **hers}]})
+    mails = [HIS, HERS] if address_taken_off else [HIS]
+    joe = record(root, "joe.md", JOE, emails=mails, **{name: [{"identifier": HERS, **his}]})
+    before = {name: says(text) for name, text in vault(root).items()}
+    merge(root, PAGES[ADA], PAGES[JOE])
+    if address_taken_off:
+        edit(joe, emails=[HIS])
+        folded = vault(root)
+        assert unfold(root, ADA) == 1 and vault(root) == folded
+        edit(joe, emails=mails)
+    assert unfold(root, ADA) == 0
+    assert {name: says(text) for name, text in vault(root).items()} == before
 
 
 # --- it cannot tell ---
@@ -229,7 +264,52 @@ def _note_damaged(root: Path) -> None:
     edit(root / "vault" / "ada.md.retired", fold_undo=[{"into": JOE, "record": "joe.md"}])
 
 
-CHANGES = [_no_note, _field_changed, _text_changed, _gone, _broken, _his_broken, _note_damaged]
+def _bounced_since(root: Path) -> None:
+    edit(root / "vault" / "joe.md", identifier_validity=[{**ENDED[0], "valid_until": "2021-01-01"}])
+
+
+def _shared_bounced_since(root: Path) -> None:
+    path = root / "vault" / "joe.md"
+    more = {"identifier": SHARED, "valid_until": "2021-01-01"}
+    edit(path, identifier_validity=[*fields(path)["identifier_validity"], more])
+
+
+def _address_gone(root: Path) -> None:
+    edit(root / "vault" / "joe.md", emails=[HIS, SHARED])
+
+
+def _address_written_another_way(root: Path) -> None:
+    edit(root / "vault" / "joe.md", emails=[HIS, HERS.title(), SHARED])
+
+
+def _address_in_another_field(root: Path) -> None:
+    edit(root / "vault" / "joe.md", former_emails=[HERS])
+
+
+def _words_added_to_her_text(root: Path) -> None:
+    path = root / "vault" / "joe.md"
+    path.write_text(path.read_text(encoding="utf-8").rstrip() + " Not before noon.\n")
+
+
+def _her_fields_cut(root: Path) -> None:
+    edit(root / "vault" / "ada.md.retired", sections=None, role=None)
+
+
+def _her_end_cut(root: Path) -> None:
+    edit(root / "vault" / "ada.md.retired", identifier_validity=None)
+
+
+def _her_text_cut(root: Path) -> None:
+    path = root / "vault" / "ada.md.retired"
+    path.write_text(path.read_text(encoding="utf-8").replace("By hand.", ""), encoding="utf-8")
+
+
+CHANGES = [
+    _no_note, _field_changed, _text_changed, _gone, _broken, _his_broken, _note_damaged,
+    _bounced_since, _shared_bounced_since, _address_gone, _address_written_another_way,
+    _address_in_another_field, _words_added_to_her_text, _her_fields_cut, _her_end_cut,
+    _her_text_cut,
+]  # fmt: skip
 
 
 @pytest.mark.parametrize("change", CHANGES)
@@ -249,6 +329,99 @@ def test_when_it_cannot_tell_it_changes_no_record_and_names_them(
         assert is_live(root, ADA) and vault(root) == before
         assert "ada.md.retired" in said and "contact record" in said
         assert not any(value in said for value in (HERS, HIS, SHARED))
+
+
+def _file_away(root: Path) -> None:
+    (root / "vault" / "ada.md.retired").rename(root / "vault" / "old.bak")
+
+
+def _folder_away(root: Path) -> None:
+    (root / "vault").rename(root / "away")
+
+
+@pytest.mark.parametrize(
+    ("away", "named"), [(_file_away, "ada.md.retired"), (_folder_away, "folder")]
+)
+def test_a_folded_record_that_is_missing_is_said_each_time(
+    root: Path, capsys: pytest.CaptureFixture[str], away: Any, named: str
+) -> None:
+    record(root, "ada.md", ADA, **ALL)
+    record(root, "joe.md", JOE, emails=[HIS])
+    before = {name: says(text) for name, text in vault(root).items()}
+    merge(root, PAGES[ADA], PAGES[JOE])
+    away(root)
+    for _ in range(2):
+        capsys.readouterr()
+        assert unfold(root, ADA) == 1
+        read = capsys.readouterr()
+        assert named in read.out + read.err
+    if away is _folder_away:
+        shutil.rmtree(root / "vault", ignore_errors=True)
+        (root / "away").rename(root / "vault")
+    else:
+        (root / "vault" / "old.bak").rename(root / "vault" / "ada.md.retired")
+    assert unfold(root, ADA) == 0
+    assert {name: says(text) for name, text in vault(root).items()} == before
+
+
+def test_what_was_settled_by_hand_is_not_asked_about_again(root: Path) -> None:
+    """The way the guide gives."""
+    record(root, "ada.md", ADA, **ALL)
+    record(root, "joe.md", JOE, emails=[HIS])
+    merge(root, PAGES[ADA], PAGES[JOE])
+    _bounced_since(root)
+    assert unfold(root, ADA) == 1
+    hers = (root / "vault" / "ada.md.retired").rename(root / "vault" / "ada.md")
+    edit(hers, folded_into=None, retired_at=None, retired_reason=None, fold_undo=None)
+    settled = vault(root)
+    assert unfold(root, ADA) == 2 and vault(root) == settled
+
+
+def _his_page_renamed(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / "wiki" / PAGES[JOE]).rename(root / "wiki" / f"{JOE}-joseph-brown.md")
+
+
+def _his_page_deleted(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / "wiki" / PAGES[JOE]).unlink()
+
+
+def _merged_on(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    merge(root, PAGES[ADA], PAGES[BOB])
+
+
+@pytest.mark.parametrize("change", [_his_page_renamed, _his_page_deleted, _merged_on, _moved_whole])
+def test_what_waits_is_found_whatever_became_of_the_pages(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: Any
+) -> None:
+    record(root, "ada.md", ADA, **ALL)
+    record(root, "joe.md", JOE, emails=[HIS])
+    before = {name: says(text) for name, text in vault(root).items()}
+    merge(root, PAGES[ADA], PAGES[JOE])
+    _field_changed(root)
+    assert unfold(root, ADA) == 1
+    edit(root / "vault" / "joe.md", role="chair")
+    change(root, monkeypatch)
+    capsys.readouterr()
+    if change is _moved_whole:  # not a page of the wiki any more: it is named
+        assert unfold(root, ADA) == 1 and "ada.md.retired" in capsys.readouterr().err
+        return
+    assert unfold(root, ADA) == 0
+    assert {name: says(text) for name, text in vault(root).items()} == before
+
+
+def test_a_record_left_by_an_older_version_is_named(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It undid the pages only, and then the two were merged and undone again."""
+    record(root, "ada.md", ADA, **ALL)
+    record(root, "joe.md", JOE, emails=[HIS])
+    merge(root, PAGES[ADA], PAGES[JOE])
+    _no_note(root)
+    unfold(root, ADA)
+    merge(root, PAGES[ADA], PAGES[JOE])
+    capsys.readouterr()
+    assert unfold(root, ADA) == 1
+    assert "ada.md.retired" in capsys.readouterr().err
 
 
 def test_after_what_was_in_the_way_is_settled_it_goes_on(root: Path) -> None:
@@ -309,10 +482,10 @@ def test_what_a_person_who_is_still_folded_says_too_is_not_taken_off(
     merge(root, PAGES[ADA], PAGES[JOE])
     merge(root, PAGES[BOB], PAGES[JOE])
     folded = vault(root)
-    first = undo_contact_fold(root / "vault", ADA, JOE, since="", apply=True)
+    first = undo_contact_folds(root / "vault", ADA, apply=True)
     assert first.left and "bob.md.retired" in first.left and vault(root) == folded
     for uid in (BOB, ADA):
-        done = undo_contact_fold(root / "vault", uid, JOE, since="", apply=True)
+        done = undo_contact_folds(root / "vault", uid, apply=True)
         assert done.restored and not done.left
     assert {name: says(text) for name, text in vault(root).items()} == before
 
@@ -324,22 +497,27 @@ def test_only_the_records_of_the_one_taken_back_return(root: Path, first: str) -
     his = record(root, "joe.md", JOE, "His.\n", emails=[HIS])
     merge(root, PAGES[ADA], PAGES[JOE])
     merge(root, PAGES[BOB], PAGES[JOE])
-    assert undo_contact_fold(root / "vault", first, JOE, since="", apply=True).restored
+    assert undo_contact_folds(root / "vault", first, apply=True).restored
     left = fields(his)
     assert set(left["emails"]) == {HIS, BOBS if first == ADA else HERS}
     assert ("do_not_email" in left) is (first == BOB)
     assert ("Bobs." in his.read_text(encoding="utf-8")) is (first == ADA)
 
 
+@pytest.mark.parametrize("facts", [False, True])
 @pytest.mark.parametrize("first", [ADA, BOB])
-def test_two_pages_of_one_merge_do_not_wait_for_each_other(root: Path, first: str) -> None:
-    """Both have the same fields, with something else in them."""
+def test_two_pages_of_one_merge_do_not_wait_for_each_other(
+    root: Path, first: str, facts: bool
+) -> None:
+    """Both have the same fields, with something else in them. With a fact about one address,
+    the one who was folded in first waits for the other."""
     from athenaeum.merge_resolution import resolve_merge
     from athenaeum.pending_merges import parse_pending_merges
 
     def more(tag: str, usage: str) -> dict[str, Any]:
-        facts = [{"identifier": SHARED, "usage_class": usage}]
-        return {"tags": [tag], "sections": {"notes": {tag: tag}}, "contact_classification": facts}
+        uses = [{"identifier": SHARED, "usage_class": usage}]
+        also = {"contact_classification": uses} if facts else {}
+        return {"tags": [tag], "sections": {"notes": {tag: tag}}, **also}
 
     record(root, "ada.md", ADA, "Hers.\n", emails=[HERS], **more("b", "observed"))
     record(root, "bob.md", BOB, "Bobs.\n", emails=[BOBS], **more("c", "provider"))
@@ -352,7 +530,36 @@ def test_two_pages_of_one_merge_do_not_wait_for_each_other(root: Path, first: st
     with opened(root) as store:
         (waits,) = [m for m in parse_pending_merges(queue) if not m.resolved]
         assert resolve_merge(queue, waits.id, "approve", store=store)["ok"]
-    assert unfold(root, first) == 0 and unfold(root, BOB if first == ADA else ADA) == 0
+    waits = facts and first == ADA
+    assert unfold(root, first) == (1 if waits else 0)
+    assert unfold(root, BOB if first == ADA else ADA) == 0
+    assert not waits or unfold(root, first) == 0
+    assert {name: says(text) for name, text in vault(root).items()} == before
+
+
+@pytest.mark.parametrize("same_second", [False, True])
+@pytest.mark.parametrize("joe_has_it", [False, True])
+def test_two_ends_of_one_address_go_back_to_their_own(
+    root: Path, monkeypatch: pytest.MonkeyPatch, same_second: bool, joe_has_it: bool
+) -> None:
+    from athenaeum import contact_record_fold
+
+    if same_second:
+        for module in (contact_record_fold, pii):
+            monkeypatch.setattr(module, "now_iso", lambda *_: "2027-01-01T00:00:00Z")
+    for name, uid, mail, end in (
+        ("ada.md", ADA, HERS, "2090-01-01"),
+        ("bob.md", BOB, BOBS, "2012-01-01"),
+    ):
+        ends = [{"identifier": SHARED, "valid_until": end}]
+        record(root, name, uid, emails=[mail, SHARED], identifier_validity=ends)
+    record(root, "joe.md", JOE, emails=[HIS, SHARED] if joe_has_it else [HIS])
+    before = {name: says(text) for name, text in vault(root).items()}
+    merge(root, PAGES[ADA], PAGES[JOE])
+    merge(root, PAGES[BOB], PAGES[JOE])
+    done = [undo_contact_folds(root / "vault", uid, apply=True) for uid in (ADA, BOB, ADA)]
+    assert done[0].left and not done[0].restored
+    assert done[1].restored and done[2].restored and not done[1].left + done[2].left
     assert {name: says(text) for name, text in vault(root).items()} == before
 
 
@@ -416,7 +623,7 @@ def marked_and_kept(root: Path) -> None:
     assert any(pii.do_not_email_state(meta).marked for meta in live)
 
 
-@pytest.mark.parametrize("number", range(1, 8))
+@pytest.mark.parametrize("number", range(1, 7))
 @pytest.mark.parametrize("fresh", [False, True], ids=["onto-a-record", "onto-a-new-one"])
 def test_a_stop_in_the_undo_is_finished_by_running_again(
     root: Path, number: int, fresh: bool
@@ -428,10 +635,6 @@ def test_a_stop_in_the_undo_is_finished_by_running_again(
         record(root, "bob.md", BOB, "His.\n", emails=[HIS])
     before = {name: says(text) for name, text in vault(root).items()}
     merge(root, PAGES[ADA], PAGES[JOE])
-    edit(root / "vault" / (f"{JOE}.md" if fresh else "joe.md"), identifier_validity=[
-        {"identifier": HERS, "valid_until": "2020-02-02"}
-    ])  # fmt: skip
-    before["ada.md"][0]["identifier_validity"] = [{"identifier": HERS, "valid_until": "2020-02-02"}]
     with pytest.MonkeyPatch.context() as patch:
         stop_at(patch, root, number)
         try:
@@ -439,7 +642,7 @@ def test_a_stop_in_the_undo_is_finished_by_running_again(
             stopped = False
         except Stopped:
             stopped = True
-    assert stopped is (number <= (6 if fresh else 4))  # every change was stopped at once
+    assert stopped is (number <= (5 if fresh else 3))  # every change was stopped at once
     marked_and_kept(root)
     assert unfold(root, ADA) in (0, 2)
     after = {name: says(text) for name, text in vault(root).items() if name.endswith(".md")}

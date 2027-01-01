@@ -69,7 +69,7 @@ from athenaeum._cli_shared import (
     exit_when_compile_disabled,
 )
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.merge_provenance import WRITE_KIND_UNFOLD, read_merge_provenance
+from athenaeum.merge_provenance import NO_MERGE_KINDS, read_merge_provenance
 from athenaeum.models import match_frontmatter
 from athenaeum.pending_merges import (
     _universal_newlines,
@@ -1284,7 +1284,7 @@ def _cmd_provenance(args: argparse.Namespace) -> int:
         canonical_slug=getattr(args, "canonical_slug", None),
         merge_id=merge_id,
     )
-    records = [r for r in records if r.get("write_kind") != WRITE_KIND_UNFOLD]
+    records = [r for r in records if r.get("write_kind") not in NO_MERGE_KINDS]
     if args.json:
         sys.stdout.write(json.dumps(records) + "\n")
         return 0
@@ -1345,7 +1345,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 f"{', '.join(names)} there: copy it over the page beside it to have the page whole "
                 "again"
             )
-            if waiting := unfold.waiting_contact_records(store, args.page):
+            if waiting := unfold.waiting_contact_records(store, wiki_root, args.page):
                 msg += (
                     ". The contact records that were folded with it are left as they are, too: "
                     + ", ".join(waiting)
@@ -1356,7 +1356,9 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 1,
             )
         msg = f"{args.page!r} is not an existing wiki page under {wiki_root}"
-        return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
+        if waiting := unfold.waiting_contact_records(store, wiki_root, args.page):
+            msg += f". Contact records of this person are still folded: {', '.join(waiting)}"
+        return _emit({"ok": False, "error": msg}, f"error: {msg}", 1 if waiting else 2)
 
     try:
         meta, _body = parse_frontmatter(read_file_text(path))
@@ -1380,8 +1382,8 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             plan = "restore directly" if direct else f"queue a proposal ({reason})"
             if direct and is_body_stripped(meta, _body):
                 plan += " (the body comes back from the undo area, within the undo window)"
-            if direct and record is not None and canonical_path is not None:
-                contacts = unfold.undo_contacts(store, path, canonical_path, record, apply=False)
+            if direct:
+                contacts = unfold.undo_contacts(store, wiki_root, path, apply=False)
                 plan += _contacts_said(contacts, would=True)
             return _emit(
                 {"ok": True, "kind": kind, "page": path.name, "applied": False, "plan": plan},
@@ -1451,7 +1453,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             if isinstance(lock, int):
                 return lock
         try:
-            contacts = unfold.resume_contacts(store, wiki_root, path, apply=apply)
+            contacts = unfold.undo_contacts(store, wiki_root, path, apply=apply)
         finally:
             if lock is not None:
                 lock.release()
@@ -1512,18 +1514,24 @@ def _contacts_left(contacts: dict[str, Any]) -> str:
             f"the contact records were taken back only in part ({contacts['left']}, see the log). "
             f"Nothing is lost: run the command again. It is about: {files}"
         )
-    return f"no contact record was changed: {contacts['left']}" + (
+    return f"these contact records were not changed: {contacts['left']}" + (
         f". Look at these files beside the contact records: {files}" if files else ""
     )
 
 
 def _contacts_said(contacts: dict[str, Any], *, would: bool = False) -> str:
     """What is said of the contact records of an unfolded page (athenaeum#4558)."""
-    if contacts.get("left"):
-        return f"\nnot done: {_contacts_left(contacts)}"
+    said = ""
     if names := contacts.get("restored"):
-        return f"\ncontact records {'to restore' if would else 'restored'}: {', '.join(names)}"
-    return ""
+        said = f"\ncontact records {'to restore' if would else 'restored'}: {', '.join(names)}"
+    if contacts.get("mark_on_both"):
+        said += (
+            "\nthe do-not-email mark is on the records of both people, because nothing says whose "
+            "it is: take it off the one it is not about"
+        )
+    if contacts.get("left"):
+        said += f"\nnot done: {_contacts_left(contacts)}"
+    return said
 
 
 def _taken_back_lines(name: str, taken: dict[str, Any]) -> list[str]:
