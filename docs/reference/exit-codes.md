@@ -392,6 +392,12 @@ A run that is cut short still exits `75` or `3`, as without this fault.
 `athenaeum decisions list` names the first. `athenaeum decisions scrub-pii` refuses, with exit code
 `1`. An empty file is an empty queue.
 
+## A folder that is no store
+
+A command whose `--path` (or `--knowledge-root`) does not exist, or has none of `wiki/`, `raw/` and
+`athenaeum.yaml`, says so on stderr, does nothing and exits `1` (athenaeum#4566). Commands that need
+no store are not asked, such as `init`, `doctor`, `status`, `spend` and `schedule`.
+
 ## `athenaeum entity`
 
 A separate command family from `run()`'s cascade above — its own small

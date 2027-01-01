@@ -231,7 +231,7 @@ def test_invalid_declaration_is_refused(tmp_path, capsys) -> None:
 
 def test_no_declared_store_exits_zero(tmp_path, capsys) -> None:
     kr = tmp_path / "kr"
-    kr.mkdir()
+    (kr / "wiki").mkdir(parents=True)
     code, report = _run(kr, capsys)
     assert code == 0 and report["stores"] == []
 

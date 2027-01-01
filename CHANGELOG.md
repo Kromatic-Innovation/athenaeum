@@ -136,6 +136,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   checks, and says on stderr which check comes next when one may take long. Every command reads the
   break-glass grants again only when they changed; each read under one is still logged
   (athenaeum#4575).
+- A command given a `--path` that does not exist, or that is no store, says so and exits 1. Many
+  printed an all-clear such as "0 values to withhold" and exited 0, and some made files there
+  (athenaeum#4566).
+- `athenaeum doctor` no longer counts pages without frontmatter, such as the files `athenaeum init`
+  puts in `wiki/_schema/`, as contact records that could not be read (athenaeum#4567).
+- The `raw_values_in_history` row of `athenaeum doctor` follows every link in `raw/` as it was
+  committed. It said `ok` without a look when the link on the disk was another one, was inside
+  `raw/`, or was spelled otherwise, and it called a loop a link out of the repository
+  (athenaeum#4522).
 - A page or note whose frontmatter is not valid YAML no longer counts as private when one plain
   `type:` line says what it is. Any doubt about the type keeps it private. `athenaeum doctor` counts
   the files whose frontmatter cannot be read, pages among them only when a private type is set, and
