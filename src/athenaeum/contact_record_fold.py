@@ -835,7 +835,8 @@ def _change(before: Any, after: Any) -> dict[str, Any]:
     items, or what it ``was`` and is ``now``. :mod:`athenaeum.contact_record_undo` reads it."""
     if isinstance(after, Mapping) and (before is None or isinstance(before, Mapping)):
         there = before or {}
-        names = [name for name in {**there, **after} if there.get(name) != after.get(name)]
+        every = {**there, **after}
+        names = [n for n in every if n not in there or there[n] != after.get(n)]
         return {"in": {name: _change(there.get(name), after.get(name)) for name in names}}
     if isinstance(after, list):
         had = before if isinstance(before, list) else [] if before is None else [before]

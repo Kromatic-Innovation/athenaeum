@@ -129,6 +129,15 @@ def test_a_record_that_was_made_for_the_fold_goes_with_it(root: Path) -> None:
     assert HERS not in vault(root)[f"{JOE}.md.retired"]
 
 
+def test_an_empty_field_the_fold_added_goes_with_it(root: Path) -> None:
+    record(root, "ada.md", ADA, emails=[HERS], role=None)
+    his = record(root, "joe.md", JOE, emails=[HIS])
+    merge(root, PAGES[ADA], PAGES[JOE])
+    assert "role" in fields(his)
+    assert unfold(root, ADA) == 0
+    assert "role" not in fields(his)
+
+
 def test_every_record_of_the_person_comes_back(root: Path) -> None:
     record(root, "ada.md", ADA, "One.\n", emails=[HERS])
     record(root, "ada-work.md", ADA, "Two.\n", emails=[SHARED], do_not_email=MARK)
