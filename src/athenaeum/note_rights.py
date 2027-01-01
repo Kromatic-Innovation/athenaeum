@@ -31,12 +31,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ALL_RIGHTS",
+    "ANSWERED_NOTES",
     "HTTP_NOTES",
     "KEPT_WHERE",
     "NOT_LOOKED_UP",
     "OPT_OUT",
     "OTHER_TEXT",
     "SEEN_AFTERWARDS",
+    "SEVERAL",
     "NoteRights",
     "question_answered_by",
     "note_text",
@@ -55,10 +57,12 @@ KEPT_WHERE = "it goes to the page of the person who has the address"
 SEEN_AFTERWARDS = "Whoever wrote the note can then see it there, and so whose the address is. "
 #: How such a question starts when the note says that somebody is not to be emailed.
 OPT_OUT = "Somebody asks not to be emailed. "
+#: What such a question says, after their number, when the note names several addresses.
+SEVERAL = "email addresses, and the request may not be about all of them"
 #: What such a question says when the note has more in it than the request.
 OTHER_TEXT = "The note has other text too, and no answer here takes that up"
 #: The folder of what an answered question put back into intake.
-_ANSWERED = "question-answers"
+ANSWERED_NOTES = "question-answers"
 _REMOTE_SOURCE = re.compile(r"remote:")
 
 
@@ -87,7 +91,7 @@ def rights_of(raw: RawFile | None) -> NoteRights:
         return _NONE  # nobody has read whose it is, and no page takes it
     meta, _ = parse_frontmatter(text)
     label = read_label(text, jsonl=raw.path.suffix.lower() == ".jsonl") or {}
-    if raw.source == _ANSWERED:
+    if raw.source == ANSWERED_NOTES:
         # A person's answer decides what the statement in it may do. An agent's does not.
         origin = str(meta.get("original_source") or "")
         by_agent = str(meta.get("answered_by") or "").startswith("agent:")
@@ -121,7 +125,7 @@ def where_the_rest_is(archive: Path, question_ids: Iterable[str]) -> str:
 
 def question_answered_by(raw: RawFile) -> str:
     """The id of the question a person's answer put the statement of *raw* back for."""
-    if raw.source != _ANSWERED or not rights_of(raw).may_read():
+    if raw.source != ANSWERED_NOTES or not rights_of(raw).may_read():
         return ""
     return str(parse_frontmatter(raw.content)[0].get("pending_question_id") or "")
 

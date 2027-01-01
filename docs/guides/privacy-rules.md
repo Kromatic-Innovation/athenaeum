@@ -707,6 +707,12 @@ on that page, and so whose the address is.**
   first in the digest, one at a time. `keep it` marks that person's page `do_not_email`, with
   the reason and the date. When nobody has the address, answer with the name of the person's
   page.
+- A note that asks this and names several addresses is one question too, whoever wrote it. It
+  says how many addresses there are, and the listing says whose they are, in the order of the
+  note. The request may not be about all of them ("Do not email Ann, write to Bob instead"), so
+  `keep it` marks nobody: answer with the name of the page of each person who is not to be
+  emailed, one name on a line. When one of the names is not a page, no page is marked and the
+  question stays. Only requests in English are recognised.
 - Such an answer takes up the request alone. When the note has other text, the question says
   so, and the reply to your answer names the file that keeps the note,
   `wiki/_pending_questions_archive.md`. To file the rest, save it as a new note of your own,

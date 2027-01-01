@@ -1542,6 +1542,18 @@ _DO_NOT_EMAIL_OPTOUT_RE = re.compile(
 
 
 @dataclass(frozen=True)
+class DoNotEmailRequest:
+    """A request not to be emailed, with every address the text names, each once.
+
+    Which of several the request is about is not decided ("Do not email Ann, write to Bob
+    instead"). ``reason`` is the sentence with the request, as in :class:`DoNotEmailFact`.
+    """
+
+    addresses: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
 class DoNotEmailFact:
     """A do-not-email fact recognized in ordinary free-text raw intake.
 
@@ -1553,6 +1565,20 @@ class DoNotEmailFact:
 
     identifier: str
     reason: str
+
+
+def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
+    """The request not to be emailed in *text*, when it names an address; else ``None``.
+
+    An address written twice, also in another case, is one.
+    """
+    addresses: dict[str, str] = {}
+    for address in find_inline_emails(text or ""):
+        addresses.setdefault(address.lower(), address)
+    if not addresses:
+        return None
+    reason = _do_not_email_sentence(text)
+    return None if reason is None else DoNotEmailRequest(tuple(addresses.values()), reason)
 
 
 def detect_do_not_email_fact(text: str) -> DoNotEmailFact | None:
@@ -1581,12 +1607,17 @@ def detect_do_not_email_fact(text: str) -> DoNotEmailFact | None:
     be. The single-address and bounce-exclusion gates keep false positives
     rare without giving up on recall for the shapes this issue names.
     """
-    emails = find_inline_emails(text or "")
-    if len(emails) != 1:
+    request = find_do_not_email_request(text)
+    if request is None or len(request.addresses) != 1:
         return None
     if find_hard_bounce_code(text or "") is not None:
         # Deliverability, not consent — leave it to tier0_bounce_mark.
         return None
+    return DoNotEmailFact(identifier=request.addresses[0], reason=request.reason)
+
+
+def _do_not_email_sentence(text: str) -> str | None:
+    """The sentence of *text* that asks not to email somebody, or ``None``."""
     instruction_match = _DO_NOT_EMAIL_INSTRUCTION_RE.search(text or "")
     optout_match = _DO_NOT_EMAIL_OPTOUT_RE.search(text or "")
     if instruction_match is None and optout_match is None:
@@ -1611,7 +1642,7 @@ def detect_do_not_email_fact(text: str) -> DoNotEmailFact | None:
     reason = body[sentence_start:sentence_end].strip()
     if not reason:
         reason = next((line.strip() for line in body.splitlines() if line.strip()), "")
-    return DoNotEmailFact(identifier=emails[0], reason=reason)
+    return reason
 
 
 def default_bounce_record_path(contacts_root: Path, identifier: str) -> Path:

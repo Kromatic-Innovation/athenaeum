@@ -32,7 +32,7 @@ import yaml
 
 from athenaeum import contact_patterns, pii_attribution, queue_ids, storage
 from athenaeum.models import EscalationItem, parse_frontmatter
-from athenaeum.note_rights import NOT_LOOKED_UP, question_answered_by
+from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, SEVERAL, question_answered_by
 from athenaeum.pii import PII_ENTITY_CLASS
 from athenaeum.privacy_decide import Opened, Standing, deciding, masked_text, settle_text
 from athenaeum.privacy_rules import active_rules, awake_rules, default_rule, detect
@@ -532,15 +532,28 @@ def resolve_pointers(
 
 
 def address_owner(
-    question: str, store: storage.StorageFacade, *, location: str | None = None
+    question: str, store: storage.StorageFacade, *, location: str | None = None, note: str = ""
 ) -> str:
     """Whose the address is that *question* was asked about without looking it up
     (:mod:`athenaeum.note_rights`): the page's name and uid, ``"nobody"``, or ``""`` for any
     other question, and for a caller of *store* who may not read the address.
+
+    For a request not to be emailed that names several addresses, of each in *note*, the text
+    the question keeps.
     """
+    if question.startswith(OPT_OUT) and SEVERAL in question:
+        body = revealed(parse_frontmatter(note)[1], store)
+        addresses = dict.fromkeys(a.lower() for a in contact_patterns.find_inline_emails(body))
+        whose = [_whose(address, store, location) for address in addresses]
+        return f"in the order of the note: {'; '.join(whose)}" if whose else ""
     if NOT_LOOKED_UP not in question:
         return ""
-    found = _owner_of(question.partition(NOT_LOOKED_UP)[0], store, location)
+    return _whose(question.partition(NOT_LOOKED_UP)[0], store, location)
+
+
+def _whose(text: str, store: storage.StorageFacade, location: str | None) -> str:
+    """The name and uid of the page of the one address in *text*, ``"nobody"``, or ``""``."""
+    found = _owner_of(text, store, location)
     if found is None:
         return ""
     if not found.resolved or not found.uid:

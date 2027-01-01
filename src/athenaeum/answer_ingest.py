@@ -93,6 +93,7 @@ from athenaeum.note_rights import (
     NOT_LOOKED_UP,
     OPT_OUT,
     OTHER_TEXT,
+    SEVERAL,
     where_the_rest_is,
 )
 from athenaeum.page_labels import QUESTION_PREFIX
@@ -684,6 +685,8 @@ def _apply_opt_out(
     from athenaeum.pii import detect_do_not_email_fact
     from athenaeum.tier0_marks import mark_do_not_email
 
+    if SEVERAL in pq.question:
+        return _mark_the_named(pq, statement, answer_body, store, index, config)
     uid = _page_of_the_address(pq, answer_body, store, location)
     path = index.get_by_uid(uid) if index is not None and uid else None
     if index is not None and not uid and not pq.answered_by_agent:
@@ -718,6 +721,67 @@ def _apply_opt_out(
     if marked is None:
         return "held", "the page has no frontmatter to mark"
     return "marked", "the page is marked do_not_email" + ("" if marked[1] else ", as it was before")
+
+
+def _mark_the_named(
+    pq: PendingQuestion,
+    statement: str,
+    answer_body: str,
+    store: storage.StorageFacade,
+    index: "EntityIndex | None",
+    config: dict[str, Any] | None,
+) -> tuple[str, str]:
+    """Mark each page the answer names, for a request in a note with several addresses.
+
+    No page is marked while one of the names is unknown. The reason names the question and
+    not the sentence, which can name the others.
+    """
+    from athenaeum.models import parse_frontmatter
+    from athenaeum.tier0_marks import mark_do_not_email
+
+    def page_named(name: str) -> tuple[str, Path] | None:
+        for wanted in (name.strip(), name.strip().rstrip(".")):
+            entry = index.lookup(wanted) if index is not None and wanted else None
+            if entry is not None and entry.uid:
+                return entry.uid, entry.path
+        return None
+
+    found: dict[str, Path] = {}
+    unknown = 0
+    for line in filter(str.strip, answer_body.splitlines()):
+        said = line.strip().removeprefix("- ")
+        one = page_named(said)  # a name can have a comma or an "and" in it
+        parts = [one] if one else map(page_named, _BETWEEN_NAMES.split(said))
+        for page in parts:
+            if page is None:
+                unknown += 1
+            else:
+                found[page[0]] = page[1]
+    if pq.answered_by_agent or unknown or not found:
+        return "held", (
+            "no page was marked; answer with the name of the page of each person who asks not "
+            "to be emailed, one name on a line"
+        )
+    meta, _ = parse_frontmatter(statement)
+    for uid, path in found.items():
+        try:
+            marked = mark_do_not_email(
+                uid,
+                path,
+                reason=f"asked for in a note about several addresses (question {pq.id})",
+                observed_at=(meta or {}).get("observed_at") or pq.created_at,
+                store=store,
+                config=config,
+            )
+        except storage.ReadOnlySurfaceError as exc:
+            return "held", str(exc)
+        if marked is None:
+            return "held", "a page that was named has no frontmatter to mark"
+    return "marked", f"marked do_not_email: {len(found)} page(s)"
+
+
+#: What stands between two names on one line of an answer.
+_BETWEEN_NAMES = re.compile(r"\s*[,;&]\s*(?:and\s+)?|\s+and\s+", re.IGNORECASE)
 
 
 def _render_reingest_note(

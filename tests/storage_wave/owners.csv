@@ -459,6 +459,7 @@ wa2-models,tests/test_disambiguation.py
 wb07-decisions-verdicts,tests/test_distinct_reopen_4226.py
 wb22-subjects-owner,tests/test_do_not_email_divergence.py
 wl1-wl3-librarian,tests/test_do_not_email_mark.py
+wa2-models,tests/test_do_not_email_several_4553.py
 wb27-cli-ledgers,tests/test_docs_cli_commands.py
 wx-shared,tests/test_docs_design_status.py
 wx-shared,tests/test_docs_structure.py

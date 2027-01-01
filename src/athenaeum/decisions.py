@@ -1814,7 +1814,8 @@ def _resolve_value_refs(
         )
         if shown_as is None and _is_question(item):
             question = str(item["payload"].get("question") or "")
-            whose = address_owner(question, store, location=location)
+            note = left_out.get(str(item.get("id")), {}).get("observation", "")
+            whose = address_owner(question, store, location=location, note=note)
             if whose:
                 items[position]["address_belongs_to"] = whose
     stored = (

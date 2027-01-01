@@ -181,11 +181,13 @@ from athenaeum.name_mentions import (
     quoted,
 )
 from athenaeum.note_rights import (
+    ANSWERED_NOTES,
     KEPT_WHERE,
     NOT_LOOKED_UP,
     OPT_OUT,
     OTHER_TEXT,
     SEEN_AFTERWARDS,
+    SEVERAL,
 )
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
@@ -203,7 +205,11 @@ from athenaeum.page_names import (
 )
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
-from athenaeum.pii import detect_do_not_email_fact, mask_contact_address
+from athenaeum.pii import (
+    detect_do_not_email_fact,
+    find_do_not_email_request,
+    mask_contact_address,
+)
 from athenaeum.pii_attribution import AttributionContext
 from athenaeum.privacy_decide import UndecidedText, deciding_or_withholding, settle_text
 from athenaeum.privacy_rules import awake_rules
@@ -1146,11 +1152,22 @@ def address_questions(
     """The questions for the statements of *raw* whose subject is an address in *declined*.
 
     Without *look_up* a request not to be emailed is always asked about, also when the
-    classifier found nothing in the note or somebody else.
+    classifier found nothing in the note or somebody else. So is one in a note that names
+    several addresses, whoever wrote it: one question for the note, since which of them the
+    request is about is for the owner to say (athenaeum#4553).
     """
-    fact = None if look_up else detect_do_not_email_fact(parse_frontmatter(raw.content)[1])
+    body = parse_frontmatter(raw.content)[1]
+    statements = [address_question(name, reason, raw.ref, raw.content) for name, reason in declined]
+    # A note an answer put back is one the owner has seen with its question.
+    request = None if raw.source == ANSWERED_NOTES else find_do_not_email_request(body)
+    if request is not None and len(request.addresses) > 1:
+        # Of a note whose writer's addresses are looked up, the rest is compiled as usual.
+        more = re.search(r"\w", body.replace(request.reason, "", 1)) is not None
+        rest = statements if look_up and more else []
+        return [_question_about_several(len(request.addresses), raw, look_up=look_up), *rest]
+    fact = None if look_up else detect_do_not_email_fact(body)
     if fact is None:
-        return [address_question(name, reason, raw.ref, raw.content) for name, reason in declined]
+        return statements
     return [
         address_question(
             fact.identifier.strip().lower(),
@@ -1169,9 +1186,32 @@ _ORIGIN_FIELDS = frozenset({"source", "sources", "observed_at", LABEL_KEY})
 def _says_more_than_not_to_email(content: str) -> bool:
     """Whether the note *content* has text beside the sentence with the request."""
     meta, body = parse_frontmatter(content)
-    fact = detect_do_not_email_fact(body)
-    rest = body.replace(fact.reason, "", 1) if fact is not None else ""
+    request = find_do_not_email_request(body)
+    rest = body.replace(request.reason, "", 1) if request is not None else ""
     return bool(set(meta or {}) - _ORIGIN_FIELDS) or re.search(r"\w", rest) is not None
+
+
+def _question_about_several(count: int, raw: RawFile, *, look_up: bool) -> EscalationItem:
+    """The question for a request not to be emailed in a note that names *count* addresses."""
+    unknown = (
+        "No page was marked. "
+        if look_up
+        else f"The writer of the note {NOT_LOOKED_UP} and no page was marked. "
+    )
+    more = not look_up and _says_more_than_not_to_email(raw.content)
+    return EscalationItem(
+        raw_ref=raw.ref,
+        entity_name=f"{count} email addresses",
+        conflict_type="classification_failed",
+        description=(
+            f"{OPT_OUT}This statement names {count} {SEVERAL}. {unknown}"
+            "Answer with the name of the page of each person who is not to be emailed, one name "
+            "on a line, and those pages are marked. "
+            f"{'' if look_up else SEEN_AFTERWARDS}Answer 'dismiss' to drop it"
+            f"{'. ' + OTHER_TEXT if more else ''}. The statement text follows so the fact is "
+            f"not lost:\n\n{parked(raw.content, raw.ref)}"
+        ),
+    )
 
 
 def address_question(

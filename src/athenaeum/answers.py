@@ -80,7 +80,7 @@ if TYPE_CHECKING:
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, OTHER_TEXT, note_text
+from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, OTHER_TEXT, SEVERAL, note_text
 from athenaeum.pagination import paginate
 from athenaeum.pass_memo import kept, latest, one_pass, reading
 from athenaeum.sidecar_blocks import (
@@ -1592,10 +1592,13 @@ def asks_the_same(pq: PendingQuestion) -> tuple[str, ...] | None:
     ``None`` for every other question.
 
     Requests not to email one address are one question, which shows every different note.
-    Any other statement is one with an equal note only.
+    Any other statement is one with an equal note only, and so is a request in a note that
+    names several addresses: the question has their number, not which they are.
     """
     same = says_the_same(pq)
-    return same[:1] if same is not None and same[0].startswith(OPT_OUT) else same
+    if same is None or not same[0].startswith(OPT_OUT) or SEVERAL in same[0]:
+        return same
+    return same[:1]
 
 
 def asked_together(questions: Iterable[PendingQuestion]) -> dict[str, list[PendingQuestion]]:

@@ -88,6 +88,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Fixed
+
+- A note that asks not to email somebody and names several addresses raises one question, which
+  says how many addresses it has. Before, it could end in `athenaeum drops list` with no question.
+  Answer with the names of the pages to mark `do_not_email`, one on a line (athenaeum#4553).
+
 ## [0.40.0] - 2026-12-31
 
 **Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when
