@@ -22,7 +22,7 @@ def _run(argv: list[str]) -> tuple[int, str]:
 def _base(tmp_path: Path) -> list[str]:
     """The command, its knowledge root (athenaeum#3919: it opens its store) and cache."""
     root = tmp_path / "kb"
-    root.mkdir(exist_ok=True)
+    (root / "wiki").mkdir(parents=True, exist_ok=True)
     return ["usage-report", "--path", str(root), "--cache-dir", str(tmp_path)]
 
 

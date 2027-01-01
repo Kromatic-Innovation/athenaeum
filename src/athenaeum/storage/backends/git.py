@@ -2142,9 +2142,10 @@ class Repository:
         raw = _git_out(self.root, *args)
         return sorted(p.decode(errors="replace") for p in raw.split(b"\0") if p)
 
-    def committed_files(self, prefix: str = "") -> list[str]:
+    def committed_files(self, prefix: str = "", *, links: set[str] | None = None) -> list[str]:
         """Sorted paths of the files ``HEAD`` holds, under *prefix* when given; empty when
-        there is no commit yet. Authorized as :meth:`tracked_paths` is.
+        there is no commit yet. Authorized as :meth:`tracked_paths` is. Those that are
+        symbolic links are put in *links* as well.
 
         Read from ``HEAD``, not from the index, so an empty answer means nothing is
         committed: a commit, a folder or a branch git cannot read is a
@@ -2168,8 +2169,29 @@ class Repository:
                 if b"commit" not in _git_out(self.root, *kinds).split():
                     return []
             raise
-        entries = (entry.partition(b"\t") for entry in raw.split(b"\0") if entry)
+        entries = [entry.partition(b"\t") for entry in raw.split(b"\0") if entry]
+        if links is not None:
+            links.update(os.fsdecode(name) for meta, _, name in entries if meta[:6] == b"120000")
         return sorted(os.fsdecode(name) for meta, _, name in entries if meta.split()[1] == b"blob")
+
+    def committed_link_targets(self) -> dict[str, str]:
+        """Each symbolic link ``HEAD`` holds, with what it names. The disk is not looked at,
+        where the link may be another one by now."""
+        self._ask("history.read")
+        raw = _git_out(self.root, "ls-tree", "-r", "-z", "HEAD")
+        entries = [entry.partition(b"\t") for entry in raw.split(b"\0") if entry]
+        held = [(name, meta.split()[2]) for meta, _, name in entries if meta[:6] == b"120000"]
+        asked = b"".join(blob + b"\n" for _, blob in held)
+        out = run_git(self.root, "cat-file", "--batch", input=asked).stdout if held else b""
+        targets: dict[str, str] = {}
+        for name, _ in held:
+            head, _, out = out.partition(b"\n")
+            if not head.split()[-1:][0].isdigit():
+                raise HistoryError(f"git could not read a link: {head.decode(errors='replace')}")
+            size = int(head.split()[-1])
+            targets[os.fsdecode(name)] = os.fsdecode(out[:size])
+            out = out[size + 1 :]
+        return targets
 
     def committed_folders(self, folder: str = "") -> list[str]:
         """The names of the folders ``HEAD`` holds directly in *folder*, as committed."""
