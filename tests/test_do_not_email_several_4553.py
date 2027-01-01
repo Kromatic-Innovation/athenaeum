@@ -380,9 +380,8 @@ def test_an_ordinary_note_is_not_asked_about_and_is_in_the_drop_log(
     main(["drops", "list", "--path", str(root)])
     said = capsys.readouterr().out
     # What holds no phrase like a request at all has the row of the note alone.
-    assert said.count("not clearly one of the addresses in it") == int(
-        "opted" in text or "ot email" in text
-    )
+    rows = 0 if text == ORDINARY["you can opt out"] else 1
+    assert said.count("not clearly one of the addresses in it") == rows
     assert V not in said
 
 
