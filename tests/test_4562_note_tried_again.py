@@ -132,7 +132,8 @@ class Corpus:
                 code: Any = run(_store_over(self.root), batch_mode=self.transport == "batch")
             except Killed:
                 code = "killed"
-            assert where is None or hits, f"{name} was not reached"
+            if where is not None:
+                assert hits, f"{name} was not reached"
         return code
 
     def times_on_page(self) -> int:

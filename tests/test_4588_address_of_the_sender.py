@@ -138,7 +138,8 @@ def test_a_run_that_stops_before_the_address_leaves_it_to_the_next(
     assert _listed(root) == [] and _raws(root) == []
     assert not (root / "wiki" / "_note_progress.json").exists()
     drops = root / "wiki" / "_drops.jsonl"
-    assert not drops.exists() or "About the boat" not in drops.read_text()
+    rows = drops.read_text() if drops.exists() else ""
+    assert "About the boat" not in rows
 
 
 @TRANSPORTS
