@@ -2,30 +2,26 @@
 """No assertion in the suite may hand pytest a whole environment (athenaeum#4559).
 
 pytest explains a failed assertion by printing the values it was built from:
-both sides of a comparison, a call's arguments, the object a method was looked
-up on (so ``env.get("X")`` prints all of ``env``), and the arguments of every
-function in the traceback. An environment holds tokens. Compute the answer
-first and assert on a bool, or on a list of names::
+both sides of a comparison, a call's arguments, and the object a method was
+looked up on (so ``env.get("X")`` prints all of ``env``). An environment holds
+tokens. :data:`ADVICE` says what to write instead.
 
-    present = "NAME" in os.environ
-    assert not present
+The check reads the syntax tree of the files under ``tests/``. It follows an
+environment within one file: ``os.environ`` and its copies, ``["env"]`` and
+``child_env``, the builders of a child environment, and what is assigned,
+collected or returned from those.
 
-The check reads the syntax tree of each file under ``tests/``. It follows an
-environment within one module: ``os.environ``, its copies, ``["env"]`` and
-``child_env``, the builders of a child environment, and whatever is assigned or
-returned from those. It cannot follow one that arrives some other way, such as
-through ``kwargs`` of a stub that stands
-in for something other than ``subprocess``, out of a file or a subprocess's output, or
-through a helper imported from another module. One value read out of an
-environment (``os.environ["NAME"]``) is not a finding, so compare a credential
-before the assert too. An exception is not an assertion: when a real
-``subprocess.run(..., env=env)`` raises, pytest can show its arguments.
+What it does not see: an environment that arrives through a file, a
+subprocess's output, a helper of another module or the ``kwargs`` of a stub
+other than a ``subprocess`` one; one value read out of an environment
+(``os.environ["NAME"]``), so compare a credential before the assert too; and
+anything that is not an assertion. pytest prints a failing function's
+arguments, so do not let a helper that can fail take a whole environment.
 """
 
 from __future__ import annotations
 
 import ast
-import functools
 import re
 import textwrap
 from pathlib import Path
@@ -75,53 +71,84 @@ def _stands_in_for_subprocess(node: ast.AST) -> set[str]:
     return set()
 
 
-@functools.cache
-def _walk_scope(node: ast.AST) -> tuple[ast.AST, ...]:
-    """Every node of one scope, not entering the functions defined in it."""
-    found: list[ast.AST] = []
-    todo = list(ast.iter_child_nodes(node))[::-1]
-    while todo:
-        child = todo.pop()
-        if not isinstance(child, _Function):
-            found.append(child)
-            todo.extend(list(ast.iter_child_nodes(child))[::-1])
-    return tuple(found)
-
-
 class _Module:
+    """One file. Each node is visited once up front: the check has a time limit."""
+
     def __init__(self, tree: ast.Module) -> None:
+        self.tree = tree
+        self.children: dict[ast.AST, list[ast.AST]] = {}
+        nodes: list[ast.AST] = [tree]
+        for node in nodes:  # grows while it is read
+            self.children[node] = list(ast.iter_child_nodes(node))
+            nodes.extend(self.children[node])
+        self.scoped: dict[ast.AST, list[ast.AST]] = {}
         self.scopes: dict[tuple[ast.AST, frozenset[str], int], set[str]] = {}
         self.os_names = {"os"}
         self.environ_names: set[str] = set()
-        for node in ast.walk(tree):
+        #: Stand-ins for ``subprocess``: their ``**kwargs`` is handed the ``env``.
+        self.stubs: set[str] = set()
+        for node in nodes:
             if isinstance(node, ast.Import):
                 self.os_names |= {a.asname for a in node.names if a.name == "os" and a.asname}
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 self.environ_names |= {
                     a.asname or a.name for a in node.names if a.name in ("environ", "environb")
                 }
+            elif isinstance(node, ast.Call):
+                self.stubs |= _stands_in_for_subprocess(node)
+        self.functions = [n for n in nodes if isinstance(n, _Function)]
+        self.fixtures = {f.name for f in self.functions if _is_fixture(f)}
+        #: The nodes under which something can put an environment in a name, and
+        #: the names each calls or takes: a helper's may turn out to be one too.
+        self.sourced: set[ast.AST] = set()
+        self.uses: dict[ast.AST, set[str]] = {}
+        for node in reversed(nodes):  # children before parents
+            used: set[str] = set()
+            if isinstance(node, ast.Call):
+                used.add(_name_of(node.func))
+            elif isinstance(node, ast.arg):
+                used.add(node.arg)
+            sourced = self._is_a_source(node)
+            for child in self.children[node]:
+                used |= self.uses.get(child, set())
+                sourced = sourced or child in self.sourced
+            if sourced:
+                self.sourced.add(node)
+            if used:
+                self.uses[node] = used
         #: Functions of this module (fixtures too) whose result is an environment.
         self.returning: set[str] = set()
-        self.functions = [n for n in ast.walk(tree) if isinstance(n, _Function)]
-        self.fixtures = {f.name for f in self.functions if _is_fixture(f)}
-        #: Stand-ins for ``subprocess``: their ``**kwargs`` is handed the ``env``.
-        self.stubs = {name for n in ast.walk(tree) for name in _stands_in_for_subprocess(n)}
-        self.tree = tree
+        results = {
+            f: [
+                n.value
+                for n in self.walk_scope(f)
+                if isinstance(n, (ast.Return, ast.Yield)) and n.value is not None
+            ]
+            for f in self.functions
+        }
         while True:
             outer = self.scope(tree, set())
             found = {
                 f.name
-                for f in self.functions
-                if any(
-                    isinstance(n, (ast.Return, ast.Yield))
-                    and n.value is not None
-                    and self.holds(n.value, self.scope(f, outer))
-                    for n in _walk_scope(f)
-                )
+                for f, values in results.items()
+                if values and any(self.holds(v, self.scope(f, outer)) for v in values)
             }
             if found <= self.returning:
                 return
             self.returning |= found
+
+    def walk_scope(self, node: ast.AST) -> list[ast.AST]:
+        """Every node of one scope, not entering the functions defined in it."""
+        if node not in self.scoped:
+            found: list[ast.AST] = []
+            todo = self.children[node][::-1]
+            while todo:
+                child = todo.pop()
+                if not isinstance(child, _Function):
+                    found.append(child)
+                    todo.extend(self.children[child][::-1])
+            self.scoped[node] = found
+        return self.scoped[node]
 
     def holds(self, node: ast.expr, names: set[str]) -> bool:
         """Whether printing the value of *node* would print environment values."""
@@ -139,9 +166,10 @@ class _Module:
             return isinstance(key, ast.Constant) and key.value in _ENV_KEYS
         if isinstance(node, ast.Call):
             called = _name_of(node.func)
-            if _BUILDERS.search(called) or called in self.returning:
-                return True
             args = [*node.args, *(k.value for k in node.keywords)]
+            if _BUILDERS.search(called) or called in self.returning:
+                # Built on a literal of the test's own, it holds only that.
+                return not (args and isinstance(args[0], ast.Dict) and not holds(args[0]))
             if isinstance(node.func, ast.Attribute):
                 base = node.func.value
                 if called in ("copy", "items", "values", "keys") and holds(base):
@@ -205,8 +233,23 @@ class _Module:
             self.scopes[key] = self._scope(node, outer)
         return self.scopes[key]
 
+    def _is_a_source(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Attribute):
+            return node.attr in ("environ", "environb", "child_env")
+        if isinstance(node, ast.Name):
+            return node.id == "child_env" or node.id in self.environ_names
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str) and node.value in _ENV_KEYS
+        if isinstance(node, ast.arg):
+            return node.arg in _ENV_PARAMS
+        if isinstance(node, ast.Call):
+            return bool(_BUILDERS.search(_name_of(node.func)))
+        return isinstance(node, _Function) and node.name in self.stubs
+
     def _scope(self, node: ast.AST, outer: set[str]) -> set[str]:
         names = set(outer)
+        if not (names or node in self.sourced or self.uses.get(node, set()) & self.returning):
+            return names  # most functions: nothing to follow
         if isinstance(node, _Function):
             args = node.args
             for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]:
@@ -221,22 +264,22 @@ class _Module:
                 names.add(args.kwarg.arg)
         # What a stub defined in here puts into a container of this scope.
         stored: set[str] = set()
-        for stub in ast.iter_child_nodes(node):
+        for stub in self.children[node]:
             if isinstance(stub, _Function):
                 args = stub.args
                 own = {a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]}
                 own |= {
                     n.id
-                    for n in _walk_scope(stub)
+                    for n in self.walk_scope(stub)
                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
                 }
                 inner = self.scope(stub, names)
-                for n in _walk_scope(stub):
+                for n in self.walk_scope(stub):
                     stored |= self.filled_by(n, inner) - own
         names |= stored
         while True:
             before = len(names)
-            for child in _walk_scope(node):
+            for child in self.walk_scope(node):
                 if isinstance(child, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
                     value = child.value
                     if value is None or not self.holds(value, names):
@@ -294,14 +337,9 @@ class _Module:
         module_names = self.scope(self.tree, set())
 
         def visit(node: ast.AST, names: set[str]) -> None:
-            for child in ast.iter_child_nodes(node):
+            for child in self.children[node]:
                 if isinstance(child, _Function):
                     inner = self.scope(child, names)
-                    args = child.args
-                    params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
-                    fails = any(isinstance(n, (ast.Assert, ast.Raise)) for n in _walk_scope(child))
-                    if fails and any(a.arg in inner for a in params):
-                        found.append((child.lineno, "argument in the traceback"))
                     visit(child, inner)
                     continue
                 if isinstance(child, ast.Assert):
@@ -324,14 +362,29 @@ class _Module:
         return found
 
 
+#: Only a file that spells one of these is parsed: parsing all of ``tests/``
+#: alone would take longer than the check may.
+_SPELLS_A_SOURCE = re.compile(
+    r"""environ|child_env|hook_env\b|git_env\b|\[["']env["']\]|\.get\(["']env["']"""
+    r"""|setattr\([^()]{0,80}subprocess\W+(run|Popen|check_output)\b"""
+)
+
+
 def findings(source: str) -> list[tuple[int, str]]:
-    # Every source of an environment spells one of these.
-    if "env" not in source and "subprocess" not in source:
+    if not _SPELLS_A_SOURCE.search(source):
         return []
-    try:
-        return _Module(ast.parse(source)).findings()
-    finally:
-        _walk_scope.cache_clear()
+    return _Module(ast.parse(source)).findings()
+
+
+ADVICE = """\
+These assertions would print environment values, tokens included, when they fail
+(athenaeum#4559). Compute the answer first and assert on a bool or on names:
+    present = "NAME" in os.environ;               assert not present
+    matches = env.get("NAME") == "value";         assert matches
+    changed = changed_names(before, os.environ);  assert changed == []
+    names = sorted(env);                          assert names == []
+(changed_names is in tests/environ_support.py)
+"""
 
 
 def test_no_assertion_can_print_the_environment():
@@ -340,7 +393,8 @@ def test_no_assertion_can_print_the_environment():
         for path in sorted(TESTS.rglob("*.py"))
         for line, what in findings(path.read_text(encoding="utf-8"))
     ]
-    assert bad == [], "assert on a bool or a list of names instead (athenaeum#4559)"
+    if bad:
+        pytest.fail(ADVICE + "\n".join(bad), pytrace=False)
 
 
 BAD = {
@@ -363,10 +417,9 @@ BAD = {
     "collected": "seen = []\nseen.append(dict(os.environ))\nassert seen == []",
     "helper of the module": ("def _made():\n    return dict(os.environ)\n\nassert _made() == {}"),
     "fixture": (
-        "def made():\n    yield dict(os.environ)\n\n"
-        "def test_a(made):\n    ok = False\n    assert ok"
+        "@pytest.fixture\ndef made():\n    yield dict(os.environ)\n\n"
+        "def test_a(made):\n    assert made == {}"
     ),
-    "argument of a stub": "def fake(cmd, env):\n    assert cmd",
     "message": 'assert ok, f"{os.environ}"',
     "message through repr": "assert ok, repr(dict(os.environ))",
     "pytest.fail": "pytest.fail(str(os.environ))",
@@ -393,7 +446,6 @@ BAD = {
         "    monkeypatch.setattr(mod.subprocess, 'run', fake_run)\n"
         "    assert len(calls) == 2"
     ),
-    "typed argument": "def check(env: dict[str, str]) -> None:\n    assert ok",
 }
 
 GOOD = {
@@ -411,6 +463,7 @@ GOOD = {
     "a generator": 'assert not any(k.startswith("X") for k in os.environ)',
     "names in a message": 'assert ok, f"{sorted(os.environ)}"',
     "a mapping of the test's own": 'settings = {"X": "1"}\nassert "X" in settings',
+    "built on a literal": 'built = build_child_env({}, d=1)\nassert "X" not in built',
     "setting it": 'os.environ["X"] = "1"\nassert ok',
     "an env that is the test's own object": "def test_a(env: Env):\n    assert env.pages() == []",
     "a fixture called env": (

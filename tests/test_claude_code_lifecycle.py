@@ -491,8 +491,7 @@ def test_keychain_token_read_wins_via_security_cli(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
     calls: list[Any] = []
     lc._op_token_from_keychain(runner=_keychain_runner(calls, _done(0, "fresh\n")))
-    is_fresh = os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "fresh"
-    assert is_fresh
+    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "fresh"
     argv, kw = calls[0]
     assert argv == [
         "/usr/bin/security", "find-generic-password",
@@ -516,8 +515,7 @@ def test_keychain_token_prefer_env_keeps_inherited(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
     monkeypatch.setenv("OP_TOKEN_PREFER_ENV", "1")
     lc._op_token_from_keychain(runner=lambda *a, **k: pytest.fail("ran"))
-    is_inherited = os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "inherited"
-    assert is_inherited
+    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "inherited"
 
 
 @pytest.mark.parametrize(
@@ -538,8 +536,7 @@ def test_keychain_token_failures_never_overwrite_or_raise(
     monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
     lc._op_token_from_keychain(runner=_keychain_runner([], result))
-    is_inherited = os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "inherited"
-    assert is_inherited
+    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "inherited"
 
 
 def test_keychain_token_non_macos_is_no_token(monkeypatch: pytest.MonkeyPatch) -> None:

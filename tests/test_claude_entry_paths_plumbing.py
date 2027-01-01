@@ -215,10 +215,8 @@ class TestBuildChildEnv:
         claude_config_dir = tmp_path / "claude-config"
 
         bare = build_child_env({}, witness_dir=witness_dir)
-        present = "CLAUDE_CONFIG_DIR" in bare
-        assert not present
-        present = "ATHENAEUM_WITNESS_LAUNCHER" in bare
-        assert not present
+        assert "CLAUDE_CONFIG_DIR" not in bare
+        assert "ATHENAEUM_WITNESS_LAUNCHER" not in bare
 
         full = build_child_env(
             {},

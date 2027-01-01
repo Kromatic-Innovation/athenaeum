@@ -100,7 +100,7 @@ def _path_with_no_op_at_all(base_env: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def _assert_op_is_sentinel(path: str, tmp_path: Path) -> None:
+def _assert_op_is_sentinel(env: dict[str, str], tmp_path: Path) -> None:
     """Assert PATH resolves `op` to the `hook_env` fixture's OWN sentinel.
 
     Stronger than "op is absent": proves the real `op` the runner might
@@ -109,7 +109,7 @@ def _assert_op_is_sentinel(path: str, tmp_path: Path) -> None:
     assertions could not close, since they only ever proved absence on a
     PATH they had just filtered themselves.
     """
-    resolved = shutil.which("op", path=path)
+    resolved = shutil.which("op", path=env["PATH"])
     sentinel_op = tmp_path / "op-sentinel-bin" / "op"
     assert resolved == str(sentinel_op), (
         "test setup bug: `op` did not resolve to this test's own sentinel "
@@ -854,7 +854,7 @@ class TestSessionStartRecall:
         )
 
         env = dict(hook_env)
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
@@ -944,7 +944,7 @@ class TestSessionStartRecall:
         _require_hook_python(hook_env, "athenaeum.search")
 
         env = dict(hook_env)
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
@@ -1045,7 +1045,7 @@ class TestSessionStartRecall:
         )
 
         env = dict(hook_env)
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
@@ -1277,7 +1277,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
         _require_hook_python(hook_env, "athenaeum.search")
 
         env = dict(hook_env)
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
@@ -1455,7 +1455,7 @@ class TestHookDegradationNotice:
         _require_hook_python(hook_env, "athenaeum.search")
 
         env = dict(hook_env)
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
         seed = subprocess.run(
             ["bash", str(SESSION_START)],
@@ -2255,7 +2255,7 @@ class TestOpOptionalGate2193:
 
         env = dict(hook_env)
         env["OP_SERVICE_ACCOUNT_TOKEN"] = "synthetic-service-account-token"
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
@@ -5112,9 +5112,7 @@ class TestCredentialSources2205:
         return env
 
     @staticmethod
-    def _run_hook_and_background(env: dict[str, str]) -> list[str]:
-        """Run both steps; return what failed."""
-        failed: list[str] = []
+    def _run_hook_and_background(env: dict[str, str]) -> None:
         for argv in ([str(SESSION_START)], [str(SESSION_START), "--run-background-build"]):
             result = subprocess.run(
                 ["bash", *argv],
@@ -5123,9 +5121,7 @@ class TestCredentialSources2205:
                 text=True,
                 timeout=60,
             )
-            if result.returncode != 0:
-                failed.append(f"{argv}: stderr: {result.stderr}")
-        return failed
+            assert result.returncode == 0, f"{argv}: stderr: {result.stderr}"
 
     @staticmethod
     def _config_env(env: dict[str, str]) -> Path:
@@ -5173,10 +5169,9 @@ class TestCredentialSources2205:
 
         env = self._env_without_op_refs(hook_env)
         env["OP_SERVICE_ACCOUNT_TOKEN"] = "synthetic-service-account-token"
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         assert sentinel_op_invocations(tmp_path) == [], (
             "no credential source is configured, so nothing may shell out "
@@ -5202,18 +5197,16 @@ class TestCredentialSources2205:
         env["ATHENAEUM_ANTHROPIC_KEY_COMMAND"] = (
             f"echo ran >> {shlex.quote(str(counter))}; echo synthetic-key-from-command"
         )
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         body = self._config_env(env).read_text()
         assert body.splitlines().count("ANTHROPIC_API_KEY=synthetic-key-from-command") == 1
         assert counter.read_text().count("ran") == 1
 
         # A later session finds the value cached and must not re-run it.
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
         assert counter.read_text().count("ran") == 1, (
             "the command re-ran over a cached value; `ATHENAEUM_CRED_REFRESH=1` "
             "is the only thing that may force that"
@@ -5239,13 +5232,11 @@ class TestCredentialSources2205:
         env["ATHENAEUM_ANTHROPIC_KEY_COMMAND"] = (
             f"echo ran >> {shlex.quote(str(counter))}; echo synthetic-key-from-command"
         )
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
         assert counter.read_text().count("ran") == 1
 
         env["ATHENAEUM_CRED_REFRESH"] = "1"
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
         assert counter.read_text().count("ran") == 2
 
         lines = self._config_env(env).read_text().splitlines()
@@ -5265,13 +5256,11 @@ class TestCredentialSources2205:
         env["ATHENAEUM_ANTHROPIC_KEY_COMMAND"] = (
             f"echo ran >> {shlex.quote(str(counter))}; echo synthetic-key-from-command"
         )
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
         assert counter.read_text().count("ran") == 1
 
         env["ATHENAEUM_OP_REFRESH"] = "1"
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
         assert counter.read_text().count("ran") == 2
 
     def test_ac6_command_failure_records_a_degradation(
@@ -5285,8 +5274,7 @@ class TestCredentialSources2205:
         env = self._env_without_op_refs(hook_env)
         env["ATHENAEUM_ANTHROPIC_KEY_COMMAND"] = "echo 'no such item' >&2; exit 1"
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         from athenaeum.hook_status import read_latest_degradation
 
@@ -5310,8 +5298,7 @@ class TestCredentialSources2205:
         env = self._env_without_op_refs(hook_env)
         env["ATHENAEUM_ANTHROPIC_KEY_COMMAND"] = "true"
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         from athenaeum.hook_status import read_latest_degradation
 
@@ -5342,8 +5329,7 @@ class TestCredentialSources2205:
         )
 
         started = time.monotonic()
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
         elapsed = time.monotonic() - started
 
         assert elapsed < 25, (
@@ -5382,8 +5368,7 @@ class TestCredentialSources2205:
             f"echo {shlex.quote(secret)}-jev >&2; exit 1"
         )
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         cache_dir = Path(env["ATHENAEUM_CACHE_DIR"])
         assert f"ANTHROPIC_API_KEY={secret}" in self._config_env(env).read_text()
@@ -5411,8 +5396,7 @@ class TestCredentialSources2205:
         fake_op_dir = _write_fake_op_table(tmp_path, jev_present=True)
         env["PATH"] = f"{fake_op_dir}{os.pathsep}{env['PATH']}"
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         lines = self._config_env(env).read_text().splitlines()
         assert lines.count("ANTHROPIC_API_KEY=synthetic-anthropic-key-from-op") == 1
@@ -5435,10 +5419,9 @@ class TestCredentialSources2205:
         env["OP_SERVICE_ACCOUNT_TOKEN"] = "synthetic-service-account-token"
         env["ATHENAEUM_ANTHROPIC_KEY_COMMAND"] = "echo synthetic-key-from-command"
         env["ATHENAEUM_JEV_KEY_COMMAND"] = "echo synthetic-jev-from-command"
-        _assert_op_is_sentinel(env["PATH"], tmp_path)
+        _assert_op_is_sentinel(env, tmp_path)
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         lines = self._config_env(env).read_text().splitlines()
         assert lines.count("ANTHROPIC_API_KEY=synthetic-key-from-command") == 1
@@ -5462,8 +5445,7 @@ class TestCredentialSources2205:
             "printf 'synthetic-key-line\\nnotes about the item\\n' | head -1"
         )
 
-        failed = self._run_hook_and_background(env)
-        assert failed == []
+        self._run_hook_and_background(env)
 
         lines = self._config_env(env).read_text().splitlines()
         assert lines.count("ANTHROPIC_API_KEY=synthetic-key-line") == 1

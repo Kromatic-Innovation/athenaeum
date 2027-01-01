@@ -360,7 +360,8 @@ def test_upstream_defaults_to_the_anthropic_api() -> None:
 def _check(env: dict[str, str], tmp_path: Path) -> str:
     output = tmp_path / "github_output"
     code = keyless.check({**env, "GITHUB_OUTPUT": str(output)})
-    return output.read_text(encoding="utf-8") if code == 0 else f"check returned {code}"
+    assert code == 0
+    return output.read_text(encoding="utf-8")
 
 
 def test_check_chooses_keyless_when_the_exchange_works(

@@ -107,8 +107,7 @@ class TestConfigEnvLoading:
 
         import os
 
-        matches = os.environ["ANTHROPIC_API_KEY"] == "sk-real-process-value"
-        assert matches
+        assert os.environ["ANTHROPIC_API_KEY"] == "sk-real-process-value"
 
     def test_comments_and_blank_lines_are_skipped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -126,8 +125,7 @@ class TestConfigEnvLoading:
 
         import os
 
-        matches = os.environ["ANTHENAEUM_TEST_KEY"] == "value1"
-        assert matches
+        assert os.environ["ANTHENAEUM_TEST_KEY"] == "value1"
 
 
 # --- --batch smoke: mocked transport, mixed uid/uid-less pages ------------
