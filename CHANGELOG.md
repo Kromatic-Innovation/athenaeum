@@ -125,6 +125,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A command given a `--path` that does not exist, or that is no store, says so and exits 1. Many
   printed an all-clear such as "0 values to withhold" and exited 0, and some made files there
   (athenaeum#4566).
+- `athenaeum doctor` no longer counts pages without frontmatter, such as the files `athenaeum init`
+  puts in `wiki/_schema/`, as contact records that could not be read (athenaeum#4567).
 
 ## [0.40.0] - 2026-12-31
 

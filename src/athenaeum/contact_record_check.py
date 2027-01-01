@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import pii
-from athenaeum.models import EntityIndex, PageIndexRecord, slugify
+from athenaeum.models import EntityIndex, PageIndexRecord, opens_frontmatter, slugify
 from athenaeum.pass_memo import looked
 from athenaeum.sensitivity import email_matches, phone_matches
 from athenaeum.storage import (
@@ -28,6 +28,7 @@ from athenaeum.storage import (
     attribution_roots_for_read,
     load_entity_index,
     read_attribution_key,
+    read_file,
     record_destination,
     scan_checks,
 )
@@ -73,7 +74,9 @@ def check_contact_record_owners(
             unread += 1
             continue
         if not meta:
-            unread += 1  # its fields do not parse, or it has none
+            # Its fields do not parse. A file with no block for them is no contact record:
+            # with no private place set, the files of ``_schema/`` are looked at too.
+            unread += opens_frontmatter((read_file(path) or b"").decode("utf-8", "replace"))
             continue
         held = meta.get("held_in")
         if isinstance(held, Mapping):

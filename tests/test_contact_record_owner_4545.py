@@ -621,6 +621,20 @@ def test_doctor_goes_on_after_a_record_yaml_refuses(root: Path) -> None:
     assert "1 contact record(s) checked; 1 could not be read" in row.detail
 
 
+def test_doctor_counts_no_file_that_is_no_contact_record(tmp_path: Path) -> None:
+    """athenaeum#4567: with no private place set, the records are looked for among the pages,
+    where ``init`` puts files that have no frontmatter at all."""
+    root = tmp_path / "fresh"
+    assert main(["init", "--path", str(root)]) == 0
+    assert any(not p.read_text("utf-8").startswith("---") for p in root.rglob("wiki/**/*.md"))
+    (root / "wiki" / "damaged.md").write_text(UNREADABLE["yaml"], encoding="utf-8")
+    row = _row(root)
+    assert row.status == "ok"
+    assert "0 contact record(s) checked; 1 could not be read" in row.detail
+    (root / "wiki" / "damaged.md").unlink()
+    assert "could not be read" not in _row(root).detail
+
+
 def test_doctor_takes_a_new_name_of_a_page_for_nothing_else(root: Path) -> None:
     with opened(root) as store:
         file_for(store, root, JOE, "Joseph Brown")
