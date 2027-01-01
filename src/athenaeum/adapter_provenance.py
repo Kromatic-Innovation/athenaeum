@@ -106,7 +106,17 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import AccessDenied, BackendError, NoCallerError, ScreeningError, local
+from athenaeum.note_names import public_ref
+from athenaeum.storage import (
+    AccessDenied,
+    BackendError,
+    NoCallerError,
+    ScreeningError,
+    local,
+    note_is_private,
+    private_page_with,
+    store_config,
+)
 
 log = logging.getLogger(__name__)
 
@@ -277,6 +287,11 @@ def record_adapter_provenance_for_pages(
         return []
     source_object_id, fields = extracted
     when = now_iso()
+    if note_is_private(store, raw_ref, raw_content):
+        # No row joins a private page, and one for a public page says nothing of the note.
+        config = store_config(store)
+        page_uids = [u for u in page_uids if private_page_with(store, config, u) is None]
+        raw_ref, fields = public_ref(store, raw_ref, raw_content), {}
     records = [
         AdapterProvenanceRecord(
             source=source,

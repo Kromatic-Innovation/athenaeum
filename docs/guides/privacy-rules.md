@@ -248,7 +248,8 @@ not flagged. A street at the end of a sentence is flagged without the full stop.
 
 A drop's excerpt in `wiki/_drops.jsonl` follows the privacy rules like a page does: a marker
 stands for each flagged value that the allowlist does not name. `athenaeum drops restore` gets
-the whole note from the copy kept for undo.
+the whole note from the copy kept for undo. A note that belongs, or may belong, in a private
+place is not quoted there at all: see [Records in the wiki](#records-in-the-wiki).
 
 Values are compared as they are written. `+1 415 555 0134`, `(415) 555-0134`, `415-555-0134` and
 `4155550134` are four values: each gets its own pointer and its own question, and an answer or a
@@ -938,6 +939,9 @@ What happens to a page:
   text is, on this machine only. Copy it over the stub in `whole-pages/` to have the page whole
   again there. The file is no page: nothing finds it, and a second fold of the page gets a file
   of its own (`-2`).
+- A public page that had been folded into the moved page stays a stub in `wiki/` and names the
+  moved page. `athenaeum decisions unfold` does not restore it. It says so on the terminal and
+  puts no question into the wiki.
 - If it was ever part of a merge, its file name and uid stay in `wiki/_merge_provenance.jsonl`,
   which is public, and so does the fact that the person had a contact record, if one was merged.
 - A version of it that a write check had refused (`wiki/_type_rejected/`,
@@ -1019,6 +1023,34 @@ is not committed is deleted once it is compiled, as every note is, and is then i
 you can bring it back only within `librarian.undo_window_days`.
 `librarian.hold_unscreened_raw: false` turns all of this off. A note that is stricter than
 `unlabelled` under a label order (below) stays uncommitted either way.
+
+### Records in the wiki
+
+The files athenaeum writes about its own work, such as `wiki/_drops.jsonl`, are part of the wiki and
+are committed with it. They do not name or quote a note that belongs, or may belong, in a private
+place. That is each note that is not committed by the list above, for a rule, a `storage.routes`
+entry or a `storage.mapping` entry that keeps whole pages elsewhere, and each one stricter than
+`unlabelled` under a label order.
+
+- The drop ledger has an id such as `withheld-note:` and 24 letters in the place of the file name,
+  and no text. So have the lists of slow notes, of shape rules and of adapters.
+- `wiki/_deferred_work.md` counts such notes and does not name them.
+- The lists of stuck, slow and refused notes keep them in the cache of this machine.
+
+On this machine, while the copy for undo is kept (`librarian.undo_window_days`), `athenaeum drops
+restore` takes the id or the file name, and `athenaeum drops list --include-sensitive` shows the
+name and the start of the text. After that, or on another computer, such a dropped note can only be
+found in a backup of yours.
+
+`athenaeum doctor` counts the rows of `wiki/_drops.jsonl` that do name or quote such a note,
+because they were written by an earlier version or before the rule was set. Delete those lines if
+you do not want them in the wiki. Earlier commits keep them, and so does every copy they were
+pushed to.
+
+A question is different: it has to say what it is about. One from a note without a label or a type
+can quote the note, unless the note also gave text to a private page.
+
+### Memory files
 
 Memory files under `raw/auto-memory/` are different, because what they say goes into pages that
 have no `uid` and that no rule moves:

@@ -48,7 +48,7 @@ import re
 import time
 import unicodedata
 import weakref
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -56,6 +56,7 @@ import athenaeum
 from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
+from athenaeum.page_labels import held_back
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local
@@ -74,6 +75,7 @@ from athenaeum.storage.routing import (
     ReadOnlySurfaceError,
     available_adapters,
     chosen_private_root,
+    label_rules,
     location_off_the_index,
     page_rule_for,
     page_write_root_for_class,
@@ -88,10 +90,16 @@ from athenaeum.storage.routing import (
     whole_page_folders,
     whole_page_write_root,
 )
-from athenaeum.storage.screen import whole_page_types
-from athenaeum.storage.undo import page_uid
+from athenaeum.storage.screen import (
+    needs_processing,
+    raw_file_rules,
+    rules_configured,
+    whole_page_types,
+)
+from athenaeum.storage.undo import page_uid, undo_copies_below
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
+from athenaeum.storage_settings import PRIVATE_RECORD_CLASS
 
 __all__ = [
     "Destination",
@@ -100,6 +108,7 @@ __all__ = [
     "WholePagePlace",
     "DiscardedPlacement",
     "append_ledger",
+    "copies_of_removed_notes",
     "declared_location",
     "field_destination",
     "is_issued",
@@ -112,6 +121,7 @@ __all__ = [
     "location_of_note",
     "place_of_new_page",
     "private_names_away",
+    "private_page_called",
     "private_page_matches",
     "private_page_with",
     "private_page_holds",
@@ -838,6 +848,30 @@ def private_page_matches(
     return False
 
 
+def private_page_called(store: StorageFacade, config: dict[str, Any] | None, slug: str) -> bool:
+    """Whether a private store has, or may have, a page whose file is called *slug*. It may when
+    a location with pages is away, or cannot be looked into.
+
+    Asked for a yes or no: nothing of the page may leave the caller."""
+    try:
+        folders = whole_page_folders(config, _knowledge_path(store))
+        names = [name for _location, folder in folders for name in _kept_in(store, folder)]
+        return f"{slug}.md" in names or bool(_away(store, config))
+    except (OSError, StorageConfigError, AccessDenied, ReadOnlySurfaceError, LocalRefusal):
+        return True
+
+
+def copies_of_removed_notes(
+    store: StorageFacade, *, cache_dir: Path | str | None = None
+) -> Iterator[tuple[str, float, bytes]]:
+    """``(<source>/<file name>, when (epoch), bytes)`` of each undo copy of a raw note."""
+    raw = _knowledge_path(store) / "raw"
+    for path, when, data in undo_copies_below(raw, cache_dir=cache_dir):
+        (inside,) = names_within(path, [raw])
+        if inside is not None and len(inside) > 1:
+            yield f"{inside[0]}/{inside[-1]}", when, data
+
+
 def _made_page_is_private(store: StorageFacade, config: dict[str, Any] | None, uid: str) -> bool:
     """Whether the page made for *uid* while it was flagged is in a private store: its uid is
     another one, which follows from *uid* and the store's key (athenaeum#4490).
@@ -954,9 +988,32 @@ def declared_location(
 
 
 def note_is_private(store: Any, raw_ref: str, content: str = "") -> bool:
-    """Whether the raw note *raw_ref* belongs in a private place by the type it gives, so that
-    no record, question or log line may quote it. *content* is what would be quoted."""
-    return location_of_note(store, raw_ref, content) is not None
+    """Whether the raw note *raw_ref* belongs in a private place, or may: no record in the wiki
+    and no log line names or quotes it. The one answer for everything that writes such a record.
+
+    It does by the type it gives, by a label that a privacy rule picks or that is stricter than
+    none, and when what it says cannot be read. It may when a rule asks for a label or a type
+    that it does not give. A memory file counts only when it is picked: the others are compiled
+    into public pages. *content* is the text of the note, or a part of it; without it the file
+    is read."""
+    if not isinstance(store, StorageFacade):
+        return False
+    config = store_config(store)
+    if not rules_configured(config):
+        return False
+    texts = [content] if content else texts_of_raw_note(store, raw_ref) or [""]
+    return any(_may_be_private(config, raw_ref, text) for text in texts)
+
+
+def _may_be_private(config: dict[str, Any] | None, raw_ref: str, text: str) -> bool:
+    if held_back(config, text) or declared_location(text, config, raw_ref) is not None:
+        return True
+    rules = label_rules(config)
+    if "auto-memory" in raw_ref.split("/")[:-1]:
+        return bool(raw_file_rules(rules, raw_ref.rpartition("/")[2], text))
+    # Records of that class are kept in a location of their own, and no note makes a page of it.
+    types = whole_page_types(config) - {PRIVATE_RECORD_CLASS}
+    return needs_processing(text, raw_ref, types, rules)
 
 
 def location_of_note(store: Any, raw_ref: str, content: str = "") -> str | None:

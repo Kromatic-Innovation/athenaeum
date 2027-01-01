@@ -128,6 +128,7 @@ from athenaeum.models import (
     RawFileTooLargeError,
     parse_frontmatter,
 )
+from athenaeum.note_names import public_ref
 from athenaeum.note_rights import ALL_RIGHTS, NoteRights, rights_of
 from athenaeum.page_labels import held_back
 from athenaeum.pii import CONTACT_IDENTIFIER_FIELDS
@@ -1620,7 +1621,12 @@ def _disposition_tier(disposition: str) -> int | None:
 
 
 def _shape_rule_disposition_row(
-    *, raw: RawFile, record: dict[str, Any], rule_id: str | None, disposition: str
+    *,
+    store: StorageFacade,
+    raw: RawFile,
+    record: dict[str, Any],
+    rule_id: str | None,
+    disposition: str,
 ) -> dict[str, Any]:
     """Build one `_shape_rule_dispositions.jsonl` row.
 
@@ -1628,13 +1634,14 @@ def _shape_rule_disposition_row(
     (:func:`record_key_fingerprint`) -- never raw values, per athenaeum#975 AC2.
     `source`/`source_ref` come from `RawFile.source`/`RawFile.ref`, both
     already non-sensitive (a raw source directory name and a
-    `source/filename` ref) -- no raw record VALUE ever lands in a row.
+    `source/filename` ref, or an id for a note that may be private,
+    :func:`athenaeum.note_names.public_ref`) -- no raw record VALUE ever lands in a row.
     """
     return {
         "schema_version": 1,
         "at": now_iso(),
         "source": raw.source,
-        "source_ref": raw.ref,
+        "source_ref": public_ref(store, raw.ref, raw.content),
         "key_fingerprint": record_key_fingerprint(record),
         "tier": _disposition_tier(disposition),
         "rule_id": rule_id,
@@ -2132,7 +2139,11 @@ def run_shape_rule_phase(
             _append_disposition_row_deduped(
                 wiki_store,
                 _shape_rule_disposition_row(
-                    raw=raw, record=record, rule_id=rule_tag, disposition=disposition
+                    store=wiki_store,
+                    raw=raw,
+                    record=record,
+                    rule_id=rule_tag,
+                    disposition=disposition,
                 ),
                 existing_disposition_keys,
                 location=wiki_location,
@@ -2172,7 +2183,11 @@ def run_shape_rule_phase(
                 _append_disposition_row_deduped(
                     wiki_store,
                     _shape_rule_disposition_row(
-                        raw=raw, record=record, rule_id=None, disposition="no-match"
+                        store=wiki_store,
+                        raw=raw,
+                        record=record,
+                        rule_id=None,
+                        disposition="no-match",
                     ),
                     existing_disposition_keys,
                     location=wiki_location,
