@@ -1728,13 +1728,15 @@ MEMORY_ADVICE = (
 #: How a corrected file leaves the quarantine.
 QUARANTINE_ADVICE = (
     "a corrected file in wiki/_quarantine/ goes back to raw/ with `athenaeum quarantine release "
-    "--id <id> --apply`; one with no id has no record there, so move it to raw/ by hand"
+    "--id <id> --apply`; one with no id has no record there, so move it by hand to the folder "
+    "below raw/ that it is in below wiki/_quarantine/ (a run finds no note in raw/ itself)"
 )
 #: What to do about a file whose frontmatter is not valid YAML.
 UNREADABLE_ADVICE = (
     "correct the frontmatter of the files named as one that cannot be read: a value that has "
     "`: ` in it or starts with a backtick or another mark needs quotes around it, as often "
-    "`description:` does, and the block needs a closing `---`"
+    "`description:` does, and the block needs a closing `---`. A committed file is named until "
+    "the correction is committed too"
 )
 
 
