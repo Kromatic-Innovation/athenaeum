@@ -1228,6 +1228,9 @@ def process_one(
     if uid_bound_action is not None:
         actions = [uid_bound_action]
         address_escalations = left_out_escalations(actions, uid_left_out, raw.ref)
+        # The uid says whose page the note is for, not whom a request not to be emailed is
+        # about (athenaeum#4589).
+        address_escalations += address_questions([], raw, look_up=rights_of(raw).may_read())
         hint_decisions = {}
     else:
         # --- Tier 0 (person-registry consult): resolve a mention of an

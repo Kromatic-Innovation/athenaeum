@@ -95,6 +95,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - In a live run, a raw file that cannot be removed ends the work on that note only. The log names the file, and the other notes go on (athenaeum#4562).
 - When one note updated the same page twice, for example because the model returned it under its name and its alias, only the last update was kept. Each update now starts from what the one before made of the page, batch and live (athenaeum#4573).
 - A note that reaches its own call or time limit between two updates of one page leaves that page alone until it is tried again, instead of writing half of what it has for it (athenaeum#4573).
+- A note that gives the `uid` of a page and asks not to email somebody is now asked about in a live run as in a batch run, when the request could not be applied. Before, the live run used the note up and asked nothing (athenaeum#4589).
 - A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
   read each time and refused when it is missing or empty, but the same text is parsed once, and the
   search for pages of a private type opens only pages that changed since the last run
