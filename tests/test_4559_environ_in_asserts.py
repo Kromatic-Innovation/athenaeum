@@ -13,7 +13,9 @@ collected or returned from those.
 
 What it does not see: an environment that arrives through a file, a
 subprocess's output, a helper of another module or the ``kwargs`` of a stub
-other than a ``subprocess`` one; one value read out of an environment
+other than a ``subprocess`` one, or a lambda in place of one; one that a mock
+recorded (``call_args``), that is kept on an attribute (``self.saved``), or
+that is bound by unpacking, ``for`` or ``with``; one value read out of an environment
 (``os.environ["NAME"]``), so compare a credential before the assert too; and
 anything that is not an assertion. pytest prints a failing function's
 arguments, so do not let a helper that can fail take a whole environment.
