@@ -1579,10 +1579,13 @@ def process_one(
             classified, hint_set.owner_uid, raw.ref, cap=hint_claim_cap(raw.content)
         )
         address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
-        address_escalations.extend(
-            unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
-            for name, text, why in t2_stats.unwritten
-        )
+        for name, text, why in t2_stats.unwritten:
+            if progress_of(raw, _wres.store, _wres.location).has_text_about(name, index):
+                result.handled_no_op = True  # an earlier run wrote it (athenaeum#4562)
+                continue
+            address_escalations.append(
+                unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
+            )
         for _capped_uid in _capped_uids:
             hint_decisions[_capped_uid] = ("classify", "dropped")
         for c in classified:

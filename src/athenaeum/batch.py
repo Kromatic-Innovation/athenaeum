@@ -2217,12 +2217,16 @@ def process_batch_run(
                     st.failed = True
                     continue
                 t2_stats.unwritten.extend(late_stats.unwritten)
-            st.address_escalations.extend(
-                unwritten_claim_escalation(
-                    name, st.raw.ref, why, text.strip() or st.raw.content
+            for name, text, why in t2_stats.unwritten:
+                progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
+                if progress.has_text_about(name, index):
+                    st.handled_no_op = True  # an earlier run wrote it (athenaeum#4562)
+                    continue
+                st.address_escalations.append(
+                    unwritten_claim_escalation(
+                        name, st.raw.ref, why, text.strip() or st.raw.content
+                    )
                 )
-                for name, text, why in t2_stats.unwritten
-            )
             log.info(
                 "  T2 classified %d new entities (%s)", len(classified), st.raw.ref
             )
