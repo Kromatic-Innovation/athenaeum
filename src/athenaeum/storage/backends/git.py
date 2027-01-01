@@ -193,6 +193,25 @@ def _held_local_paths(repo: Path) -> list[str]:
     return keep_local.held_paths(repo, [entry[3:] for entry in _git_z(repo, *_STATUS_ARGV)])
 
 
+def _closed_paths(repo: Path) -> list[str]:
+    """Changed files this process may not read (athenaeum#4534). ``git add`` stops at the first
+    one, and no other change would be committed."""
+    closed = [
+        path
+        for path in (entry[3:] for entry in _git_z(repo, *_STATUS_ARGV))
+        if (repo / path).is_file()
+        and not (repo / path).is_symlink()
+        and not os.access(repo / path, os.R_OK)
+    ]
+    if closed:
+        log.warning(
+            "%d changed file(s) may not be read and are left out of the commit: %s",
+            len(closed),
+            ", ".join(closed),
+        )
+    return closed
+
+
 def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | None:
     """``git add -A`` + ``git commit`` in *repo* iff it has changes; return the
     new HEAD SHA, or ``None`` when there was nothing to commit (or no ``.git``).
@@ -201,7 +220,7 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
     are never staged: they are left exactly as they are in the working tree.
     *exclude* (athenaeum#3235) names further repository-relative paths held the
     same way, and so are the attribution files that stay on this machine
-    (:mod:`athenaeum.storage.keep_local`).
+    (:mod:`athenaeum.storage.keep_local`) and the files this process may not read.
     """
     if not (repo / ".git").exists():
         return None
@@ -209,7 +228,9 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
     status = run_git(repo, "status", "--porcelain", check=False, text=True)
     if not status.stdout.strip():
         return None
-    held = sorted({*_held_raw_paths(repo), *_held_local_paths(repo), *exclude})
+    held = sorted(
+        {*_held_raw_paths(repo), *_held_local_paths(repo), *_closed_paths(repo), *exclude}
+    )
     if not held:
         run_git(repo, "add", "-A")
     else:

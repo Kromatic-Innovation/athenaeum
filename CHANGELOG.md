@@ -88,6 +88,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Fixed
+
+- A changed file that athenaeum may not read no longer stops the automatic commit: the commit leaves it out and a warning names it (athenaeum#4534).
+
 ## [0.40.0] - 2026-12-31
 
 **Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when
