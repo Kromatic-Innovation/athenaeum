@@ -73,6 +73,7 @@ from athenaeum._cli_shared import (
     command_name,
     disabled_noop,
     lock_held_exit,
+    no_store_there,
     refreshing_index,
 )
 from athenaeum.killswitch import DisabledError
@@ -711,6 +712,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+    if no_store_there(args):
+        return 1
     if args.command == "doctor":
         # doctor asks which flags each subcommand accepts (its service-unit check).
         # Only this module can build the whole parser, and nothing below it may

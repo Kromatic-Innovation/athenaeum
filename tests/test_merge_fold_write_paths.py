@@ -1030,6 +1030,7 @@ class TestProvenanceRecording:
 
         from athenaeum.cli import main as cli_main
 
+        (tmp_path / "wiki").mkdir()
         buf = io.StringIO()
         with redirect_stdout(buf):
             rc = cli_main(["decisions", "provenance", "--path", str(tmp_path)])
