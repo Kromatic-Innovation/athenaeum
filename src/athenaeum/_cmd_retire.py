@@ -77,8 +77,8 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
         "reversibly instead (file and history kept, fold tombstones carried, "
         "undone by `--restore`), and a page may be named by filename stem. "
         "It names the contact files of the person that stay: a page's contact "
-        "records are only renamed to `.retired`. While a private folder for contact "
-        "details is away, a person's page is refused unless --force-retire is given."
+        "records are only renamed to `.retired`. While a private folder that held "
+        "contact details is away, a person's page is refused unless --force-retire is given."
     )
     parser = subparsers.add_parser("retire", help=help_text)
     select = parser.add_mutually_exclusive_group(required=True)
@@ -242,7 +242,11 @@ def cmd_retire(args: argparse.Namespace) -> int:
         plan = plan_pageless_retirement(storage.facade_for(knowledge_root), cfg)
     else:
         plan = plan_retirement(
-            storage.facade_for(knowledge_root), _read_uids(args.uids), cfg, force=args.force_retire
+            storage.facade_for(knowledge_root),
+            _read_uids(args.uids),
+            cfg,
+            force=args.force_retire,
+            cache_dir=local.probe(resolve_cache_dir(args.cache_dir)).resolved,
         )
 
     if plan.blocked:
@@ -296,6 +300,11 @@ def cmd_retire(args: argparse.Namespace) -> int:
         print(
             "  note: `decisions unfold` cannot take a merge back whose .retired contact record is "
             "removed"
+        )
+    if any(t.took_in for t in contacts):
+        print(
+            "  note: other contact records were folded into one that goes; `decisions unfold` "
+            "cannot take those merges back without it"
         )
     if off:
         print(f"  off-corpus records: {len(off)}")
@@ -376,11 +385,15 @@ def _print_what_stays(
 
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
     try:
-        left = what_stays(store, people, cfg, cache_dir=cache_dir, plan=plan)
+        home = local.probe(args.path.expanduser()).resolved
+        left = what_stays(store, people, cfg, home=home, cache_dir=cache_dir, plan=plan)
     except (OSError, ValueError, local.LocalRefusal) as exc:
         # Told after the fact: it must not change how the command ends.
         print(f"\n  the contact files that stay could not be listed ({type(exc).__name__})")
         return
+    if never := dict.fromkeys(str(root) for one in left for root in one.never_made):
+        print(f"\n  contact details: no folder {', '.join(never)}, and no sign that there was one.")
+    left = [one for one in left if one]
     if not left:
         return
     print("\n  contact files that stay:" if plan is None else "\n  contact files that would stay:")

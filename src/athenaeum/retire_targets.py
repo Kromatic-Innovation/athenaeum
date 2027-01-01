@@ -71,7 +71,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -86,8 +86,10 @@ from athenaeum.contact_records_left import (
     ContactsLeft,
     ContactTie,
     contacts_left,
-    place_problem,
+    place_problems,
     retired_files,
+    took_in,
+    trace_of,
 )
 from athenaeum.decay_sweep import (
     _READ_ERRORS,
@@ -118,7 +120,11 @@ from athenaeum.storage import (
     configured_routes,
     dir_view,
     local,
+    location_for_class,
+    pointers_in,
+    route_for_sensitivity_class,
 )
+from athenaeum.storage_migrate import INLINE_REDACTION_MARKER
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -171,6 +177,8 @@ class RetireTarget:
     put_away: list[Path] = field(default_factory=list)
     #: The page of this person is live, and *paths* has its contact records.
     of_live_page: bool = False
+    #: Other records were folded into a live one in *paths*.
+    took_in: bool = False
 
     def label(self) -> str:
         return f"{self.uid} ({self.store})"
@@ -564,6 +572,7 @@ def plan_retirement(
     config: dict[str, Any] | None,
     *,
     force: bool = False,
+    cache_dir: Path | None = None,
 ) -> RetirePlan:
     """Resolve *tokens* across every store and check each against the caller's rights.
 
@@ -596,30 +605,32 @@ def plan_retirement(
         if force:
             target.paths = [*target.paths, *target.put_away]
         plan.refused.extend(_refusals(target, stores, force=force))
-    _check_places(stores, plan, tokens, force=force)
+    _check_places(stores, plan, tokens, force=force, cache_dir=cache_dir)
     _check_policy_protection(store, plan, config, force=force)
     return plan
 
 
 def _check_places(
-    stores: _Stores, plan: RetirePlan, tokens: list[str], *, force: bool
+    stores: _Stores,
+    plan: RetirePlan,
+    tokens: list[str],
+    *,
+    force: bool,
+    cache_dir: Path | None,
 ) -> None:
     """Refuse a page whose contact records are in a folder that is away: nobody could settle
-    them later, because the page is how they are found. *force* lets it go without them."""
-    places = contact_places(stores.store, stores.config)
+    them later, because the page is how they are found. *force* lets it go without them. A
+    folder that was never made is no reason (:func:`trace_of`)."""
+    places = contact_places(
+        stores.store, stores.config, home=stores.knowledge_root, cache_dir=cache_dir
+    )
     if not places:
         return
     pages: dict[str, Path | None] = {t.uid: t.paths[0] for t in plan.of_store(STORE_PAGE)}
     ties = contact_ties(stores.knowledge_root / "wiki", pages, stores.config)
     for target in plan.of_store(STORE_PAGE):
-        known = ties[target.uid].known
-        if not (ties[target.uid].expected or known):
-            continue
-        problems = [
-            place_problem(place.view, known=known and number == 0)
-            for number, place in enumerate(places)
-        ]
-        if not any(problems):
+        problems = place_problems(places, ties[target.uid])
+        if not problems:
             continue
         if force:
             plan.forced_away.append(target.uid)
@@ -628,14 +639,16 @@ def _check_places(
             TargetRefusal(
                 target.uid,
                 STORE_PAGE,
-                f"{'; '.join(filter(None, problems))}. Bring it back, or pass --force-retire to "
+                f"{'; '.join(problems)}. Bring it back, or pass --force-retire to "
                 "retire the page without it: contact records there then stay as they are, and "
                 "have to be looked for by hand",
             )
         )
     if any(split_token(token.strip())[0] == STORE_CONTACT for token in tokens):
-        if not places[0].view.present():
-            plan.errors.append(f"the private folder {places[0].view.root} is not there")
+        plan.errors += place_problems(places[:1], ContactTie(expected=True, known=False))
+    for target in plan.of_store(STORE_CONTACT):
+        live = [path for path in target.paths if path not in target.put_away]
+        target.took_in = bool(live) and took_in(places[0].view, target.uid)
 
 
 def _check_policy_protection(
@@ -755,9 +768,11 @@ def _on_live_record(
     return False
 
 
-def contact_places(store: StorageFacade, config: dict[str, Any] | None) -> list[ContactPlace]:
+def contact_places(
+    store: StorageFacade, config: dict[str, Any] | None, *, home: Path, cache_dir: Path | None
+) -> list[ContactPlace]:
     """Every private folder that contact details are sent to, the one of the ``pii`` class
-    first; without those the caller cannot read."""
+    first; without those the caller cannot read. *home* is the folder of the store."""
     found: dict[Path, ContactPlace] = {}
     main = resolve_contacts_root(store, config)
     if main is not None:
@@ -767,11 +782,16 @@ def contact_places(store: StorageFacade, config: dict[str, Any] | None) -> list[
             for name in route.to:
                 root = storage.location_destination(store, config, location=name).root
                 found.setdefault(root, ContactPlace(dir_view(root), f"{name}:"))
-    return [
-        place
-        for root, place in found.items()
-        if target_access(root, store, config)[0] != ACCESS_HIDDEN
-    ]
+    out = []
+    for root, place in found.items():
+        if target_access(root, store, config)[0] == ACCESS_HIDDEN:
+            continue
+        if not place.view.present():
+            folded = root == main and bool(people_with_folded_records(home / "wiki"))
+            trace = trace_of(root, home, folded=folded, cache_dir=cache_dir)
+            place = replace(place, trace=trace)
+        out.append(place)
+    return out
 
 
 def contact_ties(
@@ -784,9 +804,24 @@ def contact_ties(
         uid: ContactTie(
             expected=page is None or _keeps_contacts(page, config),
             known=uid in folded or (page is not None and page.stem in folded),
+            pointer=page is not None and _has_pointer(page, config),
         )
         for uid, page in pages.items()
     }
+
+
+def _has_pointer(page: Path, config: dict[str, Any] | None) -> bool:
+    """Whether *page* has the mark of a contact detail that was moved off it, or a pointer that
+    leads to the location of the contact records. Others lead to other places."""
+    try:
+        text = _read_text(page)
+    except _READ_ERRORS:
+        return False
+    if INLINE_REDACTION_MARKER in text:
+        return True
+    home = location_for_class(pii.PII_ENTITY_CLASS, config)
+    routes = [route_for_sensitivity_class(name, config) for name, _ in pointers_in(text)]
+    return any(route is not None and home in route.targets for route in routes)
 
 
 def _keeps_contacts(page: Path, config: dict[str, Any] | None) -> bool:
@@ -809,6 +844,7 @@ def what_stays(
     people: Mapping[str, ContactTie],
     config: dict[str, Any] | None,
     *,
+    home: Path,
     cache_dir: Path | None,
     plan: RetirePlan | None = None,
 ) -> list[ContactsLeft]:
@@ -817,15 +853,14 @@ def what_stays(
     *people* is from :func:`contact_ties`. With *plan*, as they would be after it. Nothing
     about a place the caller cannot read.
     """
-    places = contact_places(store, config)
+    places = contact_places(store, config, home=home, cache_dir=cache_dir)
     removed = [path for t in plan.of_store(STORE_CONTACT) for path in t.paths] if plan else []
     going = {t.uid for t in plan.of_store(STORE_PAGE)} if plan else set()
     found = [
         contacts_left(
             places,
             uid,
-            known=tie.known,
-            expected=tie.expected,
+            tie=tie,
             cache_dir=cache_dir,
             window_days=resolve_undo_window_days(config),
             renaming=uid in going,
@@ -833,7 +868,7 @@ def what_stays(
         )
         for uid, tie in people.items()
     ]
-    return [left for left in found if left]
+    return [left for left in found if left or left.never_made]
 
 
 def preview_pages(

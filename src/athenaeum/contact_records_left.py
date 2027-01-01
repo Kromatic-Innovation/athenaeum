@@ -11,13 +11,14 @@ Layering: L3, beside :mod:`athenaeum.contact_record_undo`. Read-only.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import NamedTuple
 
 from athenaeum import pii
+from athenaeum.contact_index_cache import has_records
 from athenaeum.contact_record_fold import _identifier_keys
 from athenaeum.contact_record_undo import (
     _came_back_by_hand,
@@ -29,7 +30,14 @@ from athenaeum.contact_record_undo import (
     _uid_of,
 )
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import AccessDenied, DirView, undo_copies_below
+from athenaeum.storage import (
+    AccessDenied,
+    DirView,
+    HistoryError,
+    is_within_path,
+    repository,
+    undo_copies_below,
+)
 
 
 @dataclass(frozen=True)
@@ -38,6 +46,8 @@ class ContactPlace:
 
     view: DirView
     label: str = ""
+    #: For one that is not there: what says that it should be (:func:`trace_of`).
+    trace: str = ""
 
     def name(self, path: Path) -> str:
         return self.label + path.relative_to(self.view.root).as_posix()
@@ -48,6 +58,7 @@ class ContactTie(NamedTuple):
 
     expected: bool  #: the contact details of such a page are kept there
     known: bool  #: the merge ledger says that a merge folded contact records of this person
+    pointer: bool = False  #: the page says that a value of it is kept in the first of them
 
 
 @dataclass
@@ -62,6 +73,8 @@ class ContactsLeft:
     unread: list[str] = field(default_factory=list)
     #: Why what stays is not known: a folder that is away, or is the wrong one.
     unknown: list[str] = field(default_factory=list)
+    #: The folders for contact details that are not there, when nothing says that they were.
+    never_made: list[Path] = field(default_factory=list)
     copies: int = 0  # at least; a copy that cannot be read is not counted
     copies_until: date | None = None  # in the local time zone
 
@@ -71,11 +84,46 @@ class ContactsLeft:
         )
 
 
-def place_problem(view: DirView, *, known: bool) -> str | None:
-    """Why the folder *view* cannot say what it has of a person, or ``None``. *known*: the merge
-    ledger says that contact records of this person were folded."""
+def trace_of(root: Path, store_root: Path, *, folded: bool, cache_dir: Path | None) -> str:
+    """What says that the contacts folder *root*, which is not there, should be; else ``""``.
+
+    A folder inside the store is made with its first record, so a store that never had one is
+    an ordinary store. *folded*: the merge ledger has folded contact records.
+    """
+    if not is_within_path(root, store_root):
+        return "the settings name this place outside the store"
+    if folded:
+        return "the merge ledger has contact records that a merge folded"
+    if cache_dir is not None and has_records(root, cache_dir):
+        return "the contact index in the cache lists records of it"
+    if any(True for _ in undo_copies_below(root, cache_dir=cache_dir)):
+        return "the cache has undo copies of records in it"
+    repo = repository(store_root)
+    try:
+        if repo is not None and repo.head() and repo.log(root, follow=False):
+            return "the git history has files in it"
+    except HistoryError:
+        return "the git history cannot be read"
+    return ""
+
+
+def place_problems(places: Sequence[ContactPlace], tie: ContactTie) -> list[str]:
+    """Why what *places* have of the person of *tie* is not known."""
+    if not (tie.expected or tie.known):
+        return []
+    found = []
+    for number, place in enumerate(places):
+        first = number == 0
+        trace = place.trace
+        if not trace and first and tie.pointer:
+            trace = "the page says that a value of it is kept there"
+        found.append(_problem(place.view, known=tie.known and first, trace=trace))
+    return [why for why in found if why]
+
+
+def _problem(view: DirView, *, known: bool, trace: str) -> str | None:
     if not view.present():
-        return f"the private folder {view.root} is not there"
+        return f"the private folder {view.root} is not there, and {trace}" if trace else None
     if known and not pii._present(pii.default_record_retirement_log_path(view.root)):
         return (
             f"the private folder {view.root} has no list of folded records, although a merge "
@@ -115,6 +163,16 @@ def retired_files(view: DirView, uid: str) -> list[Path]:
     return [path for path, record in _put_away(view) if record and _is_of(record, uid)]
 
 
+def took_in(view: DirView, uid: str) -> bool:
+    """Whether a folded record says that it went into a record of *uid*."""
+    if not view.present():
+        return False
+    rows = _ledger(view.root).folded.values()
+    return any(row["folded_into"] == uid and not _came_back_by_hand(view, row) for row in rows) or (
+        any(record and _into(record) == uid != _uid_of(record) for _, record in _put_away(view))
+    )
+
+
 def _took_over(view: DirView, uid: str) -> set[str]:
     """The uids the records of *uid* were folded into, over any number of merges."""
     steps = {(_uid_of(record), _into(record)) for _, record in _put_away(view) if record}
@@ -133,8 +191,7 @@ def contacts_left(
     places: Iterable[ContactPlace],
     uid: str,
     *,
-    known: bool,
-    expected: bool,
+    tie: ContactTie,
     cache_dir: Path | None,
     window_days: int,
     renaming: bool = False,
@@ -142,18 +199,16 @@ def contacts_left(
 ) -> ContactsLeft:
     """What stays of *uid* in *places*, and in the undo area.
 
-    *known* is as in :func:`place_problem`; *expected*: a person whose contact details are kept
-    in these places, so one that is away matters. For a dry run: *renaming* when the live records
+    For a dry run: *renaming* when the live records
     of the first place would become ``.retired``, and *removed* are the files that would go.
     """
-    out = ContactsLeft(uid)
     places = list(places)
+    out = ContactsLeft(uid, unknown=place_problems(places, tie))
+    if tie.expected and not out.unknown:
+        out.never_made = [p.view.root for p in places if not p.view.present()]
     values: set[str] = set()
     copies: list[tuple[float, bool, set[str]]] = []
     for number, place in enumerate(places):
-        problem = place_problem(place.view, known=known and number == 0)
-        if problem and (expected or known):
-            out.unknown.append(problem)
         if place.view.present():
             moved = renaming and number == 0
             values |= _look_in(place, uid, out, renaming=moved, removed=removed)
@@ -221,6 +276,8 @@ __all__ = [
     "ContactTie",
     "ContactsLeft",
     "contacts_left",
-    "place_problem",
+    "place_problems",
     "retired_files",
+    "took_in",
+    "trace_of",
 ]

@@ -333,6 +333,11 @@ def _read_cache(
         return None
 
 
+def has_records(contacts_root: Path, cache_dir: Path) -> bool:
+    """Whether the persisted cache lists a record of *contacts_root*, under whatever key."""
+    return bool(_read_cache(cache_dir, contacts_root, None, []))
+
+
 def _write_cache(
     cache_dir: Path,
     contacts_root: Path,

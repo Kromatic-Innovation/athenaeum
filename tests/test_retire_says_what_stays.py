@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from tests.privacy_support import MAPPED, page, seed
+from tests.privacy_support import MAPPED, UNMAPPED, page, seed
 from tests.test_suspect_records_4517 import merge
 from tests.test_unfold_contact_records_4558 import (
     ADA,
@@ -30,6 +30,7 @@ from tests.test_unfold_contact_records_4558 import (
 )
 
 UNDO = "undo copies"
+NO_FOLDER = "no sign that there was one"
 
 
 def git(root: Path, *command: str) -> str:
@@ -283,10 +284,12 @@ def test_a_second_private_folder_is_looked_into(
         (root / folder).mkdir(exist_ok=True)
     record(root, "ada.md", ADA, emails=[HERS])
     (root / "vault" / "ada.md").rename(root / "people" / "ada.md")
+    (root / "people").rename(root / "elsewhere")
+    capsys.readouterr()
+    assert retire(root, ADA) == 2
+    assert NO_FOLDER in (text := said(capsys)) and str(root / "people") in text
+    (root / "elsewhere").rename(root / "people")
     for apply, code in (([], 2), (["--apply"], 0)):
-        (root / "people").rename(root / "elsewhere")
-        assert retire(root, ADA, *apply) == 1
-        (root / "elsewhere").rename(root / "people")
         capsys.readouterr()
         assert retire(root, ADA, *apply) == code
         assert "people:ada.md\n" in after_heading(said(capsys))
@@ -372,3 +375,144 @@ def test_the_commit_says_what_was_forced(root: Path, live: bool) -> None:
     text = git(root, "log", "-1", "--format=%B")
     assert ("only contact records of a live page" in text) == live
     assert "put away before" in text and "ada.md" not in text
+
+
+MOSS = "cccc0001"
+
+
+def small_store(tmp_path: Path, config: dict[str, Any], *, history: bool) -> Path:
+    """Two plain pages, and never a contact detail."""
+    config = copy.deepcopy(config)
+    if history:
+        del config["storage"]["history"]
+    pages = {PAGES[ADA]: page(ADA, "person", "Ada"), "cccc0001-moss.md": page(MOSS, "concept", "M")}
+    root = seed(tmp_path / "small", config, pages=pages)
+    if history:
+        git(root, "init", "-q")
+        git(root, "config", "user.name", "t")
+        git(root, "config", "user.email", "t@example.com")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "start")
+    return root
+
+
+@pytest.mark.parametrize("history", [True, False], ids=["git", "no-history"])
+@pytest.mark.parametrize("config", [UNMAPPED, MAPPED], ids=["default", "mapped"])
+def test_a_store_that_never_had_a_contact_detail_retires_as_before(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], config: dict[str, Any], history: bool
+) -> None:
+    root = small_store(tmp_path, config, history=history)
+    for who in (ADA, MOSS):
+        for apply, code in (([], 2), (["--apply"], 0)):
+            capsys.readouterr()
+            assert retire(root, who, *apply) == code
+            text = said(capsys)
+            assert text.count(NO_FOLDER) == (config is MAPPED and who == ADA)
+            assert "contact files" not in text and "ERR" not in text
+    assert [p.name for p in (root / "wiki").glob("[ac]*.md")] == []
+    assert not (root / "vault").exists()
+
+
+def test_a_contact_record_of_a_store_that_never_had_one_is_unknown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = small_store(tmp_path, MAPPED, history=False)
+    assert retire(root, f"contact:{ADA}") == 1
+    text = said(capsys)
+    assert "unknown" in text and "is not there" not in text
+
+
+def _outside(root: Path) -> None:
+    config = (root / "athenaeum.yaml").read_text()
+    away = root.parent / "drive"
+    (root / "athenaeum.yaml").write_text(config.replace("root: vault", f"root: {away}"))
+
+
+def _link(root: Path) -> None:
+    (root / "vault").symlink_to(root.parent / "drive")
+
+
+def _in_git(root: Path) -> None:
+    (root / "vault").mkdir()
+    record(root, "bob.md", BOB, emails=[BOBS])
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "a record")
+    git(root, "rm", "-rqf", "--cached", "vault")
+    git(root, "commit", "-qm", "not any more")
+    (root / "vault").rename(root.parent / "drive")
+
+
+def _in_the_index(root: Path) -> None:
+    from athenaeum.config_core import resolve_cache_dir
+    from athenaeum.contact_index_cache import load_contact_index
+
+    (root / "vault").mkdir()
+    record(root, "bob.md", BOB, emails=[BOBS])
+    load_contact_index(root / "vault", resolve_cache_dir())
+    (root / "vault").rename(root.parent / "drive")
+
+
+def _in_the_undo_area(root: Path) -> None:
+    from athenaeum.config_core import resolve_cache_dir
+    from athenaeum.storage import undo_copies_below
+
+    (root / "vault").mkdir()
+    record(root, "bob.md", BOB, emails=[BOBS])
+    (root / "wiki" / PAGES[BOB]).write_text(page(BOB, "person", "Bob Green"))
+    assert retire(root, BOB, "--apply") == 0
+    assert list(undo_copies_below(root / "vault", cache_dir=resolve_cache_dir()))
+    (root / "vault").rename(root.parent / "drive")
+
+
+def _on_the_page(root: Path) -> None:
+    from athenaeum.storage_migrate import INLINE_REDACTION_MARKER
+
+    with (root / "wiki" / PAGES[ADA]).open("a") as text:
+        text.write(f"Write to {INLINE_REDACTION_MARKER}.\n")
+
+
+@pytest.mark.parametrize(
+    ("trace", "why"),
+    [
+        (_outside, "settings name"),
+        (_link, "settings name"),
+        (_in_git, "git history"),
+        (_in_the_index, "contact index"),
+        (_in_the_undo_area, "undo copies"),
+        (_on_the_page, "the page says"),
+    ],
+)
+def test_a_trace_of_the_folder_stops_the_page(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], trace: Any, why: str
+) -> None:
+    root = small_store(tmp_path, MAPPED, history=trace is _in_git)
+
+    trace(root)
+    capsys.readouterr()
+    assert retire(root, ADA, "--apply") == 1
+    text = capsys.readouterr().err
+    assert "is not there" in text and why in text and "--force-retire" in text
+    assert (root / "wiki" / PAGES[ADA]).exists()
+
+
+def test_a_pointer_to_another_private_place_is_no_trace(tmp_path: Path) -> None:
+    from athenaeum.storage.markers import discard_marker, pointer_text
+
+    root = small_store(tmp_path, MAPPED, history=False)
+    with (root / "wiki" / PAGES[ADA]).open("a") as text:
+        text.write(f"{pointer_text('health', 'a' * 32)} {discard_marker('health')}\n")
+    assert retire(root, ADA) == 2
+
+
+def test_it_warns_when_the_record_that_others_were_folded_into_goes(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if not has_git(root):
+        pytest.skip("contact records are retired on git only")
+    capsys.readouterr()
+    assert retire(root, f"contact:{JOE}", "--force-retire") == 2
+    assert "folded into one that goes" in said(capsys)
+    record(root, "bob.md", BOB, emails=[BOBS])
+    (root / "wiki" / PAGES[BOB]).write_text(page(BOB, "person", "Bob Green"))
+    assert retire(root, f"contact:{BOB}", "--force-retire") == 2
+    assert "folded into one that goes" not in said(capsys)
