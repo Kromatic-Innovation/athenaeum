@@ -332,6 +332,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   can report numbers it missed before. `(5550100177) 48` is still reported with the
   parentheses and the 48. A long line of unformatted numbers is also
   checked much faster (athenaeum#4500).
+- A configuration that still sets `librarian.auto_apply_proposals.disagreement_trigger`, removed in
+  0.38.0, no longer gets a removed-key notice (athenaeum#3383). The setting still has no effect; delete it.
 
 ### Added
 
