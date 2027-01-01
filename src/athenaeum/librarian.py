@@ -249,6 +249,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
+from athenaeum.note_progress import note_finished
 from athenaeum.page_names import reset_shortened_names, shortened_names
 from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
@@ -522,6 +523,37 @@ def _path_is_dir(path: Path) -> bool:
 # directory) is the operation's copy, so the storage layer does not file a second one
 # (athenaeum#3790).
 @_storage.undo_operation()
+def _note_not_removed(
+    ctx: RunContext,
+    raw: RawFile,
+    exc: Exception,
+    stuck_ledger: dict[str, dict[str, Any]],
+    threshold: int,
+) -> None:
+    """The raw file of *raw* could not be removed: that note failed, and the run goes on
+    (athenaeum#4562). What it did is in its progress, so the next run does not do it again."""
+    log.error("  Not removed: %s (%s); the note stays in raw/", raw.path, type(exc).__name__)
+    log_failure(log, raw)
+    ctx.failed_files.append(raw.ref)
+    ctx.note_outcome(raw, "failed", type(exc).__name__)
+    if stuck_ledger_mod.is_machine_failure(exc):
+        crossed = record_machine_failure(
+            stuck_ledger, raw, exc, threshold=threshold, now=ctx.now
+        )
+    else:
+        crossed = record_stuck_failure(
+            stuck_ledger,
+            raw,
+            error=type(exc).__name__,
+            action=None,
+            threshold=threshold,
+            now=ctx.now,
+            error_detail=stuck_ledger_mod.error_detail(exc),
+        )
+    if crossed is not None:
+        surface_newly_stuck(ctx, raw, crossed)
+
+
 def _remove_raw_with_undo(
     store: _storage.StorageFacade, path: Path, cache_dir: Path | None
 ) -> None:
@@ -9178,17 +9210,31 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 )
                                 _delete_after_rows = False
                             elif _is_drop and ctx.drop_action == "quarantine":
-                                drops_mod.quarantine_raw_file(
-                                    _drops_store, raw, cache_dir=ctx.cache_dir
-                                )
+                                try:
+                                    drops_mod.quarantine_raw_file(
+                                        _drops_store, raw, cache_dir=ctx.cache_dir
+                                    )
+                                except Exception as exc:  # noqa: BLE001 -- logged
+                                    _note_not_removed(
+                                        ctx, raw, exc, stuck_ledger, stuck_threshold
+                                    )
+                                    continue
                                 log.info("  Quarantined (dropped): %s", raw.path)
+                                note_finished(raw)
                                 _delete_after_rows = False
                             elif not _delete_after_rows:
-                                _remove_raw_with_undo(
-                                    _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
-                                )
+                                try:
+                                    _remove_raw_with_undo(
+                                        _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
+                                    )
+                                except Exception as exc:  # noqa: BLE001 -- logged
+                                    _note_not_removed(
+                                        ctx, raw, exc, stuck_ledger, stuck_threshold
+                                    )
+                                    continue
                                 log.info("  Deleted: %s", raw.path)
                                 note_done(raw)
+                                note_finished(raw)
                             # Issue athenaeum#2644: the covered items of a MIXED
                             # raw (the rest compiled, so ``_is_drop`` is False
                             # for the file) get one ledger row each, through
@@ -9239,11 +9285,18 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 )
                                 ctx.total_drops += 1
                             if _delete_after_rows:
-                                _remove_raw_with_undo(
-                                    _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
-                                )
+                                try:
+                                    _remove_raw_with_undo(
+                                        _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
+                                    )
+                                except Exception as exc:  # noqa: BLE001 -- logged
+                                    _note_not_removed(
+                                        ctx, raw, exc, stuck_ledger, stuck_threshold
+                                    )
+                                    continue
                                 log.info("  Deleted: %s", raw.path)
                                 note_done(raw)
+                                note_finished(raw)
                             ctx.processed_count += 1
                             # athenaeum#3178: a raw that could not be screened
                             # without being processed is released by it.

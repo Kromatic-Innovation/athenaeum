@@ -827,8 +827,7 @@ class TestEntityLoopIntegration:
 
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         held = _store_at(root)
-        with pytest.raises(OSError, match="simulated"):
-            run(held)
+        assert run(held) == 1  # that note failed, the run did not stop (athenaeum#4562)
 
         # The raw file was never touched -- disposal failed before anything
         # else happened to it.

@@ -88,6 +88,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Fixed
+
+- A note that failed after one of its pages was written, or whose run was killed there, added its text to that page again on each further run, batch and live. Its questions are now asked before its pages are written, and a new committed file, `wiki/_note_progress.json`, records what such a note already did, as hashes only, until its raw file is removed (athenaeum#4562).
+- A question about a page that the same note is about to make says that the page did not exist yet (athenaeum#4562).
+- In a live run, a raw file that cannot be removed ends the work on that note only. The log names the file, and the other notes go on (athenaeum#4562).
+
 ## [0.40.0] - 2026-12-31
 
 **Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when

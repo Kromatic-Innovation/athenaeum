@@ -127,6 +127,7 @@ from athenaeum.models import (
     shown_name,
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
+from athenaeum.note_progress import note_finished, progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_labels import labelled
@@ -2906,6 +2907,7 @@ def process_batch_run(
         except Exception:  # noqa: BLE001 -- logged below
             log_failure(log, raw)
             return False
+        note_finished(raw)
         return True
 
     def _rows_of_the_kept(st: _FileState) -> None:
@@ -2982,11 +2984,13 @@ def process_batch_run(
                     for _e in st.address_escalations
                     if _e.conflict_type == "oversize_log_demote"
                 )
+                progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
                 try:
+                    fresh = progress.unasked(st.address_escalations)
                     st.address_escalations = for_the_public_queue(
                         parent_store,
                         resolved_config,
-                        st.address_escalations,
+                        fresh,
                         note=st.raw.ref,
                         made=st.created,
                         changed=st.updated_uids,
@@ -3000,6 +3004,7 @@ def process_batch_run(
                         config=resolved_config,
                         store=parent_store,
                     )
+                    progress.asked(fresh, private=st.address_escalations != fresh)
                 except Exception:
                     # Such as a private place that cannot be written: this note waits,
                     # the others of the run do not.
@@ -3438,9 +3443,14 @@ def process_batch_run(
             # that a card that cannot be written leaves every page as it was.
             # athenaeum#4562: and they are asked before any page is written, so that a
             # question that cannot be saved leaves every page as it was.
-            escalations = about_pages_to_come(escalations, new_entities)
+            progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
+            fresh = progress.unasked(escalations)
+            escalations = about_pages_to_come(fresh, new_entities)
             if guard is not None:
                 escalations = guard.redact(escalations)
+                # The one question that stands for them may have been asked as well.
+                escalations = progress.unasked(escalations)
+            _asked = escalations
             _demoted = sum(1 for _e in escalations if _e.conflict_type == "oversize_log_demote")
             if escalations:
                 escalations = for_the_public_queue(
@@ -3460,6 +3470,7 @@ def process_batch_run(
                     config=resolved_config,
                     store=parent_store,
                 )
+            progress.asked([*fresh, *_asked], private=escalations != _asked)
 
             # All calls for this file succeeded — apply writes (updates
             # first, then creates, matching the synchronous order).
@@ -3479,6 +3490,10 @@ def process_batch_run(
                     result.misrouted_prevented += 1
                     if _update_idx < len(updated_uids):
                         _prevented_uids.append(str(updated_uids[_update_idx]).strip())
+                    continue
+                if progress.has_text(path):
+                    log.info("  An earlier run wrote this note to its page: %s", path.name)
+                    st.handled_no_op = True  # so the note is not taken for a dropped one
                     continue
                 _ro_refusal = refuse_read_only_write(
                     path, wiki_dir.parent, resolved_config, op="compile update"
@@ -3505,7 +3520,9 @@ def process_batch_run(
                     continue
                 if guard is not None:
                     content = keep_pointers(_read_page_text(path), content)
+                progress.writing(path, content)
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
+                progress.wrote(path, content)
                 _wrote = True
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
@@ -3544,9 +3561,12 @@ def process_batch_run(
                         _e.name,
                         reader=content_reader_for(wiki_dir.parent, resolved_config),
                     ):
-                        log.warning("  Refused (page already in vault %s)", _dest.vault)
-                        _link_refused = _refused_otherwise = True
-                        _private_exists = True
+                        if progress.made(_e.name):
+                            st.handled_no_op = True  # by an earlier run (athenaeum#4562)
+                        else:
+                            log.warning("  Refused (page already in vault %s)", _dest.vault)
+                            _link_refused = _refused_otherwise = True
+                            _private_exists = True
                         _create_roots[-1] = None
                         _create_vaults.append(None)
                     else:
@@ -3616,9 +3636,11 @@ def process_batch_run(
                     if private_ref(guard) is not None and hold_counts() == _held:
                         result.refused.append(st.raw)  # no privacy hold covers it
                     continue
+                progress.writing(_create_root / entity.filename, rendered)
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
                 )
+                progress.wrote(_create_root / entity.filename, rendered)
                 _wrote = True
                 if _create_vault is None:
                     index.register(entity, root=_create_root)

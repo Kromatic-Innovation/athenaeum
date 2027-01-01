@@ -53,6 +53,11 @@ decision about Acme Corp — sits in `raw/` until the next `athenaeum run` compi
 - Nothing else. `remember` never writes to `wiki/`, never edits a prior raw file, and never
   deletes anything — retirement of a compiled raw file is the librarian's job, not intake's.
 
+A note that fails on the way stays in `raw/` and is tried again. What it already did is in
+`wiki/_note_progress.json`, as hashes without names or text, so that a page does not get its text
+twice. What it did with a private page is only in the cache of the machine. The file is gone when
+no note is under way; without it, a note's text can be added a second time but is never lost.
+
 ### The observation filter
 
 `src/athenaeum/schema/observation-filter.md` ships as a bundled default. `athenaeum init`

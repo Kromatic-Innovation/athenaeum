@@ -55,6 +55,7 @@ from athenaeum.models import (
 )
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
+from athenaeum.note_progress import progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_names import page_uid
@@ -456,14 +457,17 @@ def _apply_tier3_results(
             )
         )
 
-    # athenaeum#4490: the card gets the questions before any page is written, so that
-    # a card that cannot be written leaves every page as it was.
-    escalations = about_pages_to_come(escalations, new_entities)
-    if guard is not None:
-        escalations = guard.redact(escalations)
+    progress = None if raw is None else progress_of(raw, _wres.store, _wres.location)
 
-    def _ask(items: list[EscalationItem]) -> None:
-        """Tier 4: put *items* in the queue."""
+    def _ask(items: list[EscalationItem]) -> list[EscalationItem]:
+        """Tier 4: put those of *items* in the queue that no earlier run asked."""
+        fresh = items if progress is None else progress.unasked(items)
+        asked = about_pages_to_come(fresh, new_entities)
+        if guard is not None:  # their text goes on the card (athenaeum#4490)
+            asked = guard.redact(asked)
+            if progress is not None:  # the one question that stands for them
+                asked = progress.unasked(asked)
+        items = asked
         if items and raw is not None:
             items = for_the_public_queue(
                 store,
@@ -485,12 +489,16 @@ def _apply_tier3_results(
                 config=config if config is not None else load_config(knowledge_root),
                 store=store,
             )
+        if progress is not None:
+            progress.asked([*fresh, *asked], private=items != asked)
+        return asked
 
-    # athenaeum#4562: asked before any page is written, so that a question that cannot be
-    # saved leaves every page as it was.
-    _ask(escalations)
+    # athenaeum#4490, athenaeum#4562: before any page is written, so that a card or a
+    # question that cannot be saved leaves every page as it was.
+    escalations = _ask(escalations)
 
     _admitted_updated_uids: list[str] = []
+    _uids_from_before: list[str] = []
     _prevented_uids: list[str] = []
     for _update_idx in _field_admitted:
         _update_path, _update_content = pending_updates[_update_idx]
@@ -502,6 +510,12 @@ def _apply_tier3_results(
             result.misrouted_updates_prevented += 1
             if _update_idx < len(updated_uids):
                 _prevented_uids.append(str(updated_uids[_update_idx]).strip())
+            continue
+        if progress is not None and progress.has_text(_update_path):
+            log.info("  An earlier run wrote this note to its page: %s", _update_path.name)
+            result.handled_no_op = True  # so the note is not taken for a dropped one
+            if _update_idx < len(updated_uids):
+                _uids_from_before.append(updated_uids[_update_idx])
             continue
         # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
         _ro_refusal = refuse_read_only_write(
@@ -529,7 +543,11 @@ def _apply_tier3_results(
                 None if _on_page is None else _on_page.decode("utf-8", "replace"),
                 _update_content,
             )
+        if progress is not None:
+            progress.writing(_update_path, _update_content)
         write_page_text(_update_path, _update_content)
+        if progress is not None:
+            progress.wrote(_update_path, _update_content)
         result.pages_written += 1
         if _update_idx < len(updated_uids):
             _admitted_updated_uids.append(updated_uids[_update_idx])
@@ -538,7 +556,7 @@ def _apply_tier3_results(
     # type-rejected create, nor a field-constraint-rejected merge — see the
     # ``continue``s above/below), for the adapter-provenance ledger call at
     # the end of this function.
-    _written_uids: list[str] = list(_admitted_updated_uids)
+    _written_uids: list[str] = [*_uids_from_before, *_admitted_updated_uids]
 
     # Issue athenaeum#1948: the person pages this call actually created, for
     # the correspondent-contact recording after the create loop. Person-typed
@@ -591,10 +609,13 @@ def _apply_tier3_results(
             if vault_page_exists(
                 _dest, _e.name, reader=content_reader_for(knowledge_root, _page_config)
             ):
-                log.warning("  Refused (page already in vault %s)", _dest.vault)
-                result.retain_raw = True
-                result.skipped.append(PRIVATE_PAGE_EXISTS)
-                result.refused_otherwise = True
+                if progress is not None and progress.made(_e.name):
+                    result.handled_no_op = True  # by an earlier run (athenaeum#4562)
+                else:
+                    log.warning("  Refused (page already in vault %s)", _dest.vault)
+                    result.retain_raw = True
+                    result.skipped.append(PRIVATE_PAGE_EXISTS)
+                    result.refused_otherwise = True
                 _create_vaults.append(None)
                 _create_roots[-1] = None
             else:
@@ -700,7 +721,11 @@ def _apply_tier3_results(
             result.retain_raw = True  # a refused page must not consume its raw
             result.refused_otherwise |= hold_counts() == _held
             continue
+        if progress is not None:
+            progress.writing(page_path, rendered)
         write_page_text(page_path, rendered)
+        if progress is not None:
+            progress.wrote(page_path, rendered)
         result.pages_written += 1
         if _create_vault is None:
             index.register(entity, root=_create_root)
@@ -737,10 +762,7 @@ def _apply_tier3_results(
         config=config,
         excluded_index=excluded_index,
     )
-    if guard is not None:
-        _late = guard.redact(_late)
-    _ask(_late)
-    escalations = [*escalations, *_late]
+    escalations = [*escalations, *_ask(_late)]
 
     # Issue athenaeum#1462: ledger the source-object <-> page join for every
     # uid this call just wrote, from the raw record's own frontmatter. A

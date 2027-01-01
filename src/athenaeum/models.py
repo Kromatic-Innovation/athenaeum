@@ -2033,6 +2033,9 @@ class RawFile:
     #: What this note may join (athenaeum#4490,
     #: :class:`athenaeum.stricter_note.NoteGuard`), set when the note is read.
     note_guard: Any = field(default=None, repr=False, compare=False)
+    #: What earlier runs did with this note (athenaeum#4562,
+    #: :class:`athenaeum.note_progress.NoteProgress`), set when its work is applied.
+    progress: Any = field(default=None, repr=False, compare=False)
 
     @property
     def content(self) -> str:
