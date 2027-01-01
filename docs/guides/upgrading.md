@@ -162,7 +162,9 @@ are asked. Read this section before the first run. The full list of changes is i
    before the first run and before step 8: both withhold what is not listed.
 5. Run `athenaeum reindex` on every computer, because each has its own index. The nightly
    `athenaeum run` does it too. Until then `athenaeum session-end` and `remember` leave the index as it
-   is, and new notes are not found.
+   is, and new notes are not found. With the vector index, count on the time of a full build, once: each
+   page with a long id in its text is embedded again, and a session id under `sources:` is one. The
+   nightly run holds its lock for that time.
 6. Run `athenaeum doctor` on every computer, and follow the `fix:` line of each row that says `WARN`
    or `FAIL`. New rows to read are `settings_file`, `allowlist`, `privacy_questions`,
    `privacy_holds`, `queue_values`, `do_not_email_marks` and `contact_record_owner`.

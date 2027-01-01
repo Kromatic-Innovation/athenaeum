@@ -99,7 +99,7 @@ import uuid
 import warnings
 import weakref
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -1177,13 +1177,15 @@ def _store_refusal(label: str) -> LocalRefusal:
 
 def _refuse_dir_in_store(label: str, dir_fd: int) -> None:
     """:func:`_refuse_in_store` for a directory already open: the one a write will use."""
+    above: list[tuple[int, int]] = []  # the way up, walked once for all of them (athenaeum#4592)
     for store in _STORE_LOCATIONS:
         try:
             store_fd = os.open(store, _DIR_FLAGS)
         except (FileNotFoundError, NotADirectoryError):
             continue  # a store that does not exist holds nothing yet
         try:
-            inside = paths.is_within(dir_fd, store_fd)
+            above = above or paths.ancestor_ids(dir_fd)
+            inside = paths.identity(store_fd) in above
         finally:
             os.close(store_fd)
         if inside:
@@ -2905,6 +2907,29 @@ class Area:
                 pass
         finally:
             os.close(dir_fd)
+
+    def delete_all(self, names: Iterable[str]) -> None:
+        """:meth:`delete` for each of *names*, with the area opened and judged once.
+
+        Each object is unlinked by the descriptor that was judged, so what the path of the
+        area leads to meanwhile does not matter. Stopped part way, the rest are untouched.
+        """
+        try:
+            area_fd, _ = self._holder("_", create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        try:
+            for name in names:
+                segments = self._segments(name)
+                if len(segments) > 1:
+                    self.delete(name)
+                    continue
+                try:
+                    os.unlink(segments[0], dir_fd=area_fd)
+                except FileNotFoundError:
+                    pass
+        finally:
+            os.close(area_fd)
 
 
 def area(name: str, *, cache_dir: Path | str | None = None) -> Area:
