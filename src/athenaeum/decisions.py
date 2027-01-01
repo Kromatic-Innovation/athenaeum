@@ -161,7 +161,7 @@ from athenaeum.dimension_proposals import list_pending_dimension_proposals
 from athenaeum.gone_merges import SHORT, GoneMerges
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
-from athenaeum.note_rights import NOT_LOOKED_UP
+from athenaeum.note_rights import is_about_an_address
 from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
@@ -2213,7 +2213,12 @@ def _asked_once(decisions: list[dict], pending_path: Path, *, each: bool) -> lis
     another one when a note joins. With *each* the others stay too, with the same payload.
     """
     questions = [d for d in decisions if _is_question(d)]
-    if not any(NOT_LOOKED_UP in str(d["payload"].get("question")) for d in questions):
+    if not any(
+        is_about_an_address(
+            str(d["payload"].get("conflict_type")), str(d["payload"].get("question"))
+        )
+        for d in questions
+    ):
         return decisions
     listed = {d.get("id") for d in questions}
     together = asked_together(

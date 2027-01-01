@@ -2033,6 +2033,11 @@ class RawFile:
     #: What this note may join (athenaeum#4490,
     #: :class:`athenaeum.stricter_note.NoteGuard`), set when the note is read.
     note_guard: Any = field(default=None, repr=False, compare=False)
+    #: Whether the page of every address this note names is marked ``do_not_email``, set when
+    #: the note asks not to email somebody and its writer may know whose they are.
+    all_marked: bool = field(default=False, repr=False, compare=False)
+    #: Why nobody is asked about such a request, for the drop ledger; ``""``: no such case.
+    not_asked: str = field(default="", repr=False, compare=False)
 
     @property
     def content(self) -> str:
@@ -4435,6 +4440,16 @@ class EntityIndex:
         tuple) or ``None``.
         """
         return self._by_name.get(name.lower())
+
+    def pages_called(self, name: str) -> dict[str, Path]:
+        """Every page with *name* as its name or alias, by uid; by its file's name for a page
+        without one. :meth:`lookup` gives one page, whatever their number."""
+        found = self.lookup(name)
+        paths = self._pages_named.get(name.lower(), set()) or ({found.path} if found else set())
+        uids = {path: uid for uid, path in self._by_uid.items() if path in paths}
+        for uid, others in self._uid_also.items():
+            uids.update({path: uid for path in others if path in paths})
+        return {uids.get(path, path.stem): path for path in sorted(paths)}
 
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""

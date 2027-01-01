@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ALL_RIGHTS",
+    "ANSWER_FOLLOWS",
     "ANSWERED_NOTES",
     "HTTP_NOTES",
     "KEPT_WHERE",
@@ -40,7 +41,9 @@ __all__ = [
     "SEEN_AFTERWARDS",
     "SEVERAL",
     "NoteRights",
+    "is_about_an_address",
     "question_answered_by",
+    "note_body",
     "note_text",
     "rights_of",
     "where_the_rest_is",
@@ -57,6 +60,8 @@ KEPT_WHERE = "it goes to the page of the person who has the address"
 SEEN_AFTERWARDS = "Whoever wrote the note can then see it there, and so whose the address is. "
 #: How such a question starts when the note says that somebody is not to be emailed.
 OPT_OUT = "Somebody asks not to be emailed. "
+#: What ends the lead of an answer in the note it is put back with; the answer follows.
+ANSWER_FOLLOWS = "whether a page should be created or updated for it:"
 #: What such a question says, after their number, when the note names several addresses.
 SEVERAL = "email addresses, and the request may not be about all of them"
 #: What such a question says when the note has more in it than the request.
@@ -104,12 +109,25 @@ def rights_of(raw: RawFile | None) -> NoteRights:
     return ALL_RIGHTS
 
 
+def is_about_an_address(conflict_type: str, question: str) -> bool:
+    """Whether a question of the queue is about an address nobody looked up, or about a
+    request not to be emailed, whoever wrote the note."""
+    return conflict_type == "classification_failed" and (
+        NOT_LOOKED_UP in question or question.startswith(OPT_OUT)
+    )
+
+
 def note_text(observation: str) -> str:
     """The note a question keeps, frontmatter included, without the server's own label.
 
     The label differs from note to note, so two notes say the same when this is equal.
     """
     return strip_label(observation)[0].strip()
+
+
+def note_body(text: str) -> str:
+    """The note *text* of a question without its frontmatter."""
+    return parse_frontmatter(text)[1].strip()
 
 
 def where_the_rest_is(archive: Path, question_ids: Iterable[str]) -> str:

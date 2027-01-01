@@ -63,6 +63,7 @@ from athenaeum.pii import (
     DoNotEmailFact,
     ExcludedRecordIndex,
     detect_do_not_email_fact,
+    find_do_not_email_request,
     mark_bounced,
     mask_contact_address,
     record_observed_contact_value,
@@ -1438,6 +1439,38 @@ def record_correspondent_contact(
         )
 
 
+def _all_marked(
+    raw: RawFile,
+    index: EntityIndex,
+    store: _storage.StorageFacade,
+    config: dict[str, Any] | None,
+    excluded_index: ExcludedRecordIndex | None,
+    location: str | None,
+) -> bool:
+    """Whether *raw* asks not to email somebody and the page of each address is marked so."""
+    from athenaeum.identity_resolution import resolve_handle_query
+
+    request = find_do_not_email_request(parse_frontmatter(raw.content)[1])
+    if request is None or not rights_of(raw).may_read():
+        return False
+    for address in request.addresses:
+        found = resolve_handle_query(
+            store,
+            store,
+            address,
+            location=location,
+            config=config,
+            excluded_index=excluded_index,
+            entity_index=index,
+        )
+        path = index.get_by_uid(found.uid) if found and found.resolved and found.uid else None
+        if path is None or not path_exists(path):
+            return False
+        if not parse_frontmatter(read_text(path))[0].get("do_not_email"):
+            return False
+    return True
+
+
 def tier0_marks(
     raw: RawFile,
     index: EntityIndex,
@@ -1526,6 +1559,7 @@ def tier0_marks(
                 "do_not_email stamped" if changed else "already marked, no-op",
             )
             return Tier0Outcome(uid=entity.uid if changed else "")
+        raw.all_marked = _all_marked(raw, index, store, config, excluded_index, location)
     except ReadOnlySurfaceError as exc:
         return Tier0Outcome(refusal=exc)
     return None

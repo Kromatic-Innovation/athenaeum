@@ -1526,7 +1526,7 @@ def resolve_identifier(
 #: "must not be emailed", "should not be contacted by email". Matches the
 #: maecenas opt-out migration's exact wording (issue athenaeum#1121).
 _DO_NOT_EMAIL_INSTRUCTION_RE = re.compile(
-    r"\b(?:do not|don'?t|must not|should not) (?:e-?mail\b|contact\b.{0,40}\bemail)",
+    r"\b(?:do not|don['\u2019]?t|must not|should not) (?:e-?mail\b|contact\b.{0,40}\bemail)",
     re.I,
 )
 
@@ -1541,6 +1541,25 @@ _DO_NOT_EMAIL_OPTOUT_RE = re.compile(
 )
 
 
+#: Phrases :data:`_DO_NOT_EMAIL_INSTRUCTION_RE` and :data:`_DO_NOT_EMAIL_OPTOUT_RE` find that
+#: ask nobody to leave a person alone: to pass something on, or to have left something else.
+_THING = r"(?:this|that|it|these|those)"
+_NOT_A_REQUEST_RE = re.compile(
+    rf"\be-?mail {_THING}(?:\s+(?:on|out|to|around|file|document|message|e-?mail|note|report)\b"
+    r"|\s*[.,;!?](?:\s|$)|\s*$)"
+    r"|\byou(?:['\u2019]ve| have| had)? opted out\b"
+    r"|\bopted out of (?!.{0,40}\b(?:e-?mail|mail|newsletter|messages?|marketing|contact|outreach"
+    r"|campaign|communications?|updates|list|everything|all)\w*\b)",
+    re.I,
+)
+#: A request of whoever wrote the text, whose address can be anywhere in it.
+_OF_THE_WRITER_RE = re.compile(
+    r"\be-?mail (?:me|us)(?:\s+(?:again|any ?more|ever)\b|\s*[.,;!?](?:\s|$)|\s*$)", re.I
+)
+_SENTENCE_BREAK_RE = re.compile(r"[.!?](?=\s|$)")
+_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
+
+
 @dataclass(frozen=True)
 class DoNotEmailRequest:
     """A request not to be emailed, with every address the text names, each once.
@@ -1551,6 +1570,11 @@ class DoNotEmailRequest:
 
     addresses: tuple[str, ...]
     reason: str
+    #: Whether an address stands in that sentence or in the one before or after it, in the
+    #: same paragraph; or the writer of the text speaks of himself.
+    near: bool = False
+    #: That sentence with its neighbours, as they stand in the text.
+    passage: str = ""
 
 
 @dataclass(frozen=True)
@@ -1578,7 +1602,30 @@ def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
     if not addresses:
         return None
     reason = _do_not_email_sentence(text)
-    return None if reason is None else DoNotEmailRequest(tuple(addresses.values()), reason)
+    if reason is None:
+        return None
+    found = tuple(addresses.values())
+    for phrase in (_DO_NOT_EMAIL_INSTRUCTION_RE, _DO_NOT_EMAIL_OPTOUT_RE):
+        for match in phrase.finditer(text):
+            start, end, passage = _around(text, match.start(), match.end())
+            other = _NOT_A_REQUEST_RE.search(text, start, end)
+            if other is not None and other.start() < match.end() and match.start() < other.end():
+                continue
+            if find_inline_emails(passage) or _OF_THE_WRITER_RE.search(text, match.start(), end):
+                return DoNotEmailRequest(found, text[start:end].strip(), True, passage.strip())
+    return DoNotEmailRequest(found, reason, False, reason)
+
+
+def _around(text: str, start: int, end: int) -> tuple[int, int, str]:
+    """Where the sentence of ``text[start:end]`` begins and ends, and that sentence with the one
+    before and after it. A blank line ends a paragraph, but not after a colon."""
+    gaps = [m for m in _BLANK_LINE_RE.finditer(text) if text[: m.start()].rstrip()[-1:] != ":"]
+    first = max((m.end() for m in gaps if m.end() <= start), default=0)
+    last = min((m.start() for m in gaps if m.start() >= end), default=len(text))
+    cuts = [first, *(m.end() for m in _SENTENCE_BREAK_RE.finditer(text, first, last)), last]
+    at = max(n for n, cut in enumerate(cuts) if cut <= start)
+    to = next(n for n, cut in enumerate(cuts) if cut >= end)
+    return cuts[at], cuts[to], text[cuts[max(at - 1, 0)] : cuts[min(to + 1, len(cuts) - 1)]]
 
 
 def detect_do_not_email_fact(text: str) -> DoNotEmailFact | None:

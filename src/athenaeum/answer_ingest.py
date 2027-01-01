@@ -89,6 +89,7 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.note_rights import (
+    ANSWER_FOLLOWS,
     KEPT_WHERE,
     NOT_LOOKED_UP,
     OPT_OUT,
@@ -98,7 +99,13 @@ from athenaeum.note_rights import (
 )
 from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.privacy_decide import UndecidedText
-from athenaeum.queue_privacy import QueuePrivacy, note_answered_page, page_of_address, revealed
+from athenaeum.queue_privacy import (
+    QueuePrivacy,
+    cut_text,
+    note_answered_page,
+    page_of_address,
+    revealed,
+)
 from athenaeum.sidecar_blocks import (
     one_line,
     outside_fences,
@@ -642,7 +649,7 @@ def _ruling_lead(pq: PendingQuestion) -> str:
         who = "A human answered it as follows; treat the answer as authoritative about"
     return (
         f"{who} which entity the statement above belongs to "
-        "and whether a page should be created or updated for it:"
+        f"and {ANSWER_FOLLOWS}"
     )
 
 
@@ -682,7 +689,7 @@ def _apply_opt_out(
     in the reason: the page does not hold it.
     """
     from athenaeum.models import parse_frontmatter
-    from athenaeum.pii import detect_do_not_email_fact
+    from athenaeum.pii import find_do_not_email_request, find_inline_emails
     from athenaeum.tier0_marks import mark_do_not_email
 
     if SEVERAL in pq.question:
@@ -690,9 +697,10 @@ def _apply_opt_out(
     uid = _page_of_the_address(pq, answer_body, store, location)
     path = index.get_by_uid(uid) if index is not None and uid else None
     if index is not None and not uid and not pq.answered_by_agent:
-        named = index.lookup(answer_body.strip().rstrip("."))
-        if named is not None and named.uid:
-            uid, path = named.uid, named.path
+        named = _pages_named(index, answer_body)
+        if len(named) > 1:
+            return "held", _which_page(named)
+        uid, path = next(iter(named.items()), ("", None))
     if path is None:
         return "held", (
             "no page was marked; answer with the name of the page of the person who asks "
@@ -703,15 +711,16 @@ def _apply_opt_out(
     text = storage.pointer_pattern().sub(
         lambda found: addresses.setdefault(found[0], f"a{len(addresses)}@withheld.invalid"), text
     )
-    fact = detect_do_not_email_fact(text)
-    reason = text.strip() if fact is None else fact.reason
-    for address in (*addresses.values(), *([fact.identifier] if fact is not None else [])):
+    request = find_do_not_email_request(text)
+    # Never the whole note: the page may be seen by others than the question is.
+    reason = "asked for in a note" if request is None else request.reason
+    for address in find_inline_emails(reason):
         reason = reason.replace(address, "the address")
     try:
         marked = mark_do_not_email(
             uid,
             path,
-            reason=reason,
+            reason=cut_text(reason, 300),
             observed_at=(meta or {}).get("observed_at") or pq.created_at,
             store=store,
             config=config,
@@ -721,6 +730,41 @@ def _apply_opt_out(
     if marked is None:
         return "held", "the page has no frontmatter to mark"
     return "marked", "the page is marked do_not_email" + ("" if marked[1] else ", as it was before")
+
+
+#: A name with the uid behind it, as the listing writes whose an address is.
+_NAME_AND_UID = re.compile(r"(?P<name>.*?)\s*\((?P<uid>[^()\s]+)\)")
+
+
+def _pages_named(index: "EntityIndex", said: str) -> dict[str, Path]:
+    """The pages *said* names, by uid: by name or alias, by uid, or by both as the listing
+    writes them. More than one when several have the name."""
+    for wanted in dict.fromkeys((said.strip(), said.strip().rstrip("."))):
+        if pages := index.pages_called(wanted) if wanted else {}:
+            return pages
+        both = _NAME_AND_UID.fullmatch(wanted)
+        uid = both["uid"] if both else wanted
+        path = index.get_by_uid(uid) if uid else None
+        if path is not None and (both is None or uid in index.pages_called(both["name"])):
+            return {uid: path}
+    return {}
+
+
+def _which_page(pages: dict[str, Path]) -> str:
+    return (
+        f"no page was marked; {len(pages)} pages have that name, so answer with the uid of the "
+        f"one that is meant: {', '.join(sorted(pages))}"
+    )
+
+
+def _drops_the_request(pq: PendingQuestion, answer: str, index: "EntityIndex | None") -> bool:
+    """Whether *answer* to a request not to be emailed says to drop it. The name of a page can
+    begin with such a word, or be one; only the word the question offers is never a name."""
+    if _bare_text(answer) == "dismiss":
+        return True
+    if not _is_dismissal(answer):
+        return False
+    return index is None or not _pages_named(index, answer)
 
 
 def _mark_the_named(
@@ -739,25 +783,23 @@ def _mark_the_named(
     from athenaeum.models import parse_frontmatter
     from athenaeum.tier0_marks import mark_do_not_email
 
-    def page_named(name: str) -> tuple[str, Path] | None:
-        for wanted in (name.strip(), name.strip().rstrip(".")):
-            entry = index.lookup(wanted) if index is not None and wanted else None
-            if entry is not None and entry.uid:
-                return entry.uid, entry.path
-        return None
-
     found: dict[str, Path] = {}
-    unknown = 0
-    for line in filter(str.strip, answer_body.splitlines()):
+    unknown = index is None or pq.answered_by_agent != ""
+    for line in filter(str.strip, answer_body.splitlines() if index is not None else ()):
         said = line.strip().removeprefix("- ")
-        one = page_named(said)  # a name can have a comma or an "and" in it
-        parts = [one] if one else map(page_named, _BETWEEN_NAMES.split(said))
-        for page in parts:
-            if page is None:
-                unknown += 1
-            else:
-                found[page[0]] = page[1]
-    if pq.answered_by_agent or unknown or not found:
+        assert index is not None
+        last, comma, first = said.partition(",")
+        # A name can have a comma or an "and" in it, or be written "Quill, Ada".
+        whole = _pages_named(index, said) or (
+            _pages_named(index, f"{first.strip()} {last}") if comma else {}
+        )
+        parts = [whole] if whole else [_pages_named(index, n) for n in _BETWEEN_NAMES.split(said)]
+        for pages in parts:
+            if len(pages) > 1:
+                return "held", _which_page(pages)
+            unknown = unknown or not pages
+            found.update(pages)
+    if unknown or not found:
         return "held", (
             "no page was marked; answer with the name of the page of each person who asks not "
             "to be emailed, one name on a line"
@@ -843,7 +885,8 @@ def _render_carried_note(pq: PendingQuestion, answer_body: str, resolved_at: str
 
 def _answer_alike(pending_path: Path) -> None:
     """Give the answer somebody typed under one question to the open ones with an equal note."""
-    if NOT_LOOKED_UP not in (read_versioned(pending_path)[0] or ""):
+    text = read_versioned(pending_path)[0] or ""
+    if NOT_LOOKED_UP not in text and OPT_OUT not in text:
         return
     questions = parse_pending_questions(pending_path)
     open_ones = {key: pq for pq in questions if not pq.answered and (key := says_the_same(pq))}
@@ -911,7 +954,11 @@ def _apply_reingest_answer(
     answer_text = answer_body(pq)
     if not answer_text:
         return "dismissed", "empty answer — nothing re-submitted"
+    asks_to_stop = pq.question.startswith(OPT_OUT) and index_of is not None and not lost_note
     token = None if lost_note else _parse_reingest_dismissal(answer_text)
+    if asks_to_stop and index_of is not None:
+        if token is not None and not _drops_the_request(pq, answer_text, index_of()):
+            token = None
     if token is not None:
         return "dismissed", f"answer {token!r} directs no page write — nothing re-submitted"
 
@@ -944,7 +991,7 @@ def _apply_reingest_answer(
         outcome = _apply_opt_out(pq, statement, answer_text, store, index_of(), location, config)
         for other in alike if outcome[0] == "held" else ():
             said = answer_body(other)
-            if other.id != pq.id and said and _parse_reingest_dismissal(said) is not None:
+            if other.id != pq.id and said and _drops_the_request(other, said, index_of()):
                 return "dismissed", "another note asks the same, and that was dismissed"
             if other.id != pq.id and said:
                 again = _apply_opt_out(other, statement, said, store, index_of(), location, config)

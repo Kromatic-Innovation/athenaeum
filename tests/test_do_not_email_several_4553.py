@@ -16,11 +16,13 @@ from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
 from tests.privacy_support import (
+    COMPANY_PAGE,
     MAPPED,
     PERSON_PAGE,
     PERSON_UID,
     Model,
     compile_store,
+    page,
     text_of,
 )
 from tests.test_note_rights import (
@@ -40,6 +42,7 @@ from tests.test_note_rights import (
 BO = "bo.lark@far.example.com"
 BOTH = f"Do not email {V} or {BO}."
 INSTEAD = f"Do not email Ada Quill at {V}, write to Cal Rook at {BO} instead."
+MAIL = f"From: Ada <{V}>\nTo: Bo <{BO}>\n\n"
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
 WRITERS = pytest.mark.parametrize("remote", [False, True], ids=["owner", "remote"])
 
@@ -208,11 +211,17 @@ def test_the_owners_note_with_one_address_is_not_lost(
     assert _marked(root) == [PERSON_PAGE] and _listed(root) == []
 
 
-def test_the_question_about_an_unknown_address_is_as_before(tmp_path: Path) -> None:
+@TRANSPORTS
+def test_an_address_the_model_names_and_nobody_has_is_the_same_question(
+    tmp_path: Path, batch: bool
+) -> None:
     root = _store(tmp_path / "store", V)
-    _compile(root, f"Do not email {BO}.", found=[{"name": BO}])
+    _compile(root, f"Do not email {BO}.", found=[{"name": BO}], batch=batch)
     (item,) = _listed(root)
-    assert "resolves to no known entity" in item["payload"]["question"]
+    assert item["address_belongs_to"] == "nobody"
+    _answer(root, item, "Cal Rook")
+    _ingest(root)
+    assert _marked(root) == [THIRD_PAGE]
 
 
 def test_an_address_written_twice_is_one() -> None:
@@ -252,3 +261,201 @@ def test_a_request_in_another_language_is_not_known(tmp_path: Path, text: str) -
     with pytest.MonkeyPatch.context() as patch:
         assert compile_store(root, Model({}), patch) == 0
     assert _listed(root) == [] and (root / "wiki" / "_drops.jsonl").exists()
+
+
+def _add(root: Path, uid: str, name: str, alias: str = "") -> str:
+    text = page(uid, "person", name)
+    if alias:
+        text = text.replace("type: person", f"type: person\naliases:\n- {alias}")
+    file = f"{uid}-{name.split()[0].lower()}.md"
+    (root / "wiki" / file).write_text(text, encoding="utf-8")
+    return file
+
+
+def _is_marked(root: Path, file: str) -> bool:
+    return bool(parse_frontmatter(text_of(root, file))[0].get("do_not_email"))
+
+
+@pytest.mark.parametrize("alias", [False, True], ids=["name", "alias"])
+@pytest.mark.parametrize("text", [INSTEAD, f"Do not email {BO}."], ids=["several", "one"])
+def test_a_name_of_two_pages_marks_neither(tmp_path: Path, text: str, alias: bool) -> None:
+    root = _store(tmp_path / "store", V)
+    other = _add(root, "aaaa0007", *(("Adam Yew", "Ada Quill") if alias else ("Ada Quill",)))
+    _compile(root, text, remote=True)
+    # Two pages with one name are a question of their own.
+    (item,) = [i for i in _listed(root) if "not to be emailed" in str(i["payload"])]
+    _answer(root, item, "Ada Quill")
+    _ingest(root)
+    queue = root / "wiki" / "_pending_questions.md"
+    held = queue.read_text()
+    assert _marked(root) == [] and not _is_marked(root, other)
+    assert f"aaaa0007, {PERSON_UID}" in held or f"{PERSON_UID}, aaaa0007" in held
+    queue.write_text(held.replace("\nAda Quill\n", f"\nAda Quill ({PERSON_UID})\n"))
+    _ingest(root)
+    assert _marked(root) == [PERSON_PAGE] and not _is_marked(root, other)
+
+
+@pytest.mark.parametrize("says", [PERSON_UID, f"Ada Quill ({PERSON_UID})", "Quill, Ada"])
+def test_the_form_of_the_listing_names_a_page(tmp_path: Path, says: str) -> None:
+    root = _store(tmp_path / "store", V)
+    others = [_add(root, "aaaa0008", "Quill"), _add(root, "aaaa0009", "Ada")]
+    _compile(root, INSTEAD)
+    (item,) = _listed(root)
+    _answer(root, item, says)
+    _ingest(root)
+    assert _marked(root) == [PERSON_PAGE] and not any(_is_marked(root, o) for o in others)
+
+
+def test_a_uid_under_another_name_marks_nobody(tmp_path: Path) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, INSTEAD)
+    (item,) = _listed(root)
+    _answer(root, item, f"Cal Rook ({PERSON_UID})")
+    _ingest(root)
+    assert _marked(root) == [] and len(_listed(root)) == 1
+
+
+@pytest.mark.parametrize("text", [INSTEAD, f"Do not email {BO}."], ids=["several", "one"])
+def test_a_name_that_begins_like_a_dismissal_is_a_name(tmp_path: Path, text: str) -> None:
+    root = _store(tmp_path / "store", V)
+    skip = _add(root, "aaaa0005", "Skip Tanner")
+    _compile(root, text, remote=True)
+    (item,) = _listed(root)
+    _answer(root, item, "Skip Taner")  # no such page: it is not dropped
+    _ingest(root)
+    queue = root / "wiki" / "_pending_questions.md"
+    assert "held \u2014 no page was marked" in queue.read_text()
+    queue.write_text(queue.read_text().replace("\nSkip Taner\n", "\nSkip Tanner\n"))
+    _ingest(root)
+    assert _is_marked(root, skip) and _listed(root) == []
+
+
+ORDINARY = {
+    "newsletter, two": f"Sale. You get this unless you opted out. {V} {BO}",
+    "newsletter, one": f"Sale. You get this unless you opted out. {V}",
+    "lease": f"Attendees {V}, {BO}. We opted out of the lease.",
+    "passwords, two": MAIL + "Reminder: don't email passwords to anybody.",
+    "passwords, one": f"From: {V}\n\nReminder: don't email passwords to anybody.",
+    "signature": MAIL + "Confidential. You must not email this on.",
+    "thread": MAIL + "Lunch on Tuesday.\n> please don't email the client before then",
+}
+REQUESTS = {
+    "next sentence": f"Ada and Bo wrote. Do not email them. They are {V} and {BO}.",
+    "list": f"Do not email:\n\n- {V}\n- {BO}",
+    "opted out": f"{V} and {BO} opted out of our newsletter.",
+    "by the writer": MAIL + "Please do not email me again.",
+    "second phrase": MAIL + f"Do not email this on.\n\nAlso, do not email {BO}.",
+    "curly": f"Don\u2019t email {V} or {BO}.",
+}
+
+
+@pytest.mark.parametrize("text", ORDINARY.values(), ids=list(ORDINARY))
+@TRANSPORTS
+def test_an_ordinary_note_is_not_asked_about_and_is_in_the_drop_log(
+    tmp_path: Path, text: str, batch: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, text, batch=batch)
+    assert _listed(root) == []
+    capsys.readouterr()
+    main(["drops", "list", "--path", str(root)])
+    said = capsys.readouterr().out
+    assert said.count("no address stands near that request") == 1 and V not in said
+
+
+@TRANSPORTS
+def test_it_is_in_the_drop_log_when_the_rest_went_to_a_page(tmp_path: Path, batch: bool) -> None:
+    root = _store(tmp_path / "store", V)
+    text = "Larkspur Press moved. " + ORDINARY["thread"]
+    _ask(_serve(root, remote=False), "remember", content=text)
+    with pytest.MonkeyPatch.context() as patch:
+        model = Model({}, merge={"# Larkspur Press": "It moved."})
+        assert compile_store(root, model, patch, batch=batch) == 0
+    assert "It moved." in text_of(root, COMPANY_PAGE)
+    (row,) = (root / "wiki" / "_drops.jsonl").read_text().splitlines()
+    assert "no address stands near" in json.loads(row)["reason"]
+
+
+@pytest.mark.parametrize("text", REQUESTS.values(), ids=list(REQUESTS))
+@WRITERS
+def test_a_request_is_asked_about(tmp_path: Path, text: str, remote: bool) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, text, remote=remote)
+    (item,) = _listed(root)
+    assert "2 email addresses" in item["payload"]["question"]
+
+
+@TRANSPORTS
+def test_nobody_is_asked_about_a_page_that_is_marked(tmp_path: Path, batch: bool) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, f"Do not email {V}.", batch=batch)
+    (item,) = _listed(root)
+    _answer(root, item, "keep it")
+    _ingest(root)
+    _compile(root, f"Reminder: do not email {V}.", batch=batch)
+    assert _listed(root) == []
+    assert "is marked already" in (root / "wiki" / "_drops.jsonl").read_text()
+    _compile(root, BOTH, batch=batch)  # the page of the other one is not
+    assert len(_listed(root)) == 1
+
+
+@pytest.mark.parametrize("text", [BOTH, f"Do not email {V}."], ids=["several", "one"])
+def test_equal_notes_of_the_owner_are_one_question(tmp_path: Path, text: str) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, *[text] * 3)
+    (item,) = _listed(root)
+    assert item["asked_by_notes"] == 3
+    _answer(root, item, "Ada Quill", shown_fingerprint=item["fingerprint"])
+    _ingest(root)
+    assert _marked(root) == [PERSON_PAGE] and _listed(root) == []
+
+
+def test_a_remote_caller_is_not_told_of_the_owners_question(tmp_path: Path) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, BOTH, f"Do not email {V}.")
+    assert len(_listed(root)) == 2 and _listed(root, remote=True) == []
+    for tool in ("list_pending_questions", "queue_digest"):
+        assert "not to be emailed" not in _ask(_serve(root), tool)
+
+
+@TRANSPORTS
+def test_a_request_inside_an_answer_is_asked_about(tmp_path: Path, batch: bool) -> None:
+    root = _store(tmp_path / "store", V)
+    _ask(_serve(root, remote=False), "remember", content=f"{BO} likes tea.")
+    with pytest.MonkeyPatch.context() as patch:
+        assert compile_store(root, _Reader([{"name": BO}], {}, "likes tea"), patch) == 0
+    (item,) = _listed(root)
+    _answer(root, item, f"That is Cal Rook. Do not email {BO} or {V}.")
+    _ingest(root)
+    _compile(root, batch=batch)
+    (asked,) = _listed(root)
+    assert "2 email addresses" in asked["payload"]["question"]
+    _answer(root, asked, "Cal Rook")
+    _ingest(root)
+    assert _marked(root) == [THIRD_PAGE]
+
+
+@WRITERS
+@pytest.mark.parametrize("text", [BOTH, f"Do not email {V}."], ids=["several", "one"])
+def test_a_long_note_keeps_its_request(tmp_path: Path, remote: bool, text: str) -> None:
+    root = _store(tmp_path / "store", V)
+    long = _note("Filler words here. " * 1500 + text, observed_at="2024-04-10")
+    _compile(root, long, remote=remote)
+    (item,) = _listed(root)
+    assert "Do not email" in text_of(root, "_pending_questions.md")
+    _answer(root, item, "Ada Quill")
+    _ingest(root)
+    meta, _ = parse_frontmatter(text_of(root, PERSON_PAGE))
+    assert str(meta["do_not_email_date"]) == "2024-04-10"
+    assert "Filler" not in meta["do_not_email_reason"]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_the_reason_is_the_sentence_of_the_request(tmp_path: Path, remote: bool) -> None:
+    root = _store(tmp_path / "store", V)
+    _compile(root, f"Hers: gout. Do not email {V} (also {V.title()}).", remote=remote)
+    (item,) = _listed(root)
+    _answer(root, item, "keep it")
+    _ingest(root)
+    meta, _ = parse_frontmatter(text_of(root, PERSON_PAGE))
+    assert meta["do_not_email_reason"] == "Do not email the address (also the address)."

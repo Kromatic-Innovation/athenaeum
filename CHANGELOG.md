@@ -91,11 +91,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Fixed
 
 - A note that asks not to email somebody and names several addresses raises one question, which
-  says how many addresses it has. Before, it could end in `athenaeum drops list` with no question.
-  Answer with the names of the pages to mark `do_not_email`, one on a line (athenaeum#4553).
-- A note of your own that asks not to email one address raises a question when no page could be
-  marked and nothing else was asked about it. Before, such a request could be lost in the same way.
-  `keep it` marks the page of the person who has the address (athenaeum#4553).
+  says how many addresses it has; answer with the names of the pages to mark `do_not_email`. So
+  does a note of your own about one address, when no page could be marked. Before, both could end
+  in `athenaeum drops list` with no question (athenaeum#4553).
+- A note that only looks like such a request ("do not email this on") is not asked about, unless
+  a caller who may not read contact details wrote it about one address. `athenaeum drops list`
+  has it, with the reason (athenaeum#4553).
+- The answer to such a question no longer marks the wrong one of two pages with the same name, and
+  a page whose name begins with a word such as "Skip" can be named. Give the uid, as in
+  `Ada Quill (aaaa0001)`, when several pages have the name (athenaeum#4553).
+- The reason put on a page marked `do_not_email` is the sentence with the request, never the whole
+  note (athenaeum#4553).
 
 ## [0.40.0] - 2026-12-31
 
