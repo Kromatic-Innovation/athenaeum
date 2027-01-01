@@ -218,7 +218,8 @@ storage:
   by the label a privacy rule selects. A type written in another way, such as `[person]`, is
   counted as "perhaps": correct the `type:` line, and `move-private` names the pages. It does
   not see files whose name starts with `_`, or ends in something else than `.md`. After a change of these settings, or a move, run
-  `athenaeum status --scan` for new figures. Commits made
+  `athenaeum status --scan` for new figures. After a run the figures take at most 15 minutes:
+  `athenaeum status` names those that were not reached, and the next run begins with them. Commits made
   before the move still hold them, and the next push sends them, also if nothing was pushed
   before. When the vault already has a page with the same `uid`,
   both files are kept there, and `read_entity` returns the one that was moved: join them by

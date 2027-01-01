@@ -159,6 +159,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#4544).
 - A short-lived memory whose source has an `excerpt` or `claim` of several lines expires. Before, its
   date moved at every compile (athenaeum#4544).
+- Removing expired undo copies at the end of `athenaeum run` checks the undo area once, not once
+  for each copy and each store location. The run says how many it removes before it starts
+  (athenaeum#4592).
+- `athenaeum run`, `ingest`, `session-end` and every other command that takes the run lock no longer
+  make a folder at a path that does not exist before they exit 1 (athenaeum#4592).
+- `athenaeum run` writes a start line and a done line with the time for each step after its last phase:
+  the search index, the undo copies and the status figures. Before, minutes could pass without a line
+  (athenaeum#4592).
+- The figures `athenaeum run` measures for `status` and `doctor` no longer hold the run lock, read each
+  page once instead of several times, and stop after 15 minutes, or 5 where `ingest` measures them
+  before its work. `athenaeum status` then names the
+  figures that were not reached and how old they are, and the next run begins with them
+  (athenaeum#4592).
 
 ## [0.40.0] - 2026-12-31
 

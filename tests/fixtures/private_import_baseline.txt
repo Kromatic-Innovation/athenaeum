@@ -105,7 +105,6 @@ shadow_parity -> contradictions : _DETECT_SYSTEM
 shadow_parity -> contradictions : _build_user_message
 shadow_parity -> contradictions : _get_model
 storage.facade -> storage.local : _refuse_in_store
-storage.facade -> storage.paths : _ancestor_ids
 storage.facade -> storage.paths : _containing_dir
 storage.intake_roots -> config_core : _find_top_level_block
 storage.lease -> storage.backend : _check_lease
