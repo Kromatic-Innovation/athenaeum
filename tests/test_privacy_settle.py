@@ -163,7 +163,8 @@ def test_the_report_counts_what_waits(
 
 @pytest.mark.parametrize("argv", [[], ["settle"], ["settle", "x", "--all"]])
 def test_a_command_that_names_no_work_says_so(root: Path, argv: list[str]) -> None:
-    assert main(["privacy", *argv]) == 2
+    where = ["--path", str(root)] if argv else []
+    assert main(["privacy", *argv, *where]) == 2
 
 
 def _hold(root: Path) -> None:
@@ -176,10 +177,10 @@ def _hold(root: Path) -> None:
 def test_holds_are_listed_by_page_and_rule(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["privacy", "holds"]) == 0
+    assert main(["privacy", "holds", "--path", str(root)]) == 0
     assert "No page write was held" in capsys.readouterr().out
     _hold(root)
-    assert main(["privacy", "holds", "--json"]) == 0
+    assert main(["privacy", "holds", "--json", "--path", str(root)]) == 0
     out = capsys.readouterr().out
     (group,) = json.loads(out)["holds"]
     assert (group["page"], group["rule"], group["detector"]) == (

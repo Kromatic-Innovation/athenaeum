@@ -212,6 +212,7 @@ def test_cli_read_back(tmp_path, capsys):
 
 
 def test_cli_missing_and_invalid(tmp_path, capsys):
+    (tmp_path / "raw").mkdir()
     assert main(["relevance-policy", "--path", str(tmp_path)]) == 0
     assert "No relevance policy" in capsys.readouterr().out
     _wiki(tmp_path, _table("| never | | nope | |"))
