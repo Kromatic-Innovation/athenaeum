@@ -1091,8 +1091,9 @@ def gave_to_private_page(store: StorageFacade, raw_ref: str) -> bool:
 
 
 def _notes_of_private_pages(store: StorageFacade) -> list[str]:
-    area, name = raw_hold.own_list(store, _GAVE_LIST)
     try:
+        # Refused when the cache lies inside a store: then nothing was ever put there.
+        area, name = raw_hold.own_list(store, _GAVE_LIST)
         found = json.loads(area.read(name))
     except (OSError, ValueError, LocalRefusal):
         return []

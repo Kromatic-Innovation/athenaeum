@@ -17,7 +17,7 @@ import pytest
 from athenaeum import note_names, storage
 from athenaeum.adapter_provenance import read_adapter_provenance
 from athenaeum.cli import main
-from athenaeum.corrections import load_parked_corrections
+from athenaeum.corrections import _update_parked_corrections, load_parked_corrections
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import parse_frontmatter
@@ -402,3 +402,30 @@ def test_a_correction_for_a_page_that_is_not_found(
     assert (root / "wiki" / "_corrections_parked.json").exists() == (kind == "nothing")
     if kind != "nothing":
         _nowhere(root, *WORDS)
+
+
+@pytest.mark.parametrize("kind", ["type", "nothing"])
+def test_a_cache_inside_a_store_holds_no_waiting_correction(
+    tmp_path: Path, monkeypatch: Any, kind: str
+) -> None:
+    """Such a cache keeps nothing. A store without a rule works as before, and one with a rule
+    refuses to keep the row, and does not put it in the wiki."""
+    root = _store(tmp_path, monkeypatch, kind, TEXT)
+
+    def refuse(*_args: Any, **_named: Any) -> Any:
+        raise local.LocalRefusal("inside a store")
+
+    def add(rows: dict[str, Any]) -> None:
+        rows["c1"] = {"value": "zzsecret"}
+
+    monkeypatch.setattr(storage.raw_hold, "own_list", refuse)
+    listed = root / "wiki" / "_corrections_parked.json"
+    with opened(root) as store:
+        assert load_parked_corrections(store) == {}
+        if kind == "nothing":
+            _update_parked_corrections(store, add)
+            assert load_parked_corrections(store) == {"c1": {"value": "zzsecret"}}
+        else:
+            with pytest.raises(local.LocalRefusal):
+                _update_parked_corrections(store, add)
+    assert listed.exists() == (kind == "nothing")

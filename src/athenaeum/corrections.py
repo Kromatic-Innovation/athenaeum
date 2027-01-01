@@ -4156,9 +4156,10 @@ def _may_be_private(store: storage.StorageFacade) -> bool:
 
 
 def _parked_here(store: storage.StorageFacade, location: str | None) -> dict[str, dict[str, Any]]:
-    """The rows kept in the cache of this machine."""
-    area, name = storage.raw_hold.own_list(store, PARKED_CORRECTIONS_FILENAME, location)
+    """The rows kept in the cache of this machine. None when that cache lies inside a store,
+    where nothing of this kind is ever kept."""
     try:
+        area, name = storage.raw_hold.own_list(store, PARKED_CORRECTIONS_FILENAME, location)
         raw = json.loads(area.read(name).decode("utf-8"))
     except (*_READ_ERRORS, ValueError):
         return {}
