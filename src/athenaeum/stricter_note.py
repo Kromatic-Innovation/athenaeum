@@ -34,6 +34,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from athenaeum import queue_file
 from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.models import (
     EntityAction,
@@ -209,7 +210,8 @@ class NoteGuard:
         self.unplaced = False
         #: Why a page did not take the pointer, when the private location is not at
         #: fault: ``"refused"`` or ``"file"`` (tried a limited number of times), or
-        #: ``"full"`` (a full or read-only disk, waited for).
+        #: ``"full"`` (a full or read-only disk, waited for). ``"queue"``: the queue
+        #: cannot be read, so the question about the note has to wait.
         self.page_problem: str | None = None
         self._named = False
 
@@ -495,9 +497,16 @@ class NoteGuard:
         whose card cannot be written has changed nothing.
 
         Raises:
-            NotPlacedError: the card could not be written.
+            NotPlacedError: the card could not be written, or the queue cannot take the
+                question that points to it.
         """
         items = list(escalations)
+        if items and self.restricted:
+            try:
+                queue_file.require_to_ask()
+            except queue_file.QueueUnreadable as exc:
+                self.unplaced, self.page_problem = True, "queue"
+                raise NotPlacedError(f"{self.ref}: {exc}") from None
         fresh = [e for e in items if e.description not in self._said]
         if self.kept_type_in is not None and self._id is None and self._recorded():
             self._card_id()  # what an earlier run left on the card of this note
@@ -838,7 +847,11 @@ def private_ref(guard: NoteGuard | None) -> str | None:
 
 def log_failure(logger: logging.Logger, raw: RawFile) -> None:
     """Log that *raw* failed. For a stricter note only the type of the error is logged: a
-    message, and so a traceback, can carry its text."""
+    message, and so a traceback, can carry its text. A queue that cannot be read is no
+    failure of the note, and its message says all there is to know."""
+    if isinstance(failure := sys.exc_info()[1], queue_file.QueueUnreadable):
+        logger.error("%s waits in raw/: %s", raw.ref, failure)
+        return
     if raw.note_guard is None or not raw.note_guard.restricted:
         logger.exception("Failed to process %s", raw.ref)
         return

@@ -243,6 +243,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "ingest_set_aside",
         "held_notes",
         "batch_request_errors",
+        "queue_files",
         "unreadable_labels",
         "schedule",
         "interval_schedule",

@@ -91,7 +91,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.clock import now_iso
 from athenaeum.decision_framing import (
     ACCEPT_LOSS_VERDICT,
@@ -5072,6 +5072,8 @@ def apply_decision_answer_file(
             except MalformedDecisionAnswer:
                 continue
         others.sort(key=lambda entry: _answer_order_key(*entry))
+    if (closed := queue_file.problem(store.queue, location=location)) is not None:
+        raise closed  # before a page is written for an answer that cannot be archived
     outcome = _apply_loaded_answer(
         store,
         path,
@@ -5198,7 +5200,7 @@ def _only_now(
     if given.get("decision_type") != "question":
         return False
     try:
-        queue = store.queue.read("_pending_questions.md", location=location).decode("utf-8")
+        queue = queue_file.read_from(store.queue, "_pending_questions.md", location=location) or ""
     except storage.NotFoundError:
         return False
     questions = parse_pending_questions_text(queue)
@@ -5348,11 +5350,11 @@ def _settled_signatures(
 
     def queued(name: str) -> str:
         try:
-            data = store.queue.read(name, location=location)
+            text = queue_file.read_from(store.queue, name, location=location) or ""
         except storage.NotFoundError:
             return ""
         # Line ends as a text read of the file gives them.
-        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
 
     # Every block of an id: which of two an answer goes to is the applier's affair.
     state: dict[tuple[str, str], list[str]] = {}
@@ -5530,6 +5532,8 @@ def apply_decision_answers(
     report = ApplyReport()
     if not _answers_present(store):
         return report
+    if (closed := queue_file.problem(store.queue, location=location)) is not None:
+        raise closed  # before a page is written for an answer that cannot be archived
 
     # Issue athenaeum#2514 (AC5): load the whole batch BEFORE dispatching any
     # of it, so "which file is the newest answer to this decision?" is known

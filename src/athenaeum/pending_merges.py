@@ -87,7 +87,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Literal, cast
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answers import (
     engine_text,
     parse_pending_questions,
@@ -169,23 +169,25 @@ def read_text_versioned(path: Path) -> tuple[str | None, str | None]:
     The version is taken before the bytes are read, so a write that passes it as
     ``expect=`` never replaces a file that changed in between.
     """
+    queue_file.require(path)
     door, name = file_door(path)
-    meta = door.meta(name)
+    with queue_file.reading(name):
+        meta = door.meta(name)
     if meta is None:
         return None, None
-    data = door.read(name)
-    if data is None:
+    text = queue_file.read_from(door, name)
+    if text is None:
         return None, None
-    return _universal_newlines(data.decode("utf-8")), meta.version
+    return _universal_newlines(text), meta.version
 
 
 def read_file_text(path: Path) -> str:
     """``path.read_text(encoding="utf-8")`` through the seam (``FileNotFoundError`` if absent)."""
     door, name = file_door(path)
-    data = door.read(name)
-    if data is None:
+    text = queue_file.read_from(door, name)
+    if text is None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
-    return _universal_newlines(data.decode("utf-8"))
+    return _universal_newlines(text)
 
 
 def read_file_bytes(path: Path) -> bytes:
@@ -200,7 +202,8 @@ def read_file_bytes(path: Path) -> bytes:
 def file_present(path: Path) -> bool:
     """Whether a file exists at *path* (store content: the queue sidecars)."""
     door, name = file_door(path)
-    return door.meta(name) is not None
+    with queue_file.reading(name):
+        return door.meta(name) is not None
 
 
 def is_file(path: Path) -> bool:

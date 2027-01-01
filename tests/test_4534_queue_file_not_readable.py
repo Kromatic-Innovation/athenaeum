@@ -1,0 +1,526 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A queue file that cannot be read stops what needs the queue, and nothing else
+(athenaeum#4534)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import anthropic as anthropic_mod
+import pytest
+
+from athenaeum import batch_state, embedding, retire
+from athenaeum.answers import parse_pending_questions, parse_pending_questions_text
+from athenaeum.batch import process_batch_run
+from athenaeum.cli import main
+from athenaeum.decision_answers import apply_decision_answers
+from athenaeum.intake import discover_raw_files
+from athenaeum.librarian import run
+from athenaeum.mcp_server import create_server
+from athenaeum.models import TokenUsage
+from athenaeum.pending_merges import ingest_resolved_merges
+from athenaeum.queue_file import QueueUnreadable
+from tests.store_support import wiki_index
+from tests.test_batch_mode import (
+    FALLBACK_ACCESS,
+    FALLBACK_TAGS,
+    FALLBACK_TYPES,
+    _clean_env,
+    _FakeClient,
+    _open_stores,  # noqa: F401  (autouse)
+    _scripted_responder,
+    _seed_root,
+    _store_over,
+)
+from tests.test_serve_transport import _free_port, _wait_until_listening
+
+BOTH = pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+QUESTIONS = "_pending_questions.md"
+QUEUE_FILES = [
+    QUESTIONS,
+    "_pending_questions_archive.md",
+    "_pending_merges.md",
+    "_pending_merges_archive.md",
+]
+SENTINEL = "QUARTZHERON"
+
+_QUESTION = f"""# Pending Questions
+
+## [2026-05-01] Entity: "Okonvar Press" (from sessions/okonvar.md)
+- [x] Is the press still open?
+
+**Conflict type**: principled
+**Description**: Two notes disagree about {SENTINEL}.
+
+It is closed, says @@.
+
+---
+
+## [2026-05-02] Entity: "Brackenfold" (from sessions/bracken.md)
+- [ ] Who runs it?
+
+**Conflict type**: ambiguous
+**Description**: Nobody said.
+"""
+_PAGE = "- Release branches are cut weekly."
+_ESCALATE = (
+    "ESCALATE: The cadence is disputed.\nPAGE_QUOTE: Release branches are cut weekly.\n"
+    "NEW_QUOTE: Release branches are never cut."
+)
+
+#: How a file is damaged, and the line the message names.
+DAMAGE: dict[str, tuple[bytes, int | None]] = {
+    "byte-in-an-answer": (_QUESTION.encode().replace(b"@@", b"\xff"), 9),
+    "utf-16": (_QUESTION.encode("utf-16"), 1),
+    "utf-16-without-mark": (_QUESTION.encode("utf-16-le"), 1),
+    "only-nul-bytes": (b"\0" * 64, 1),
+    "no-permission": (_QUESTION.encode(), None),
+}
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clean_env(monkeypatch)
+    monkeypatch.setattr(embedding, "_EF", lambda texts: [[1.0, float(len(x))] for x in texts])
+    monkeypatch.setattr(embedding, "_EF_LOADED", True)
+
+
+def _root(tmp_path: Path) -> Path:
+    """A store with a note that asks a question and gives text to a second page, and a
+    note that asks nothing."""
+    root = _seed_root(
+        tmp_path,
+        "k",
+        [
+            "Acme Corp and Vexford Mill met. Release branches are never cut.\n",
+            "WidgetAlpha is a thing.\n",
+        ],
+        with_acme=True,
+    )
+    (root / "wiki" / "vexf1234-vexford-mill.md").write_text(
+        "---\nuid: vexf1234\ntype: company\nname: Vexford Mill\naccess: internal\n---\n\n"
+        f"# Vexford Mill\n\n{_PAGE}\n"
+    )
+    return root
+
+
+def _damage(root: Path, name: str, how: str) -> bytes:
+    data = DAMAGE[how][0]
+    path = root / "wiki" / name
+    path.write_bytes(data)
+    if how == "no-permission":
+        if os.geteuid() == 0:
+            pytest.skip("root reads every file")
+        path.chmod(0)
+    return data
+
+
+def _bytes(path: Path) -> bytes:
+    path.chmod(0o644)
+    return path.read_bytes()
+
+
+def _compile(root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, **kwargs: Any) -> Any:
+    """Run a compile: ``(exit code, what the model was asked)``."""
+    asked: list[str] = []
+
+    def respond(params: dict[str, Any]) -> str:
+        user = params["messages"][0]["content"]
+        asked.append(user)
+        if "## Existing page content" in user and _PAGE in user:
+            return _ESCALATE
+        return _scripted_responder(params)
+
+    client = _FakeClient(respond)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+    return run(_store_over(root), batch_mode=batch, **kwargs), asked
+
+
+def _raw(root: Path) -> list[str]:
+    return [p.read_text() for p in sorted((root / "raw").rglob("*.md"))]
+
+
+def _pages(root: Path) -> dict[str, str]:
+    return {p.name: p.read_text() for p in (root / "wiki").glob("[!_]*.md")}
+
+
+@BOTH
+def test_the_question_is_asked_when_the_queue_can_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path)
+    (root / "wiki" / QUESTIONS).write_text(_QUESTION)
+
+    code, _ = _compile(root, monkeypatch, batch)
+
+    assert code == 0
+    assert "vexford mill" in [q.entity for q in parse_pending_questions(root / "wiki" / QUESTIONS)]
+    assert not _raw(root)
+
+
+@BOTH
+@pytest.mark.parametrize(
+    "name,how",
+    [(QUESTIONS, how) for how in DAMAGE] + [(n, "byte-in-an-answer") for n in QUEUE_FILES[1:]],
+)
+def test_a_run_goes_on_without_the_queue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    batch: bool,
+    name: str,
+    how: str,
+) -> None:
+    root = _root(tmp_path)
+    before = _pages(root)
+    data = _damage(root, name, how)
+    others = {n: (root / "wiki" / n) for n in QUEUE_FILES if n != name}
+
+    code, _ = _compile(root, monkeypatch, batch)
+
+    assert code == 1
+    line = DAMAGE[how][1]
+    assert name in caplog.text
+    if line is not None:
+        assert f"line {line}" in caplog.text
+    assert SENTINEL not in caplog.text
+    assert "Traceback" not in caplog.text
+    after = _pages(root)
+    assert any("widgetalpha" in page.lower() for page in after)  # the plain note compiled
+    assert {n: after[n] for n in before} == before  # nothing of the waiting note was written
+    [waiting] = _raw(root)
+    assert "Vexford Mill" in waiting
+    assert _bytes(root / "wiki" / name) == data
+    assert not [n for n, p in others.items() if p.exists()]
+
+
+@BOTH
+def test_the_waiting_note_costs_nothing_and_is_asked_about_after_the_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path)
+    data = _damage(root, QUESTIONS, "byte-in-an-answer")
+    _compile(root, monkeypatch, batch)
+
+    code, asked = _compile(root, monkeypatch, batch)
+
+    assert (code, asked) == (1, [])
+    assert len(_raw(root)) == 1
+    ledger = json.loads((root / "wiki" / "_stuck_files.json").read_text())
+    assert "QueueUnreadable" in json.dumps(ledger)
+
+    (root / "wiki" / QUESTIONS).write_bytes(data.replace(b"\xff", b"Ada"))
+    code, _ = _compile(root, monkeypatch, batch)
+
+    assert code == 0
+    assert not _raw(root)
+    entities = [q.entity for q in parse_pending_questions(root / "wiki" / QUESTIONS)]
+    assert entities == ["Okonvar Press", "Brackenfold", "vexford mill"]
+    assert _pages(root)["acme1234-acme-corp.md"].count("Merged note from") == 1
+
+
+@BOTH
+def test_an_empty_queue_file_is_an_empty_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _root(tmp_path)
+    (root / "wiki" / QUESTIONS).write_bytes(b"")
+
+    code, _ = _compile(root, monkeypatch, batch)
+
+    assert code == 0
+    assert [q.entity for q in parse_pending_questions(root / "wiki" / QUESTIONS)] == [
+        "vexford mill"
+    ]
+
+
+_FIELD = {"shape": "scalar", "writers": ["vendor"]}
+CORRECTIONS = {
+    "librarian": {"corrections": {"fields": {"current_title": _FIELD, "city": _FIELD}}}
+}
+
+
+def _correction(uid: str, field: str, value: str) -> str:
+    return json.dumps(
+        {
+            "record": "correction",
+            "target": {"uid": uid},
+            "op": "set",
+            "field": field,
+            "value": value,
+            "source": "api:enrichment-vendor",
+            "observed_at": "2026-08-06T05:58:40Z",
+        }
+    )
+
+
+@BOTH
+def test_a_correction_with_a_question_is_carried_over_and_the_rest_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = _seed_root(tmp_path, "k", [])
+    (root / "athenaeum.yaml").write_text(json.dumps(CORRECTIONS))
+    page = root / "wiki" / "person-a.md"
+    page.write_text(
+        "---\nuid: person-a\ntype: person\nname: Ada Okonvar\ncurrent_title: CTO\n"
+        "field_sources:\n  current_title: 'api:apollo'\n---\n\nBody.\n"
+    )
+    other = root / "wiki" / "person-b.md"
+    other.write_text("---\nuid: person-b\ntype: person\nname: Bo Brackenfold\n---\n\nBody.\n")
+    batch_file = root / "raw" / "vendor" / "20260806T030000Z-1a2b3c4d.jsonl"
+    batch_file.parent.mkdir(parents=True)
+    envelope = {
+        "record": "batch",
+        "schema_version": 1,
+        "submitter": "vendor",
+        "batch_id": batch_file.stem,
+        "created_at": "2026-08-06T03:00:00Z",
+    }
+    rows = [json.dumps(envelope), _correction("person-a", "current_title", "CEO")]
+    rows.append(_correction("person-b", "city", "Ulm"))
+    batch_file.write_text("\n".join(rows) + "\n")
+    data = _damage(root, QUESTIONS, "byte-in-an-answer")
+
+    code, _ = _compile(root, monkeypatch, batch)
+
+    assert code == 1
+    assert batch_file.exists()
+    assert "city: Ulm" in other.read_text()
+    assert _bytes(root / "wiki" / QUESTIONS) == data
+
+    (root / "wiki" / QUESTIONS).write_bytes(data.replace(b"\xff", b"Ada"))
+    code, _ = _compile(root, monkeypatch, batch)
+
+    assert code == 0
+    asked = parse_pending_questions(root / "wiki" / QUESTIONS)
+    assert [q.conflict_type for q in asked].count("field-correction") == 1
+    assert not batch_file.exists()
+
+
+@pytest.mark.parametrize("kwargs", [{"merge_only": True}, {"cluster_only": True}])
+def test_a_run_of_one_part_says_so_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, bool]
+) -> None:
+    root = _root(tmp_path)
+    _damage(root, QUESTIONS, "byte-in-an-answer")
+
+    assert _compile(root, monkeypatch, False, **kwargs)[0] == 1
+
+
+def _queue(root: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in (root / "wiki").glob("_pending*")}
+
+
+@pytest.mark.parametrize("name", QUEUE_FILES)
+@pytest.mark.parametrize(
+    "command",
+    [["decisions", "list"], ["ingest-answers"], ["decisions", "revalidate", "--apply"], ["doctor"]],
+    ids=" ".join,
+)
+def test_a_command_names_the_file_and_the_line_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: list[str], name: str
+) -> None:
+    root = _root(tmp_path)
+    (root / "wiki" / QUESTIONS).write_text(_QUESTION)
+    _damage(root, name, "byte-in-an-answer")
+    before = _queue(root)
+
+    code = main([*command, "--path", str(root)])
+
+    said = capsys.readouterr()
+    assert code != 0
+    assert f"{name}, line 9, cannot be read" in said.out + said.err
+    assert SENTINEL not in said.out + said.err
+    assert _queue(root) == before
+    assert not (root / "raw" / "answers").exists()
+
+
+@pytest.mark.parametrize("name", QUEUE_FILES)
+def test_a_resolved_merge_stays_while_a_queue_file_cannot_be_read(
+    tmp_path: Path, name: str
+) -> None:
+    root = _root(tmp_path)
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        '# Pending Merges\n\n## [2026-05-01] Merge: "acme"\n- [x] Approve?\n\n'
+        "**Sources**:\n- wiki/acme1234-acme-corp.md\n- wiki/vexf1234-vexford-mill.md\n"
+        "**Rationale**: same\n**Decision**: reject\n"
+    )
+    _damage(root, name, "byte-in-an-answer")
+    before = _queue(root)
+
+    with pytest.raises(QueueUnreadable):
+        ingest_resolved_merges(merges, store=_store_over(root))
+
+    assert _queue(root) == before
+
+
+@pytest.mark.parametrize("name", QUEUE_FILES)
+def test_a_scheduled_tick_applies_no_answer_and_still_compiles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    root = _root(tmp_path)
+    (root / "wiki" / QUESTIONS).write_text(_QUESTION)
+    _damage(root, name, "byte-in-an-answer")
+    before = _queue(root)
+    client = _FakeClient(_scripted_responder)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+
+    code = main(["ingest", "--path", str(root), "--cache-dir", str(tmp_path / "cache")])
+
+    assert code == 1
+    assert f"no answer is applied: wiki/{name}, line 9" in caplog.text
+    assert any("widgetalpha" in page.lower() for page in _pages(root))
+    assert _queue(root) == before
+    assert not (root / "raw" / "answers").exists()
+
+
+def test_nothing_is_retired_while_what_a_question_holds_back_is_not_known(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _damage(root, QUESTIONS, "byte-in-an-answer")
+
+    with pytest.raises(QueueUnreadable):
+        retire._unresolved_pending_text(_store_over(root))
+
+
+def test_a_nul_in_a_note_does_not_close_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    note = next((root / "raw" / "sessions").glob("*0T*.md"))
+    note.write_text("Acme Corp and Vexford Mill met\0. Release branches are never cut.\n")
+
+    code, _ = _compile(root, monkeypatch, False)
+
+    assert code == 0
+    assert "vexford mill" in [q.entity for q in parse_pending_questions(root / "wiki" / QUESTIONS)]
+
+
+def test_a_remote_caller_gets_neither_the_path_nor_the_text(tmp_path: Path) -> None:
+    fastmcp = pytest.importorskip("fastmcp")
+    root = _root(tmp_path)
+    _damage(root, QUESTIONS, "byte-in-an-answer")
+    before = _queue(root)
+    [question, _] = parse_pending_questions_text(_QUESTION)
+    port = _free_port()
+    serve = ["serve", "--path", str(root), "--transport", "http", "--port", str(port)]
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys; from athenaeum.cli import main; main(sys.argv[1:])"]
+        + [*serve, "--host", "127.0.0.1"],
+        env={**os.environ, "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache")},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("list_pending_questions", {}),
+        ("list_pending_merges", {}),
+        ("list_pending_decisions", {}),
+        ("queue_digest", {}),
+        ("resolve_question", {"id": question.id, "answer": "Closed."}),
+        ("resolve_merge", {"id": "abc", "decision": "reject"}),
+        ("raise_decision", {"question": "Who?", "context": "None.", "entity": "Okonvar Press"}),
+        ("recall", {"query": "Vexford"}),
+    ]
+
+    async def _converse() -> dict[str, str]:
+        said = {}
+        async with fastmcp.Client(f"http://127.0.0.1:{port}/mcp") as client:
+            for name, given in calls:
+                answer = await client.call_tool(name, given, raise_on_error=False)
+                said[name] = f"{answer.is_error} {answer.content} {answer.structured_content}"
+        return said
+
+    try:
+        _wait_until_listening(port, proc)
+        said = asyncio.run(asyncio.wait_for(_converse(), timeout=60))
+    finally:
+        proc.terminate()
+        proc.wait(timeout=30)
+
+    for name, text in said.items():
+        assert SENTINEL not in text, name
+        assert str(root) not in text, name
+        assert "validation error" not in text, (name, text)
+    assert "the call failed" in said["list_pending_questions"]
+    assert "the call failed" in said["list_pending_decisions"]
+    assert _queue(root) == before
+
+
+@pytest.mark.parametrize("name", QUEUE_FILES)
+def test_an_answer_given_meanwhile_is_not_applied(tmp_path: Path, name: str) -> None:
+    pytest.importorskip("fastmcp")
+    root = _root(tmp_path)
+    (root / "wiki" / QUESTIONS).write_text(_QUESTION)
+    _damage(root, name, "byte-in-an-answer")
+    before, pages = _queue(root), _pages(root)
+    [_, question] = parse_pending_questions_text(_QUESTION)
+    server = create_server(_store_over(root), cache_dir=tmp_path / "cache", config={})
+
+    async def _call() -> Any:
+        return (await server.get_tool("resolve_question")).fn(id=question.id, answer="Ada runs it.")
+
+    if name == QUESTIONS:
+        with pytest.raises(QueueUnreadable):
+            asyncio.run(_call())
+    else:  # the question is there, so the answer is recorded for a later pass
+        said = asyncio.run(_call())
+        assert not said["applied"]
+        with pytest.raises(QueueUnreadable):  # as the next pass does, before any page
+            apply_decision_answers(_store_over(root))
+        assert f"{name}, line 9, cannot be read" in said["message"]
+
+    assert _queue(root) == before
+    assert _pages(root) == pages
+
+
+def test_a_note_collected_from_an_earlier_batch_waits_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader: Any
+) -> None:
+    root = _root(tmp_path)
+    before = _pages(root)
+    note = next((root / "raw" / "sessions").glob("*0T*.md"))
+
+    def respond(params: dict[str, Any]) -> str:
+        user = params["messages"][0]["content"]
+        if "## Existing page content" in user and _PAGE in user:
+            return _ESCALATE
+        return _scripted_responder(params)
+
+    client = _FakeClient(respond, never_end=True)
+    process_batch_run(
+        [r for r in discover_raw_files(_store_over(root), reader=content_reader) if r.path == note],
+        wiki_index(root / "wiki", reader=content_reader),
+        _store_over(root),
+        _FakeClient(respond),
+        FALLBACK_TYPES,
+        FALLBACK_TAGS,
+        FALLBACK_ACCESS,
+        usage=TokenUsage(),
+        config={},
+        max_api_calls=100,
+        write_client=client,
+        sleep=lambda _s: None,
+        deadline=time.monotonic() - 1.0,
+        cache_dir=batch_state.resolve_cache_dir(),
+    )
+    [handle] = batch_state.load(batch_state.resolve_cache_dir()).values()
+    assert handle.knob in ("classify", "write")
+    client.batches._never_end = False
+    data = _damage(root, QUESTIONS, "byte-in-an-answer")
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
+
+    assert run(_store_over(root), batch_mode=True) == 1
+
+    assert note.exists()
+    assert {n: t for n, t in _pages(root).items() if n in before} == before
+    assert _bytes(root / "wiki" / QUESTIONS) == data
+    ledger = (root / "wiki" / "_stuck_files.json").read_text()
+    assert "QueueUnreadable" in ledger

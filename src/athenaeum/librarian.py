@@ -106,6 +106,7 @@ from athenaeum import (
     privacy_decide,
     privacy_questions,
     push_state,
+    queue_file,
     raw_screening,
     run_overrides,
     spend,
@@ -308,6 +309,7 @@ from athenaeum.run_bookkeeping import (
     record_kept_notes,
     record_machine_failure,
     record_model_wait,
+    record_queue_waits,
     record_refused,
     record_request_errors,
     record_stuck_failure,
@@ -2564,6 +2566,11 @@ class RunContext:
     #: Why the wiki folder takes no write (disk full, read-only, folder closed), or
     #: ``None``. The run stopped there and no later phase starts.
     machine_stop: str | None = None
+    #: Which file of the decision queue cannot be read, and where (athenaeum#4534), or
+    #: ``None``. What needs the queue is left out, and the run ends with exit code 1.
+    queue_unreadable: str | None = None
+    #: The refs of the notes that could not ask their question for it.
+    waiting_for_queue: set[str] = field(default_factory=set)
     # Issue athenaeum#1135: the entity phase's own exit-reason token, mirroring the
     # ``reason=`` field it writes into ``ctx.run_profile`` (see
     # ``_run_entity_tier_phase``) -- stored here (rather than only inline in
@@ -6022,7 +6029,9 @@ def _run_correction_phase(ctx: RunContext) -> None:
     """
     pending_path = ctx.wiki_root / "_pending_questions.md"
     max_escalations = resolve_corrections_max_escalations_per_run(ctx.config)
-    if path_exists(pending_path):
+    if _queue_closed(ctx):
+        open_ids = set()
+    elif path_exists(pending_path):
         # Issue athenaeum#1850: the parse now happens HERE, not inside
         # corrections.open_correction_ids — that function used to import
         # athenaeum.answers itself, but answers then imported corrections
@@ -6046,6 +6055,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
         # `_pending_questions.md`, not just ``escalated`` conflicts -- both
         # are "the existing human-decision surface" the design doc names,
         # and share the same correction_id dedup + §10.2 rate cap below.
+        if _queue_closed(ctx):
+            return False  # athenaeum#4534: not recorded, so the batch is carried over
         if result.correction_id in open_ids:
             return True  # already open -- dedup (§8/§10.2), still "recorded"
         if len(escalated_this_run) >= max_escalations and max_escalations > 0:
@@ -7087,7 +7098,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
     # raw is moved into its wiki entry (origin-traced footnote) and git
     # rm'd; contradictory raw is held in the queue. No-op without .git.
     # Skipped entirely when retire is disabled (athenaeum#259 opt-out).
-    if ctx.retire:
+    if ctx.retire and not _queue_closed(ctx):
         _retire_start = time.monotonic()
         _retire_report = run_retire(
             ctx.merged_entries,
@@ -7522,6 +7533,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     )
     record_batch_holds(ctx, outcome.privacy_held)
     record_unplaced(ctx, _unplaced)
+    _record_batch_queue_waits(ctx, outcome.files.values(), outcome.failed_refs)
     record_refused(
         ctx,
         [
@@ -7546,6 +7558,13 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             len(outcome.failed_refs),
             dict(sorted(outcome.reconciliation.items())) or "{}",
         )
+
+
+def _record_batch_queue_waits(
+    ctx: RunContext, raws: Iterable[RawFile], failed: Collection[str]
+) -> None:
+    waiting = ctx.waiting_for_queue
+    record_queue_waits(ctx, [r for r in raws if r.ref in waiting and r.ref in failed])
 
 
 def _may_ask_privacy(ctx: RunContext) -> bool:
@@ -8110,6 +8129,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     record_batch_holds(ctx, outcome.privacy_held)
                     record_unplaced(ctx, _unplaced)
+                    _record_batch_queue_waits(ctx, ctx.raw_files, outcome.failed_refs)
                     record_refused(
                         ctx,
                         [
@@ -8841,6 +8861,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             elif isinstance(exc, NotPlacedError):
                                 # athenaeum#4490: waits, and is never set aside.
                                 record_unplaced(ctx, [raw], ledger=stuck_ledger)
+                            elif isinstance(exc, queue_file.QueueUnreadable):
+                                # athenaeum#4534: the same, until the queue can be read.
+                                queue_file.note_waits(raw.ref)
+                                record_queue_waits(ctx, [raw], ledger=stuck_ledger)
                             elif stuck_ledger_mod.is_machine_failure(exc):
                                 _crossed = record_machine_failure(
                                     stuck_ledger,
@@ -10324,7 +10348,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # contradictory raw is held for human confirmation. Skipped for
     # the cluster_only diagnostic mode, when retire is disabled
     # (athenaeum#259 opt-out), and a no-op without a git repo.
-    if ctx.retire and not ctx.cluster_only:
+    if ctx.retire and not ctx.cluster_only and not _queue_closed(ctx):
         _retire_start = time.monotonic()  # issue athenaeum#464
         _retire_report = run_retire(
             ctx.merged_entries,
@@ -10359,7 +10383,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # Issue athenaeum#188: re-resolve open, proposal-less pending questions
     # so a prior cap-hit / offline escalation self-heals on this
     # (budgeted) run.
-    if not ctx.dry_run:
+    if not ctx.dry_run and not _queue_closed(ctx):
         _reresolve_start = time.monotonic()  # issue athenaeum#464
         _reresolve_calls_before = ctx.usage.api_calls
         run_reresolve_pass(
@@ -11282,6 +11306,10 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if ctx.machine_stop is not None:  # stopped before any file was tried
         return 1
 
+    if ctx.queue_unreadable is not None:
+        log.warning("librarian: ran without the decision queue: %s", ctx.queue_unreadable)
+        return 1
+
     # athenaeum#4190: a cut name check left files for a later run, with progress.
     if ctx.name_fill_progress is not None:
         log.warning(
@@ -11433,6 +11461,45 @@ _FINGERPRINT_KEEPING_PHASES = frozenset(
 )
 
 
+#: The phases whose work ends in the decision queue: their proposals, and what they pay a
+#: model for, would be lost with it.
+_PHASES_THAT_ASK = frozenset(
+    {
+        "intake_audit",
+        "name_collision",
+        "name_collision_automerge",
+        "qualified_name",
+        "wiki_dedup",
+        "privacy_review",
+        "attribution_shadow",
+    }
+)
+
+
+def _queue_closed(ctx: RunContext) -> bool:
+    """Whether a file of the decision queue cannot be read (athenaeum#4534).
+
+    Looked at each time, because a person may be repairing it. Said once in a run.
+    """
+    found = queue_file.problem_beside(ctx.wiki_root / queue_file.QUESTIONS_FILE)
+    if found is None:
+        return False
+    if ctx.queue_unreadable is None:
+        log.error(
+            "librarian-queue-unreadable: wiki/%s. The file is left as it is. This run asks "
+            "nothing and applies no answer; a note with a question to ask stays in raw/. "
+            "Repair the file, and the next run goes on with it",
+            found,
+        )
+    ctx.queue_unreadable = str(found)
+    return True
+
+
+def _with_queue_checked(ctx: RunContext, code: int) -> int:
+    """*code*, or 1 for a run that is otherwise clean and had to go without the queue."""
+    return 1 if code == 0 and ctx.queue_unreadable is not None else code
+
+
 def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> _T:
     """Run ``fn(ctx)`` and record its wall-clock and CPU seconds (athenaeum#3399).
 
@@ -11445,6 +11512,9 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
     each time a phase ends so every exit path carries what was measured so
     far. Never changes what ``fn`` returns or raises.
     """
+    if name in _PHASES_THAT_ASK and _queue_closed(ctx):
+        log.warning("phase %s left out: the decision queue cannot be read", name)
+        return cast(_T, None)
     start = phase_clock()
     try:
         return fn(ctx)
@@ -12022,6 +12092,8 @@ def _run_pipeline(
         log.error("%s; nothing was compiled", exc)
         return 1
 
+    _queue_closed(ctx)  # after the pull, which may have brought the file
+
     # Phase: build the shared LLM client, seed `usage`, arm the run-level
     # wall-clock deadline.
     _arm_run_deadline(ctx)
@@ -12103,7 +12175,7 @@ def _run_pipeline(
         with _deciding_privacy(ctx):  # it writes the auto-memory pages (athenaeum#4002)
             _rc = _timed_phase(ctx, "merge_only", _run_merge_only_phase)
         _timed_phase(ctx, "privacy_review", _run_privacy_review_phase)
-        return _rc
+        return _with_queue_checked(ctx, _rc)
 
     # Issue athenaeum#461: shared state hoisted above BOTH the entity phase and the
     # auto-memory block. Safe defaults so the finalize return-code logic
@@ -12127,8 +12199,11 @@ def _run_pipeline(
     if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     # athenaeum#3999: the phase that compiles pages, on either transport.
-    with _deciding_privacy(ctx):
+    _questions = ctx.wiki_root / queue_file.QUESTIONS_FILE
+    with _deciding_privacy(ctx), queue_file.asking(_questions) as ctx.waiting_for_queue:
         _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
+    if ctx.waiting_for_queue:
+        _queue_closed(ctx)
     _note_entity_pace(ctx)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
@@ -12176,7 +12251,7 @@ def _run_pipeline(
             surface_sync=ctx.surface_sync,
         )
         ctx.emit_run_summary()  # issue athenaeum#464
-        return 0
+        return _with_queue_checked(ctx, 0)
 
     # Phase: rule-proposal detector wiring (issue athenaeum#1063) — config-gated
     # OFF by default, so a no-op for every run until an operator opts in. Runs

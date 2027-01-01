@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -1388,7 +1388,8 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
 
     A tick with nothing new pays one stat of the pending-questions file and one
     listing of ``raw/answers/``; no file is read unless one of those changed. A
-    failed pass is tried again after a wait that grows.
+    failed pass is tried again after a wait that grows. While a file of the queue cannot be
+    read there is nothing to apply (athenaeum#4534), and nothing is marked as seen.
     """
     from datetime import datetime, timedelta, timezone
 
@@ -1405,7 +1406,13 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     if str(stamp.get("next_try", "")) > now_iso():
         return _Answers(digest, False, False, False, names, stamp)
     current = stamp.get("rules") == _ANSWER_PASS_RULES
-    if current and stamp.get("digest") == digest:
+    unchanged = current and stamp.get("digest") == digest
+    if (stamp.get("present") or not unchanged) and (
+        closed := queue_file.problem_beside(pending_path)
+    ):
+        logging.getLogger(__name__).warning("no answer is applied: wiki/%s", closed)
+        return _Answers(digest, False, False, False, names, stamp)
+    if unchanged:
         present, waiting = bool(stamp.get("present")), False
     else:
         blocks = {

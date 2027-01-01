@@ -1951,6 +1951,23 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
     return CheckResult("held_notes", "warn", "; ".join(parts), fix="; ".join(fixes))
 
 
+def check_queue_files(knowledge_dir: Path) -> CheckResult:
+    """Whether the files of the decision queue can be read (athenaeum#4534)."""
+    from athenaeum import queue_file
+
+    found = queue_file.problem_beside(knowledge_dir / "wiki" / queue_file.QUESTIONS_FILE)
+    if found is None:
+        return CheckResult("queue_files", "ok", "the decision queue can be read")
+    return CheckResult(
+        "queue_files",
+        "fail",
+        f"wiki/{found}. Until it is repaired a run asks nothing and applies no answer, and a "
+        "note with a question to ask waits in raw/",
+        "open the file and correct that line, or take the last good version from a backup or "
+        "from git; no athenaeum command writes to it meanwhile",
+    )
+
+
 def check_unreadable_labels(store: StorageFacade, config: dict) -> CheckResult:
     """WARN about raw notes held because their label cannot be read, naming them. The
     names stay on this machine. Writes nothing (athenaeum#4490)."""
@@ -4448,6 +4465,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
         _refusable("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
+        _refusable("queue_files", lambda: check_queue_files(knowledge_dir)),
         _refusable("unreadable_labels", lambda: check_unreadable_labels(store, config)),
         check_batch_request_errors(store, config),
         check_run_lock(knowledge_dir, config),

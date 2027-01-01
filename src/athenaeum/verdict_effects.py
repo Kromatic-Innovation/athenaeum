@@ -154,7 +154,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answers import parse_pending_questions_text
 from athenaeum.comparator import (
     COEXIST_SEPARATOR,
@@ -1188,7 +1188,7 @@ def _already_asked(
     if not pairs:
         return set()
     try:
-        text = store.queue.read("_pending_questions.md", location=location).decode("utf-8")
+        text = queue_file.read_from(store.queue, "_pending_questions.md", location=location) or ""
     except storage.NotFoundError:
         return set()
     return pairs & {
@@ -1453,7 +1453,7 @@ def _asked_and_answerable(
     if store is None:
         return False
     try:
-        text = store.queue.read("_pending_questions.md", location=location).decode("utf-8")
+        text = queue_file.read_from(store.queue, "_pending_questions.md", location=location) or ""
     except storage.NotFoundError:
         return False
     source = f"comparator:{make_pair_key(page_a.id, page_b.id)}"

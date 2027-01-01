@@ -77,6 +77,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import queue_file
 from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.note_rights import KEPT_WHERE, NOT_LOOKED_UP, SEEN_AFTERWARDS, rights_of
 from athenaeum.storage import BackendKeyError, local, read_file
@@ -438,7 +439,10 @@ def classify_route(
         range(len(pending_updates)) if admitted is None else frozenset(admitted)
     )
     if raw is not None and not rights_of(raw).may_read():
-        return _route_by_name(correspondent_from_raw(raw), pending_updates, will_write)
+        by_name = _route_by_name(correspondent_from_raw(raw), pending_updates, will_write)
+        if by_name.asks or by_name.prevented:
+            queue_file.require_to_ask(raw.ref)
+        return by_name
     if not str(correspondent_uid).strip():
         return RouteVerdict()
     wanted = str(correspondent_uid).strip()
@@ -489,6 +493,8 @@ def classify_route(
                 f"{wanted!r} and whose correspondent page received no write at "
                 "all -- the athenaeum#1949 misroute shape"
             )
+    if prevented:  # the caller asks the owner about it, before it writes a page
+        queue_file.require_to_ask(None if raw is None else raw.ref)
     return RouteVerdict(
         correspondent_uid=wanted,
         prevented=tuple(prevented),

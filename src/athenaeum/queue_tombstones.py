@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answers import (
     PendingQuestion,
     join_question_blocks,
@@ -224,8 +224,8 @@ def _archive(wiki: DirView, entries: list[tuple[str, str]], ts: str) -> None:
     files = wiki.files
     for attempt in range(_ATTEMPTS):
         meta = files.meta(ARCHIVE_FILENAME)
-        raw = files.read(ARCHIVE_FILENAME) if meta is not None else None
-        existing = raw.decode("utf-8") if raw is not None else ""
+        text = queue_file.read_from(files, ARCHIVE_FILENAME) if meta is not None else None
+        existing = text or ""
         section = "\n\n---\n\n".join(
             f"{block.rstrip()}\n\n**Retired**: {reason}\n\n**Archived**: {ts}\n"
             for block, reason in entries
@@ -334,14 +334,17 @@ def _sweep(
     if not wiki.present():
         return result
     for attempt in range(_ATTEMPTS):
+        queue_file.require(wiki.root / PENDING_FILENAME)
         meta = wiki.files.meta(PENDING_FILENAME)
-        raw = wiki.files.read(PENDING_FILENAME) if meta is not None else None
+        raw = (
+            queue_file.read_from(wiki.files, PENDING_FILENAME) if meta is not None else None
+        )
         if meta is None or raw is None:
             return result
         result = QueueRetirementResult()
         kept: list[str] = []
         archived: list[tuple[str, str]] = []
-        for index, block in enumerate(split_question_blocks(raw.decode("utf-8")), start=1):
+        for index, block in enumerate(split_question_blocks(raw), start=1):
             pq = parse_block(block, block_index=index)
             retire, trim = decide(pq) if pq is not None else (None, None)
             if pq is not None and retire is not None:
