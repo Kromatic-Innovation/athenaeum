@@ -599,7 +599,9 @@ def left_by_older_versions(
     return kept, made
 
 
-#: How pages are judged below. To be counted up when a page may be private that was not.
+#: How pages are judged below. Whoever changes ``raw_file_types``, or what it calls, counts it
+#: up: the lists other versions wrote then count for nothing. ``__version__``, which is in the
+#: list too, is that of the installed package and does not change with the source.
 _PLAIN_RULE = 1
 #: How long a page was left alone before it is remembered: on a disk with a coarse clock a
 #: change right after the read could leave the same stamp.
@@ -626,10 +628,26 @@ def _read_plain(store: StorageFacade, judged_by: list[Any]) -> dict[str, Any]:
     return pages if isinstance(pages, dict) else {}
 
 
+def _forget_plain(store: StorageFacade) -> None:
+    """Remove the list: it has names of pages, also of some deleted since."""
+    try:
+        area, name = _plain_list(store)
+        if area.present(name):
+            area.delete(name)
+    except (OSError, LocalRefusal) as exc:
+        log.warning("the list of pages already looked at was not removed: %s", type(exc).__name__)
+
+
 def _stamps(store: StorageFacade) -> dict[str, list[int]]:
-    """The stamp of each page in ``wiki/``; none for a page that has none to trust."""
-    found = dir_view(store.directory("wiki")).pages.stamps(unreadable=lambda _name, _exc: None)
-    return {name: list(stamp) for name, stamp in (found or {}).items()}
+    """The stamp of each page in ``wiki/`` that has one to trust.
+
+    A link has none. Nor has a page whose change time equals its modified time: ExFAT and FAT
+    keep no change time and give the other one, so a page rewritten there with its old size
+    and time keeps its whole stamp. Elsewhere the two differ for every page that was put in
+    place by a rename, as athenaeum writes them; any other is read each time."""
+    pages = dir_view(store.directory("wiki")).pages
+    found = pages.stamps(unreadable=lambda _name, _exc: None, leave_out_links=True) or {}
+    return {name: list(stamp) for name, stamp in found.items() if stamp[0] != stamp[1]}
 
 
 def private_type_in_wiki(
@@ -642,6 +660,8 @@ def private_type_in_wiki(
     *remember*: write down what was found harmless. Not for a command that only looks."""
     private = types_off_the_index(config)
     if not private:
+        if remember:
+            _forget_plain(store)
         return None
     judged_by = [_PLAIN_RULE, athenaeum.__version__, sorted(private)]
     before = _read_plain(store, judged_by)

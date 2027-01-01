@@ -1265,7 +1265,10 @@ class _Pages:
         return _rekeyed(self._view._listing(_checked_prefix(prefix), *rule), _PAGES)
 
     def stamps(
-        self, unreadable: Callable[[str, OSError], None] | None = None
+        self,
+        unreadable: Callable[[str, OSError], None] | None = None,
+        *,
+        leave_out_links: bool = False,
     ) -> dict[str, tuple[int, int, int, int]] | None:
         """``(mtime_ns, ctime_ns, size, inode)`` of every page ``list(hidden=True)`` names.
 
@@ -1273,7 +1276,8 @@ class _Pages:
         anything changed. Gated as the listing is. ``None`` when a ``stat`` alone cannot
         answer (a symlink, or a view that is not a directory): the caller lists instead.
         With *unreadable*, a folder that cannot be opened is handed to it and the rest
-        is answered.
+        is answered. With *leave_out_links* a symlink has no stamp, and is not followed, and
+        the rest is answered: for a caller that takes a page without a stamp for changed.
         """
         # Held for the whole walk, as in ``_listing``: it asks the facades that are alive.
         alive: list[Any] = []
@@ -1292,6 +1296,8 @@ class _Pages:
                         if entry.name == ".git":
                             continue
                         if entry.is_symlink():
+                            if leave_out_links:
+                                continue
                             return None
                         if entry.is_dir(follow_symlinks=False):
                             if descends(name):

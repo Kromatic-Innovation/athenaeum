@@ -4113,6 +4113,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     raw_screening.install_raw_hold(config, run_knowledge_store(ctx))
     _move_attribution_files(run_knowledge_store(ctx), ctx.config)
     if not _storage.rules_configured(config):
+        raw_screening.forget_pages_looked_at(run_knowledge_store(ctx), config)
         return
     raw_screening.emit_hold_messages(config, run_knowledge_store(ctx))
     try:

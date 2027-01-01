@@ -23,7 +23,7 @@ from athenaeum.storage import place
 from athenaeum.storage.wiki_dir import DirView
 from tests.privacy_support import compile_store, opened, page
 from tests.test_page_rules_notes import Counting
-from tests.test_routed_type_pages import FIELDS, WHOLE, cache, config, store_with
+from tests.test_routed_type_pages import FIELDS, WHOLE, both, cache, config, store_with
 
 __all__ = ["cache"]
 
@@ -35,8 +35,20 @@ def root(tmp_path: Path, cache: Path) -> Path:
     made = store_with(tmp_path, WHOLE)
     for n in range(MANY):
         text = page(f"c{n:03}", "concept", f"Kettle {n}", "Water boils.")
-        (made / "wiki" / f"c{n:03}-kettle-{n}.md").write_text(text, encoding="utf-8")
+        _put(made / "wiki" / f"c{n:03}-kettle-{n}.md", text)
+    for path in (made / "wiki").glob("*.md"):
+        _put(path, path.read_text(encoding="utf-8"))
     return made
+
+
+def _put(path: Path, text: str) -> None:
+    """As athenaeum writes a page: under another name first, so that the change time is not
+    the modified time."""
+    new = path.with_name(f".{path.name}.new")
+    new.write_text(text, encoding="utf-8")
+    was = new.stat().st_mtime_ns
+    os.utime(new, ns=(was - 10**9, was - 10**9))
+    new.replace(path)
 
 
 @pytest.fixture()
@@ -227,11 +239,11 @@ def test_a_page_is_read_again_only_when_it_changed(root: Path, reads: Counter[st
     assert _first(root) is None
     assert sum(reads.values()) == 0
     changed = root / "wiki" / "c007-kettle-7.md"
-    changed.write_text(changed.read_text("utf-8").replace("concept", "person"), "utf-8")
+    _put(changed, changed.read_text("utf-8").replace("concept", "person"))
     assert _first(root) == changed.name
     assert set(reads) == {changed.name}
     # What comes after it in the folder is not forgotten.
-    changed.write_text(changed.read_text("utf-8").replace("person", "concept"), "utf-8")
+    _put(changed, changed.read_text("utf-8").replace("person", "concept"))
     reads.clear()
     assert _first(root) is None
     assert set(reads) == {changed.name}
@@ -240,7 +252,7 @@ def test_a_page_is_read_again_only_when_it_changed(root: Path, reads: Counter[st
 @pytest.mark.usefixtures("settled")
 def test_a_change_that_keeps_size_and_time_is_seen(root: Path) -> None:
     path = root / "wiki" / "c007-kettle-7.md"
-    path.write_text(page("c007", "recipe", "Kettle", "Water."), encoding="utf-8")
+    _put(path, page("c007", "recipe", "Kettle", "Water."))
     was = path.stat()
     assert _first(root) is None
     path.write_text(page("c007", "person", "Kettle", "Water."), encoding="utf-8")
@@ -284,7 +296,7 @@ def test_a_page_written_a_moment_ago_is_not_remembered(
 
 
 @pytest.mark.usefixtures("settled")
-@pytest.mark.parametrize("how", ["no stamps", "no list", "broken list", "odd list", "link"])
+@pytest.mark.parametrize("how", ["no stamps", "no list", "broken list", "odd list"])
 def test_what_cannot_be_told_is_looked_at_again(
     root: Path, reads: Counter[str], monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
@@ -295,20 +307,80 @@ def test_what_cannot_be_told_is_looked_at_again(
         area, name = place._plain_list(store)
         kept = area.locate(name)
     if how == "no stamps":
-        monkeypatch.setattr(_Pages, "stamps", lambda self, unreadable=None: None)
+        monkeypatch.setattr(_Pages, "stamps", lambda self, **how: None)
     elif how == "no list":
         kept.unlink()
     elif how == "broken list":
         kept.write_text("{", encoding="utf-8")
-    elif how == "odd list":
+    else:
         said = json.loads(kept.read_text(encoding="utf-8"))
         said["pages"] = list(said["pages"])
         kept.write_text(json.dumps(said), encoding="utf-8")
-    else:
-        (root / "wiki" / "link.md").symlink_to(root / "wiki" / "c001-kettle-1.md")
     reads.clear()
     assert _first(root) is None
     assert sum(reads.values()) >= MANY
+
+
+@pytest.mark.usefixtures("settled")
+def test_a_link_in_the_folder_has_no_other_page_read_again(
+    root: Path, reads: Counter[str], tmp_path: Path
+) -> None:
+    """A linked page is not listed, so it is not looked at with or without the list."""
+    there = tmp_path / "elsewhere.md"
+    there.write_text(page("x", "person", "Pot", "Text."), encoding="utf-8")
+    (root / "wiki" / "link.md").symlink_to(there)
+    (root / "wiki" / "folder").symlink_to(tmp_path)
+    assert _first(root, remember=False) is None
+    assert _first(root) is None
+    reads.clear()
+    assert _first(root) is None
+    assert sum(reads.values()) == 0
+    changed = root / "wiki" / "c007-kettle-7.md"
+    _put(changed, changed.read_text("utf-8").replace("concept", "person"))
+    assert _first(root) == changed.name
+
+
+@pytest.mark.usefixtures("settled")
+def test_a_disk_without_a_change_time_has_every_page_read(
+    root: Path, reads: Counter[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ExFAT and FAT give the modified time for it: a page rewritten in place, with its old
+    size and time, keeps its whole stamp."""
+    from athenaeum.storage.wiki_dir import _Pages
+
+    stamps = _Pages.stamps
+
+    def without(self: Any, **how: Any) -> Any:
+        found = stamps(self, **how)
+        return {name: (s[0], s[0], s[2], s[3]) for name, s in found.items()}
+
+    monkeypatch.setattr(_Pages, "stamps", without)
+    assert _first(root) is None
+    path = root / "wiki" / "c007-kettle-7.md"
+    was = path.stat()
+    text = path.read_text(encoding="utf-8").replace("type: concept", "type: person ")
+    with path.open("r+", encoding="utf-8") as file:
+        file.write(text)
+    os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+    assert (path.stat().st_size, path.stat().st_ino) == (was.st_size, was.st_ino)
+    reads.clear()
+    assert _first(root) == path.name
+
+
+@both
+@pytest.mark.usefixtures("settled")
+def test_the_list_goes_when_no_type_is_private_any_more(
+    root: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    assert _first(root) is None
+    with opened(root) as store:
+        area, name = place._plain_list(store)
+    assert area.present(name)
+    (root / "athenaeum.yaml").write_text("storage:\n  history: git\n", encoding="utf-8")
+    assert _first(root, remember=False) is None
+    assert area.present(name)
+    assert compile_store(root, Counting({}), monkeypatch, batch=batch) == 0
+    assert not area.present(name)
 
 
 @pytest.mark.usefixtures("settled")
