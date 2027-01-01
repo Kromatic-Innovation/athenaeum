@@ -292,13 +292,18 @@ def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> Non
 
     from athenaeum.storage import load_config, purge_undo
 
+    log = logging.getLogger(__name__)
     try:
-        purged = purge_undo(load_config(store.directory()), cache_dir=cache_dir)
+        purged = purge_undo(
+            load_config(store.directory()),
+            cache_dir=cache_dir,
+            before=lambda count: log.info("removing %d expired undo entries", count),
+        )
     except Exception as exc:  # noqa: BLE001 - a purge failure must not fail the run
-        logging.getLogger(__name__).warning("undo-area purge failed (non-fatal): %s", exc)
+        log.warning("undo-area purge failed (non-fatal): %s", exc)
         return
     if purged:
-        logging.getLogger(__name__).info("purged %d expired undo entries", len(purged))
+        log.info("purged %d expired undo entries", len(purged))
 
 
 def _refresh_status_figures(
