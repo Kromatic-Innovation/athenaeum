@@ -73,7 +73,8 @@ def test_one_session_per_observation_prompt_on_stdin_never_argv(
     observations = [_obs(1, "first fact"), _obs(2, "second fact")]
     result = rollout.run_native_writer(observations, tmp_path, claude_binary="claude")
 
-    assert len(calls) == 2
+    session_count = len(calls)
+    assert session_count == 2
     for call, observation in zip(calls, observations, strict=True):
         assert call["input"] == f"{rollout._WRITER_PROMPT_PREFIX}{observation.body}"
         assert observation.body not in call["argv"]

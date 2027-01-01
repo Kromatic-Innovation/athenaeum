@@ -84,7 +84,8 @@ def test_contract_skips_are_failures_in_this_job(job: dict[str, Any]) -> None:
     # "skipped" must not be able to mask "undeclared" (athenaeum#2136 AC2).
     smoke = [s for s in job["steps"] if "smoke" in (s.get("name") or "").lower()]
     assert len(smoke) == 1, "expected exactly one smoke-subset step"
-    assert smoke[0].get("env", {}).get("ATHENAEUM_TEST_ENV_CONTRACT") == "strict"
+    contract = smoke[0].get("env", {}).get("ATHENAEUM_TEST_ENV_CONTRACT")
+    assert contract == "strict"
 
 
 def test_every_smoke_target_exists(job: dict[str, Any]) -> None:

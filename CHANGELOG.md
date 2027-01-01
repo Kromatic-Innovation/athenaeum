@@ -105,6 +105,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   answer after it (athenaeum#4553).
 - The reason put on a page marked `do_not_email` is the sentence with the request, never the whole
   note (athenaeum#4553).
+- A failing test assertion no longer prints the environment, tokens included: the tests that put an
+  environment into an assertion compare first and report names, and a new check in the suite finds
+  such an assertion by its syntax tree (athenaeum#4559).
+- `athenaeum decisions unfold` also takes back the fold of the contact records: the restored person has their records again, and the other one loses only what the merge added. When one of the records was changed since in what the merge touched, or the merge is from before this version, it changes no contact record, names the files and exits with 1; the pages are restored all the same (athenaeum#4558).
+- `athenaeum repair --contact-records` no longer folds contact records because of a merge that was undone. A merge undone by an earlier version is not recognized (athenaeum#4558).
 
 ## [0.40.0] - 2026-12-31
 

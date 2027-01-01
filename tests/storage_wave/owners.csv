@@ -205,6 +205,7 @@ wa2-models,tests/test_4511_first_name_mentions.py
 wa2-models,tests/test_4511_hint_consult.py
 wl1-wl3-librarian,tests/test_4511_namesake_note.py
 wb03-pii-attribution,tests/test_4513_resumed_hint.py
+wx-shared,tests/test_4559_environ_in_asserts.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -1082,6 +1083,7 @@ wx-shared,tests/test_underdetermined_sentence_split.py
 wl1-wl3-librarian,tests/test_undo_history_none_writers_3790.py
 wb04-pending-merges,tests/test_undone_folds.py
 wb11-fold-repair,tests/test_unfold.py
+wb11-fold-repair,tests/test_unfold_contact_records_4558.py
 wx-shared,tests/test_unreferenced_definitions.py
 wb05-mcp-memory,tests/test_unusable_config_file.py
 wb29-uncovered-modules,tests/test_usage_report.py

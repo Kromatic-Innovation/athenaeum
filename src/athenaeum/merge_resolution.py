@@ -73,7 +73,7 @@ from athenaeum.fold_bodies import (
 from athenaeum.fold_bodies import (
     stub_meta as _fold_stub_meta,
 )
-from athenaeum.merge_provenance import record_merge_provenance
+from athenaeum.merge_provenance import WRITE_KIND_CONTACTS, record_merge_provenance
 from athenaeum.models import (
     BUCKET_DURABILITY,
     UnreadableFrontmatterError,
@@ -3062,6 +3062,15 @@ def resolve_merge(
             )
             if contact_fold.records_folded:
                 extra_response["contact_records_folded"] = contact_fold.records_folded
+                # So that an unfold misses them when the private folder is away.
+                record_merge_provenance(
+                    root,
+                    merge_id=target_pm.id,
+                    write_kind=WRITE_KIND_CONTACTS,
+                    canonical_slug=target_path.stem,
+                    source_paths=[],
+                    page_uids=[e for e in page_uids if e["uid"] in contact_fold_types],
+                )
             if contact_fold.errors:
                 extra_response["contact_records_not_folded"] = contact_fold.errors
     elif decision == "attach-as-subpage":

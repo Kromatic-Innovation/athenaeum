@@ -1073,10 +1073,12 @@ still-folded sibling's link, surfacing it in the result instead.
 
 *What was decided goes with the fold (athenaeum#4462).* A direct unfold marks the
 `duplicate` verdicts about the page stale before any page changes, and needs the
-run lock for it. Nothing records that a merge was undone:
-`src/athenaeum/undone_folds.py` reads it from the merge ledger and the pages (two
-pages of one executed fold that lead to different pages now), so there is no second
-record that an interruption could leave out of step. On that reading rest the new
+run lock for it. That a merge was undone is read from the merge ledger and the pages
+(`src/athenaeum/undone_folds.py`: two pages of one executed fold that lead to
+different pages now), which an interruption cannot leave out of step. A page that is
+deleted later cannot say so. For `repair --contact-records`, which looks for just those, an
+unfold also appends a row of the kind `unfold` to the merge ledger, before it changes
+anything (athenaeum#4558). On that reading rest the new
 id of a repeated proposal (`pending_merges.merge_proposal_id`, the block's
 `**Undone before**:` line), the "Asked again" sentence of a repeated fold question,
 and the `merge_undone_before` refusal of every approval that is not a person's. A

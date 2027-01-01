@@ -339,8 +339,10 @@ class TestOnePasswordProvider:
         ]
         # Overlay target was the subprocess env dict, never this process's
         # own `os.environ` -- the test harness's environment is untouched.
-        assert "OP_LOAD_DESKTOP_APP_SETTINGS" not in os.environ
-        assert "OP_BIOMETRIC_UNLOCK_ENABLED" not in os.environ
+        app_settings_set = "OP_LOAD_DESKTOP_APP_SETTINGS" in os.environ
+        assert not app_settings_set
+        biometric_set = "OP_BIOMETRIC_UNLOCK_ENABLED" in os.environ
+        assert not biometric_set
 
     def test_inline_public_key_needs_no_op_at_all(self, tmp_path: Path) -> None:
         """Verification runs with no credential and no ``op`` binary."""
@@ -1421,4 +1423,5 @@ class TestKnownLimitASealDoesNotClose:
 def test_os_environ_is_the_default_credential_source() -> None:
     """The provider reads the ambient environment unless handed one."""
     provider = OnePasswordServiceAccountKeyProvider(PRIVATE_REF)
-    assert provider._environ().get("PATH") == os.environ.get("PATH")
+    same_path = provider._environ().get("PATH") == os.environ.get("PATH")
+    assert same_path

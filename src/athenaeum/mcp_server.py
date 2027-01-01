@@ -4389,10 +4389,11 @@ def create_server(
         PAGE --apply`` for each folded page. It restores only while the kept
         page is unedited since the merge; otherwise it raises a question. The
         kept page gets its old text back only once every folded page is
-        unfolded. Not restored: a folded page's earlier ``status:``, contact
-        records moved to the kept page, links in a file that linked to two
-        folded pages, and anything once the undo window (default 7 days) has
-        passed. ``unfold`` does not cover a merge that created a new page (its
+        unfolded. Contact records go back too, or stay as they are and are
+        named when it cannot tell what belongs to whom. Not restored: a folded
+        page's earlier ``status:``, links in a file that linked to two folded
+        pages, and anything once the undo window (default 7 days) has passed.
+        ``unfold`` does not cover a merge that created a new page (its
         sources are unchanged).
 
         Args:
