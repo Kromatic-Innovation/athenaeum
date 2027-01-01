@@ -15,7 +15,8 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -279,6 +280,20 @@ def _record_intake_roots(store: StorageFacade) -> None:
         logging.getLogger(__name__).error(
             "linked intake folders were not recorded, and are not read: %s", exc
         )
+
+
+@contextmanager
+def _step_after_the_run(name: str) -> Iterator[None]:
+    """Log when a step after the last phase starts and how long it took (athenaeum#4592):
+    the run holds its lock until the last of them, and one can take minutes."""
+    from athenaeum.clock import log_step_done, phase_clock
+
+    logging.getLogger(__name__).info("step after the run/%s starts", name)
+    start = phase_clock()
+    try:
+        yield
+    finally:
+        log_step_done(f"after the run/{name}", start)
 
 
 def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> None:
@@ -553,11 +568,14 @@ def _run_command(args: argparse.Namespace) -> int:
         # Asked for again: this run may have recorded linked intake folders, which a
         # store opened before that does not read.
         store = storage.facade_for(knowledge_root)
-        refresh_index_after_run(store, cache_dir, wiki=wiki_root)
-        _refresh_status_figures(
-            store, lambda: dir_view(knowledge_root / "wiki"), args, started, rc
-        )
-        _purge_undo_area(store, cache_dir)
+        with _step_after_the_run("search index"):
+            refresh_index_after_run(store, cache_dir, wiki=wiki_root)
+        with _step_after_the_run("status figures"):
+            _refresh_status_figures(
+                store, lambda: dir_view(knowledge_root / "wiki"), args, started, rc
+            )
+        with _step_after_the_run("undo copies"):
+            _purge_undo_area(store, cache_dir)
         return rc
     finally:
         lock.release()
