@@ -555,22 +555,27 @@ def describe_attribution_files(
             if repo.is_shallow():
                 shallow.append(folder)
             prefix = "" if folder == wiki else "wiki/"
-            in_history += len(repo.added_paths(f":(icase){prefix}{_FOLDER}*"))
+            at, withheld = f"{prefix}{_FOLDER}", f"{under}{keep_local.CARDS_FOLDER}/"
+            kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
+            # Every commit is walked for this, so it is asked once (athenaeum#4575).
+            wanted = [at] if folder == wiki else [at, withheld, *([kept] if fallback else [])]
+            added = repo.added_paths(*(f":(icase){start}*" for start in wanted))
+
+            def below(start: str, added: list[str] = added) -> list[str]:
+                return [path for path in added if path.casefold().startswith(start.casefold())]
+
+            in_history += len(below(at))
             if folder != wiki:
                 cards_tracked = len(_cards(store.directory(), repo.tracked_paths()))
-                withheld = f":(icase){under}{keep_local.CARDS_FOLDER}/*"
-                cards_in_history = len(_cards(store.directory(), repo.added_paths(withheld)))
+                cards_in_history = len(_cards(store.directory(), below(withheld)))
             if fallback and folder != wiki:
-                kept = f"{EXCLUDED.surface_root}/{_FOLDER}"
                 tracked = sum(
                     1
                     for path in keep_local.held_paths(store.directory(), repo.tracked_paths())
                     if path.casefold().startswith(under) and not keep_local.is_card_path(path)
                 )
                 fallback_in_history = len(
-                    keep_local.held_paths(
-                        store.directory(), repo.added_paths(f":(icase){kept}*")
-                    )
+                    keep_local.held_paths(store.directory(), below(kept))
                 )
         except AccessDenied:
             raise

@@ -1658,6 +1658,15 @@ class State:
     def path(self) -> Path:
         return self._path
 
+    def stamp(self) -> tuple[int, int, int, int] | None:
+        """``(mtime_ns, ctime_ns, size, inode)`` of what is stored now, ``None`` when nothing
+        is: for a caller that asks whether it changed. Every :meth:`put` makes a new file."""
+        try:
+            st = os.stat(self._path)
+        except FileNotFoundError:
+            return None
+        return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+
     def get(self) -> StateValue | None:
         """The current value and version, or ``None`` when nothing is stored."""
         try:

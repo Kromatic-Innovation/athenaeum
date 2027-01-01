@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -202,6 +203,38 @@ def _read(cache_dir: Path | str | None) -> tuple[list[BreakGlassGrant], str | No
     return out, stored.version
 
 
+#: The grants last read for a cache folder and the stores declared then, and their file's
+#: stamp: the authorizer asks at every read (athenaeum#4575).
+_KEPT: dict[Any, tuple[local.State, Any, tuple[BreakGlassGrant, ...]]] = {}
+#: A file changed more recently is read each time: on a disk with a coarse clock a second
+#: change could leave the same stamp.
+_SETTLED_NS = 2_000_000_000
+
+
+def _stored(cache_dir: Path | str | None) -> tuple[BreakGlassGrant, ...]:
+    """The stored grants, read again only when their file changed. Which of them are in force,
+    and for whom, is not kept: a grant that is revoked, or that expires, ends at the next
+    read."""
+    key = str(local.cache_root(cache_dir)), local.store_locations()
+    kept = _KEPT.get(key)
+    if kept is not None and kept[0].stamp() == kept[1]:
+        return kept[2]
+    place = local.state(_KIND, cache_dir=cache_dir)
+    stamp = place.stamp()
+    grants = tuple(_read(cache_dir)[0])
+    # ExFAT and FAT keep no change time and give the modified time for it, so an equal pair
+    # proves nothing; the grants are then read each time (athenaeum#4574).
+    if stamp is None or (
+        stamp[0] != stamp[1] and max(stamp[:2]) < time.time_ns() - _SETTLED_NS
+    ):
+        if len(_KEPT) > 16:
+            _KEPT.clear()
+        _KEPT[key] = place, stamp, grants
+    else:
+        _KEPT.pop(key, None)
+    return grants
+
+
 def _write(grants: list[BreakGlassGrant], expect: str | None, cache_dir: Path | str | None) -> None:
     doc = {"version": _DOC_VERSION, "grants": [g.to_dict() for g in grants]}
     local.state(_KIND, cache_dir=cache_dir).put(doc, expect=expect)
@@ -215,7 +248,7 @@ def active_grants(
 ) -> list[BreakGlassGrant]:
     """Every grant in force at *now* (not expired, not revoked), for *store* when given."""
     moment = _aware(now) if now is not None else _utc_now()
-    grants, _ = _read(cache_dir)
+    grants = _stored(cache_dir)
     return [g for g in grants if g.status(moment) == "active" and store in (None, g.store)]
 
 

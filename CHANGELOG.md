@@ -94,6 +94,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   read each time and refused when it is missing or empty, but the same text is parsed once, and the
   search for pages of a private type opens only pages that changed since the last run
   (athenaeum#4574).
+- `athenaeum doctor` takes much less time on a large store: it reads each contact record once for all
+  checks, and says on stderr which check comes next when one may take long. Every command reads the
+  break-glass grants again only when they changed; each read under one is still logged
+  (athenaeum#4575).
 
 ## [0.40.0] - 2026-12-31
 
