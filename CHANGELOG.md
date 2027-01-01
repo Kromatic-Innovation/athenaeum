@@ -127,6 +127,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   repoints a link on the compiled page, the end date moves once. Comparing a note with its page now
   takes time in proportion to its length; before, 3,000 paragraphs with values withheld took 41 s
   (athenaeum#4544).
+- A short-lived memory whose source has an `excerpt` or `claim` of several lines expires. Before, its
+  date moved at every compile (athenaeum#4544).
 
 ## [0.40.0] - 2026-12-31
 

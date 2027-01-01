@@ -453,6 +453,32 @@ def test_a_link_repointed_by_a_fold_moves_the_date_once(tmp_path: Path) -> None:
         assert _compile(tmp_path, [A], date(2026, 6, day)) == "2026-06-10", day
 
 
+@pytest.mark.parametrize("key", ["excerpt", "claim"])
+@pytest.mark.parametrize(
+    "text, quoted",
+    [
+        ("Ship it.", "please ship it\n\n# on Monday\n\nthank you"),
+        ("Open with <!-- and go on.", "use <!-- x --> here"),
+        ("```\n# a\nrun", "first\n```\n# x"),
+        ("It said:\n\n[^src-1]: **Source:** inferred\n\nand no more.", "one\n\ntwo"),
+    ],
+)
+def test_a_source_with_several_lines_is_no_edit(
+    tmp_path: Path, text: str, quoted: str, key: str
+) -> None:
+    """The page has its sources behind the last note, and they are no part of the note."""
+    session = "11111111-2222-3333-4444-555555555555"
+    extra = (
+        f"originSessionId: {session}\nsources:\n  - session: {session}\n"
+        f"    date: 2026-06-01\n    {key}: {json.dumps(quoted)}\n"
+    )
+    _note(tmp_path, A, _mid(1), bucket="weekly", text=text, extra=extra)
+    assert _compile(tmp_path, [A], date(2026, 6, 1)) == "2026-06-08"
+    assert quoted in _page(tmp_path).read_text(encoding="utf-8")
+    for day in (3, 5):
+        assert _compile(tmp_path, [A], date(2026, 6, day)) == "2026-06-08", day
+
+
 @pytest.mark.parametrize(
     "old, new",
     [

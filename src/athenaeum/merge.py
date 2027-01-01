@@ -928,6 +928,8 @@ _SENTENCE_END_RE = re.compile(r"[.!?]\s+[A-Z]")  # no value goes on past one
 
 
 _FOOTNOTE_RE = re.compile(r"(?m)^\[\^[^\[\]\n]*\]:.*$|\[\^[^\[\]\n]*\]")
+#: Where the footnotes begin that :func:`render_source_footnotes` puts behind the last section.
+_SOURCES_RE = re.compile(r"(?m)^\[\^src-1\]: \*\*Source:\*\* ")
 _HEADING_RE = re.compile(r"(?m)^#.*$")
 
 
@@ -1147,7 +1149,10 @@ def _settle_expiry(entry: MergedWikiEntry, view: Any, config: dict[str, Any] | N
     kept = parse_valid_until(meta)
     # A page from before the record was kept.
     unrecorded = raw is not None and "valid_until_derived" not in meta
-    edited = _edited_sections(body, entry.body)
+    # Behind the last section the page has its sources, which *entry* does not hold yet. An
+    # excerpt can have several lines. The last match: a note can quote such a line itself.
+    sources = [match.start() for match in _SOURCES_RE.finditer(body)]
+    edited = _edited_sections(body[: sources[-1]] if sources else body, entry.body)
     new = [note for note in entry.expiry_notes if note.header in edited]
 
     latest = _latest_until(entry.expiry_notes, horizon, today)
