@@ -53,8 +53,10 @@ declaration behaves as it always has. One refusal refuses the whole run.
 
 **No values.** Nothing this module returns, logs or writes to a commit
 message carries an address: uids, counts, and values masked with
-:func:`athenaeum.pii.mask_contact_address`. Record filenames are never
-printed either, since an old record may be named after an address.
+:func:`athenaeum.pii.mask_contact_address`. Record filenames are not in
+them either, since an old record may be named after an address. The one
+exception is :func:`what_stays` (athenaeum#4570): the command prints its file
+names to the owner, who has to find those files.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.retire_pages`,
 :mod:`athenaeum.decay_sweep` and :mod:`athenaeum.contact_record_repair` (L4),
@@ -67,15 +69,18 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import pii, storage
+from athenaeum.config import resolve_undo_window_days
 from athenaeum.contact_index_cache import invalidate_with_key_source
 from athenaeum.contact_record_fold import resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
+from athenaeum.contact_records_left import ContactsLeft, contacts_left, retired_files
 from athenaeum.decay_sweep import (
     _READ_ERRORS,
     _read_text,
@@ -152,6 +157,9 @@ class RetireTarget:
     paths: list[Path]
     cascade_records: int = 0
     cascade_hidden: bool = False
+    #: For ``contact:<uid>``: the records a merge, a repair or an earlier retirement put away.
+    #: They go with the live ones under ``--force-retire`` only (athenaeum#4570).
+    put_away: list[Path] = field(default_factory=list)
 
     def label(self) -> str:
         return f"{self.uid} ({self.store})"
@@ -394,6 +402,11 @@ class _Stores:
             return []
         return [p for p in self.contact_index.all_by_uid(uid) if local.probe(p).exists]
 
+    def put_away_records(self, uid: str) -> list[Path]:
+        if self.contacts_root is None or self.contacts_hidden:
+            return []
+        return retired_files(dir_view(self.contacts_root), uid)
+
     def contact_records_ignoring_access(self, uid: str) -> list[Path]:
         if self.contact_index is None:
             return []
@@ -420,6 +433,7 @@ def _resolve_one(
     pages = stores.wiki.get(uid, []) if store in (None, STORE_PAGE) else []
     contacts = stores.contact_records(uid) if store in (None, STORE_CONTACT) else []
     off = stores.off_corpus.get(uid, []) if store in (None, STORE_OFF_CORPUS) else []
+    put_away = stores.put_away_records(uid) if store == STORE_CONTACT else []
 
     if len(pages) > 1:
         return UidResolutionError(token, "ambiguous", matches=pages)
@@ -442,8 +456,8 @@ def _resolve_one(
         # Contact record filenames may be address-derived, so the error lists
         # only the off-corpus match by name (see UidResolutionError.__str__).
         return UidResolutionError(token, "ambiguous", matches=off)
-    if contacts:
-        return RetireTarget(uid=uid, store=STORE_CONTACT, paths=contacts)
+    if contacts or put_away:
+        return RetireTarget(uid=uid, store=STORE_CONTACT, paths=contacts, put_away=put_away)
     if off:
         return RetireTarget(uid=uid, store=STORE_OFF_CORPUS, paths=off)
     return UidResolutionError(token, "unknown")
@@ -468,7 +482,17 @@ def _refusals(
                     f"its contact records cannot be retired with it: {reason}",
                 )
             )
-    if target.store == STORE_CONTACT:
+    if target.store == STORE_CONTACT and not target.paths:
+        out.append(
+            TargetRefusal(
+                target.uid,
+                target.store,
+                f"only {len(target.put_away)} .retired record(s) of this person are left. Pass "
+                "--force-retire to remove them; `decisions unfold` cannot take the merge of "
+                "such a record back without it",
+            )
+        )
+    elif target.store == STORE_CONTACT:
         live = stores.wiki.get(target.uid, [])
         if live and not force:
             out.append(
@@ -542,6 +566,8 @@ def plan_retirement(
         t for t in plan.targets if not (t.store == STORE_CONTACT and t.uid in page_uids)
     ]
     for target in plan.targets:
+        if force:
+            target.paths = [*target.paths, *target.put_away]
         plan.refused.extend(_refusals(target, stores, force=force))
     _check_policy_protection(store, plan, config, force=force)
     return plan
@@ -662,6 +688,42 @@ def _on_live_record(
         if other_uid and other_uid != uid and other_uid in stores.wiki:
             return True
     return False
+
+
+def what_stays(
+    store: StorageFacade,
+    uids: Iterable[str],
+    config: dict[str, Any] | None,
+    *,
+    cache_dir: Path | None,
+    plan: RetirePlan | None = None,
+) -> list[ContactsLeft]:
+    """The contact files that stay of each of *uids*, for the owner at the command line.
+
+    With *plan*, as they would be after it. Nothing about a place the caller cannot read.
+    """
+    root = resolve_contacts_root(store, config)
+    if root is None or target_access(root, store, config)[0] == ACCESS_HIDDEN:
+        return []
+    renamed: list[Path] = []
+    removed: list[Path] = []
+    if plan is not None:
+        removed = [path for t in plan.of_store(STORE_CONTACT) for path in t.paths]
+        index = pii.TolerantRecordIndex(root)
+        renamed = [p for t in plan.of_store(STORE_PAGE) for p in index.all_by_uid(t.uid)]
+    days = resolve_undo_window_days(config)
+    found = [
+        contacts_left(
+            dir_view(root),
+            uid,
+            cache_dir=cache_dir,
+            window_days=days,
+            renamed=renamed,
+            removed=removed,
+        )
+        for uid in dict.fromkeys(uids)
+    ]
+    return [left for left in found if left]
 
 
 def preview_pages(

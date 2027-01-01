@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+from athenaeum import pii, storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -33,6 +33,7 @@ from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
+    from athenaeum.retire_targets import RetirePlan
     from athenaeum.storage import StorageFacade
 
 #: Recovery is git-only (issue athenaeum#1625 Plan step 7): no tombstone, no
@@ -66,7 +67,9 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
         f"run before any write. Recovery is git-only: {_RECOVERY_HINT} "
         f"{_OFF_CORPUS_HINT} For wiki pages only, `--mode tombstone` retires "
         "reversibly instead (file and history kept, fold tombstones carried, "
-        "undone by `--restore`), and a page may be named by filename stem."
+        "undone by `--restore`), and a page may be named by filename stem. "
+        "It names the contact files of the person that stay: a page's contact "
+        "records are only renamed to `.retired`."
     )
     parser = subparsers.add_parser("retire", help=help_text)
     select = parser.add_mutually_exclusive_group(required=True)
@@ -80,8 +83,9 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
         "a uid naming a wiki page retires that page and its contact records. "
         "Prefix a uid to pin the store: page:<uid>, contact:<uid>, "
         "off-corpus:<uid> (contact:<uid> is how to name the contact records "
-        "of a uid whose page is live). An unknown, ambiguous or refused uid "
-        "aborts the whole run before any write.",
+        "of a uid whose page is live; with --force-retire also those that a merge, a "
+        "repair or an earlier retirement put away as `.retired`). An unknown, ambiguous "
+        "or refused uid aborts the whole run before any write.",
     )
     select.add_argument(
         "--pageless",
@@ -292,7 +296,9 @@ def cmd_retire(args: argparse.Namespace) -> int:
             for name in preview.index_lines_removed:
                 print(f"    {name}")
 
+    uids = [t.uid for t in plan.targets]
     if not args.apply:
+        _print_what_stays(storage.facade_for(knowledge_root), uids, cfg, args, plan=plan)
         return 2
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
@@ -325,6 +331,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
             print(f"  erased {report.off_corpus_erased} off-corpus record(s).")
         if pages_done or report.contact_records_retired:
             print(f"  Recovery: {_RECOVERY_HINT}")
+        _print_what_stays(store, uids, cfg, args)
         if report.errors:
             return 1
         if not (pages_done or report.contact_records_retired or report.off_corpus_erased):
@@ -332,6 +339,48 @@ def cmd_retire(args: argparse.Namespace) -> int:
         return 0
     finally:
         lock.release()
+
+
+def _print_what_stays(
+    store: StorageFacade,
+    uids: list[str],
+    cfg: dict[str, Any],
+    args: argparse.Namespace,
+    *,
+    plan: RetirePlan | None = None,
+) -> None:
+    """Name the contact files of *uids* that stay (athenaeum#4570): with *plan*, after it."""
+    from athenaeum.config_core import resolve_cache_dir
+    from athenaeum.retire_targets import what_stays
+
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
+    try:
+        left = what_stays(store, uids, cfg, cache_dir=cache_dir, plan=plan)
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        # Told after the fact: it must not change how the command ends.
+        print(f"\n  the contact files that stay could not be listed ({type(exc).__name__})")
+        return
+    if not left:
+        return
+    print("\n  contact files that stay:" if plan is None else "\n  contact files that would stay:")
+    for one in left:
+        print(f"    {one.uid}:")
+        for name in one.files:
+            print(f"      {name}")
+        for name, other in one.with_others:
+            print(f"      {name} (the record of {other}, which took values of this person over)")
+        if one.copies:
+            end = f"the last one goes with the first run after {one.copies_until}"
+            print(f"      {one.copies} undo copies in the cache; {end}")
+        for name in one.unread:
+            print(f"      {name} (cannot be read, and may be theirs)")
+    if any(name.endswith(pii.RETIRED_RECORD_SUFFIX) for one in left for name in one.files):
+        print(
+            "  A .retired file has no end date. On a git store `athenaeum retire --uids "
+            "contact:<uid> --force-retire --reason <why> --apply` removes it from the folder and "
+            "keeps it in the history; "
+            "elsewhere delete it by hand."
+        )
 
 
 def _cmd_retire_reversible(
@@ -397,7 +446,10 @@ def _cmd_retire_reversible(
             print("\n  LEFT PENDING (still name live pages):")
             for line in plan.left_items:
                 print(f"    {line}")
+    uids = [e.uid for e in plan.entries if e.uid]
     if not args.apply:
+        if not restoring:
+            _print_what_stays(store, uids, cfg, args)
         return 2
     lock = _acquire_or_exit(store, args, cfg)
     if isinstance(lock, int):
@@ -426,6 +478,7 @@ def _cmd_retire_reversible(
                     f"{len(report.withdrawn_items)} question/coordinate item(s)."
                 )
                 print("  Undo: `athenaeum retire --restore --uids <uid-or-stem> ... --apply`.")
+                _print_what_stays(store, uids, cfg, args)
             rebuild_recall_index(store, cfg, args)
         return 1 if report.errors else 0
     finally:

@@ -895,6 +895,7 @@ wb09-retire-erasure,tests/test_retire_ledger_eligibility.py
 wb09-retire-erasure,tests/test_retire_live_session_guard.py
 wb09-retire-erasure,tests/test_retire_no_history.py
 wb09-retire-erasure,tests/test_retire_pages.py
+wb09-retire-erasure,tests/test_retire_says_what_stays.py
 wb09-retire-erasure,tests/test_retire_targets.py
 wb09-retire-erasure,tests/test_retire_tombstone_3560.py
 wb07-decisions-verdicts,tests/test_retraction_cascade.py

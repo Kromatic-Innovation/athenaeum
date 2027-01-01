@@ -205,8 +205,13 @@ there too, because a merge can be undone. If a placement was a mistake, take the
 record and run `place` again with the right answer. To erase such a value for good, take it off
 the contact record and also delete the private record whose name is in the `record` line of the
 suspect file; `athenaeum attribution show` prints the path of that file. A contact record that a
-merge or a repair retired is kept beside the others with the ending `.retired`, with what was on
-it; delete that file too when a value has to go. A note in `raw/` may hold the value as well.
+merge, a repair or the retirement of its page put away is kept beside the others with the ending
+`.retired`, with what was on it and no end date; delete that file too when a value has to go.
+`athenaeum retire --uids <uid>` names these files and the other contact records that may have the
+value, and changes nothing without `--apply`. On a git store `athenaeum retire --uids
+contact:<uid> --force-retire --apply` removes the `.retired` ones from the folder, but the git
+history keeps them. Changed or removed contact records also have copies in the cache for
+`librarian.undo_window_days` (7 days by default). A note in `raw/` may hold the value as well.
 Suspects from before are changed by the next runs, at most 500 in one run.
 `athenaeum doctor` counts the ones that are left in its `attribution_files` row.
 
