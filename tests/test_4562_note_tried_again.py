@@ -363,6 +363,57 @@ def test_a_raw_file_that_cannot_be_removed_ends_only_its_note(
     assert corpus.times_on_page() == 2
 
 
+TYPED = (
+    "---\nuid: ee55ff66\ntype: concept\nname: Lantern Oil\n---\n\n"
+    "# Lantern Oil\n\nBurns for long.\n"
+)
+
+
+@pytest.mark.parametrize("instead", [_fail, _kill])
+def test_a_page_made_straight_from_a_typed_note_gets_its_text_once(
+    corpus: Corpus, instead: Callable[..., Any]
+) -> None:
+    [note] = corpus.notes()
+    note.write_text(TYPED)
+    live = corpus.transport == "live"
+    where, name = (librarian, "_remove_raw_with_undo") if live else (batch, "remove_file")
+    wiki = corpus.root / "wiki"
+
+    corpus.run(where, name, instead)
+    [page] = wiki.glob("ee55ff66*.md")
+    made = page.read_bytes()
+    corpus.run(where, name, instead)
+    assert page.read_bytes() == made
+
+    assert corpus.run() == 0
+    assert page.read_bytes() == made
+    assert not corpus.notes() and not corpus.record.exists() and not corpus.drops()
+
+
+def test_nobody_is_told_that_nothing_was_written_when_it_was(corpus: Corpus) -> None:
+    """The second time the person has a page, so the classifier has to give its id. One that
+    gives the name again is not asked about: an earlier run wrote what the note says."""
+    [note] = corpus.notes()
+    note.write_text("Bo Brackenfold sails.\n")
+    said = {"tags": [], "access": "internal", "observations": "Sails."}
+    people = json.dumps([{"name": "Bo Brackenfold", "entity_type": "person", **said}])
+
+    def say(params: dict[str, Any]) -> str:
+        return people if params["model"] == DEFAULT_CLASSIFY_MODEL else _scripted_responder(params)
+
+    client = _FakeClient(say, allow_sync=True)
+    corpus.monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    where = batch if corpus.transport == "batch" else librarian
+
+    assert corpus.run(where, "card_kept", _kill) == "killed"
+    [page] = (corpus.root / "wiki").glob("*bo-brackenfold*.md")
+    made = page.read_bytes()
+    assert corpus.run() == 0
+
+    assert page.read_bytes() == made
+    assert corpus.questions() == 0 and not corpus.notes() and not corpus.drops()
+
+
 # --- the record itself ------------------------------------------------------
 
 

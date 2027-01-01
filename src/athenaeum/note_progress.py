@@ -39,7 +39,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum.answers import parse_block, split_question_blocks
-from athenaeum.models import EscalationItem, RawFile, match_frontmatter, parse_frontmatter
+from athenaeum.models import (
+    EntityIndex,
+    EscalationItem,
+    RawFile,
+    match_frontmatter,
+    parse_frontmatter,
+)
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     ConflictError,
@@ -222,6 +228,11 @@ class NoteProgress:
         text = _read(path) if self._before else None
         added = self._before.get(self._page(path, text)) if text is not None else None
         return bool(added) and self._marks(_lines(text)).issuperset(added or ())
+
+    def has_text_about(self, name: str, index: EntityIndex) -> bool:
+        """:meth:`has_text` for the page called *name*."""
+        found = index.lookup(name)
+        return found is not None and self.has_text(found.path)
 
     def _marks(self, lines: Iterable[str]) -> set[str]:
         return {self._mark("line", line) for line in lines}
