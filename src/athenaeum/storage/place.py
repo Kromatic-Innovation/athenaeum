@@ -62,7 +62,7 @@ from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local
 from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import ANY, BackendKeyError
-from athenaeum.storage.declared_type import raw_file_types
+from athenaeum.storage.declared_type import memory_kind, raw_file_types
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import Area, LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
@@ -130,6 +130,7 @@ __all__ = [
     "gives_private_type",
     "why_private",
     "left_by_older_versions",
+    "raw_note_refs",
     "raw_text",
     "whole_page_stores",
     "put_record",
@@ -1045,7 +1046,17 @@ def declared_location(
     return hit if hit is not None or readable else next(iter(private.values()))
 
 
-def note_is_private(store: Any, raw_ref: str, content: str = "") -> bool:
+def raw_note_refs(store: StorageFacade, location: str | None = None) -> list[str]:
+    """``<source>/<file name>`` of each file right below the folder of a source in ``raw/``."""
+    try:
+        folder = dir_view(store.directory("raw", location=location))
+        names = [found.key.name for found in folder.files.list()]
+    except (OSError, LocalRefusal):
+        return []
+    return [name for name in names if name.count("/") == 1]
+
+
+def note_is_private(store: Any, raw_ref: str, content: str = "", *, whole: bool = True) -> bool:
     """Whether the raw note *raw_ref* belongs in a private place, or may: no record in the wiki
     and no log line names or quotes it. The one answer for everything that writes such a record.
 
@@ -1053,22 +1064,29 @@ def note_is_private(store: Any, raw_ref: str, content: str = "") -> bool:
     none, and when what it says cannot be read. It may when a rule asks for a label or a type
     that it does not give. A memory file counts only when it is picked: the others are compiled
     into public pages. *content* is the text of the note, or a part of it; without it the file
-    is read."""
+    is read. With *whole* false, what the part does not say is not known, for a memory file too."""
     if not isinstance(store, StorageFacade):
         return False
     config = store_config(store)
     if not rules_configured(config):
         return False
     texts = [content] if content else texts_of_raw_note(store, raw_ref) or [""]
-    return any(_may_be_private(config, raw_ref, text) for text in texts)
+    return any(_may_be_private(config, raw_ref, text, whole) for text in texts)
 
 
-def _may_be_private(config: dict[str, Any] | None, raw_ref: str, text: str) -> bool:
+def _may_be_private(
+    config: dict[str, Any] | None, raw_ref: str, text: str, whole: bool
+) -> bool:
     if held_back(config, text) or declared_location(text, config, raw_ref) is not None:
         return True
     rules = label_rules(config)
-    if "auto-memory" in raw_ref.split("/")[:-1]:
-        return bool(raw_file_rules(rules, raw_ref.rpartition("/")[2], text))
+    folders, _, name = raw_ref.rpartition("/")
+    if "auto-memory" in folders.split("/"):
+        if raw_file_rules(rules, name, text):
+            return True
+        # One that discovery does not take is compiled into no page, as any other file there.
+        if whole and memory_kind(name, parse_frontmatter(text)[0]) is not None:
+            return False
     # Records of that class are kept in a location of their own, and no note makes a page of it.
     types = whole_page_types(config) - {PRIVATE_RECORD_CLASS}
     return needs_processing(text, raw_ref, types, rules)

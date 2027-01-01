@@ -1035,12 +1035,23 @@ entry or a `storage.mapping` entry that keeps whole pages elsewhere, and each on
 - The drop ledger has an id such as `withheld-note:` and 24 letters in the place of the file name,
   and no text. So have the lists of slow notes, of shape rules and of adapters.
 - `wiki/_deferred_work.md` counts such notes and does not name them.
-- The lists of stuck, slow and refused notes keep them in the cache of this machine.
+- The lists of stuck, slow and refused notes keep them in the cache of this machine. So does the
+  list of corrections that wait for a page nobody found yet.
+- A question about files that no run takes, such as a `.txt` file, has an id for each such file and
+  only the first folder of its path. `athenaeum intake unrecognised` lists the names on this
+  machine, with the ids.
+- A shape rule that athenaeum proposes is drafted from the names of the fields of such notes,
+  without what the fields say.
+- `athenaeum storage migrate` moves the lists of versions up to 0.32.0 into the wiki in the same way.
+  What it leaves out stays in the cache. A row whose note is gone counts as one that may belong in a
+  private place, unless the row itself shows the note's type and label.
 
 On this machine, while the copy for undo is kept (`librarian.undo_window_days`), `athenaeum drops
 restore` takes the id or the file name, and `athenaeum drops list --include-sensitive` shows the
-name and the start of the text. After that, or on another computer, such a dropped note can only be
-found in a backup of yours.
+name and the start of the text. After that, or on another computer, or when the cache was cleared,
+such a dropped note can only be found in a backup of yours: the ledger has no part of its text. The
+key for the ids is in the cache too. When it is lost or damaged, a new one is made, and the ids in
+earlier rows lead to no note any more. For a damaged key the log says so.
 
 `athenaeum doctor` counts the rows of `wiki/_drops.jsonl` that do name or quote such a note,
 because they were written by an earlier version or before the rule was set. Delete those lines if

@@ -30,7 +30,7 @@ def add_intake_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum intake`` and its ``check`` subcommand."""
     intake_parser = subparsers.add_parser(
         "intake",
-        help="Read-only checks on raw intake files. Modes: check.",
+        help="Read-only checks on raw intake files. Modes: check, unrecognised.",
     )
     intake_parser.set_defaults(func=cmd_intake)
     sub = intake_parser.add_subparsers(dest="intake_target")
@@ -59,14 +59,56 @@ def add_intake_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Emit one machine-readable JSON object instead of plain text.",
     )
     check.set_defaults(func=cmd_intake_check)
+    listed = sub.add_parser(
+        "unrecognised",
+        help="List the raw files that no compile run takes, with their names. A question about "
+        "them has an id for each one that belongs, or may belong, in a private place.",
+    )
+    listed.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge directory (default: ~/knowledge)",
+    )
+    listed.set_defaults(func=cmd_intake_unrecognised)
 
 
 def cmd_intake(args: argparse.Namespace) -> int:
     print(
-        "usage: athenaeum intake check <file-or-directory>... [--path DIR] [--json]",
+        "usage: athenaeum intake check <file-or-directory>... [--path DIR] [--json]\n"
+        "       athenaeum intake unrecognised [--path DIR]",
         file=sys.stderr,
     )
     return EXIT_COULD_NOT_RUN
+
+
+def cmd_intake_unrecognised(args: argparse.Namespace) -> int:
+    from athenaeum import intake_audit, storage
+    from athenaeum.note_names import is_note_id
+    from athenaeum.storage import local
+
+    knowledge_root = _resolve_knowledge_root(args)
+    try:
+        config = storage.load_config(knowledge_root)
+        store = storage.facade_for(knowledge_root, config)
+        found = intake_audit.find_unclaimed_raw_files(store, store, config)
+        names = intake_audit.public_names(store, [f.path for f in found], knowledge_root / "raw")
+    except (
+        OSError,
+        ValueError,
+        local.LocalRefusal,
+        storage.StorageConfigError,
+        storage.BackendKeyError,
+    ) as exc:
+        print(f"intake unrecognised: could not run ({type(exc).__name__})", file=sys.stderr)
+        return EXIT_COULD_NOT_RUN
+    for each in found:
+        name = names[each.path]
+        also = f"  {name}" if is_note_id(name) else ""
+        ref = each.path.relative_to(knowledge_root / "raw").as_posix()
+        print(f"raw/{ref}  {each.reason}{also}")
+    print(f"{len(found)} file(s) that no compile run takes.")
+    return 0
 
 
 def cmd_intake_check(args: argparse.Namespace) -> int:

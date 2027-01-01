@@ -4139,6 +4139,36 @@ def load_parked_corrections(
     fail-open discipline as :func:`athenaeum.stuck_ledger.load_stuck_ledger`
     -- a parse error must never wedge a run; at worst a parked correction is
     re-parked (not lost) the next time its batch is (re)submitted."""
+    return {**_parked_here(store, location), **_parked_in_wiki(store, location)}
+
+
+def _may_be_private(store: storage.StorageFacade) -> bool:
+    """Whether a parked correction may be about a page that belongs in a private place: it
+    names a page that was not found, so it says as little as a note without type and label."""
+    return storage.note_is_private(store, "", "says nothing")
+
+
+def _parked_here(store: storage.StorageFacade, location: str | None) -> dict[str, dict[str, Any]]:
+    """The rows kept in the cache of this machine."""
+    area, name = storage.raw_hold.own_list(store, PARKED_CORRECTIONS_FILENAME, location)
+    try:
+        raw = json.loads(area.read(name).decode("utf-8"))
+    except (*_READ_ERRORS, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _keep_here(
+    store: storage.StorageFacade, rows: dict[str, dict[str, Any]], location: str | None
+) -> None:
+    if rows != _parked_here(store, location):
+        area, name = storage.raw_hold.own_list(store, PARKED_CORRECTIONS_FILENAME, location)
+        area.put(name, json.dumps(rows, sort_keys=True).encode("utf-8"))
+
+
+def _parked_in_wiki(
+    store: storage.StorageFacade, location: str | None
+) -> dict[str, dict[str, Any]]:
     try:
         data = dir_view(store.directory("wiki", location=location)).files.read(
             PARKED_CORRECTIONS_FILENAME
@@ -4163,7 +4193,11 @@ def _update_parked_corrections(
     file is still the version that was read. A store that changed meanwhile is read
     again and *edit* applied to what is there now (5 attempts); the edit must be a
     change to rows, not a copy of the store. An empty result removes the file.
-    :class:`~athenaeum.storage.ConflictError` when the store never settles."""
+    :class:`~athenaeum.storage.ConflictError` when the store never settles.
+
+    Rows that may be about a private page (:func:`_may_be_private`) are kept in the cache of
+    this machine and not in the wiki."""
+    hide = _may_be_private(store)
     files = dir_view(store.directory("wiki", location=location)).files
     for _ in range(_REPLAN_ATTEMPTS):
         head = files.meta(PARKED_CORRECTIONS_FILENAME)
@@ -4174,10 +4208,17 @@ def _update_parked_corrections(
         except (*_READ_ERRORS, ValueError):
             raw = {}
         parked: dict[str, dict[str, Any]] = raw if isinstance(raw, dict) else {}
+        in_wiki = set(parked)
+        parked = {**_parked_here(store, location), **parked}
         before = json.dumps(parked, sort_keys=True) if skip_if_unchanged else ""
         edit(parked)
         if skip_if_unchanged and json.dumps(parked, sort_keys=True) == before:
-            return
+            if not hide or not in_wiki:
+                return
+        # The new place first: a stop in between leaves a row in both, not in none.
+        if hide:
+            _keep_here(store, parked, location)
+            parked = {}
         try:
             if not parked:
                 if version is not None:
@@ -4190,6 +4231,8 @@ def _update_parked_corrections(
                 )
         except ConflictError:
             continue
+        if not hide:
+            _keep_here(store, {}, location)
         return
     raise ConflictError("the parked-corrections store kept changing; nothing more was written")
 

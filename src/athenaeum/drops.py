@@ -93,6 +93,7 @@ from athenaeum.clock import now_iso
 from athenaeum.contact_patterns import (
     find_inline_emails,
 )
+from athenaeum.models import note_blocks
 from athenaeum.page_labels import QUESTION_PREFIX, STRICTER_NOTE, WITHHELD, split_note_card
 from athenaeum.pii import (
     find_inline_phones,
@@ -335,7 +336,7 @@ def find_drop(store: Any, raw_ref: str) -> DropRecord | None:
 def with_notes(store: Any, records: list[DropRecord]) -> list[DropRecord]:
     """*records*, each for a private note with the note's name and the start of its text, for
     the owner of this machine, while there is an undo copy of the note."""
-    at = {r.raw_ref: _epoch(r.ts) for r in records if note_names.is_note_id(r.raw_ref)}
+    at = {r.raw_ref: note_names.epoch(r.ts) for r in records if note_names.is_note_id(r.raw_ref)}
     found = note_names.removed_notes(store, at) if at else {}
     return [
         replace(r, raw_ref=note[0], excerpt=cut_text(note[1], DROP_EXCERPT_MAX_CHARS))
@@ -345,15 +346,24 @@ def with_notes(store: Any, records: list[DropRecord]) -> list[DropRecord]:
     ]
 
 
+def row_is_open(store: Any, raw_ref: str, excerpt: str) -> bool:
+    """Whether a row with *raw_ref* and *excerpt* names or quotes a note that belongs in a
+    private place, or may. The note itself says so while it is in ``raw/``. Without it the
+    excerpt does, and what an excerpt does not say is not known."""
+    if raw_ref.startswith((QUESTION_PREFIX, note_names.NOTE_ID)) or raw_ref.endswith(
+        f"/{WITHHELD}"
+    ):
+        return False
+    text = raw_text(store, raw_ref)
+    if text:
+        return note_is_private(store, raw_ref, text)
+    return note_is_private(store, raw_ref, excerpt, whole=bool(note_blocks(excerpt)[0]))
+
+
 def count_open_rows(store: Any) -> int:
     """How many rows name or quote a note that belongs in a private place, or may. Written
     before such notes were left out, or before the rule was set."""
-    return sum(
-        not rec.raw_ref.startswith((QUESTION_PREFIX, note_names.NOTE_ID))
-        and not rec.raw_ref.endswith(f"/{WITHHELD}")
-        and note_is_private(store, rec.raw_ref, rec.excerpt)
-        for rec in iter_drops(store)
-    )
+    return sum(row_is_open(store, rec.raw_ref, rec.excerpt) for rec in iter_drops(store))
 
 
 def latest_run_id(store: Any) -> str | None:
@@ -419,14 +429,6 @@ def _entries_not_after_drop(ids: list[str], ts: str) -> list[str]:
         if when_ms < cutoff_ms:
             kept.append(undo_id)
     return kept
-
-
-def _epoch(ts: str) -> float:
-    try:
-        when = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError:
-        return 0.0
-    return when.replace(tzinfo=timezone.utc).timestamp()
 
 
 def _card_of(store: Any, listed: str) -> tuple[str, str] | None:
@@ -527,7 +529,7 @@ def restore_drop(
     """
     record, raw_ref, card_text = _restorable(store, raw_ref)
     if note_names.is_note_id(record.raw_ref):
-        at = {raw_ref: _epoch(record.ts)}
+        at = {raw_ref: note_names.epoch(record.ts)}
         copy = note_names.removed_notes(store, at, cache_dir=cache_dir).get(raw_ref)
         if copy is None:
             raise LookupError(

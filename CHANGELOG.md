@@ -124,6 +124,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `athenaeum drops list --include-sensitive` find it while the copy for undo is kept. `athenaeum
   doctor` counts older rows of the drop ledger that quote such a note
   ([Records in the wiki](docs/guides/privacy-rules.md#records-in-the-wiki)).
+- A label in a list, such as `access: [personal]`, is read on a raw note as it is on a page. A
+  question about files that no run takes, and the lists `athenaeum storage migrate` moves into the
+  wiki, have ids for private notes too. The new command `athenaeum intake unrecognised` lists such
+  files with their names.
 - `athenaeum decisions unfold` asks no question when the page was folded into one that is in a
   private store. It says so on the terminal and exits with 1.
 - The plan of a page split is recorded without the values a privacy rule flags in the names,

@@ -59,9 +59,12 @@ from athenaeum.intake_settings import (
 )
 from athenaeum.models import note_blocks, parse_frontmatter, render_frontmatter
 from athenaeum.page_labels import held_back, labelled
-from athenaeum.privacy_rules import PageRule, PageRules, label_key, page_rules
+from athenaeum.privacy_rules import PageRule, PageRules, label_key, labels_under, page_rules
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
+from athenaeum.storage.declared_type import (  # the facade reads this name from here
+    AUTO_MEMORY_SKIP_NAMES as AUTO_MEMORY_SKIP_NAMES,
+)
 from athenaeum.storage.declared_type import declared_types, fold_type, type_needs_processing
 from athenaeum.storage.markers import (  # the facade reads these names from here
     POINTER_PREFIX as POINTER_PREFIX,
@@ -296,7 +299,7 @@ def needs_processing(
     """
     if labels and any(rule.label is not None for rule in labels.rules):
         blocks, unread = note_blocks(text)
-        said = {labels.key: [block.get(labels.key) for block in blocks]}
+        said = {labels.key: [label for block in blocks for label in labels.labels_in(block)]}
         if unread is not None or labels.label_may_select(said):
             return True
     if not whole:
@@ -318,7 +321,7 @@ def _said(text: str, key: str) -> tuple[list[dict[str, Any]], bool]:
         return found, False
     inside = unread[unread.find("---") + 3 :]
     head = re.split(r"^[ \t]*---[ \t]*$", inside, maxsplit=1, flags=re.M)[0]
-    unknown = not any(label_key(block.get(key)) for block in blocks)
+    unknown = not any(label_key(v) for block in blocks for v in labels_under(key, block))
     for indent, name, value in re.findall(r"^([ \t]*)([^\s:#]+)[ \t]*:[ \t]*(.*)$", head, re.M):
         name = name.strip("\"'")
         is_label = name == key and not indent
@@ -329,7 +332,7 @@ def _said(text: str, key: str) -> tuple[list[dict[str, Any]], bool]:
         except yaml.YAMLError:
             said = None
         if is_label:
-            unknown = not label_key(said)
+            unknown = not any(label_key(v) for v in labels_under(key, {key: said}))
         found.append({name: value.strip() if said is None else said})
     return found, unknown
 
@@ -357,10 +360,6 @@ def raw_file_rules(rules: PageRules, name: str, text: str) -> tuple[PageRule, ..
     if unknown:
         found.extend(rule for rule in rules.rules if rule.label is not None)
     return tuple(dict.fromkeys(found))
-
-
-#: File names auto-memory discovery never reads.
-AUTO_MEMORY_SKIP_NAMES: frozenset[str] = frozenset({"MEMORY.md"})
 
 
 def out_of_scope_sources(config: dict[str, Any] | None) -> frozenset[str]:

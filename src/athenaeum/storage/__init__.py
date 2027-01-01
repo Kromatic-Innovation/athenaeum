@@ -119,7 +119,11 @@ __all__ = [
     "RemovedRoutingKeysError",
     "RouteDecision",
     "STORE_RAW_DIRNAME",
+    "AUTO_MEMORY_FILE_RE",
     "AUTO_MEMORY_SKIP_NAMES",
+    "RAW_FILE_RE",
+    "auto_memory_type_from_frontmatter",
+    "memory_kind",
     "out_of_scope_sources",
     "SUGGEST_ROUTES_COMMAND",
     "StorageAdapter",
@@ -282,6 +286,7 @@ __all__ = [
     "why_private",
     "gives_private_type",
     "left_by_older_versions",
+    "raw_note_refs",
     "raw_text",
     "stored_key_of",
     "whole_page_stores",
@@ -605,6 +610,15 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "quarantined_journals": ("athenaeum.storage.txn", "quarantined_journals"),
     "AdoptionReport": ("athenaeum.storage.screen", "AdoptionReport"),
     "AUTO_MEMORY_SKIP_NAMES": ("athenaeum.storage.screen", "AUTO_MEMORY_SKIP_NAMES"),
+    **{
+        name: ("athenaeum.storage.declared_type", name)
+        for name in (
+            "AUTO_MEMORY_FILE_RE",
+            "RAW_FILE_RE",
+            "auto_memory_type_from_frontmatter",
+            "memory_kind",
+        )
+    },
     "out_of_scope_sources": ("athenaeum.storage.screen", "out_of_scope_sources"),
     "Classifier": ("athenaeum.storage.screen", "Classifier"),
     "REVEALED_MARK": ("athenaeum.storage.screen", "REVEALED_MARK"),
@@ -847,6 +861,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "why_private",
             "gives_private_type",
             "left_by_older_versions",
+            "raw_note_refs",
             "raw_text",
             "stored_key_of",
             "whole_page_stores",
