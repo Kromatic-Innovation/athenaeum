@@ -90,6 +90,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A private location on a disk that is not connected is no longer made anew, with a second page for a
+  person or a second key. While the folder of a location that held something is missing or empty,
+  nothing is written there, the notes that need it stay in `raw/`, and `athenaeum doctor` names it.
+  Nor is a second key made when the settings choose another location and the key is still in the old
+  one: the log gives the command that moves the files. After you emptied a location on purpose, run
+  `athenaeum storage forget-location <name>` (athenaeum#4580).
+- A note about a page whose private disk is not connected waits (athenaeum#4580).
 - A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
   read each time and refused when it is missing or empty, but the same text is parsed once, and the
   search for pages of a private type opens only pages that changed since the last run

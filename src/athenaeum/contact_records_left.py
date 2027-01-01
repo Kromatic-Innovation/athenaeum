@@ -16,7 +16,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from athenaeum import pii
 from athenaeum.contact_index_cache import has_records
@@ -30,13 +30,19 @@ from athenaeum.contact_record_undo import (
     _Record,
     _uid_of,
 )
+from athenaeum.merge_provenance import people_with_folded_records
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     AccessDenied,
     DirView,
     HistoryError,
+    StorageConfigError,
+    StorageFacade,
+    available_adapters,
     is_within_path,
     local,
+    location_destination,
+    location_for_class,
     repository,
     undo_copies_below,
 )
@@ -140,6 +146,30 @@ def sign_of(root: Path, store_root: Path, *, folded: bool, cache_dir: Path | Non
     if any(True for _ in undo_copies_below(root, cache_dir=cache_dir)):
         return "the cache has undo copies of records in it"
     return ""
+
+
+def contact_location_signs(
+    store: StorageFacade, config: dict[str, Any] | None, wiki_dir: Path, *, cache_dir: Path | None
+) -> dict[str, str]:
+    """``{location: what says that it had contact records}`` for the location of the contact
+    records, from what the storage layer does not read (athenaeum#4580); empty without a sign.
+    *wiki_dir* is the folder of the merge ledger."""
+    try:
+        name = location_for_class(pii.PII_ENTITY_CLASS, config)
+        root = location_destination(store, config, location=name).root
+        # Folded before the settings chose this location: the list is where it was.
+        elsewhere = any(
+            _has_ledger(location_destination(store, config, location=each).root)
+            for each in available_adapters(config)
+            if each != name
+        )
+    except StorageConfigError:  # told where the settings are checked
+        return {}
+    if not elsewhere and people_with_folded_records(wiki_dir):
+        return {name: "the merge ledger has contact records that a merge folded"}
+    if cache_dir is not None and has_records(root, cache_dir):
+        return {name: "the contact index in the cache lists records of it"}
+    return {}
 
 
 def history_sign(root: Path, store_root: Path) -> str:
@@ -322,6 +352,7 @@ __all__ = [
     "ContactPlace",
     "ContactTie",
     "ContactsLeft",
+    "contact_location_signs",
     "contacts_left",
     "look_at",
     "place_problems",

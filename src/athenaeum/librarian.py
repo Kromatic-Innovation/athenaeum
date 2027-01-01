@@ -152,6 +152,7 @@ from athenaeum.config_core import (
 )
 from athenaeum.config_core import ConfigFileError
 from athenaeum.config_core import resolve_cache_dir as _resolve_cache_dir_config
+from athenaeum.contact_records_left import contact_location_signs
 from athenaeum.corrections import (
     discard_pending_value,
     find_open_pending_ref,
@@ -4132,6 +4133,23 @@ def _move_attribution_files(store: _storage.StorageFacade, config: dict | None) 
         log.warning("attribution files were not looked at: %s", type(exc).__name__)
 
 
+def _note_private_locations(ctx: RunContext, *, say: bool) -> None:
+    """Note which private locations are there, and *say* which are away (athenaeum#4580).
+
+    At the start, before anything is written, and at the end, when a new one has been made.
+    """
+    store = run_knowledge_store(ctx)
+    cache_dir = _resolve_cache_dir(ctx.cache_dir)
+    try:
+        signs = contact_location_signs(store, ctx.config, ctx.wiki_root, cache_dir=cache_dir)
+        away = _storage.private_locations_away(store, ctx.config, also=signs)
+        for each in away if say else ():
+            log.warning("%s; until then the notes that need it stay in raw/", each)
+        _storage.remember_private_locations(store, ctx.config, away)
+    except (OSError, ValueError, _storage_local.LocalRefusal, _storage.StorageConfigError) as exc:
+        log.warning("private locations were not looked at: %s", type(exc).__name__)
+
+
 def _run_raw_screen_phase(ctx: RunContext) -> None:
     """Screen raw intake first in the run, and arm the hold (athenaeum#3178).
 
@@ -4146,6 +4164,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         return
     raw_screening.register_raw_root(run_knowledge_store(ctx), run_raw(ctx))
     raw_screening.install_raw_hold(config, run_knowledge_store(ctx))
+    _note_private_locations(ctx, say=True)
     _move_attribution_files(run_knowledge_store(ctx), ctx.config)
     if not _storage.rules_configured(config):
         raw_screening.forget_pages_looked_at(run_knowledge_store(ctx), config)
@@ -7579,7 +7598,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         ],
     )
     record_kept_notes(ctx, outcome.kept_notes)
-    ctx.failed_files.extend(outcome.failed_refs)
+    ctx.failed_files.extend(_failed_in_batch(outcome))
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
     ctx.collect_in_flight = len(outcome.in_flight_refs)
@@ -7594,6 +7613,17 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             len(outcome.failed_refs),
             dict(sorted(outcome.reconciliation.items())) or "{}",
         )
+
+
+def _failed_in_batch(outcome: Any) -> list[str]:
+    """The notes that failed, without those that wait for a private location whose disk is not
+    connected (athenaeum#4580): nothing is wrong with these, as in a live run."""
+    away = {
+        ref
+        for ref, (_raw, label, _written) in outcome.kept_notes.items()
+        if label == stuck_ledger_mod.PRIVATE_STORE_AWAY
+    }
+    return [ref for ref in outcome.failed_refs if ref not in away]
 
 
 def _record_batch_queue_waits(
@@ -8125,7 +8155,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ctx.total_type_rejected += (
                         outcome.type_rejected
                     )  # issue athenaeum#1196
-                    ctx.failed_files.extend(outcome.failed_refs)
+                    ctx.failed_files.extend(_failed_in_batch(outcome))
                     ctx.deferred_refs = outcome.deferred_refs
                     # Issue athenaeum#1144 AC5.
                     ctx.in_flight_refs.extend(outcome.in_flight_refs)
@@ -8782,6 +8812,25 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             ctx.deferred_refs.append(raw.ref)
                             ctx.name_cut_refs.append(raw.ref)
                             ctx.note_outcome(raw, "deferred", "name-check-time-limit")
+                            continue
+                        except _storage.PrivateStoreAway as exc:
+                            # athenaeum#4580: what the note needs is on a disk that is
+                            # not connected. It waits, and nothing is counted against it.
+                            log.warning("  Retained (not deleted): %s: %s", raw.path, exc)
+                            entity_heartbeat.tick(raw.ref)
+                            ctx.note_outcome(
+                                raw, "retained", stuck_ledger_mod.PRIVATE_STORE_AWAY
+                            )
+                            if not ctx.dry_run:
+                                record_stuck_failure(
+                                    stuck_ledger,
+                                    raw,
+                                    error=stuck_ledger_mod.PRIVATE_STORE_AWAY,
+                                    action=None,
+                                    threshold=stuck_threshold,
+                                    now=ctx.now,
+                                    wait=True,
+                                )
                             continue
                         except TransientAPIError as exc:
                             # Issue athenaeum#193: the Anthropic API was overloaded
@@ -10825,6 +10874,8 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # runs (athenaeum#546: narrows ``bool | None`` — never fires for a valid run).
     # A targeted run runs no wiki scan, so a failed note is retried here.
     _save_uncompared(ctx)
+    if not ctx.dry_run:
+        _note_private_locations(ctx, say=False)
     assert ctx.push_after_run is not None
     step = phase_clock()
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
@@ -11854,7 +11905,7 @@ def run(
             spend_max_usd_per_run=spend_max_usd_per_run_override,
             spend_drain_budget=spend_drain_budget,
         )
-    ), _restoring_signals(saved_handlers):
+    ), _restoring_signals(saved_handlers), _storage.locations_asked_once(remember=not dry_run):
         return _run_pipeline(
             store,
             raw_location=raw_location,

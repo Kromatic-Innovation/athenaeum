@@ -60,6 +60,7 @@ from athenaeum.storage import (
     page_write_root_for_store,
     private_names_away,
     private_page_with,
+    require_location,
     resolve_adapter_for_class,
     store_opaque_filenames,
     vault_of_page,
@@ -210,6 +211,8 @@ def destination_for_new_entity(
         )
     else:
         dest = destination_for_entity(kind, config, store, decision, tags=tuple(entity.tags))
+        if dest.store != PERSONAL:  # athenaeum#4580
+            require_location(store, config, location=dest.store)
     entity.opaque_filename = dest.opaque_filenames
     if name_key(entity.name) in private_names_away(store, config):
         raise PrivateStoreAway(

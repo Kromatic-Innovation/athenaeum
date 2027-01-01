@@ -1077,12 +1077,16 @@ back it can take that long until it is compiled. Until then nothing of the note 
 what it says about public pages. `athenaeum doctor` counts the notes that wait.
 
 The list is made at the end of each run and holds no names, only hashes. It is in athenaeum's
-cache directory, in `storage_moves/`. **If you clear the cache while the location is away, this
-machine no longer knows which pages are there, and a note can start a public page for one of
-them.** The next run with the location connected makes the list again. When the list is damaged,
+cache directory, in `storage_moves/`. If you clear the cache while the location is away, this
+machine no longer knows which pages are there. As long as something else says that the location
+held something, every note with a `uid` that no page here has then waits. **Without such a sign a
+note can start a public page for one of them.** The next run with the location connected makes the
+list again. When the list is damaged,
 cannot be read, or something that is no regular file stands in its place, notes wait until every
 location your rules name is there. When you have deleted the folder
-`whole-pages/` for good, make an empty one, or those notes wait for ever. Another machine that
+`whole-pages/` for good, make an empty one, or those notes wait for ever. When the whole folder of
+the location is missing or empty, nothing at all is written there; after you emptied or moved it on
+purpose, run [`athenaeum storage forget-location <name>`](../reference/cli.md#athenaeum-storage-forget-location). Another machine that
 never had the location has no such list.
 
 If a run is stopped in the middle of a move, the next one finishes it, and one copy is left.

@@ -1382,6 +1382,10 @@ def _note_held(
     """
     if isinstance(failure, queue_file.QueueUnreadable):
         queue_file.note_waits(raw.ref)
+    if isinstance(failure, storage.PrivateStoreAway):
+        # What the note needs is on a disk that is not connected: it waits (athenaeum#4580).
+        result.kept_notes[raw.ref] = (raw, stuck_ledger_mod.PRIVATE_STORE_AWAY, written)
+        return
     if not privacy_decide.was_held():
         return
     other |= failure is not None and not isinstance(

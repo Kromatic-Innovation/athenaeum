@@ -1764,6 +1764,30 @@ def _advice_for_private(kinds: Iterable[str]) -> list[str]:
     return [*advice, "an edited note is tried again"]
 
 
+def check_private_locations(
+    store: StorageFacade, config: dict, wiki_folder: Path, cache_dir: Path | None
+) -> CheckResult:
+    """A private location that held something and whose folder is missing or empty now
+    (athenaeum#4580). Read-only."""
+    from athenaeum.contact_records_left import contact_location_signs
+    from athenaeum.storage import StorageConfigError, private_locations_away
+
+    try:
+        signs = contact_location_signs(store, config, wiki_folder, cache_dir=cache_dir)
+        away = private_locations_away(store, config, also=signs)
+    except StorageConfigError as exc:
+        return CheckResult("private_locations", "skip", f"the settings cannot be used: {exc}")
+    if not away:
+        return CheckResult("private_locations", "ok", "no private location is missing")
+    return CheckResult(
+        "private_locations",
+        "warn",
+        "; ".join(each.found for each in away)
+        + ". Nothing is written there, and the notes that need it stay in raw/",
+        fix="; ".join(each.fix for each in away),
+    )
+
+
 def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> CheckResult:
     """WARN about notes that failed too often to be tried again, and about a machine that
     refuses writes: in *wiki_folder* now, or for a note at its last try. Writes nothing."""
@@ -4609,6 +4633,12 @@ def run_checks(
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
+        _refusable(
+            "private_locations",
+            lambda: check_private_locations(
+                store, config, knowledge_dir / "wiki", resolved_cache_dir
+            ),
+        ),
         long("held_notes", lambda: check_held_notes(store, config, knowledge_dir / "wiki")),
         _refusable("queue_files", lambda: check_queue_files(store, config, knowledge_dir)),
         _refusable("unreadable_labels", lambda: check_unreadable_labels(store, config)),

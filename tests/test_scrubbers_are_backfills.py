@@ -322,11 +322,16 @@ def _answered(root: Path, value: str, outcome: str = OUTCOME_CLEAR) -> None:
 def old(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A store with a page compiled before the check before a write."""
     _clean_env(monkeypatch)
+    record = "0123456789abcdef0123456789abcdef"
     body = (
         f"Write to {EMAIL} or {OTHER}, or call {PHONE}. "
-        "Kept: [sensitive:contact-details:0123456789abcdef0123456789abcdef — value withheld]."
+        f"Kept: [sensitive:contact-details:{record} — value withheld]."
     )
-    return seed(tmp_path / "k", MAPPED, pages=_pages(body))
+    root = seed(tmp_path / "k", MAPPED, pages=_pages(body))
+    card = root / "vault" / "sensitivity" / "contact-details" / f"{record}.md"
+    card.parent.mkdir(parents=True)
+    card.write_text("---\ntype: sensitive\n---\n", encoding="utf-8")
+    return root
 
 
 def _scrub(root: Path, *flags: str) -> int:

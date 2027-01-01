@@ -49,6 +49,7 @@ import time
 import unicodedata
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -66,6 +67,21 @@ from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import Area, LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.paths import PathRefused, is_within_path, names_within
+from athenaeum.storage.presence import MEMORY_AREA as _MEMORY_AREA
+from athenaeum.storage.presence import (
+    SETTLED_NS,
+    LocationAway,
+    asking_once,
+    folder_name,
+    forget_location,
+    home_key,
+    key_left_behind,
+    locations_away,
+    missing_or_empty,
+    page_stamps,
+    remember_locations,
+    why_away,
+)
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
     FOLDED_TEXT_PREFIX,
@@ -74,6 +90,7 @@ from athenaeum.storage.routing import (
     ReadOnlySurfaceError,
     available_adapters,
     chosen_private_root,
+    configured_routes,
     location_off_the_index,
     page_rule_for,
     page_write_root_for_class,
@@ -91,7 +108,7 @@ from athenaeum.storage.routing import (
 from athenaeum.storage.screen import whole_page_types
 from athenaeum.storage.undo import page_uid
 from athenaeum.storage.value_key import ValueKey
-from athenaeum.storage.wiki_dir import dir_view
+from athenaeum.storage.wiki_dir import dir_view, in_memory
 
 __all__ = [
     "Destination",
@@ -126,6 +143,13 @@ __all__ = [
     "record_destination",
     "records_root_for_read",
     "remember_private_pages",
+    "forget_private_location",
+    "key_is_away",
+    "locations_asked_once",
+    "private_locations_away",
+    "require_no_key_elsewhere",
+    "remember_private_locations",
+    "require_location",
     "remove_record",
     "remove_record_entry",
     "require_whole_page_place",
@@ -320,6 +344,77 @@ def location_root(
     return _adapter_root(location, config, knowledge_root)
 
 
+def require_location(
+    store: StorageFacade, config: dict[str, Any] | None, *, location: str
+) -> None:
+    """Raise :class:`PrivateStoreAway` when *location* held something and its folder is
+    missing or empty now (athenaeum#4580): nothing is made there beside what is on its disk.
+
+    The store refuses each write there by itself. This is for who has to know before."""
+    away = why_away(_knowledge_path(store), config, location, cache_dir=store._cache_dir)
+    if away is not None:
+        raise PrivateStoreAway(str(away))
+
+
+def private_locations_away(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    also: Mapping[str, str] | None = None,
+    unused: bool = False,
+) -> list[LocationAway]:
+    """The private locations that are away. *also*: location -> a sign, seen by the caller
+    alone, that it held something. *unused*: those nothing is sent to as well."""
+    return locations_away(
+        _knowledge_path(store), config, cache_dir=store._cache_dir, also=also, unused=unused
+    )
+
+
+def locations_asked_once(*, remember: bool) -> AbstractContextManager[None]:
+    """For a run: look once whether a location ever held anything (athenaeum#4580). With
+    *remember* the pages that were opened for it are noted in the cache."""
+    return asking_once(remember=remember)
+
+
+def require_no_key_elsewhere(store: StorageFacade, config: dict[str, Any] | None) -> None:
+    """Raise :class:`PrivateStoreAway` when the store's key is in a location chosen for it
+    before: a second one must not be made (athenaeum#4580)."""
+    left = key_left_behind(_knowledge_path(store), config, cache_dir=store._cache_dir)
+    if left is not None:
+        raise PrivateStoreAway(str(left))
+
+
+def remember_private_locations(
+    store: StorageFacade, config: dict[str, Any] | None, away: list[LocationAway]
+) -> None:
+    """For a run: note which private locations hold something, and that those *away* did."""
+    remember_locations(_knowledge_path(store), config, cache_dir=store._cache_dir, away=away)
+    _remember_routed_pages(store, config)
+
+
+def forget_private_location(
+    store: StorageFacade, config: dict[str, Any] | None, location: str
+) -> None:
+    """Take *location* for a new one, as its owner says: also the list of its pages goes."""
+    memory = _memory(store)
+    if "damaged" not in memory and memory["places"].pop(location, None) is not None:
+        local_area(_MEMORY_AREA, cache_dir=store._cache_dir).put(
+            f"places-{store_key(store)}.json", json.dumps(memory, sort_keys=True).encode("utf-8")
+        )
+    routed = _routed_lists(store)
+    if routed.pop(location, None) is not None:
+        _write_routed(store, routed)
+    forget_location(_knowledge_path(store), config, location, cache_dir=store._cache_dir)
+
+
+def key_is_away(store: StorageFacade, config: dict[str, Any] | None) -> bool:
+    """Whether the store's key is in a private location that is away."""
+    place = chosen_private_root(config, _knowledge_path(store))
+    return place is not None and any(
+        is_within_path(place, each.root) for each in private_locations_away(store, config)
+    )
+
+
 def require_whole_page_place(
     store: StorageFacade, config: dict[str, Any] | None, *, location: str
 ) -> None:
@@ -329,6 +424,7 @@ def require_whole_page_place(
     :class:`PrivateStoreAway` when pages were kept there and their folder is gone: the
     disk is not connected, and whatever is at that path now is another folder.
     """
+    require_location(store, config, location=location)
     whole_page_write_root(location, config, _knowledge_path(store))
     if location in _away(store, config):
         raise PrivateStoreAway(
@@ -388,9 +484,6 @@ class _Kept(NamedTuple):
 
 #: Folder of whole private pages -> file name -> what is known, for each open store.
 _KEPT: weakref.WeakKeyDictionary[Any, dict[Path, dict[str, _Kept]]] = weakref.WeakKeyDictionary()
-#: The machine's memory of which pages are where, as hashes: a location on a disk that is not
-#: connected cannot be asked. Beside the move records.
-_MEMORY_AREA = "storage_moves"
 
 
 def name_key(name: str) -> str:
@@ -553,6 +646,131 @@ def _routed_page_with(
     return None
 
 
+class _Routed(NamedTuple):
+    """What is known of the pages a ``storage.routes`` rule keeps in one location."""
+
+    root: str
+    types: list[str]  #: the page types that were sent there
+    #: Key of each file name -> its stamp, and the key of its uid when it is such a page.
+    files: dict[str, tuple[list[int] | None, str]]
+
+
+def _routed_list(store: StorageFacade) -> tuple[Area, str]:
+    area = local_area(_MEMORY_AREA, cache_dir=store._cache_dir)
+    return area, f"routed-pages-{store_key(store)}.json"
+
+
+def _routed_lists(store: StorageFacade) -> dict[str, _Routed]:
+    """Location -> its list. Hashes only. One that cannot be read counts as none."""
+    try:
+        area, name = _routed_list(store)
+        said = json.loads(area.read(name)) if area.present(name) else {}
+        return {
+            str(location): _Routed(
+                str(root),
+                list(types),
+                {str(n): (stamp and list(stamp), str(uid)) for n, (stamp, uid) in files.items()},
+            )
+            for location, (root, types, files) in said.items()
+        }
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, LocalRefusal):
+        log.warning("the list of pages sent to a private location by their type is damaged")
+        return {}
+
+
+def _write_routed(store: StorageFacade, lists: dict[str, _Routed]) -> None:
+    area, name = _routed_list(store)
+    area.put(name, json.dumps(lists).encode("utf-8"))
+
+
+def _types_sent_to(config: dict[str, Any] | None, location: str) -> list[str]:
+    kinds = {route.page_type for route in configured_routes(config) if route.page_type}
+    return sorted(k for k in kinds if vault_route_for_page_type(k, config) == location)
+
+
+def _remember_routed_pages(store: StorageFacade, config: dict[str, Any] | None) -> None:
+    """Note the uids of the pages a ``storage.routes`` rule keeps in each private location that
+    is there (athenaeum#4580). Contact records can be in the same folder by the thousand, so
+    only files that changed since are opened."""
+    before = _routed_lists(store)
+    after = dict(before)
+    for location, root in vault_page_roots(config, _knowledge_path(store)).items():
+        types = _types_sent_to(config, location)
+        if not types or in_memory(root):
+            after.pop(location, None)
+            continue
+        if missing_or_empty(root):
+            continue  # what was there is still known
+        known = before.get(location)
+        same = known is not None and (known.root, known.types) == (folder_name(root), types)
+        old = known.files if known is not None and same else {}
+        stamps, settled = page_stamps(root), time.time_ns() - _SETTLED_NS
+        files: dict[str, tuple[list[int] | None, str]] = {}
+        view = dir_view(root).files
+        for found in view.list(recursive=False, pattern="*.md"):
+            name = found.key.name
+            key, stamp = name_key(name), stamps.get(name)
+            if stamp is not None and key in old and old[key][0] == stamp:
+                files[key] = old[key]
+                continue
+            uid = _routed_uid(view.read(name) or b"", config, location)
+            kept = stamp if stamp is not None and max(stamp[:2]) < settled else None
+            files[key] = (kept, name_key(uid) if uid else "")
+        after[location] = _Routed(folder_name(root), types, files)
+    if after != before:
+        _write_routed(store, after)
+
+
+def _routed_uid(data: bytes, config: dict[str, Any] | None, location: str) -> str:
+    """The uid of the page *data* when its type is sent to *location*, else ``""``."""
+    meta, _body = parse_frontmatter(data.decode("utf-8", "replace"))
+    kind = str(meta.get("type") or "") if isinstance(meta, dict) else ""
+    return page_uid(data) if vault_route_for_page_type(kind, config) == location else ""
+
+
+def _routed_page_away(
+    store: StorageFacade, config: dict[str, Any] | None, uid: str
+) -> Path | None:
+    """Where the page *uid* is that a ``storage.routes`` rule sent to a private location that
+    is away now (athenaeum#4580)."""
+    home = _knowledge_path(store)
+    roots = {n: r for n, r in vault_page_roots(config, home).items() if missing_or_empty(r)}
+    lists = _routed_lists(store) if roots else {}
+    for location, root in roots.items():
+        said = lists.get(location)
+        if said is None or said.root != folder_name(root):
+            continue
+        if any(key == name_key(uid) for _stamp, key in said.files.values()) and why_away(
+            home, config, location, cache_dir=store._cache_dir
+        ):
+            return root / f"{uid}.md"
+    return None
+
+
+def _require_known_pages(store: StorageFacade, config: dict[str, Any] | None) -> None:
+    """Raise :class:`PrivateStoreAway` when a location for whole pages is away and there is no
+    list of its pages, as after the cache was cleared: any page may be there."""
+    home = _knowledge_path(store)
+    roots = {n: r for n, r in vault_page_roots(config, home).items() if missing_or_empty(r)}
+    if not roots:
+        return
+    lists, ruled = _routed_lists(store), _memory(store)["places"]
+    sent = {name for name, _folder in whole_page_folders(config, home)}
+    for location, root in roots.items():
+        said = lists.get(location)
+        known = said is not None and said.root == folder_name(root)
+        if (known or not _types_sent_to(config, location)) and (
+            location in ruled or location not in sent
+        ):
+            continue
+        away = why_away(home, config, location, cache_dir=store._cache_dir)
+        if away is not None:
+            raise PrivateStoreAway(
+                f"{away}. Which pages are there is not known on this computer, so a note with "
+                "a uid that no page here has waits"
+            )
+
+
 #: Bytes of a page that are read to see its type.
 _PAGE_HEAD = 1 << 13
 
@@ -620,11 +838,7 @@ def left_by_older_versions(
 #: up: the lists other versions wrote then count for nothing. ``__version__``, which is in the
 #: list too, is that of the installed package and does not change with the source.
 _PLAIN_RULE = 2
-#: How long a page was left alone before it is remembered: on a disk with a coarse clock a
-#: change right after the read could leave the same stamp.
-_SETTLED_NS = 2_000_000_000
-#: ExFAT and FAT store no time finer than this.
-_COARSE_NS = 10_000_000
+_SETTLED_NS = SETTLED_NS
 
 
 def _plain_list(store: StorageFacade) -> tuple[Area, str]:
@@ -658,23 +872,7 @@ def _forget_plain(store: StorageFacade) -> None:
 
 
 def _stamps(store: StorageFacade) -> dict[str, list[int]]:
-    """The stamp of each page in ``wiki/`` that has one to trust.
-
-    A link has none. ExFAT and FAT keep no change time and give the modified time for it, so a
-    page rewritten there with its old size and time keeps its whole stamp. A page with equal
-    times therefore has none either, unless another page on its disk shows that the disk keeps
-    change times: one that differs from the modified time and is finer than those disks store.
-    (Linux can show a differing one on them until it reads the disk again.) On a disk that does
-    keep them, equal times are common: on Linux one tick of the clock can cover the write and
-    the rename. A second change in that tick is what :data:`_SETTLED_NS` is for."""
-    pages = dir_view(store.directory("wiki")).pages
-    disks: dict[str, int] = {}
-    found = (
-        pages.stamps(unreadable=lambda _name, _exc: None, leave_out_links=True, devices=disks)
-        or {}
-    )
-    keeps = {disks.get(n) for n, s in found.items() if s[0] != s[1] and s[1] % _COARSE_NS}
-    return {n: list(s) for n, s in found.items() if s[0] != s[1] or disks.get(n, -1) in keeps}
+    return page_stamps(store.directory("wiki"))
 
 
 def private_type_in_wiki(
@@ -841,6 +1039,8 @@ def private_page_with(
                 return folder / name
     if (routed := _routed_page_with(store, config, uid)) is not None:
         return routed
+    if (gone := _routed_page_away(store, config, uid)) is not None:
+        return gone
     for location, there in _away(store, config).items():
         if name_key(uid) in there["uids"]:
             return available_adapters(config)[location].resolve_root(home) / WHOLE_PAGES_DIR
@@ -962,6 +1162,7 @@ def place_of_new_page(
         store, config, uid
     ):
         raise PrivatePageExists("the page is in a private store, so no public page is started")
+    _require_known_pages(store, config)
     if rule is not None and root is not None:
         return WholePagePlace(rule.store, root, store_opaque_filenames(rule.store, config))
     if routed is None:
@@ -975,6 +1176,7 @@ def place_of_new_page(
             f"pages of type {kind!r} are kept in {routed!r}, which is not indexed and not "
             "marked sensitive, so no page is written there"
         )
+    require_location(store, config, location=routed)
     # The checks are those of a privacy rule. Such pages are at the top of the location.
     whole = whole_page_write_root(routed, config, home)
     return WholePagePlace(routed, whole.parent, store_opaque_filenames(routed, config))
@@ -1044,8 +1246,7 @@ def store_cache_dir(store: StorageFacade) -> Path:
 
 def store_key(store: StorageFacade | None) -> str:
     """A name for the knowledge folder of *store*, for a machine-local record about it."""
-    home = probe(_knowledge_path(store)).resolved
-    return hashlib.sha256(str(home).encode("utf-8")).hexdigest()[:32]
+    return home_key(_knowledge_path(store))
 
 
 def records_root_for_read(
