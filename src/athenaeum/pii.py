@@ -1571,8 +1571,7 @@ _US_RE = re.compile(r"\be-?mail us\b", re.I)
 _WHOEVER_RE = re.compile(r"\bwho(?: have| has| had)?(?: \w+)? opted out\b", re.I)
 #: The address right before "opted out": whatever was left, it is that person who left it.
 _ADDRESS_BEFORE_RE = re.compile(r"@[^\s@]+\W*(?:\s+(?:has|have|had|already|also|just))*\s*$", re.I)
-#: The start of a list, or of a line with an address.
-_LIST_RE = re.compile(r"\s*(?:(?:[-*+\u2022]|\d+[.)])\s|[<(]?[^\s@]+@[^\s@]+\.[^\s@]+)")
+_LIST_RE = re.compile(r"\s*(?:[-*+\u2022]|\d+[.)])\s")
 _SENTENCE_BREAK_RE = re.compile(  # not after "Dr.", "Ph.D." or the number of a list
     r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bProf)(?<!\.[A-Z])"
     r"(?<!\n\d)(?<!\n\d\d)[.!?](?=\s|$)"
@@ -1651,6 +1650,12 @@ def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
     return DoNotEmailRequest(found, reason, False, reason)
 
 
+def _starts_list(text: str, at: int) -> bool:
+    """Whether a list, or a line that begins with an address, starts at *at*."""
+    first = text[at : at + 400].split(None, 1)[:1]
+    return _LIST_RE.match(text, at) is not None or any(map(find_inline_emails, first))
+
+
 def _around(text: str, start: int, end: int) -> tuple[int, int, str]:
     """Where the sentence of ``text[start:end]`` begins and ends, and that sentence with the one
     before and after it. A blank line ends a paragraph, but not after a colon, nor between the
@@ -1659,7 +1664,7 @@ def _around(text: str, start: int, end: int) -> tuple[int, int, str]:
     first = max((m.end() for m in gaps if m.end() <= start), default=0)
     after = [m for m in gaps if m.start() >= end]
     line = text[text.rfind("\n", 0, start) + 1 : end]
-    if after and (line.lstrip().startswith("#") or _LIST_RE.match(text, after[0].end())):
+    if after and (line.lstrip().startswith("#") or _starts_list(text, after[0].end())):
         # Nothing but the rest of its line may stand between the request and the blank line.
         if "\n" not in text[end : after[0].start()].strip():
             del after[0]
