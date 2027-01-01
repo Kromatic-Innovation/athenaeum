@@ -261,6 +261,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "privacy_questions",
         "unmarked_vault_locations",
         "pages_kept_elsewhere",
+        "drop_ledger_private_notes",
         "undeclared_vault_data",
         "contact_record_owner",
         "do_not_email_marks",

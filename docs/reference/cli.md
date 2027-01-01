@@ -95,8 +95,9 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md. The summary ends with a Timing: line (total elapsed seconds); without --quiet, a progress line goes to stderr at least once a minute. Holds the run lock for the whole pass, so a run started meanwhile waits or exits 75. A pass with nothing to write takes time in proportion to the pending-questions file, plus one listing of the wiki (and one read of it when an answered correction names a page): seconds, or a few minutes on a very large wiki
 - [`athenaeum ingest-merges`](#athenaeum-ingest-merges) (command) — Archive resolved pending merges from wiki/_pending_merges.md
 - [`athenaeum init`](#athenaeum-init) (command) — Initialize a new knowledge directory
-- [`athenaeum intake`](#athenaeum-intake) (group) — Read-only checks on raw intake files. Modes: check.
+- [`athenaeum intake`](#athenaeum-intake) (group) — Read-only checks on raw intake files. Modes: check, unrecognised.
 - [`athenaeum intake check`](#athenaeum-intake-check) (command) — Say whether the raw files a producer wrote will be recognised by the compile run, and which of their page types and fields this deployment does not know. Exit 1 on any error, 2 if it cannot run.
+- [`athenaeum intake unrecognised`](#athenaeum-intake-unrecognised) (command) — List the raw files that no compile run takes, with their names. A question about them has an id for each one that belongs, or may belong, in a private place.
 - [`athenaeum keys`](#athenaeum-keys) (group) — Show, rotate or revoke this installation's signing key. The key is made on first use; its fingerprint is the installation id.
 - [`athenaeum keys revoke`](#athenaeum-keys-revoke) (command) — Mark this installation's key revoked locally; it will not sign again.
 - [`athenaeum keys rotate`](#athenaeum-keys-rotate) (command) — Make a new installation key and record the change, signed by the old and the new key. The old public key is kept so earlier signatures still verify.
@@ -1289,11 +1290,12 @@ Initialize a new knowledge directory
 
 ## `athenaeum intake`
 
-Read-only checks on raw intake files. Modes: check.
+Read-only checks on raw intake files. Modes: check, unrecognised.
 
 Subcommands:
 
 - `athenaeum intake check` — Say whether the raw files a producer wrote will be recognised by the compile run, and which of their page types and fields this deployment does not know. Exit 1 on any error, 2 if it cannot run.
+- `athenaeum intake unrecognised` — List the raw files that no compile run takes, with their names. A question about them has an id for each one that belongs, or may belong, in a private place.
 
 ## `athenaeum intake check`
 
@@ -1306,6 +1308,14 @@ Say whether the raw files a producer wrote will be recognised by the compile run
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--json` | off (flag absent) | — | Emit one machine-readable JSON object instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum intake unrecognised`
+
+List the raw files that no compile run takes, with their names. A question about them has an id for each one that belongs, or may belong, in a private place.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 
 ## `athenaeum keys`

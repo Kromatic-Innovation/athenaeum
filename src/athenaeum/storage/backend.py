@@ -32,6 +32,7 @@ Layering: tier 0 foundation. Standard library only.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import threading
 import zlib
@@ -77,6 +78,8 @@ __all__ = [
     "fenced_put",
     "list_all",
     "object_size",
+    "PageChanged",
+    "page_bases",
     "page_changes",
     "logical_name",
     "move",
@@ -812,6 +815,85 @@ def changes(
         elif previous.get(name) != current[name]:
             found.append(Change("put", Key(namespace, name), current[name]))
     return ChangeSet(tuple(found), _encode_snapshot(current))
+
+
+# ---------------------------------------------------------------------------
+# Not writing over somebody else's edit
+# ---------------------------------------------------------------------------
+
+
+class PageChanged(ConflictError, OSError):
+    """A page was about to be written over although somebody else changed it since this run
+    read it (athenaeum#4593). It is as they left it. Also an :class:`OSError`, like every
+    other write that fails."""
+
+
+#: The folder's device and number, and the name of the page in it.
+_PagePlace = tuple[int, int, str]
+
+
+class PageBases:
+    """What each page held when a run first read it, while the run works on a note.
+
+    A run reads a page, asks a model and writes the result: seconds later live, hours later
+    in a batch. Inside :meth:`watching` the files engine notes the bytes of every page it
+    reads, and refuses a write that names no version when the page has others by then. What
+    this process writes itself moves the noted bytes on, unless the page had been changed by
+    somebody else before: then the text made from the older page must still not replace it.
+
+    The state is the process's, not the context's: a compile reads and writes from worker
+    threads, which do not inherit a context variable. Outside the block nothing is noted.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen: dict[_PagePlace, bytes] | None = None
+
+    @contextmanager
+    def watching(self) -> Iterator[None]:
+        with self._lock:
+            outer, self._seen = self._seen, {}
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._seen = outer
+
+    def active(self) -> bool:
+        return self._seen is not None
+
+    def saw(self, place: _PagePlace, data: bytes | None) -> None:
+        """The page at *place* was read and has *data*, ``None`` for no page. Only the first
+        reading counts."""
+        with self._lock:
+            if self._seen is not None:
+                self._seen.setdefault(place, _mark_of(data))
+
+    def known(self, place: _PagePlace) -> bytes | None:
+        """The mark of what the page at *place* held, ``None`` when it was not read."""
+        with self._lock:
+            return None if self._seen is None else self._seen.get(place)
+
+    def wrote(self, place: _PagePlace, before: bytes | None, after: bytes | None) -> None:
+        """This process changed the page from *before* to *after*."""
+        with self._lock:
+            if self._seen is not None and self._seen.get(place) == _mark_of(before):
+                self._seen[place] = _mark_of(after)
+
+    @staticmethod
+    def same(mark: bytes, data: bytes | None) -> bool:
+        return mark == _mark_of(data)
+
+
+def _mark_of(data: bytes | None) -> bytes:
+    """The same for two texts that differ in their line ends only: that is no edit."""
+    if data is None:
+        return b""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).digest()
+
+
+#: The one of the process.
+page_bases = PageBases()
 
 
 # ---------------------------------------------------------------------------

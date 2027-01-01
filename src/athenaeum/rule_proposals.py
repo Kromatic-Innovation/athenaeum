@@ -111,7 +111,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 from pydantic import ValidationError as PydanticValidationError
 
-from athenaeum import storage
+from athenaeum import note_names, storage
 from athenaeum.clock import now_iso
 from athenaeum.corrections_settings import (
     resolve_rule_proposals_exemplar_count,
@@ -140,7 +140,7 @@ from athenaeum.provider import (
 from athenaeum.rules import SHAPE_RULE_DISPOSITIONS_FILENAME, ShapeRule
 from athenaeum.spend import recorded_knob_spend_usd, tokens_by_knob
 from athenaeum.spend_settings import resolve_model
-from athenaeum.storage import local
+from athenaeum.storage import local, raw_note_refs
 from athenaeum.tiers import _record_usage
 
 if TYPE_CHECKING:
@@ -334,6 +334,44 @@ def _grouped_deferred_rows(
     return grouped
 
 
+def _with_refs(
+    store: StorageFacade,
+    grouped: dict[tuple[str, str], list[dict[str, Any]]],
+    raw_store: StorageFacade,
+    raw_location: str | None,
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """*grouped* with the ref of each note that its row has an id for, while the note is in
+    ``raw/`` of this machine. For this run only: what is written names the note by its id."""
+    ids = {
+        ref
+        for rows in grouped.values()
+        for row in rows
+        if isinstance(ref := row.get("source_ref"), str) and note_names.is_note_id(ref)
+    }
+    if not ids:
+        return grouped
+    known = note_names.refs_of(store, ids, raw_note_refs(raw_store, raw_location))
+    return {
+        shape: [
+            {**row, "source_ref": known.get(str(row.get("source_ref")), row.get("source_ref"))}
+            for row in rows
+        ]
+        for shape, rows in grouped.items()
+    }
+
+
+def _shown_exemplar(
+    store: StorageFacade, ref: str, record: dict[str, Any], content: str
+) -> tuple[str, dict[str, Any]]:
+    """The exemplar as the model and the ledger get it. The draft is a file of the wiki and is
+    shown to everybody who may read the queue, so of a note that belongs in a private place, or
+    may, only the names of the fields go into it."""
+    shown = note_names.public_ref(store, ref, content)
+    if note_names.is_note_id(shown):
+        return shown, dict.fromkeys(record, note_names.WITHHELD_TEXT)
+    return ref, record
+
+
 def _distinct_record_count(rows: list[dict[str, Any]]) -> int:
     """The detector's counting unit (issue athenaeum#1229 part 2): the number of
     DISTINCT ``source_ref``s among *rows*, never ``len(rows)``.
@@ -376,6 +414,7 @@ def detect_shape_frequency(
     """
     window_days = resolve_rule_proposals_window_days(config)
     grouped = _grouped_deferred_rows(store, window_days=window_days, now=now, location=location)
+    grouped = _with_refs(store, grouped, store, None)
     return Counter({key: _distinct_record_count(rows) for key, rows in grouped.items()})
 
 
@@ -386,8 +425,9 @@ def detect_shape_frequency(
 
 def _read_exemplar_record(
     store: StorageFacade, source_ref: str, *, location: str | None = None
-) -> dict[str, Any] | None:
-    """Read the record dict a disposition row's ``source_ref`` still names.
+) -> tuple[dict[str, Any], str] | None:
+    """Read the record dict a disposition row's ``source_ref`` still names, and the text it is
+    from.
 
     Mirrors :func:`athenaeum.rules._record_and_format`'s md/jsonl extraction
     (duplicated, not imported -- that helper is private to `rules.py`).
@@ -411,10 +451,10 @@ def _read_exemplar_record(
             obj = json.loads(first_line)
         except (json.JSONDecodeError, ValueError):
             return None
-        return obj if isinstance(obj, dict) else None
+        return (obj, content) if isinstance(obj, dict) else None
     if fmt == "md":
         meta, _body = parse_frontmatter(content)
-        return dict(meta) if meta else None
+        return (dict(meta), content) if meta else None
     return None
 
 
@@ -424,6 +464,7 @@ def _select_exemplars(
     k: int,
     *,
     location: str | None = None,
+    wiki_store: StorageFacade | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Up to *k* READABLE exemplars for one shape, most-recent-first.
 
@@ -431,7 +472,8 @@ def _select_exemplars(
     oldest-first) order; scanned in reverse so the freshest occurrences are
     tried first. A row whose raw file has since been compiled/retired (or
     is otherwise unreadable) is skipped, never counted -- see the module
-    docstring's "no readable exemplar" path. May return fewer than *k*
+    docstring's "no readable exemplar" path. *wiki_store* (default: *store*) says which
+    notes are private. May return fewer than *k*
     (including zero) entries; the caller decides what that means.
     """
     selected: list[tuple[str, dict[str, Any]]] = []
@@ -439,10 +481,10 @@ def _select_exemplars(
         ref = row.get("source_ref")
         if not isinstance(ref, str):
             continue
-        record = _read_exemplar_record(store, ref, location=location)
-        if record is None:
+        found = _read_exemplar_record(store, ref, location=location)
+        if found is None:
             continue
-        selected.append((ref, record))
+        selected.append(_shown_exemplar(wiki_store or store, ref, *found))
         if len(selected) >= k:
             break
     return selected
@@ -895,6 +937,7 @@ def run_rule_proposal_detection(
     exemplar_count = resolve_rule_proposals_exemplar_count(config)
 
     grouped = _grouped_deferred_rows(store, window_days=window_days, now=now, location=location)
+    grouped = _with_refs(store, grouped, exemplar_store, raw_location)
     summary["shapes_seen"] = len(grouped)
     if not grouped:
         return summary
@@ -938,7 +981,9 @@ def run_rule_proposal_detection(
             summary["skipped_pending"] += 1
             continue
 
-        exemplars = _select_exemplars(exemplar_store, rows, exemplar_count, location=raw_location)
+        exemplars = _select_exemplars(
+            exemplar_store, rows, exemplar_count, location=raw_location, wiki_store=store
+        )
         if not exemplars:
             summary["skipped_no_exemplars"] += 1
             log.warning(

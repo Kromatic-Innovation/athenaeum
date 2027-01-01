@@ -685,6 +685,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     pages1 = _entity_pages(root / "wiki")
     assert len(pages1) == 1
     assert pages1[0].name.endswith("slow-entity.md")
+    page_of_run_1 = pages1[0].read_bytes()
 
     # Run 2: the repeat counts as attempt 1 of 2 — not yet quarantined.
     stats_mid = _run()
@@ -709,15 +710,14 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     assert load_quarantine_candidates(_kstore(root / "wiki")) == {}
 
     # Issue athenaeum#1170 pin: run 2 disambiguated, it did not duplicate.
-    # Still exactly ONE entity page (no second "slow-entity" page minted),
-    # its content reflects the MERGE from run 2's full-echo fallback (proof
-    # the action was an UPDATE, not a fresh overwrite), and the gate's own
-    # disambiguation log line fired.
+    # Still exactly ONE entity page (no second "slow-entity" page minted) and
+    # the gate's own disambiguation log line fired. The page has the note's
+    # text from run 1, so the later runs add nothing to it (athenaeum#4562).
     pages2 = _entity_pages(root / "wiki")
     assert len(pages2) == 1
     assert pages2[0].name.endswith("slow-entity.md")
     assert pages2[0] == pages1[0]
-    assert "Second-run merged note." in pages2[0].read_text(encoding="utf-8")
+    assert pages2[0].read_bytes() == page_of_run_1
     assert "tier3-create-name-disambiguated" in caplog.text
 
     # AC 6: released -> back in the discovery set.

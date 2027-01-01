@@ -284,6 +284,8 @@ name_mentions 2 policy
 name_structure 6 routines
 never_ingest 2 policy
 note_corrections 6 routines
+note_names 4 records
+note_progress 4 records
 note_rights 4 records
 off_corpus 3 storage
 ordinary_night_table 7 orchestration

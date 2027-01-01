@@ -97,6 +97,48 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   one: the log gives the command that moves the files. After you emptied a location on purpose, run
   `athenaeum storage forget-location <name>` (athenaeum#4580).
 - A note about a page whose private disk is not connected waits (athenaeum#4580).
+- An edit you save while a run merges a note into that page is no longer written over. The page stays
+  as you saved it, and the note waits in `raw/` for a later run (athenaeum#4593).
+- A note that failed after one of its pages was written, or whose run was killed there, added its text to that page again on each further run, batch and live. Its questions are now asked before its pages are written, and a new committed file, `wiki/_note_progress.json`, records as hashes which lines such a note added and which questions it asked, until its raw file is removed. It is a hint only: a page is left alone when all these lines are on it now (athenaeum#4562).
+- A question about a page that the same note is about to make says that the page did not exist yet (athenaeum#4562).
+- The same goes for the text of a page that was made straight from a note with its own `uid`, `type` and `name`: it is not added a second time. And no question says "Nothing was written" about what an earlier run of the same note wrote; a row in the drop ledger names the note and the reason (athenaeum#4562).
+- When a note is tried again, its questions and its row in the drop ledger do not quote it if it gave text, or may have given text, to a page in a private place (athenaeum#4562).
+- In a live run, a raw file that cannot be removed ends the work on that note only. The log names the file, and the other notes go on (athenaeum#4562).
+- When one note updated the same page twice, for example because the model returned it under its name and its alias, only the last update was kept. Each update now starts from what the one before made of the page, batch and live. An update that gives the page just what the one before gave it, in the same place, is left out and logged (athenaeum#4573).
+- A note that reaches its own call or time limit between two updates of one page leaves that page alone until it is tried again, instead of writing half of what it has for it (athenaeum#4573).
+- A note that gives the `uid` of a page and asks not to email somebody is now asked about in a live run as in a batch run, when the request could not be applied. Before, the live run used the note up and asked nothing (athenaeum#4589).
+- A batch run records the address of a note's sender in the contact record of the person it made, or asks, as a live run does. When a run stops after it made the page and before it recorded the address, the next run does it, batch and live. So it does when the address could not be written. When the note made no page of a person, the log says that the address, half masked, is not recorded (athenaeum#4588).
+- A note that names its sender waits in `raw/` in a batch run too while the decision queue cannot be read (athenaeum#4588).
+- A live run goes on when a row of the drop ledger cannot be written: only that note fails, stays in
+  `raw/` and is tried again, as in batch. The raw file of a note of which a part was left out is now
+  removed after its rows are written (athenaeum#4581).
+- A batch run goes on as well when that row is of a note that changed on disk while it was compiled
+  (athenaeum#4581).
+
+## [0.40.1] - 2027-01-01
+
+**Summary.** 0.40.1 is a security release, and it makes 0.40.0 faster on large stores.
+
+- **Security-relevant.** Text and file names of notes meant for a private place could be committed to
+  the wiki ([GHSA-7cw4-mvrx-f4pc](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-7cw4-mvrx-f4pc)).
+  This also completes the fix for
+  [GHSA-cgfj-3wqq-pf5c](https://github.com/Kromatic-Innovation/athenaeum/security/advisories/GHSA-cgfj-3wqq-pf5c).
+  Upgrading is not enough on its own: read "What to do" in the advisory if you keep whole pages in a
+  private place, by a privacy rule, a route or a mapping, or if other programs send corrections.
+- **Faster.** `athenaeum doctor`, `athenaeum run` and the figures for `athenaeum status` read less.
+- **What changes for scripts.** A command given a folder that is no store now exits 1. Many exited 0
+  before, and some 2.
+
+**Upgrading from 0.40.0**
+
+1. Stop scheduled runs and syncing on every computer that shares the store, and upgrade all of them.
+2. If one of the cases under "Security-relevant" is yours, follow the advisory before you turn runs on
+   again. `athenaeum doctor` has a row `drop_ledger_private_notes` for one of the files it names.
+3. Turn runs and syncing on again. Coming from 0.39.1 or earlier, follow [I want to upgrade to
+   0.40.0](docs/guides/upgrading.md#i-want-to-upgrade-to-0400) and install 0.40.1.
+
+### Fixed
+
 - A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
   read each time and refused when it is missing or empty, but the same text is parsed once, and the
   search for pages of a private type opens only pages that changed since the last run
@@ -150,6 +192,38 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#4544).
 - A short-lived memory whose source has an `excerpt` or `claim` of several lines expires. Before, its
   date moved at every compile (athenaeum#4544).
+- Removing expired undo copies at the end of `athenaeum run` checks the undo area once, not once
+  for each copy and each store location. The run says how many it removes before it starts
+  (athenaeum#4592).
+- `athenaeum run`, `ingest`, `session-end` and every other command that takes the run lock no longer
+  make a folder at a path that does not exist before they exit 1 (athenaeum#4592).
+- `athenaeum run` writes a start line and a done line with the time for each step after its last phase:
+  the search index, the undo copies and the status figures. Before, minutes could pass without a line
+  (athenaeum#4592).
+- The figures `athenaeum run` measures for `status` and `doctor` no longer hold the run lock, read each
+  page once instead of several times, and stop after 15 minutes, or 5 where `ingest` measures them
+  before its work. `athenaeum status` then names the
+  figures that were not reached and how old they are, and the next run begins with them
+  (athenaeum#4592).
+
+### Security
+
+- The records athenaeum keeps in `wiki/` about its own work, such as the drop ledger and the list of
+  deferred notes, name and quote no note that a privacy rule or a route keeps, or may keep, in a
+  private place. An id stands for the note; on your machine `athenaeum drops restore` and
+  `athenaeum drops list --include-sensitive` find it while the copy for undo is kept. `athenaeum
+  doctor` counts older rows of the drop ledger that quote such a note
+  ([Records in the wiki](docs/guides/privacy-rules.md#records-in-the-wiki)).
+- A label in a list, such as `access: [personal]`, is read on a raw note as it is on a page. A
+  question about files that no run takes, and the lists `athenaeum storage migrate` moves into the
+  wiki, have ids for private notes too. The new command `athenaeum intake unrecognised` lists such
+  files with their names.
+- A note that gave text to a page in a private place is neither named nor quoted in those records and
+  in questions, also when an earlier run on the same machine made the page.
+- `athenaeum decisions unfold` asks no question when the page was folded into one that is in a
+  private store. It says so on the terminal and exits with 1.
+- The plan of a page split is recorded without the values a privacy rule flags in the names,
+  descriptions and summary it proposes.
 
 ## [0.40.0] - 2026-12-31
 
@@ -4267,7 +4341,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.1...HEAD
+[0.40.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.40.0...v0.40.1
 [0.40.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.38.0...v0.39.0

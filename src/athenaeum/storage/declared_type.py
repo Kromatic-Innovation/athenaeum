@@ -17,7 +17,17 @@ import yaml
 
 from athenaeum.models import note_blocks, opens_frontmatter, parse_frontmatter
 
-__all__ = ["declared_types", "fold_type", "raw_file_types", "type_needs_processing"]
+__all__ = [
+    "AUTO_MEMORY_FILE_RE",
+    "AUTO_MEMORY_SKIP_NAMES",
+    "RAW_FILE_RE",
+    "auto_memory_type_from_frontmatter",
+    "declared_types",
+    "fold_type",
+    "memory_kind",
+    "raw_file_types",
+    "type_needs_processing",
+]
 
 _TYPE_KEYS = frozenset({"type", "entity_type"})
 #: What can stand between two types in one text: a mark that no type has, or a word for and.
@@ -191,3 +201,87 @@ def type_needs_processing(text: str, name: str, whole: frozenset[str]) -> bool:
         or not str(first.get("type") or "").strip()
         or not said.isdisjoint(whole)
     )
+
+
+#: File names auto-memory discovery never reads.
+AUTO_MEMORY_SKIP_NAMES: frozenset[str] = frozenset({"MEMORY.md"})
+
+# Raw file naming: {timestamp}-{uuid8}.md or (issue athenaeum#797) {timestamp}-{uuid8}.jsonl
+# -- the same filename convention a correction batch uses
+# (docs/design/field-corrections.md §3.1), widened here so a batch's timestamp/uuid
+# still parse like any other raw-intake file. The extension is NOT what
+# decides whether a .jsonl is claimed by the correction phase -- shape
+# (parse_batch_envelope on the first line) decides that, in the caller below.
+RAW_FILE_RE = re.compile(r"^(\d{8}T\d{6}Z?)-([0-9a-f]{8})\.(?:md|jsonl)$", re.IGNORECASE)
+
+# Auto-memory file naming: <prefix>_<slug>.md where prefix is one of
+# feedback|project|reference|user|Recall. Slug is underscore-separated
+# lowercase, but the regex only constrains the prefix — typo bodies
+# (e.g. project_foo_bar.md) must still match so C2 clustering
+# can dedupe them downstream. The ``Recall`` prefix is capitalized in
+# production (see raw/auto-memory/.../Recall_architecture.md); lowercase
+# ``recall_`` is also accepted defensively.
+AUTO_MEMORY_FILE_RE = re.compile(
+    r"^(feedback|project|reference|user|Recall|recall)_(.+)\.md$"
+)
+
+#: Auto-memory types accepted from a file's OWN FRONTMATTER when its filename
+#: misses :data:`AUTO_MEMORY_FILE_RE`. Same closed vocabulary as that regex's
+#: prefix group -- the frontmatter fallback widens WHERE the type may be
+#: declared, never WHICH types are legal.
+#:
+#: Claude Code's memory writer names files ``<kebab-slug>.md`` and records the
+#: type as ``metadata.type`` in frontmatter rather than as a filename prefix.
+#: Measured on the live store 2026-08-25: 2 of 188 files carried a conforming
+#: filename, so 186 real memories were silently invisible to every discovery
+#: path -- the exact failure athenaeum#836's audit exists to surface, and the
+#: count grew every session.
+_AUTO_MEMORY_FRONTMATTER_TYPES: frozenset[str] = frozenset(
+    {"feedback", "project", "reference", "user", "recall"}
+)
+
+
+def auto_memory_type_from_frontmatter(meta: dict[str, Any] | None) -> str | None:
+    """Return the auto-memory type declared in *meta*, or ``None``.
+
+    Reads ``metadata.type`` (the shape Claude Code's memory writer emits),
+    falling back to a top-level ``memory_type``. Returns ``None`` for any
+    value outside :data:`_AUTO_MEMORY_FRONTMATTER_TYPES`, so an arbitrary
+    ``type:`` (``person``, ``company``, ...) never turns an entity-schema
+    page into auto-memory intake.
+
+    Shared by :func:`athenaeum.intake.discover_auto_memory_files` and
+    :mod:`athenaeum.intake_audit` so discovery and the audit that backstops
+    it cannot drift apart on what counts as claimed.
+    """
+    if not isinstance(meta, dict):
+        return None
+    block = meta.get("metadata")
+    if isinstance(block, dict):
+        declared = block.get("type")
+    elif isinstance(block, str):
+        # Observed in the live store: a handful of files collapse the block to
+        # a scalar (`metadata: feedback`) instead of `metadata: {type: ...}`.
+        declared = block
+    else:
+        declared = None
+    if declared is None:
+        declared = meta.get("memory_type")
+    if not isinstance(declared, str):
+        return None
+    value = declared.strip().lower()
+    return value if value in _AUTO_MEMORY_FRONTMATTER_TYPES else None
+
+
+def memory_kind(name: str, meta: dict[str, Any] | None) -> str | None:
+    """The kind of the memory file *name* in a scope folder; ``None`` for a file that is
+    none, such as an entity note parked there."""
+    if name in AUTO_MEMORY_SKIP_NAMES:
+        return None
+    named = AUTO_MEMORY_FILE_RE.match(name)
+    if named is not None:
+        return named.group(1).lower()
+    # The filename misses the convention -- fall back to the type the file declares about
+    # ITSELF. A file that declares no recognised type is still skipped, so this widens the
+    # claim predicate without loosening it.
+    return None if RAW_FILE_RE.match(name) else auto_memory_type_from_frontmatter(meta)

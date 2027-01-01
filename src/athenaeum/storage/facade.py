@@ -884,7 +884,7 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
             for target in targets:
                 fd, _remaining = _paths._containing_dir(target)
                 try:
-                    found.update(_paths._ancestor_ids(fd))
+                    found.update(_paths.ancestor_ids(fd))
                 finally:
                     os.close(fd)
             above = found

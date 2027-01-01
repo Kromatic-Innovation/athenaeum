@@ -57,12 +57,13 @@ import athenaeum
 from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import has_unreadable_frontmatter, note_blocks, parse_frontmatter
+from athenaeum.page_labels import held_back
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
-from athenaeum.storage import local
+from athenaeum.storage import local, raw_hold
 from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
 from athenaeum.storage.backend import ANY, BackendKeyError
-from athenaeum.storage.declared_type import raw_file_types
+from athenaeum.storage.declared_type import memory_kind, raw_file_types
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import Area, LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
@@ -91,6 +92,7 @@ from athenaeum.storage.routing import (
     available_adapters,
     chosen_private_root,
     configured_routes,
+    label_rules,
     location_off_the_index,
     page_rule_for,
     page_write_root_for_class,
@@ -105,10 +107,16 @@ from athenaeum.storage.routing import (
     whole_page_folders,
     whole_page_write_root,
 )
-from athenaeum.storage.screen import whole_page_types
-from athenaeum.storage.undo import page_uid
+from athenaeum.storage.screen import (
+    needs_processing,
+    raw_file_rules,
+    rules_configured,
+    whole_page_types,
+)
+from athenaeum.storage.undo import page_uid, undo_copies_below
 from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view, in_memory
+from athenaeum.storage_settings import PRIVATE_RECORD_CLASS
 
 __all__ = [
     "Destination",
@@ -117,6 +125,7 @@ __all__ = [
     "WholePagePlace",
     "DiscardedPlacement",
     "append_ledger",
+    "copies_of_removed_notes",
     "declared_location",
     "field_destination",
     "is_issued",
@@ -129,6 +138,7 @@ __all__ = [
     "location_of_note",
     "place_of_new_page",
     "private_names_away",
+    "private_page_called",
     "private_page_matches",
     "private_page_with",
     "private_page_holds",
@@ -137,6 +147,9 @@ __all__ = [
     "gives_private_type",
     "why_private",
     "left_by_older_versions",
+    "gave_to_private_page",
+    "note_gives_to_private_page",
+    "raw_note_refs",
     "raw_text",
     "whole_page_stores",
     "put_record",
@@ -1096,6 +1109,30 @@ def private_page_matches(
     return False
 
 
+def private_page_called(store: StorageFacade, config: dict[str, Any] | None, slug: str) -> bool:
+    """Whether a private store has, or may have, a page whose file is called *slug*. It may when
+    a location with pages is away, or cannot be looked into.
+
+    Asked for a yes or no: nothing of the page may leave the caller."""
+    try:
+        folders = whole_page_folders(config, _knowledge_path(store))
+        names = [name for _location, folder in folders for name in _kept_in(store, folder)]
+        return f"{slug}.md" in names or bool(_away(store, config))
+    except (OSError, StorageConfigError, AccessDenied, ReadOnlySurfaceError, LocalRefusal):
+        return True
+
+
+def copies_of_removed_notes(
+    store: StorageFacade, *, cache_dir: Path | str | None = None
+) -> Iterator[tuple[str, float, bytes]]:
+    """``(<source>/<file name>, when (epoch), bytes)`` of each undo copy of a raw note."""
+    raw = _knowledge_path(store) / "raw"
+    for path, when, data in undo_copies_below(raw, cache_dir=cache_dir):
+        (inside,) = names_within(path, [raw])
+        if inside is not None and len(inside) > 1:
+            yield f"{inside[0]}/{inside[-1]}", when, data
+
+
 def _made_page_is_private(store: StorageFacade, config: dict[str, Any] | None, uid: str) -> bool:
     """Whether the page made for *uid* while it was flagged is in a private store: its uid is
     another one, which follows from *uid* and the store's key (athenaeum#4490).
@@ -1213,10 +1250,84 @@ def declared_location(
     return hit if hit is not None or readable else next(iter(private.values()))
 
 
-def note_is_private(store: Any, raw_ref: str, content: str = "") -> bool:
-    """Whether the raw note *raw_ref* belongs in a private place by the type it gives, so that
-    no record, question or log line may quote it. *content* is what would be quoted."""
-    return location_of_note(store, raw_ref, content) is not None
+def raw_note_refs(store: StorageFacade, location: str | None = None) -> list[str]:
+    """``<source>/<file name>`` of each file right below the folder of a source in ``raw/``."""
+    try:
+        folder = dir_view(store.directory("raw", location=location))
+        names = [found.key.name for found in folder.files.list()]
+    except (OSError, LocalRefusal):
+        return []
+    return [name for name in names if name.count("/") == 1]
+
+
+def note_is_private(store: Any, raw_ref: str, content: str = "", *, whole: bool = True) -> bool:
+    """Whether the raw note *raw_ref* belongs in a private place, or may: no record in the wiki
+    and no log line names or quotes it. The one answer for everything that writes such a record.
+
+    It does by the type it gives, by a label that a privacy rule picks or that is stricter than
+    none, and when what it says cannot be read. It may when a rule asks for a label or a type
+    that it does not give. One that gave text to a page in a private store does too
+    (:func:`gave_to_private_page`). A memory file counts only when it is picked: the others are
+    compiled into public pages. *content* is the text of the note, or a part of it; without it
+    the file is read. With *whole* false, what the part does not say is not known, for a memory
+    file too."""
+    if not isinstance(store, StorageFacade):
+        return False
+    config = store_config(store)
+    if not rules_configured(config):
+        return False
+    texts = [content] if content else texts_of_raw_note(store, raw_ref) or [""]
+    return any(
+        _may_be_private(config, raw_ref, text, whole) for text in texts
+    ) or gave_to_private_page(store, raw_ref)
+
+
+#: The notes of which this machine made, or began to make, text in a private store.
+_GAVE_LIST = "_notes_of_private_pages.json"
+
+
+def gave_to_private_page(store: StorageFacade, raw_ref: str) -> bool:
+    """Whether a run on this machine put text of the note *raw_ref* on a page in a private
+    store. The note itself need not say so, and the page does not name its note."""
+    return raw_ref in _notes_of_private_pages(store)
+
+
+def _notes_of_private_pages(store: StorageFacade) -> list[str]:
+    try:
+        # Refused when the cache lies inside a store: then nothing was ever put there.
+        area, name = raw_hold.own_list(store, _GAVE_LIST)
+        found = json.loads(area.read(name))
+    except (OSError, ValueError, LocalRefusal):
+        return []
+    return [ref for ref in found if isinstance(ref, str)] if isinstance(found, list) else []
+
+
+def note_gives_to_private_page(store: StorageFacade, raw_ref: str) -> None:
+    """Remember that of the note *raw_ref*. Called before the page is written, so that a run
+    that is stopped after it leaves the answer. Notes that are gone are forgotten."""
+    before = _notes_of_private_pages(store)
+    if raw_ref not in before:
+        area, name = raw_hold.own_list(store, _GAVE_LIST)
+        kept = [ref for ref in before if texts_of_raw_note(store, ref)]
+        area.put(name, json.dumps([*kept, raw_ref]).encode("utf-8"))
+
+
+def _may_be_private(
+    config: dict[str, Any] | None, raw_ref: str, text: str, whole: bool
+) -> bool:
+    if held_back(config, text) or declared_location(text, config, raw_ref) is not None:
+        return True
+    rules = label_rules(config)
+    folders, _, name = raw_ref.rpartition("/")
+    if "auto-memory" in folders.split("/"):
+        if raw_file_rules(rules, name, text):
+            return True
+        # One that discovery does not take is compiled into no page, as any other file there.
+        if whole and memory_kind(name, parse_frontmatter(text)[0]) is not None:
+            return False
+    # Records of that class are kept in a location of their own, and no note makes a page of it.
+    types = whole_page_types(config) - {PRIVATE_RECORD_CLASS}
+    return needs_processing(text, raw_ref, types, rules)
 
 
 def location_of_note(store: Any, raw_ref: str, content: str = "") -> str | None:

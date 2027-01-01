@@ -240,7 +240,8 @@ storage:
   by the label a privacy rule selects. A type written in another way, such as `[person]`, is
   counted as "perhaps": correct the `type:` line, and `move-private` names the pages. It does
   not see files whose name starts with `_`, or ends in something else than `.md`. After a change of these settings, or a move, run
-  `athenaeum status --scan` for new figures. Commits made
+  `athenaeum status --scan` for new figures. After a run the figures take at most 15 minutes:
+  `athenaeum status` names those that were not reached, and the next run begins with them. Commits made
   before the move still hold them, and the next push sends them, also if nothing was pushed
   before. When the vault already has a page with the same `uid`,
   both files are kept there, and `read_entity` returns the one that was moved: join them by
@@ -254,7 +255,8 @@ storage:
   - memory pages made of such a file, `wiki/auto-*.md`;
   - such notes under `raw/` in the last commit (row `raw_values_in_history`);
   - text such a note added to pages of other types, for example that of a company it names;
-  - facts that were left out, in `wiki/_drops.jsonl`;
+  - facts and notes that were left out, in `wiki/_drops.jsonl` (`athenaeum doctor` counts them,
+    too: row `drop_ledger_private_notes`);
   - questions and merges, open or answered, in `wiki/_pending_questions.md`,
     `wiki/_pending_merges.md` and their archives;
   - names of notes, in `wiki/_stuck_files.json`, `wiki/_quarantine_candidates.json` and
