@@ -94,7 +94,8 @@ def test_the_note_is_read_as_its_page_is(
         kept = place_of_new_page(store, config, {**meta, "uid": "new-page"}) is not None
         ref = f"{place}x.md" if place.endswith("_") else f"{place}/x.md"
         said = note_is_private(store, ref, text)
-    assert said or not kept
+    if kept:
+        assert said
 
 
 def test_a_block_that_gives_a_type_but_cannot_be_read(tmp_path: Path, monkeypatch: Any) -> None:
