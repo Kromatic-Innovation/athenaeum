@@ -87,7 +87,7 @@ from athenaeum.storage import (
     root_arg,
 )
 from athenaeum.strict_notes import declared_location
-from athenaeum.stricter_note import NoteGuard, guard_for
+from athenaeum.stricter_note import WITHHELD, NoteGuard, guard_for
 
 log = logging.getLogger(__name__)
 
@@ -1073,17 +1073,6 @@ def _correspondent_question(raw: RawFile, ref: CorrespondentRef) -> EscalationIt
     )
 
 
-def correspondent_may_be_open(
-    raw: RawFile, store: _storage.StorageFacade, location: str | None = None
-) -> bool:
-    """Whether *raw* names its correspondent, and an earlier run made a page from it and then
-    failed or ended (athenaeum#4588). That run may not have come to the address, so the note is
-    not done when there is nothing else to do for it."""
-    if not correspondent_from_raw(raw).address:
-        return False
-    return progress_of(raw, store, location).made_pages
-
-
 def _people_made_before(
     raw: RawFile,
     index: EntityIndex,
@@ -1094,9 +1083,9 @@ def _people_made_before(
 ) -> list[WikiEntity]:
     """The people whose pages earlier runs made from *raw*. For this run these pages are there
     already, in the wiki or, out of the index, in a private place."""
-    if not correspondent_may_be_open(raw, store, location):
-        return []
     progress = progress_of(raw, store, location)
+    if not progress.made_pages:
+        return []
     dest = destination_for_new_entity(
         WikiEntity(uid="", type=PERSON_TYPE, name=""), config, knowledge_store
     )
@@ -1217,10 +1206,20 @@ def record_correspondent_contact(
     if store is not None and identity_store is not None:
         before = _people_made_before(raw, index, store, location, identity_store, config)
         # So that the note is not taken for a dropped one.
-        result.handled_no_op |= correspondent_may_be_open(raw, store, location)
+        result.handled_no_op |= progress_of(raw, store, location).made_pages
         created_people = [*before, *created_people]
 
     masked = mask_contact_address(ref.address)
+
+    def nobody_made() -> None:
+        """Say that the address goes no further, and why (athenaeum#4588)."""
+        restricted = raw.note_guard is not None and raw.note_guard.restricted
+        log.info(
+            "  Correspondent address %s of %s is not recorded: no page of a person was made "
+            "from this note",
+            WITHHELD if restricted else masked,
+            raw.ref,
+        )
 
     def is_private(uid: str) -> bool:
         return page_is_private(identity_store, config, uid, index, location=location)
@@ -1260,6 +1259,8 @@ def record_correspondent_contact(
             ask(question, "the writer of the note may not read contact details")
         elif created_people:
             escalations.append(question)
+        else:
+            nobody_made()
         return
 
     resolved_page: Path | None = None
@@ -1319,6 +1320,7 @@ def record_correspondent_contact(
                 "recorded (issue athenaeum#2209)."
             )
         else:
+            nobody_made()
             return
         ask(
             EscalationItem(

@@ -212,7 +212,7 @@ from athenaeum.structured_upsert import (
     STATUS_REFUSED,
     tier0_structured_upsert,
 )
-from athenaeum.tier0_marks import correspondent_may_be_open, record_correspondent_contact
+from athenaeum.tier0_marks import record_correspondent_contact
 from athenaeum.tiers import (
     PREAMBLE_ONLY_WHY,
     TIER2_ADDRESS_RESOLVED_MARKER,
@@ -2494,9 +2494,8 @@ def process_batch_run(
             log.warning("  %s; the note stays in raw/", exc)
             st.failed = True
             continue
-        if not st.actions and not correspondent_may_be_open(
-            st.raw, wiki_res.store, wiki_res.location
-        ):
+        # The address of a sender is recorded, asked about or logged below (athenaeum#4588).
+        if not st.actions and not correspondent_from_raw(st.raw).address:
             log.info("  No actions needed for %s", st.raw.ref)
             st.done = True
 

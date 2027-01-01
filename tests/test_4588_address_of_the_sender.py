@@ -17,7 +17,7 @@ from athenaeum import tier0_marks
 from athenaeum.models import parse_frontmatter
 from athenaeum.note_progress import NoteProgress
 from athenaeum.stuck_ledger import load_stuck_ledger
-from tests.privacy_support import compile_store, opened
+from tests.privacy_support import compile_store, opened, page
 from tests.test_note_rights import V, _ask, _listed, _note, _Reader, _serve, _store
 
 NEO = "neo@far.example.com"
@@ -248,3 +248,48 @@ def test_a_person_in_a_private_place_keeps_the_address_and_the_secret(
     queue = root / "wiki" / "_pending_questions.md"
     public = queue.read_text() if queue.exists() else ""
     assert not [word for word in ("Neo", NEO, "boat") if word in public]
+
+
+def _said(caplog: pytest.LogCaptureFixture) -> list[str]:
+    lines = [record.getMessage() for record in caplog.records]
+    return [line for line in lines if "orrespondent address n***@far.example.com" in line]
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("remote", [False, True], ids=["owner", "remote"])
+@pytest.mark.parametrize("case", ["page was there", "nobody found", "edited", "folded"])
+def test_an_address_that_is_left_out_is_logged(
+    tmp_path: Path, batch: bool, remote: bool, case: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nothing says that the person is somebody this note made, so the address is not recorded."""
+    root = _start(tmp_path, remote=remote)
+    other = root / "wiki" / "bbbb9999-neo-newcomer.md"
+    if case == "page was there":
+        other.write_text(page("bbbb9999", "person", "Neo Newcomer"))
+    elif case != "nobody found":
+        stop = "_correspondent_question" if remote else "resolve_correspondent_page"
+        _run(root, batch, stop=stop)
+        [note], [made] = _raws(root), _pages_called_neo(root)
+        if case == "edited":
+            note.write_text(note.read_text() + "\nMore about the boat.\n")
+        else:
+            uid = made.name.split("-")[0]
+            other.write_text(made.read_text().replace(uid, "bbbb9999"))
+            made.unlink()
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        _run(root, batch, [] if case == "nobody found" else None)
+    [line] = _said(caplog)
+    assert "not recorded" in line and "no page of a person was made from this note" in line
+    assert NEO not in caplog.text
+    assert _records(root) == [] and _raws(root) == []
+
+
+@TRANSPORTS
+def test_nothing_is_logged_about_an_address_that_has_its_owner(
+    tmp_path: Path, batch: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _start(tmp_path, address=V)
+    with caplog.at_level("INFO"):
+        _run(root, batch, [])
+    assert "no page of a person was made from this note" not in caplog.text

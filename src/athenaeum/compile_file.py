@@ -28,6 +28,7 @@ from athenaeum.compile_io import path_exists, read_text, require_given, write_pa
 from athenaeum.compile_routing import (
     PERSON_ENTITY_TYPE,
     classify_route,
+    correspondent_from_raw,
     resolved_correspondent_uid,
     route_question,
 )
@@ -113,11 +114,7 @@ from athenaeum.structured_upsert import STATUS_APPLIED as STRUCTURED_UPSERT_APPL
 from athenaeum.structured_upsert import STATUS_REFUSED as STRUCTURED_UPSERT_REFUSED
 from athenaeum.structured_upsert import tier0_structured_upsert
 from athenaeum.stuck_ledger import PRIVATE_PAGE_EXISTS, PRIVATE_STORE_AWAY
-from athenaeum.tier0_marks import (
-    correspondent_may_be_open,
-    record_correspondent_contact,
-    tier0_marks,
-)
+from athenaeum.tier0_marks import record_correspondent_contact, tier0_marks
 from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
@@ -1700,7 +1697,7 @@ def process_one(
             if (
                 address_escalations
                 or incoming_handles
-                or correspondent_may_be_open(raw, _wres.store, _wres.location)
+                or correspondent_from_raw(raw).address
             ):
                 # Issue athenaeum#1126: the raw file is unlinked after this run
                 # regardless of outcome (below, on the write path) — if the ONLY
