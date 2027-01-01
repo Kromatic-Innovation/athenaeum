@@ -1013,6 +1013,11 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 "exit_code": 0,
                 "trigger": trigger_reason,
             }
+            closed = queue_file.problem_beside(
+                knowledge_root / "wiki" / queue_file.QUESTIONS_FILE
+            )
+            if closed is not None:
+                noop_summary["queue_unreadable"] = str(closed)
             if trigger_reason == "quiesced" and quiesce_state is not None:
                 from athenaeum.clock import now_iso
 
@@ -1269,7 +1274,7 @@ def _evaluate_ingest_trigger(
     from athenaeum import batch_state
     from athenaeum.batch import orphaned_refs
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
-    from athenaeum.intake_waiting import held_raw_refs
+    from athenaeum.intake_waiting import batches_for_queue, held_raw_refs, read_set_aside
     from athenaeum.librarian import REASONING_TRIGGER_STAMP_NAME, _load_timestamp_stamp
     from athenaeum.quiesce import read_quiesce_state
     from athenaeum.reasoning_triggers import TriggerDecision, evaluate_triggers
@@ -1318,7 +1323,16 @@ def _evaluate_ingest_trigger(
     # athenaeum#4222: a finished wait fires, or it would last until the next
     # interval. A file already back in a batch is that batch's to poll.
     idle = not decision.fired and decision.reason == "none"
-    if idle and due - set(held):
+    # athenaeum#4534: so does the repair of the queue that a correction batch waited for.
+    batches = [
+        rel
+        for rel in (batches_for_queue(read_set_aside(stamp_path.parent)) if idle else ())
+        if storage.local.probe(knowledge_dir / rel).exists
+    ]
+    questions = knowledge_dir / "wiki" / queue_file.QUESTIONS_FILE
+    if idle and (
+        due - set(held) or (batches and queue_file.problem_beside(questions) is None)
+    ):
         decision = TriggerDecision(fired=True, reason="retry-due")
     elif idle and _batch_poll_due(config):
         decision = TriggerDecision(fired=True, reason="batch-poll")

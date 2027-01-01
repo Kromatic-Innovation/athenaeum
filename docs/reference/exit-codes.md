@@ -368,7 +368,7 @@ when they are tried again: `Nothing compiled: 2 raw file(s) found, all on hold.
 
 The queue is four files in `wiki/`: `_pending_questions.md`, `_pending_merges.md` and the
 archive of each. When one of them is not UTF-8 text, may not be read, or
-is a folder or a link out of `wiki/`, the run logs `librarian-queue-unreadable` with the file and the line, and exits `1` at its end
+is a folder, the run logs `librarian-queue-unreadable` with the file and the line, and exits `1` at its end
 (athenaeum#4534). Until the file is repaired:
 
 - no question is asked, no answer is applied and nothing is archived; the four files keep their
@@ -376,9 +376,15 @@ is a folder or a link out of `wiki/`, the run logs `librarian-queue-unreadable` 
 - a note that raises a question stays in `raw/`, and so does one that names its correspondent,
   because its compile may ask whose address that is. No page is written from it, and later runs do
   not ask a model about it. The first run after the repair takes it;
-- every other note is compiled as usual. `athenaeum ingest` records it as taken and, when the queue
-  is the only reason for exit code `1`, has `queue_unreadable` in its summary. Later calls with
-  nothing else to take do no run and exit `0`.
+- a correction batch with a question to ask stays in `raw/` too. `athenaeum ingest` counts it in
+  `set_aside` as `decision-queue`, and its first call after the repair takes it;
+- every other note is compiled as usual, and `athenaeum ingest` records it as taken. Later calls
+  with nothing else to take do no run and exit `0`. The summary of `athenaeum ingest` and
+  `athenaeum session-end` has `queue_unreadable` all the while, and the session-start hook says it
+  in one line.
+
+A queue file that is a link out of `wiki/` closes the queue as well, also when nothing is at the
+other end.
 
 A run that is cut short still exits `75` or `3`, as without this fault.
 

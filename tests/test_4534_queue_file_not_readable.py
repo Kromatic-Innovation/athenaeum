@@ -16,7 +16,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import batch_state, embedding, librarian, queue_file, retire
+from athenaeum import batch_state, claude_code_adapter, embedding, librarian, queue_file, retire
 from athenaeum.answers import parse_pending_questions, parse_pending_questions_text
 from athenaeum.batch import process_batch_run
 from athenaeum.cli import main
@@ -654,35 +654,42 @@ def test_a_partial_run_stays_a_partial_run(
     assert _compile(root, monkeypatch, False)[0] == librarian.EXIT_GRACEFUL_PARTIAL
 
 
-def test_a_queue_repaired_during_the_corrections_gets_no_question_twice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _corrections_root(tmp_path: Path) -> Path:
     root = _seed_root(tmp_path, "k", [])
     (root / "athenaeum.yaml").write_text(json.dumps(CORRECTIONS))
     (root / "wiki" / "person-a.md").write_text(
         "---\nuid: person-a\ntype: person\nname: Ada Okonvar\ncurrent_title: CTO\n"
         "field_sources:\n  current_title: 'api:apollo'\n---\n\nBody.\n"
     )
+    return root
+
+
+def _batch(root: Path, stem: str) -> Path:
+    envelope = {
+        "record": "batch",
+        "schema_version": 1,
+        "submitter": "vendor",
+        "batch_id": stem,
+        "created_at": "2026-08-06T03:00:00Z",
+    }
+    path = root / "raw" / "vendor" / f"{stem}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(envelope) + "\n" + _correction("person-a", "current_title", "CEO") + "\n"
+    )
+    return path
+
+
+def test_a_queue_repaired_during_the_corrections_gets_no_question_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _corrections_root(tmp_path)
     queue = root / "wiki" / QUESTIONS
 
-    def batch(stem: str) -> None:
-        envelope = {
-            "record": "batch",
-            "schema_version": 1,
-            "submitter": "vendor",
-            "batch_id": stem,
-            "created_at": "2026-08-06T03:00:00Z",
-        }
-        path = root / "raw" / "vendor" / f"{stem}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(envelope) + "\n" + _correction("person-a", "current_title", "CEO") + "\n"
-        )
-
-    batch("20260806T030000Z-1a2b3c4d")
+    _batch(root, "20260806T030000Z-1a2b3c4d")
     assert _compile(root, monkeypatch, False)[0] == 0
     good = queue.read_bytes()
-    batch("20260808T030000Z-1a2b3c4f")
+    _batch(root, "20260808T030000Z-1a2b3c4f")
     queue.write_bytes(good + b"\xff")
     phase = librarian.run_correction_phase
 
@@ -696,6 +703,68 @@ def test_a_queue_repaired_during_the_corrections_gets_no_question_twice(
     assert len(parse_pending_questions(queue)) == 1
 
 
+@pytest.mark.parametrize("tick", [(), ("--if-triggered",)])
+def test_a_correction_batch_is_taken_by_the_first_ingest_after_the_repair(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tick: tuple[str, ...]
+) -> None:
+    root = _corrections_root(tmp_path)
+    path = _batch(root, "20260806T030000Z-1a2b3c4d")
+    _damage(root, QUESTIONS, "byte-in-an-answer")
+
+    assert _ingest(root, tmp_path, capsys)[0] == 1
+    for _ in range(2):
+        code, waits, _err = _ingest(root, tmp_path, capsys)
+        assert (code, waits["noop"], waits["set_aside"]) == (0, True, {"decision-queue": 1})
+        code, idle, _err = _ingest(root, tmp_path, capsys, "--if-triggered")
+        assert (code, idle["noop"]) == (0, True)
+    assert path.exists()
+
+    (root / "wiki" / QUESTIONS).write_bytes(_REPAIRED)
+    code, taken, _err = _ingest(root, tmp_path, capsys, *tick)
+    assert (code, taken["noop"], taken.get("set_aside")) == (0, False, None)
+    assert not path.exists()
+    asked = [q.entity for q in parse_pending_questions(root / "wiki" / QUESTIONS)]
+    assert asked.count("Ada Okonvar") == 1
+    assert _ingest(root, tmp_path, capsys, *tick)[1]["noop"]
+
+
+def test_an_ingest_with_nothing_to_do_still_says_that_the_queue_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _root(tmp_path)
+    _damage(root, QUESTIONS, "byte-in-an-answer")
+    _answering(monkeypatch)
+    _ingest(root, tmp_path, capsys, "--if-triggered")
+
+    for args in ([], ["--if-triggered"]):
+        code, said, _err = _ingest(root, tmp_path, capsys, *args)
+        assert (code, said["noop"]) == (0, True)
+        assert f"{QUESTIONS}, line 9" in said["queue_unreadable"]
+    where = ["--path", str(root), "--cache-dir", str(tmp_path / "cache")]
+    assert main(["session-end", *where]) == 0
+    ended = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert f"{QUESTIONS}, line 9" in ended["ingest"]["queue_unreadable"]
+
+    (root / "wiki" / QUESTIONS).write_bytes(_REPAIRED)
+    assert "queue_unreadable" not in _ingest(root, tmp_path, capsys)[1]
+
+
+def test_a_session_start_says_that_the_queue_is_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _root(tmp_path)
+    data = _damage(root, QUESTIONS, "byte-in-an-answer")
+
+    claude_code_adapter._run_session_start(tmp_path / "cache", _store_over(root))
+
+    said = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert f"wiki/{QUESTIONS}, line 9, cannot be read" in said
+    assert "`athenaeum doctor`" in said
+    assert "\n" not in said and str(root) not in said
+    for line in data.decode("utf-8", "replace").splitlines():
+        assert len(line) < 8 or line not in said
+
+
 _ADVICE = {
     "byte-in-an-answer": "correct that line",
     "utf-16": "save it again as UTF-8",
@@ -703,6 +772,7 @@ _ADVICE = {
     "no-permission": "the right to read",
     "folder": "put the file itself there",
     "link-out": "put the file itself there",
+    "dangling-link-out": "put the file itself there",
 }
 
 
@@ -714,8 +784,9 @@ def test_doctor_names_every_file_what_to_do_and_how_many_notes_wait(
     path = root / "wiki" / QUESTIONS
     if how == "folder":
         path.mkdir()
-    elif how == "link-out":
-        (tmp_path / "elsewhere.md").write_text(_QUESTION)
+    elif how.endswith("link-out"):
+        if not how.startswith("dangling"):
+            (tmp_path / "elsewhere.md").write_text(_QUESTION)
         path.symlink_to(tmp_path / "elsewhere.md")
     else:
         _damage(root, QUESTIONS, how)

@@ -209,6 +209,7 @@ from athenaeum.intake_waiting import (
     OWNER_ENTITY,
     OWNER_STORE_INTAKE,
     POLICY_EXCLUDED,
+    batches_for_queue,
     classify_waiting,
     held_raw_refs,
     never_claimable_auto_memory,
@@ -2572,6 +2573,8 @@ class RunContext:
     queue_unreadable: str | None = None
     #: The refs of the notes that could not ask their question for it.
     waiting_for_queue: set[str] = field(default_factory=set)
+    #: Correction batches with a question to ask, carried over for the same reason.
+    batches_for_queue: set[Path] = field(default_factory=set)
     # Issue athenaeum#1135: the entity phase's own exit-reason token, mirroring the
     # ``reason=`` field it writes into ``ctx.run_profile`` (see
     # ``_run_entity_tier_phase``) -- stored here (rather than only inline in
@@ -6059,6 +6062,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         # are "the existing human-decision surface" the design doc names,
         # and share the same correction_id dedup + §10.2 rate cap below.
         if closed or _queue_closed(ctx):
+            ctx.batches_for_queue.add(outcome.path)
             return False  # athenaeum#4534: not recorded, so the batch is carried over
         if result.correction_id in open_ids:
             return True  # already open -- dedup (§8/§10.2), still "recorded"
@@ -6230,6 +6234,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
         f"api_calls moved from {_corrections_calls_before} to {ctx.usage.api_calls}"
     )
     ctx.corrections_summary = summary
+    if ctx.out_run_stats is not None:
+        ctx.out_run_stats["batches_for_queue"] = sorted(ctx.batches_for_queue)
     if cap_hits:
         (submitter, field_name), count = max(cap_hits.items(), key=lambda kv: kv[1])
         log.warning(
@@ -12397,6 +12403,8 @@ class IngestResult:
     #: athenaeum#4534: the file of the decision queue that could not be read, when that is
     #: the only reason for exit code 1. Every file the run could take is done.
     without_queue: str | None = None
+    #: athenaeum#4534: the same, whatever the exit code, as it was when the call began.
+    queue_unreadable: str | None = None
 
     def summary(self) -> dict[str, object]:
         """One-line JSON-serializable summary (counts + duration)."""
@@ -12417,8 +12425,8 @@ class IngestResult:
             data["waiting"] = dict(self.waiting)
         if self.set_aside:
             data["set_aside"] = dict(self.set_aside)
-        if self.without_queue is not None:
-            data["queue_unreadable"] = self.without_queue
+        if (problem := self.without_queue or self.queue_unreadable) is not None:
+            data["queue_unreadable"] = problem
         if self.phase_durations is not None:
             data["phase_durations"] = {k: dict(v) for k, v in self.phase_durations.items()}
         return data
@@ -13470,6 +13478,16 @@ def ingest(
             del pending[rel]
             found_aside[rel] = POLICY_EXCLUDED
             excluded[rel] = key
+    # athenaeum#4534: a correction batch is no ``*.md`` and so not in the snapshot. One that
+    # an earlier run carried over for want of the queue is work once that can be read.
+    queue_problem = queue_file.problem_beside(_wiki_root / queue_file.QUESTIONS_FILE)
+    closed_by = None if queue_problem is None else str(queue_problem)
+    queue_batches = [
+        rel for rel in batches_for_queue(reported) if path_exists(knowledge_root / rel)
+    ]
+    batches_due = [] if closed_by else queue_batches
+    if closed_by:
+        found_aside.update(dict.fromkeys(queue_batches, HELD_QUEUE))
     set_aside = _merge_set_aside(
         reported, found_aside, present=before_all, classified=located
     )
@@ -13480,6 +13498,7 @@ def ingest(
     added = [k for k in added if k in pending]
     changed = [k for k in changed if k in pending]
     new_or_changed = len(added) + len(changed) + (len(jsonl) if session is None else 0)
+    new_or_changed += len(batches_due)
 
     def _counts(values: Iterable[str]) -> dict[str, int] | None:
         return dict(sorted(Counter(values).items())) or None
@@ -13502,6 +13521,7 @@ def ingest(
                 [*pending.values(), *([OWNER_ENTITY] * len(jsonl if session is None else []))]
             ),
             set_aside=_counts(set_aside.values()),
+            queue_unreadable=closed_by,
         )
 
     # Incremental fast no-op: a prior stamp exists and nothing is new/changed.
@@ -13543,6 +13563,7 @@ def ingest(
             duration_ms=int((time.monotonic() - start) * 1000),
             session=session,
             set_aside=_counts(set_aside.values()),
+            queue_unreadable=closed_by,
         )
 
     # Issue athenaeum#370 PR2: thread the auto-memory delta into ``run`` so the cluster +
@@ -13674,10 +13695,22 @@ def ingest(
     clean = exit_code == 0 or without_queue is not None
     recorded = not dry_run and (clean or exit_code == EXIT_GRACEFUL_PARTIAL)
     if recorded:
-        set_aside = {**set_aside, **aside}
+        kept = [resolved_path(p) for p in run_stats.get("batches_for_queue") or ()]
+        if exit_code == EXIT_GRACEFUL_PARTIAL:  # it may have ended before it took them
+            kept += [resolved_path(knowledge_root / rel) for rel in queue_batches]
+        base = resolved_path(knowledge_root)
+        waits = {
+            p.relative_to(base).as_posix(): HELD_QUEUE
+            for p in kept
+            if p.is_relative_to(base) and path_exists(p)
+        }
+        set_aside = {k: v for k, v in set_aside.items() if k not in queue_batches}
+        set_aside = {**set_aside, **aside, **waits}
     else:
         new_or_changed += sum(1 for r in found_aside if reported.get(r) != found_aside[r])
-        set_aside = {k: v for k, v in reported.items() if k in before_all}
+        set_aside = {
+            k: v for k, v in reported.items() if k in before_all or k in queue_batches
+        }
     # One file, one place: what this run set aside is not also new or changed.
     new_or_changed -= sum(1 for r in aside if r in added or r in changed) if recorded else 0
     still = [
@@ -13773,6 +13806,7 @@ def ingest(
         takeable=takeable,
         poll_only=poll_only,
         without_queue=without_queue,
+        queue_unreadable=closed_by,
     )
 
 

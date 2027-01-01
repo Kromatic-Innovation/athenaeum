@@ -147,6 +147,12 @@ def read_set_aside(cache_dir: Path) -> dict[str, str]:
     return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
 
 
+def batches_for_queue(rows: Mapping[str, str]) -> list[str]:
+    """The correction batches among the set-aside *rows* that wait for the decision queue
+    (athenaeum#4534). A note is in there too when it waits, but only as ``*.md``."""
+    return [rel for rel, why in rows.items() if why == HELD_QUEUE and rel.endswith(".jsonl")]
+
+
 def set_aside_summary(cache_dir: Path) -> tuple[dict[str, int], str]:
     """``({reason: count}, where the names are)`` for the ingest stamp's set-aside
     files; the counts are empty when there are none."""

@@ -30,6 +30,7 @@ __all__ = [
     "decode",
     "note_waits",
     "problem",
+    "closed_notice",
     "problem_beside",
     "problems_beside",
     "read_from",
@@ -178,6 +179,16 @@ def problems_beside(path: Path) -> list[QueueUnreadable]:
 def problem_beside(path: Path) -> QueueUnreadable | None:
     """The first of :func:`problems_beside`."""
     return next(iter(problems_beside(path)), None)
+
+
+def closed_notice(path: Path) -> str:
+    """One line for the owner when :func:`problem_beside` finds something, else ``""``."""
+    if (found := problem_beside(path)) is None:
+        return ""
+    return (
+        f"The decision queue is closed: wiki/{found}. Until it is repaired no question is asked "
+        "and no answer applied; `athenaeum doctor` says what to do"
+    )
 
 
 def require(path: Path) -> None:
