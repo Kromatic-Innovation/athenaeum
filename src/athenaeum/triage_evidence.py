@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answers import AGENT_RAISED
 from athenaeum.comparator_answers import pair_ids
 from athenaeum.contact_patterns import (
@@ -307,7 +307,7 @@ class _Pages:
 def _proposals(store: StorageFacade) -> list[PendingMerge]:
     """The merge proposals in the queue of *store*."""
     try:
-        text = store.queue.read("_pending_merges.md").decode("utf-8")
+        text = queue_file.read_from(store.queue, "_pending_merges.md") or ""
     except storage.AccessDenied:
         raise
     except _UNREADABLE:

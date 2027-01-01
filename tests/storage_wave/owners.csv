@@ -205,6 +205,9 @@ wa2-models,tests/test_4511_first_name_mentions.py
 wa2-models,tests/test_4511_hint_consult.py
 wl1-wl3-librarian,tests/test_4511_namesake_note.py
 wb03-pii-attribution,tests/test_4513_resumed_hint.py
+wb16-search-index,tests/test_4534_acknowledgements.py
+wb05-mcp-memory,tests/test_4534_queue_file_not_readable.py
+wx-shared,tests/test_4534_unreadable_file_commit.py
 wx-shared,tests/test_4559_environ_in_asserts.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py

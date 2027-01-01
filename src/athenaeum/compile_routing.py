@@ -73,10 +73,15 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import queue_file
+from athenaeum.correspondent import (  # noqa: F401  (the key is imported from here too)
+    CORRESPONDENT_EMAIL_KEY,
+    CorrespondentRef,
+    correspondent_from_raw,
+)
 from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.note_rights import KEPT_WHERE, NOT_LOOKED_UP, SEEN_AFTERWARDS, rights_of
 from athenaeum.storage import BackendKeyError, local, read_file
@@ -86,26 +91,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
-
-#: Raw-intake frontmatter key naming the correspondent a conversation-summary
-#: note is about. This is the PRODUCER's key, not one invented here:
-#: voltaire's shipped conversation-intake writer (``src/conversation-intake.ts``,
-#: athenaeum#859's agreed submission shape) emits ``correspondent_email`` --
-#: already trimmed and lowercased -- on the prose half of every triaged
-#: conversation, alongside the ``.jsonl`` correction batch that targets the
-#: same address as ``{"type": "person", "handle": {"email": ...}}``.
-#:
-#: Deliberately NOT a :data:`~athenaeum.registry.SOURCE_HANDLE_KEYS` member
-#: and never written to a wiki page: the address's only home is the excluded
-#: contacts surface (athenaeum#427/#437). See
-#: :data:`athenaeum.corrections_registry.EMAIL_HANDLE_KEY` for the same argument on the
-#: correction-target side.
-CORRESPONDENT_EMAIL_KEY = "correspondent_email"
-
-#: Companion display-name key from the same producer, optional on its side.
-#: Used ONLY to disambiguate which of several created person pages is the
-#: correspondent (issue athenaeum#1948) -- never written anywhere.
-CORRESPONDENT_NAME_KEY = "correspondent_name"
 
 #: The entity type a correspondent's address may be recorded against, and the
 #: only type a routing divergence is reported for. An email address identifies
@@ -120,57 +105,6 @@ PERSON_ENTITY_TYPE = "person"
 #: distinction is the correspondent's own page having been written or not.
 DIVERGENCE_PREVENTED = "prevented"
 DIVERGENCE_LOGGED = "logged"
-
-
-@dataclass(frozen=True)
-class CorrespondentRef:
-    """What a raw note's own frontmatter says about its correspondent.
-
-    All three fields empty for the overwhelming majority of raw files, which
-    name no correspondent at all -- so this is never an error path, and
-    :attr:`address` being empty is the signal to do nothing.
-    """
-
-    address: str = ""
-    display_name: str = ""
-    observed_at: str = ""
-
-
-def correspondent_from_raw(raw: "RawFile | None") -> CorrespondentRef:
-    """Read :data:`CORRESPONDENT_EMAIL_KEY` and friends off *raw*'s frontmatter.
-
-    One parse for all three fields. Neither call can raise at a Tier-3 write
-    boundary: ``RawFile.content`` is already cached by then (both transports
-    parse it at the top of the file's own processing), and
-    ``parse_frontmatter`` is itself fail-open on malformed YAML -- so a note
-    whose frontmatter cannot be read yields blanks rather than an exception,
-    same as every other frontmatter reader on this path.
-
-    ``observed_at`` falls back to the raw file's own timestamp, then to today.
-    The producer always writes ``observed_at`` (the RFC-3339 instant of the
-    most recent contact in the cycle), so the first branch is the real one;
-    the fallbacks exist so a hand-authored note still records a usable date
-    rather than an empty string, which would read back as an unknown
-    observation time.
-    """
-    if raw is None:
-        return CorrespondentRef()
-    meta, _ = parse_frontmatter(raw.content)
-    if not isinstance(meta, dict):
-        meta = {}
-
-    def _scalar(key: str) -> str:
-        value = meta.get(key)
-        if isinstance(value, str):
-            return value.strip()
-        return str(value).strip() if value is not None else ""
-
-    observed_at = _scalar("observed_at") or raw.timestamp or date.today().isoformat()
-    return CorrespondentRef(
-        address=_scalar(CORRESPONDENT_EMAIL_KEY),
-        display_name=_scalar(CORRESPONDENT_NAME_KEY),
-        observed_at=observed_at,
-    )
 
 
 def resolve_correspondent_page(
@@ -438,7 +372,10 @@ def classify_route(
         range(len(pending_updates)) if admitted is None else frozenset(admitted)
     )
     if raw is not None and not rights_of(raw).may_read():
-        return _route_by_name(correspondent_from_raw(raw), pending_updates, will_write)
+        by_name = _route_by_name(correspondent_from_raw(raw), pending_updates, will_write)
+        if by_name.asks or by_name.prevented:
+            queue_file.require_to_ask(raw.ref)
+        return by_name
     if not str(correspondent_uid).strip():
         return RouteVerdict()
     wanted = str(correspondent_uid).strip()
@@ -489,6 +426,8 @@ def classify_route(
                 f"{wanted!r} and whose correspondent page received no write at "
                 "all -- the athenaeum#1949 misroute shape"
             )
+    if prevented:  # the caller asks the owner about it, before it writes a page
+        queue_file.require_to_ask(None if raw is None else raw.ref)
     return RouteVerdict(
         correspondent_uid=wanted,
         prevented=tuple(prevented),

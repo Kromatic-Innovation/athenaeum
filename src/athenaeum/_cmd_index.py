@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -1013,6 +1013,11 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 "exit_code": 0,
                 "trigger": trigger_reason,
             }
+            closed = queue_file.problem_beside(
+                knowledge_root / "wiki" / queue_file.QUESTIONS_FILE
+            )
+            if closed is not None:
+                noop_summary["queue_unreadable"] = str(closed)
             if trigger_reason == "quiesced" and quiesce_state is not None:
                 from athenaeum.clock import now_iso
 
@@ -1211,8 +1216,13 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             # athenaeum#4242: a tick for answers alone is not a reasoning run.
             and trigger_reason != "answers"
             and not result.poll_only
-            and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL)
-            and (result.did_work or not result.takeable)
+            and (
+                # athenaeum#4534: all but the decision queue is done, and another run
+                # before its repair would find nothing else to do.
+                result.without_queue is not None
+                or result.exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+                and (result.did_work or not result.takeable)
+            )
         ):
             _record_ingest_trigger_completion(args.cache_dir)
     print(json.dumps(summary))
@@ -1220,7 +1230,14 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         for row in result.file_outcomes:
             detail = f"  ({row['reason']})" if row.get("reason") else ""
             print(f"{row['outcome']:<20} {row['path']}{detail}", file=sys.stderr)
-    if not args.dry_run and result.exit_code == 0:
+    if result.without_queue is not None:
+        print(
+            f"ingest: exit 1 only because the decision queue cannot be read: "
+            f"wiki/{result.without_queue}. {result.compiled} file(s) compiled; a note with a "
+            "question to ask waits until the file is repaired.",
+            file=sys.stderr,
+        )
+    if not args.dry_run and (result.exit_code == 0 or result.without_queue is not None):
         _refresh_ingest_figures(args, cfg, started)
     return result.exit_code
 
@@ -1257,7 +1274,7 @@ def _evaluate_ingest_trigger(
     from athenaeum import batch_state
     from athenaeum.batch import orphaned_refs
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
-    from athenaeum.intake_waiting import held_raw_refs
+    from athenaeum.intake_waiting import batches_for_queue, held_raw_refs, read_set_aside
     from athenaeum.librarian import REASONING_TRIGGER_STAMP_NAME, _load_timestamp_stamp
     from athenaeum.quiesce import read_quiesce_state
     from athenaeum.reasoning_triggers import TriggerDecision, evaluate_triggers
@@ -1306,7 +1323,16 @@ def _evaluate_ingest_trigger(
     # athenaeum#4222: a finished wait fires, or it would last until the next
     # interval. A file already back in a batch is that batch's to poll.
     idle = not decision.fired and decision.reason == "none"
-    if idle and due - set(held):
+    # athenaeum#4534: so does the repair of the queue that a correction batch waited for.
+    batches = [
+        rel
+        for rel in (batches_for_queue(read_set_aside(stamp_path.parent)) if idle else ())
+        if storage.local.probe(knowledge_dir / rel).exists
+    ]
+    questions = knowledge_dir / "wiki" / queue_file.QUESTIONS_FILE
+    if idle and (
+        due - set(held) or (batches and queue_file.problem_beside(questions) is None)
+    ):
         decision = TriggerDecision(fired=True, reason="retry-due")
     elif idle and _batch_poll_due(config):
         decision = TriggerDecision(fired=True, reason="batch-poll")
@@ -1388,7 +1414,8 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
 
     A tick with nothing new pays one stat of the pending-questions file and one
     listing of ``raw/answers/``; no file is read unless one of those changed. A
-    failed pass is tried again after a wait that grows.
+    failed pass is tried again after a wait that grows. While a file of the queue cannot be
+    read there is nothing to apply (athenaeum#4534), and nothing is marked as seen.
     """
     from datetime import datetime, timedelta, timezone
 
@@ -1405,7 +1432,13 @@ def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
     if str(stamp.get("next_try", "")) > now_iso():
         return _Answers(digest, False, False, False, names, stamp)
     current = stamp.get("rules") == _ANSWER_PASS_RULES
-    if current and stamp.get("digest") == digest:
+    unchanged = current and stamp.get("digest") == digest
+    if (stamp.get("present") or not unchanged) and (
+        closed := queue_file.problem_beside(pending_path)
+    ):
+        logging.getLogger(__name__).warning("no answer is applied: wiki/%s", closed)
+        return _Answers(digest, False, False, False, names, stamp)
+    if unchanged:
         present, waiting = bool(stamp.get("present")), False
     else:
         blocks = {

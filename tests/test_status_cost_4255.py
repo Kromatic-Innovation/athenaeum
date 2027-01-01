@@ -294,6 +294,7 @@ def test_ingest_measures_only_when_the_figures_are_a_day_old(
         poll_only=False,
         did_work=False,
         takeable=False,
+        without_queue=None,
         summary=lambda: {"command": "ingest"},
     )
     monkeypatch.setattr(librarian, "ingest", lambda *a, **k: done)
@@ -341,6 +342,7 @@ def _ticks(kb: Path, monkeypatch: pytest.MonkeyPatch, order: list[str] | None = 
         poll_only=False,
         did_work=False,
         takeable=False,
+        without_queue=None,
         summary=lambda: {"command": "ingest"},
     )
 

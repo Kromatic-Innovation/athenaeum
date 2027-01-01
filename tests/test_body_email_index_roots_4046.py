@@ -160,6 +160,7 @@ def _upgraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         poll_only=False,
         did_work=False,
         takeable=False,
+        without_queue=None,
         summary=lambda: {"command": "ingest"},
     )
     monkeypatch.setattr(librarian, "ingest", lambda *a, **k: done)
