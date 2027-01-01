@@ -206,6 +206,7 @@ wa2-models,tests/test_4511_hint_consult.py
 wl1-wl3-librarian,tests/test_4511_namesake_note.py
 wb03-pii-attribution,tests/test_4513_resumed_hint.py
 wl1-wl3-librarian,tests/test_4562_note_tried_again.py
+wl1-wl3-librarian,tests/test_4573_two_updates_of_one_page.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py

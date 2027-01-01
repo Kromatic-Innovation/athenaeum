@@ -242,9 +242,11 @@ from athenaeum.tiers import (
     partition_code_artifact_classifications,
     past_cap_updates,
     person_aliases,
+    put_update,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     stamp_merge_provenance,
+    text_so_far,
     tier1_programmatic_match,
     tier2_classify,
     tier2_reclassify_larger_budget,
@@ -2488,19 +2490,18 @@ def process_batch_run(
             st.done = True
 
     # --- Phase 2 assembly: creates + unique-target merges ---
-    # Group merges by target page uid: a page touched by exactly one merge
+    # Group merges by target page: a page touched by exactly one merge
     # this run can be batched (its body is stable until the result lands);
     # a page touched by 2+ merges keeps the synchronous path, serialized
-    # in intake order during finalization below.
-    merge_uid_counts: dict[str, int] = {}
+    # in intake order during finalization below. Two updates of one note are such a group.
+    merges_of: dict[Path | None, int] = {}
     for st in states:
         if st.failed or st.done or st.deferred or st.in_flight:
             continue
         for action in st.actions:
             if action.kind == "update" and action.existing_uid:
-                merge_uid_counts[action.existing_uid] = (
-                    merge_uid_counts.get(action.existing_uid, 0) + 1
-                )
+                target = index.page_for_update(action.existing_uid)
+                merges_of[target] = merges_of.get(target, 0) + 1
 
     t3_requests: list[BatchRequest] = []
     # Re-check the run budget per file before assembling its tier-3
@@ -2569,9 +2570,7 @@ def process_batch_run(
                             unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                         )
                         continue
-                    if not batch_write or merge_uid_counts.get(
-                        action.existing_uid, 0
-                    ) > 1:
+                    if not batch_write or merges_of.get(existing_path, 0) > 1:
                         # Issue athenaeum#1175: an unbatched ``write`` knob routes
                         # EVERY merge down the path same-page groups already
                         # take, so there is one synchronous merge
@@ -3115,6 +3114,9 @@ def process_batch_run(
                 msg = t3_results.get(cid)
                 if msg is None:
                     raise _BatchItemError(cid)
+                so_far = text_so_far(pending_updates, page_path)
+                if so_far is not None:  # sent by a version that batched both
+                    meta, existing_body = parse_frontmatter(so_far)
                 # Issue athenaeum#469: apply the batched patch-mode ops deterministically;
                 # a live full-echo fallback runs only when the patch response is
                 # unparseable, truncated, or fails to apply.
@@ -3183,10 +3185,13 @@ def process_batch_run(
                     escalations.append(esc)
                 if updated_body:
                     stamp_merge_provenance(meta, config=config)
-                    pending_updates.append(
-                        (page_path, render_frontmatter(meta) + "\n" + updated_body)
+                    put_update(
+                        pending_updates,
+                        updated_uids,
+                        page_path,
+                        render_frontmatter(meta) + "\n" + updated_body,
+                        action.existing_uid or "",
                     )
-                    updated_uids.append(action.existing_uid or "")
 
             if st.sync_merges or st.sync_creates:
                 sync_merges_started = True
@@ -3231,7 +3236,11 @@ def process_batch_run(
                 new_entities.append(new_entity)
             for action in st.sync_merges:
                 existing_path = index.page_for_update(action.existing_uid or "")
-                page_text = _read_page_text(existing_path) if existing_path else None
+                page_text = None
+                if existing_path is not None:
+                    page_text = text_so_far(pending_updates, existing_path)
+                    if page_text is None:
+                        page_text = _read_page_text(existing_path)
                 if existing_path is None or page_text is None:
                     # It was there when the batch was sent.
                     raise _PageGone(action.existing_uid or "")
@@ -3327,13 +3336,13 @@ def process_batch_run(
                     escalations.append(esc)
                 if updated_body:
                     stamp_merge_provenance(meta, config=config)
-                    pending_updates.append(
-                        (
-                            existing_path,
-                            render_frontmatter(meta) + "\n" + updated_body,
-                        )
+                    put_update(
+                        pending_updates,
+                        updated_uids,
+                        existing_path,
+                        render_frontmatter(meta) + "\n" + updated_body,
+                        action.existing_uid or "",
                     )
-                    updated_uids.append(action.existing_uid or "")
 
             # Issue athenaeum#1949: the same routing guard
             # `compile_file._apply_tier3_results` applies on the synchronous

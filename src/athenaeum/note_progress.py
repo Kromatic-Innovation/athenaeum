@@ -218,7 +218,8 @@ class NoteProgress:
     # -- pages ---------------------------------------------------------------
 
     def has_text(self, path: Path) -> bool:
-        """Whether every line an earlier run added to the page at *path* is on it now."""
+        """Whether every line an earlier run added to the page at *path* is on it now. A page
+        is written once, with every update the note has for it (athenaeum#4573)."""
         text = _read(path) if self._before else None
         added = self._before.get(self._page(path, text)) if text is not None else None
         return bool(added) and self._marks(_lines(text)).issuperset(added or ())

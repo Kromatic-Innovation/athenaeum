@@ -93,6 +93,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A note that failed after one of its pages was written, or whose run was killed there, added its text to that page again on each further run, batch and live. Its questions are now asked before its pages are written, and a new committed file, `wiki/_note_progress.json`, records as hashes which lines such a note added and which questions it asked, until its raw file is removed. It is a hint only: a page is left alone when all these lines are on it now (athenaeum#4562).
 - A question about a page that the same note is about to make says that the page did not exist yet (athenaeum#4562).
 - In a live run, a raw file that cannot be removed ends the work on that note only. The log names the file, and the other notes go on (athenaeum#4562).
+- When one note updated the same page twice, for example because the model returned it under its name and its alias, only the last update was kept. Each update now starts from what the one before made of the page, batch and live (athenaeum#4573).
+- A note that reaches its own call or time limit between two updates of one page leaves that page alone until it is tried again, instead of writing half of what it has for it (athenaeum#4573).
 
 ## [0.40.0] - 2026-12-31
 

@@ -55,7 +55,7 @@ import textwrap
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -63,7 +63,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
-    Iterable,
     Mapping,
     NamedTuple,
     Protocol,
@@ -9120,6 +9119,50 @@ def check_page_size_gate(
     return None
 
 
+def text_so_far(updates: Iterable[tuple[Path, str]], path: Path) -> str | None:
+    """The page at *path* as the *updates* of one note leave it, ``None`` when none is to it.
+
+    A note can update a page more than once. Each update starts from what the one before
+    made of the page, or the last would overwrite the others (athenaeum#4573).
+    """
+    return next((text for page, text in updates if page == path), None)
+
+
+def put_update(
+    updates: list[tuple[Path, str]], uids: list[str], path: Path, text: str, uid: str
+) -> None:
+    """Make *text* the note's update of the page at *path*: a page has one, for one write."""
+    for position, (page, _) in enumerate(updates):
+        if page == path:
+            updates[position] = (path, text)
+            return
+    updates.append((path, text))
+    uids.append(uid)
+
+
+def _without_unfinished(
+    updates: list[tuple[Path, str]],
+    uids: list[str],
+    left: Iterable[EntityAction],
+    index: EntityIndex,
+) -> tuple[list[tuple[Path, str]], list[str]]:
+    """*updates* and their *uids* without the pages an action in *left* would update too.
+
+    A page is written once with all a note has for it. Written with a part, it would get that
+    part again, or never the rest, when the note is tried again (athenaeum#4573).
+    """
+    open_pages = {index.page_for_update(a.existing_uid or "") for a in left if a.kind == "update"}
+    kept = [pair for pair in zip(updates, uids, strict=True) if pair[0][0] not in open_pages]
+    for page, _ in updates:
+        if page in open_pages:
+            log.warning(
+                "  Not written: %s. The note reached its limit before all it has for this page "
+                "was worked out, and stays to be tried again",
+                page.name,
+            )
+    return [update for update, _ in kept], [uid for _, uid in kept]
+
+
 def tier3_derive_actions(
     raw: RawFile,
     actions: list[EntityAction],
@@ -9244,7 +9287,7 @@ def tier3_derive_actions(
     updated_uids: list[str] = []
     escalations: list[EscalationItem] = []
 
-    for action in actions:
+    for position, action in enumerate(actions, start=1):
         # Issue athenaeum#663: name the failing action on the propagating exception so
         # the entity loop's stuck-file ledger and the run summary can identify
         # WHICH entity/kind failed (e.g. a large page that times out every
@@ -9306,7 +9349,11 @@ def tier3_derive_actions(
             elif action.kind == "update" and action.existing_uid:
                 existing_path = index.page_for_update(action.existing_uid)
 
-                text = None if existing_path is None else _read_page_text(existing_path)
+                text = None
+                if existing_path is not None:
+                    text = text_so_far(pending_updates, existing_path)
+                    if text is None:
+                        text = _read_page_text(existing_path)
                 if existing_path is None or text is None:
                     escalations.append(unwritten_update_escalation(action, raw.ref, raw.content))
                     continue
@@ -9392,13 +9439,13 @@ def tier3_derive_actions(
                     escalations.append(esc)
                 if updated_body:
                     stamp_merge_provenance(meta, config=config)
-                    pending_updates.append(
-                        (
-                            existing_path,
-                            render_frontmatter(meta) + "\n" + updated_body,
-                        )
+                    put_update(
+                        pending_updates,
+                        updated_uids,
+                        existing_path,
+                        render_frontmatter(meta) + "\n" + updated_body,
+                        action.existing_uid,
                     )
-                    updated_uids.append(action.existing_uid)
         except Exception as exc:
             setattr(exc, "athenaeum_failing_action", f"{action.kind}:{shown_name(action.name)}")
             raise
@@ -9413,6 +9460,9 @@ def tier3_derive_actions(
         if max_api_calls_for_file is not None and usage is not None:
             _calls_used_for_file = usage.api_calls - calls_before_file
             if _calls_used_for_file > max_api_calls_for_file:
+                pending_updates, updated_uids = _without_unfinished(
+                    pending_updates, updated_uids, actions[position:], index
+                )
                 raise RawFileOverBudgetError(
                     raw.ref,
                     bound="llm_calls",
@@ -9430,6 +9480,9 @@ def tier3_derive_actions(
         if max_runtime_for_file is not None and started_at_file is not None:
             _elapsed_for_file = time.monotonic() - started_at_file
             if _elapsed_for_file > max_runtime_for_file:
+                pending_updates, updated_uids = _without_unfinished(
+                    pending_updates, updated_uids, actions[position:], index
+                )
                 raise RawFileOverBudgetError(
                     raw.ref,
                     bound="wall_clock",
