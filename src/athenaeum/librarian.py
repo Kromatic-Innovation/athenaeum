@@ -1634,6 +1634,49 @@ def _stop_for_machine(ctx: "RunContext", refused: OSError, left: Sequence[Any]) 
         ctx.note_outcome(raw, "deferred", "machine-failure")
 
 
+def _row_not_written(
+    ctx: RunContext,
+    raw: RawFile,
+    exc: Exception,
+    stuck_ledger: dict[str, dict[str, Any]],
+    threshold: int,
+) -> OSError | None:
+    """A drop row of *raw* could not be written: that note failed, and the run goes on
+    (athenaeum#4581). It stays in ``raw/``, unless it was moved aside before its row.
+
+    Returns what the machine answers when the wiki folder takes no write either: then no
+    other note could be finished, and the caller ends the pass.
+    """
+    kind = type(exc).__name__
+    log_failure(log, raw)
+    ctx.failed_files.append(raw.ref)
+    ctx.note_outcome(raw, "failed", kind)
+    if not path_exists(raw.path):
+        log.error("  No drop row for %s (%s); the note was already moved aside", raw.ref, kind)
+        stuck_ledger.pop(raw.ref, None)
+    elif isinstance(exc, NotPlacedError):
+        record_unplaced(ctx, [raw], ledger=stuck_ledger)
+    else:
+        log.error("  No drop row for %s (%s); the note stays in raw/", raw.ref, kind)
+        if stuck_ledger_mod.is_machine_failure(exc):
+            crossed = record_machine_failure(
+                stuck_ledger, raw, exc, threshold=threshold, now=ctx.now
+            )
+        else:
+            crossed = record_stuck_failure(
+                stuck_ledger,
+                raw,
+                error=kind,
+                action=None,
+                threshold=threshold,
+                now=ctx.now,
+                error_detail=stuck_ledger_mod.error_detail(exc),
+            )
+        if crossed is not None:
+            surface_newly_stuck(ctx, raw, crossed)
+    return _wiki_refuses_write(ctx) if stuck_ledger_mod.is_machine_failure(exc) else None
+
+
 @contextlib.contextmanager
 def _writes_after_machine_stop(ctx: "RunContext", what: str) -> Iterator[None]:
     """Once the machine has stopped the pass, only log that *what* could not be written.
@@ -3039,7 +3082,11 @@ class RunContext:
             self.total_updated += updated
             self.total_escalated += escalated
             if not path_exists(raw.path):  # done with, and not kept for the next run
-                self.log_not_asked(raw)
+                try:
+                    self.log_not_asked(raw)
+                except Exception as exc:  # noqa: BLE001 -- logged (athenaeum#4581)
+                    log.error("  No drop row for %s (%s)", raw.ref, type(exc).__name__)
+                    self.failed_files.append(raw.ref)
 
         return _done
 
@@ -9172,17 +9219,27 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     except NotPlacedError as exc:
                                         log.warning("  %s; no ledger row", exc)
                                 if _ni_text is not None:
-                                    drops_mod.record_drop(
-                                        _drops_store,
-                                        raw_ref=_ni_ref,
-                                        content=_ni_text,
-                                        stage=drops_mod.DROP_STAGE_NEVER_INGEST,
-                                        reason=result.skipped[-1]
-                                        if result.skipped
-                                        else None,
-                                        run_id=run_id_var.get(),
-                                        now=ctx.now,
-                                    )
+                                    try:
+                                        drops_mod.record_drop(
+                                            _drops_store,
+                                            raw_ref=_ni_ref,
+                                            content=_ni_text,
+                                            stage=drops_mod.DROP_STAGE_NEVER_INGEST,
+                                            reason=result.skipped[-1]
+                                            if result.skipped
+                                            else None,
+                                            run_id=run_id_var.get(),
+                                            now=ctx.now,
+                                        )
+                                    except Exception as exc:  # noqa: BLE001 -- logged
+                                        ni_holdout_ledger.pop(raw.ref, None)
+                                        _refused = _row_not_written(
+                                            ctx, raw, exc, stuck_ledger, stuck_threshold
+                                        )
+                                        if _refused is not None:
+                                            _stop_for_machine(ctx, _refused, ctx.raw_files[i + 1 :])
+                                            break
+                                        continue
                                     ctx.total_drops += 1
                         elif not ctx.dry_run:
                             # Issue athenaeum#2609: this file created/updated
@@ -9263,7 +9320,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 ctx.note_outcome(raw, "failed", "NotPlacedError")
                                 record_unplaced(ctx, [raw], ledger=stuck_ledger)
                                 continue
-                            _delete_after_rows = _is_drop and ctx.drop_log_enabled
+                            # So is a note with a row for an item left out, or about a
+                            # request nobody was asked about (athenaeum#4581).
+                            _delete_after_rows = ctx.drop_log_enabled and bool(
+                                _is_drop or getattr(result, "relevance_drops", []) or raw.not_asked
+                            )
                             _edited = raw.changed_on_disk()
                             if _edited:
                                 log.warning(
@@ -9315,40 +9376,49 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 and getattr(result, "relevance_drops", [])
                             )
                             _ledger_content = ctx.drop_log_enabled
-                            if _ledger_content and not _rel_whole:
-                                for _rd in getattr(result, "relevance_drops", []):
+                            try:
+                                if _ledger_content and not _rel_whole:
+                                    for _rd in getattr(result, "relevance_drops", []):
+                                        drops_mod.record_drop(
+                                            _drops_store,
+                                            raw_ref=ledger_ref(_ledger_guard, raw.ref),
+                                            content=ledger_text(_ledger_guard, _rd.excerpt),
+                                            stage=drops_mod.DROP_STAGE_OTHER,
+                                            reason=_rd.reason,
+                                            run_id=run_id_var.get(),
+                                            now=ctx.now,
+                                        )
+                                        ctx.total_drops += 1
+                                if _is_drop and _ledger_content and not _edited:
+                                    _drop_stage = (
+                                        drops_mod.DROP_STAGE_OTHER
+                                        if result.skipped
+                                        else drops_mod.DROP_STAGE_CLASSIFY
+                                    )
+                                    _drop_reason = result.skipped[-1] if result.skipped else None
+                                    if _rel_whole:
+                                        _drop_stage = drops_mod.DROP_STAGE_OTHER
+                                        _drop_reason = result.relevance_drops[-1].reason
                                     drops_mod.record_drop(
                                         _drops_store,
                                         raw_ref=ledger_ref(_ledger_guard, raw.ref),
-                                        content=ledger_text(_ledger_guard, _rd.excerpt),
-                                        stage=drops_mod.DROP_STAGE_OTHER,
-                                        reason=_rd.reason,
+                                        content=ledger_text(_ledger_guard, raw.content),
+                                        stage=_drop_stage,
+                                        reason=_drop_reason,
                                         run_id=run_id_var.get(),
                                         now=ctx.now,
                                     )
                                     ctx.total_drops += 1
-                            if _is_drop and _ledger_content and not _edited:
-                                _drop_stage = (
-                                    drops_mod.DROP_STAGE_OTHER
-                                    if result.skipped
-                                    else drops_mod.DROP_STAGE_CLASSIFY
+                                if not _edited:
+                                    ctx.log_not_asked(raw)
+                            except Exception as exc:  # noqa: BLE001 -- logged
+                                _refused = _row_not_written(
+                                    ctx, raw, exc, stuck_ledger, stuck_threshold
                                 )
-                                _drop_reason = result.skipped[-1] if result.skipped else None
-                                if _rel_whole:
-                                    _drop_stage = drops_mod.DROP_STAGE_OTHER
-                                    _drop_reason = result.relevance_drops[-1].reason
-                                drops_mod.record_drop(
-                                    _drops_store,
-                                    raw_ref=ledger_ref(_ledger_guard, raw.ref),
-                                    content=ledger_text(_ledger_guard, raw.content),
-                                    stage=_drop_stage,
-                                    reason=_drop_reason,
-                                    run_id=run_id_var.get(),
-                                    now=ctx.now,
-                                )
-                                ctx.total_drops += 1
-                            if not _edited:
-                                ctx.log_not_asked(raw)
+                                if _refused is not None:
+                                    _stop_for_machine(ctx, _refused, ctx.raw_files[i + 1 :])
+                                    break
+                                continue
                             if _delete_after_rows:
                                 try:
                                     _remove_raw_with_undo(

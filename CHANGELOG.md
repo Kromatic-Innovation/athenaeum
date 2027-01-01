@@ -99,6 +99,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A note that gives the `uid` of a page and asks not to email somebody is now asked about in a live run as in a batch run, when the request could not be applied. Before, the live run used the note up and asked nothing (athenaeum#4589).
 - A batch run records the address of a note's sender in the contact record of the person it made, or asks, as a live run does. When a run stops after it made the page and before it recorded the address, the next run does it, batch and live. So it does when the address could not be written. When the note made no page of a person, the log says that the address, half masked, is not recorded (athenaeum#4588).
 - A note that names its sender waits in `raw/` in a batch run too while the decision queue cannot be read (athenaeum#4588).
+- A live run goes on when a row of the drop ledger cannot be written: only that note fails, stays in
+  `raw/` and is tried again, as in batch. The raw file of a note of which a part was left out is now
+  removed after its rows are written (athenaeum#4581).
 - A run on a large store is no longer slowed down by reading the settings. `athenaeum.yaml` is still
   read each time and refused when it is missing or empty, but the same text is parsed once, and the
   search for pages of a private type opens only pages that changed since the last run

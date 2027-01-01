@@ -212,6 +212,7 @@ wx-shared,tests/test_4559_environ_in_asserts.py
 wl1-wl3-librarian,tests/test_4562_note_tried_again.py
 wl1-wl3-librarian,tests/test_4573_two_updates_of_one_page.py
 wa2-models,tests/test_4588_address_of_the_sender.py
+wl1-wl3-librarian,tests/test_4581_drop_row_not_written.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
