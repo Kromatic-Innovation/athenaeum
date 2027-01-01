@@ -594,8 +594,9 @@ def test_a_merge_discards_an_address_stored_nowhere(
 
 
 @pytest.mark.parametrize("argv", [["scrub"], ["scrub", "x", "--all"]], ids=["neither", "both"])
-def test_scrub_wants_one_page_or_all(argv: list[str]) -> None:
-    assert main(["privacy", *argv]) == 2
+def test_scrub_wants_one_page_or_all(tmp_path: Path, argv: list[str]) -> None:
+    (tmp_path / "wiki").mkdir()
+    assert main(["privacy", *argv, "--path", str(tmp_path)]) == 2
 
 
 # -- the other backfills still run ------------------------------------------------------

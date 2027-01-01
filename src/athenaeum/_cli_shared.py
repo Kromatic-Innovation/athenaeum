@@ -155,6 +155,79 @@ def absolute_knowledge_root(args: argparse.Namespace) -> None:
             setattr(args, attr, given.expanduser().absolute())
 
 
+#: A store has one of these. Not ``.athenaeum/``: older versions made that in any folder.
+_PARTS_OF_A_STORE = ("wiki", "raw", "athenaeum.yaml")
+
+#: Commands that say something true without a store: they make one, look for it themselves,
+#: work on this machine's own files, or take only settings from it.
+NO_STORE_NEEDED = frozenset(
+    {
+        "access log",
+        "demo",
+        "dimensions",
+        "doctor",
+        "explain-routing",
+        "init",
+        "measure shadow-parity",
+        "push-metrics",
+        "query-topics",
+        "quiesce",
+        "recovery-yield",
+        "schedule",
+        "serve",
+        "spend",
+        "status",
+    }
+)
+
+
+#: Commands that refuse such a folder themselves, with the exit codes and messages they
+#: document, or that first look whether they are switched off.
+REFUSES_ITSELF = frozenset(
+    {
+        "authority lint",
+        "claims",
+        "ingest",
+        "intake",
+        "pii-restore",
+        "recall",
+        "recompile",
+        "reindex",
+        "repair",
+        "run",
+        "session-end",
+        "subject-population",
+        "surface-divergence",
+    }
+)
+
+
+def no_store_there(args: argparse.Namespace) -> bool:
+    """Whether the folder a command was given is no store, after printing why (athenaeum#4566).
+
+    Asked once, before any command: one that reads a folder with nothing in it finds nothing
+    wrong there, and one that writes makes a store of it.
+    """
+    name = command_name(args)
+    if {name, name.split(" ")[0]} & (NO_STORE_NEEDED | REFUSES_ITSELF):
+        return False
+    given = getattr(args, "path", None) or getattr(args, "knowledge_root", None)
+    if not isinstance(given, Path):
+        return False
+    if any(local.probe(given / part).exists for part in _PARTS_OF_A_STORE):
+        return False
+    missing = not local.probe(given).exists
+    print(
+        f"Knowledge directory not found: {given}"
+        if missing
+        else f"Not a knowledge directory: {given} (it has none of {', '.join(_PARTS_OF_A_STORE)})",
+        f"Give the folder of your store with --path, or run 'athenaeum init --path {given}' first.",
+        sep="\n",
+        file=sys.stderr,
+    )
+    return True
+
+
 def linked_wiki_refused(command: str, folder: Path) -> bool:
     """Whether the wiki *folder* a command would compile into is a link, after printing why.
 
