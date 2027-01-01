@@ -6,6 +6,7 @@ Every person, organisation and address here is invented."""
 from __future__ import annotations
 
 import copy
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,7 @@ from tests.test_unfold_contact_records_4558 import (
 )
 
 UNDO = "undo copies"
-NO_FOLDER = "no sign that there was one"
+NO_FOLDER = "If you had one, for example on another disk, bring it back first"
 
 
 def git(root: Path, *command: str) -> str:
@@ -217,7 +218,7 @@ def test_a_private_folder_that_is_away_stops_the_page(
         assert "not known: the private folder" in after_heading(said(capsys))
     assert not (root / "wiki" / PAGES[who]).exists()
     assert (root / "vault").exists() == empty
-    assert not empty or not list((root / "vault").iterdir())
+    assert [path.name for path in root.glob("vault/*")] == []
     if has_git(root):
         assert "folder of the contact records away" in git(root, "log", "--format=%B")
 
@@ -397,11 +398,18 @@ def small_store(tmp_path: Path, config: dict[str, Any], *, history: bool) -> Pat
 
 
 @pytest.mark.parametrize("history", [True, False], ids=["git", "no-history"])
+@pytest.mark.parametrize("empty", [False, True], ids=["no-folder", "empty-folder"])
 @pytest.mark.parametrize("config", [UNMAPPED, MAPPED], ids=["default", "mapped"])
 def test_a_store_that_never_had_a_contact_detail_retires_as_before(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], config: dict[str, Any], history: bool
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    config: dict[str, Any],
+    history: bool,
+    empty: bool,
 ) -> None:
     root = small_store(tmp_path, config, history=history)
+    if empty:
+        (root / "vault").mkdir()
     for who in (ADA, MOSS):
         for apply, code in (([], 2), (["--apply"], 0)):
             capsys.readouterr()
@@ -410,7 +418,7 @@ def test_a_store_that_never_had_a_contact_detail_retires_as_before(
             assert text.count(NO_FOLDER) == (config is MAPPED and who == ADA)
             assert "contact files" not in text and "ERR" not in text
     assert [p.name for p in (root / "wiki").glob("[ac]*.md")] == []
-    assert not (root / "vault").exists()
+    assert (root / "vault").exists() == empty
 
 
 def test_a_contact_record_of_a_store_that_never_had_one_is_unknown(
@@ -475,23 +483,28 @@ def _on_the_page(root: Path) -> None:
     ("trace", "why"),
     [
         (_outside, "settings name"),
-        (_link, "settings name"),
+        (_link, "a link leads"),
         (_in_git, "git history"),
         (_in_the_index, "contact index"),
         (_in_the_undo_area, "undo copies"),
         (_on_the_page, "the page says"),
     ],
 )
+@pytest.mark.parametrize("empty", [False, True], ids=["away", "empty"])
 def test_a_trace_of_the_folder_stops_the_page(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], trace: Any, why: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], trace: Any, why: str, empty: bool
 ) -> None:
     root = small_store(tmp_path, MAPPED, history=trace is _in_git)
 
     trace(root)
+    if empty:  # a disk that is not mounted often leaves an empty folder
+        folder = tmp_path / "drive" if trace in (_outside, _link) else root / "vault"
+        folder.mkdir()
     capsys.readouterr()
     assert retire(root, ADA, "--apply") == 1
     text = capsys.readouterr().err
-    assert "is not there" in text and why in text and "--force-retire" in text
+    assert ("is empty" if empty else "is not there") in text
+    assert why in text and "--force-retire" in text
     assert (root / "wiki" / PAGES[ADA]).exists()
 
 
@@ -516,3 +529,58 @@ def test_it_warns_when_the_record_that_others_were_folded_into_goes(
     (root / "wiki" / PAGES[BOB]).write_text(page(BOB, "person", "Bob Green"))
     assert retire(root, f"contact:{BOB}", "--force-retire") == 2
     assert "folded into one that goes" not in said(capsys)
+
+
+def test_a_history_that_is_cut_off_is_a_sign(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    whole = small_store(tmp_path, MAPPED, history=True)
+    (whole / "raw" / "x").write_text("x")
+    git(whole, "add", "-A")
+    git(whole, "commit", "-qm", "more")
+    root = tmp_path / "cut"
+    git(tmp_path, "clone", "-q", "--depth", "1", f"file://{whole}", str(root))
+    capsys.readouterr()
+    assert retire(root, ADA) == 1
+    assert "history here is cut off" in said(capsys)
+
+
+def test_the_history_is_asked_last_and_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import contact_records_left
+
+    real, asked = contact_records_left.history_sign, []
+
+    def counted(*where: Path) -> str:
+        asked.append(where)
+        return real(*where)
+
+    monkeypatch.setattr(contact_records_left, "history_sign", counted)
+    root = small_store(tmp_path, MAPPED, history=True)
+    assert retire(root, MOSS) == 2
+    assert asked == []  # not about a page of this kind
+    assert retire(root, ADA, MOSS) == 2
+    assert len(asked) == 1
+    _on_the_page(root)
+    assert retire(root, ADA) == 1
+    assert len(asked) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads all")
+@pytest.mark.parametrize("name", ["vault", "vault/joe.md"])
+def test_a_private_folder_that_is_closed_is_told_in_one_line(
+    root: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    closed = root / name
+    mode = closed.stat().st_mode
+    capsys.readouterr()
+    closed.chmod(0)
+    try:
+        code = retire(root, ADA, "--apply")
+    finally:
+        closed.chmod(mode)
+    text = said(capsys)
+    assert code == 1 and "ermission denied" in text and "nothing retired" in text
+    assert text.count("ERR") == 1
+    assert (root / "wiki" / PAGES[ADA]).exists()

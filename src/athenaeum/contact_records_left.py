@@ -11,7 +11,8 @@ Layering: L3, beside :mod:`athenaeum.contact_record_undo`. Read-only.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Sequence
+import functools
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -40,14 +41,19 @@ from athenaeum.storage import (
 )
 
 
-@dataclass(frozen=True)
+@dataclass
 class ContactPlace:
-    """One private folder with contact records. *label* is before the names of its files."""
+    """One private folder with contact records, as it was when the command looked at it.
+    *label* is before the names of its files."""
 
     view: DirView
     label: str = ""
-    #: For one that is not there: what says that it should be (:func:`trace_of`).
-    trace: str = ""
+    #: "is not there" or "is empty": it has no record, and no list of retired ones.
+    gone: str = ""
+    #: For one that is gone: what says that it had records (:func:`sign_of`).
+    sign: str = ""
+    #: The same from the git history, which can take seconds: asked last, and once.
+    history: Callable[[], str] = str
 
     def name(self, path: Path) -> str:
         return self.label + path.relative_to(self.view.root).as_posix()
@@ -73,7 +79,7 @@ class ContactsLeft:
     unread: list[str] = field(default_factory=list)
     #: Why what stays is not known: a folder that is away, or is the wrong one.
     unknown: list[str] = field(default_factory=list)
-    #: The folders for contact details that are not there, when nothing says that they were.
+    #: The folders for contact details that are gone, when nothing says that they had records.
     never_made: list[Path] = field(default_factory=list)
     copies: int = 0  # at least; a copy that cannot be read is not counted
     copies_until: date | None = None  # in the local time zone
@@ -84,13 +90,43 @@ class ContactsLeft:
         )
 
 
-def trace_of(root: Path, store_root: Path, *, folded: bool, cache_dir: Path | None) -> str:
-    """What says that the contacts folder *root*, which is not there, should be; else ``""``.
+def look_at(
+    view: DirView, label: str, store_root: Path, *, folded: bool, cache_dir: Path | None
+) -> ContactPlace:
+    """The place *view* of the store *store_root*. *folded*: the merge ledger has contact
+    records that were folded there. An unmounted disk often leaves an empty folder, so one with
+    nothing in it is as good as none."""
+    gone = ""
+    if not view.present():
+        gone = "is not there"
+    elif not _has_records(view):
+        gone = "is empty"
+    if not gone:
+        return ContactPlace(view, label)
+    return ContactPlace(
+        view,
+        label,
+        gone,
+        sign_of(view.root, store_root, folded=folded, cache_dir=cache_dir),
+        functools.cache(functools.partial(history_sign, view.root, store_root)),
+    )
+
+
+def _has_records(view: DirView) -> bool:
+    if pii._present(pii.default_record_retirement_log_path(view.root)):
+        return True
+    return any(".md" in listed.key.name for listed in view.files.list())
+
+
+def sign_of(root: Path, store_root: Path, *, folded: bool, cache_dir: Path | None) -> str:
+    """What says that the contacts folder *root*, which is gone, had records; else ``""``.
 
     A folder inside the store is made with its first record, so a store that never had one is
-    an ordinary store. *folded*: the merge ledger has folded contact records.
+    an ordinary store.
     """
     if not is_within_path(root, store_root):
+        if root.is_relative_to(store_root):
+            return "a link leads from there to a place outside the store"
         return "the settings name this place outside the store"
     if folded:
         return "the merge ledger has contact records that a merge folded"
@@ -98,35 +134,42 @@ def trace_of(root: Path, store_root: Path, *, folded: bool, cache_dir: Path | No
         return "the contact index in the cache lists records of it"
     if any(True for _ in undo_copies_below(root, cache_dir=cache_dir)):
         return "the cache has undo copies of records in it"
-    repo = repository(store_root)
+    return ""
+
+
+def history_sign(root: Path, store_root: Path) -> str:
+    """As :func:`sign_of`, from the git history. That goes through every commit."""
     try:
-        if repo is not None and repo.head() and repo.log(root, follow=False):
+        repo = repository(store_root)
+        if repo is None or not repo.head():
+            return ""
+        if repo.log(root, follow=False):
             return "the git history has files in it"
+        return "the git history here is cut off" if repo.is_shallow() else ""
     except HistoryError:
         return "the git history cannot be read"
-    return ""
 
 
 def place_problems(places: Sequence[ContactPlace], tie: ContactTie) -> list[str]:
     """Why what *places* have of the person of *tie* is not known."""
     if not (tie.expected or tie.known):
         return []
-    found = []
-    for number, place in enumerate(places):
-        first = number == 0
-        trace = place.trace
-        if not trace and first and tie.pointer:
-            trace = "the page says that a value of it is kept there"
-        found.append(_problem(place.view, known=tie.known and first, trace=trace))
+    found = [_problem(place, tie, first=number == 0) for number, place in enumerate(places)]
     return [why for why in found if why]
 
 
-def _problem(view: DirView, *, known: bool, trace: str) -> str | None:
-    if not view.present():
-        return f"the private folder {view.root} is not there, and {trace}" if trace else None
-    if known and not pii._present(pii.default_record_retirement_log_path(view.root)):
+def _problem(place: ContactPlace, tie: ContactTie, *, first: bool) -> str | None:
+    root = place.view.root
+    if place.gone:
+        sign = place.sign
+        if not sign and first and tie.pointer:
+            sign = "the page says that a value of it is kept there"
+        sign = sign or place.history()
+        return f"the private folder {root} {place.gone}, and {sign}" if sign else None
+    listed = pii.default_record_retirement_log_path(root)
+    if first and tie.known and not pii._present(listed):
         return (
-            f"the private folder {view.root} has no list of folded records, although a merge "
+            f"the private folder {root} has no list of folded records, although a merge "
             "folded some of this person, so it may be the wrong one"
         )
     return None
@@ -205,7 +248,7 @@ def contacts_left(
     places = list(places)
     out = ContactsLeft(uid, unknown=place_problems(places, tie))
     if tie.expected and not out.unknown:
-        out.never_made = [p.view.root for p in places if not p.view.present()]
+        out.never_made = [place.view.root for place in places if place.gone]
     values: set[str] = set()
     copies: list[tuple[float, bool, set[str]]] = []
     for number, place in enumerate(places):
@@ -276,8 +319,8 @@ __all__ = [
     "ContactTie",
     "ContactsLeft",
     "contacts_left",
+    "look_at",
     "place_problems",
     "retired_files",
     "took_in",
-    "trace_of",
 ]

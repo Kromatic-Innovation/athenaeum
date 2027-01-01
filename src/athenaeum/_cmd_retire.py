@@ -33,7 +33,7 @@ from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
-    from athenaeum.contact_records_left import ContactTie
+    from athenaeum.contact_records_left import ContactPlace, ContactTie
     from athenaeum.retire_targets import RetirePlan
     from athenaeum.storage import StorageFacade
 
@@ -238,16 +238,23 @@ def cmd_retire(args: argparse.Namespace) -> int:
     if not args.reason:
         print("--reason is required", file=sys.stderr)
         return 1
-    if args.pageless:
-        plan = plan_pageless_retirement(storage.facade_for(knowledge_root), cfg)
-    else:
-        plan = plan_retirement(
-            storage.facade_for(knowledge_root),
-            _read_uids(args.uids),
-            cfg,
-            force=args.force_retire,
-            cache_dir=local.probe(resolve_cache_dir(args.cache_dir)).resolved,
-        )
+    try:
+        if args.pageless:
+            plan = plan_pageless_retirement(storage.facade_for(knowledge_root), cfg)
+        else:
+            plan = plan_retirement(
+                storage.facade_for(knowledge_root),
+                _read_uids(args.uids),
+                cfg,
+                force=args.force_retire,
+                cache_dir=local.probe(resolve_cache_dir(args.cache_dir)).resolved,
+            )
+    except storage.AccessDenied:
+        raise
+    except PermissionError as exc:
+        what = f"{exc.strerror}: {exc.filename}" if exc.filename else exc.strerror
+        print(f"  ERR cannot look for what is there; nothing retired: {what}", file=sys.stderr)
+        return 1
 
     if plan.blocked:
         # Nothing has been written: planning is read-only (issue athenaeum#1625
@@ -326,7 +333,9 @@ def cmd_retire(args: argparse.Namespace) -> int:
     named = {t.uid: t.paths[0] if t.store == STORE_PAGE else None for t in pages + contacts}
     people = contact_ties(wiki_root, named, cfg)
     if not args.apply:
-        _print_what_stays(storage.facade_for(knowledge_root), people, cfg, args, plan=plan)
+        _print_what_stays(
+            storage.facade_for(knowledge_root), people, cfg, args, plan=plan, places=plan.places
+        )
         return 2
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
@@ -361,7 +370,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
             print(f"  erased {report.off_corpus_erased} off-corpus record(s).")
         if pages_done or report.contact_records_retired:
             print(f"  Recovery: {_RECOVERY_HINT if has_git else _NO_GIT_HINT}")
-        _print_what_stays(store, people, cfg, args)
+        _print_what_stays(store, people, cfg, args, places=plan.places)
         if report.errors:
             return 1
         if not (pages_done or report.contact_records_retired or report.off_corpus_erased):
@@ -378,21 +387,29 @@ def _print_what_stays(
     args: argparse.Namespace,
     *,
     plan: RetirePlan | None = None,
+    places: list[ContactPlace] | None = None,
 ) -> None:
-    """Name the contact files of *people* that stay (athenaeum#4570): with *plan*, after it."""
+    """Name the contact files of *people* that stay (athenaeum#4570): with *plan*, after it.
+    *places*: the private folders, when they were looked at before."""
     from athenaeum.config_core import resolve_cache_dir
-    from athenaeum.retire_targets import what_stays
+    from athenaeum.retire_targets import contact_places, what_stays
 
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
     try:
-        home = local.probe(args.path.expanduser()).resolved
-        left = what_stays(store, people, cfg, home=home, cache_dir=cache_dir, plan=plan)
+        if places is None:
+            home = local.probe(args.path.expanduser()).resolved
+            places = contact_places(store, cfg, home=home, cache_dir=cache_dir)
+        left = what_stays(people, cfg, places, cache_dir=cache_dir, plan=plan)
     except (OSError, ValueError, local.LocalRefusal) as exc:
         # Told after the fact: it must not change how the command ends.
         print(f"\n  the contact files that stay could not be listed ({type(exc).__name__})")
         return
     if never := dict.fromkeys(str(root) for one in left for root in one.never_made):
-        print(f"\n  contact details: no folder {', '.join(never)}, and no sign that there was one.")
+        print(
+            f"\n  contact details: no folder {', '.join(never)}, or nothing in it. If you had one, "
+            "for example on another disk, bring it back first: contact records in it would stay "
+            "and are not listed here."
+        )
     left = [one for one in left if one]
     if not left:
         return

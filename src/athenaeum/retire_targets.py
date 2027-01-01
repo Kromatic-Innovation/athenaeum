@@ -71,7 +71,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -86,10 +86,10 @@ from athenaeum.contact_records_left import (
     ContactsLeft,
     ContactTie,
     contacts_left,
+    look_at,
     place_problems,
     retired_files,
     took_in,
-    trace_of,
 )
 from athenaeum.decay_sweep import (
     _READ_ERRORS,
@@ -223,6 +223,8 @@ class RetirePlan:
     forced_protected: list[tuple[str, Any]] = field(default_factory=list)
     #: The uids of pages that go although the private folder of their contact records is away.
     forced_away: list[str] = field(default_factory=list)
+    #: The private folders as they were before the run, when the plan looked at them.
+    places: list[ContactPlace] | None = None
     #: Problems that stop the run before any write but name no one target
     #: (an off-corpus misconfiguration, a missing contacts surface for
     #: ``--pageless``).
@@ -620,10 +622,11 @@ def _check_places(
 ) -> None:
     """Refuse a page whose contact records are in a folder that is away: nobody could settle
     them later, because the page is how they are found. *force* lets it go without them. A
-    folder that was never made is no reason (:func:`trace_of`)."""
+    folder that never had a record is no reason (:func:`place_problems`)."""
     places = contact_places(
         stores.store, stores.config, home=stores.knowledge_root, cache_dir=cache_dir
     )
+    plan.places = places
     if not places:
         return
     pages: dict[str, Path | None] = {t.uid: t.paths[0] for t in plan.of_store(STORE_PAGE)}
@@ -773,25 +776,21 @@ def contact_places(
 ) -> list[ContactPlace]:
     """Every private folder that contact details are sent to, the one of the ``pii`` class
     first; without those the caller cannot read. *home* is the folder of the store."""
-    found: dict[Path, ContactPlace] = {}
+    found: dict[Path, str] = {}
     main = resolve_contacts_root(store, config)
     if main is not None:
-        found[main] = ContactPlace(dir_view(main))
+        found[main] = ""
     for route in configured_routes(config):
         if route.page_type and set(route.fields or ()) & set(pii.CONTACT_DATA_FIELDS):
             for name in route.to:
                 root = storage.location_destination(store, config, location=name).root
-                found.setdefault(root, ContactPlace(dir_view(root), f"{name}:"))
-    out = []
-    for root, place in found.items():
-        if target_access(root, store, config)[0] == ACCESS_HIDDEN:
-            continue
-        if not place.view.present():
-            folded = root == main and bool(people_with_folded_records(home / "wiki"))
-            trace = trace_of(root, home, folded=folded, cache_dir=cache_dir)
-            place = replace(place, trace=trace)
-        out.append(place)
-    return out
+                found.setdefault(root, f"{name}:")
+    folded = bool(people_with_folded_records(home / "wiki"))
+    return [
+        look_at(dir_view(root), label, home, folded=folded and root == main, cache_dir=cache_dir)
+        for root, label in found.items()
+        if target_access(root, store, config)[0] != ACCESS_HIDDEN
+    ]
 
 
 def contact_ties(
@@ -840,20 +839,18 @@ def _keeps_contacts(page: Path, config: dict[str, Any] | None) -> bool:
 
 
 def what_stays(
-    store: StorageFacade,
     people: Mapping[str, ContactTie],
     config: dict[str, Any] | None,
+    places: list[ContactPlace],
     *,
-    home: Path,
     cache_dir: Path | None,
     plan: RetirePlan | None = None,
 ) -> list[ContactsLeft]:
     """The contact files that stay of each of *people*, for the owner at the command line.
 
-    *people* is from :func:`contact_ties`. With *plan*, as they would be after it. Nothing
-    about a place the caller cannot read.
+    *people* is from :func:`contact_ties`, *places* from :func:`contact_places`: ask for both
+    before the run. With *plan*, as they would be after it.
     """
-    places = contact_places(store, config, home=home, cache_dir=cache_dir)
     removed = [path for t in plan.of_store(STORE_CONTACT) for path in t.paths] if plan else []
     going = {t.uid for t in plan.of_store(STORE_PAGE)} if plan else set()
     found = [

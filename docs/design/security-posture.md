@@ -390,8 +390,10 @@ sends contact details to. When such a folder is not there although something say
 one although the merge ledger says that contact records of the person were folded, what stays is not
 known: the page is refused, and `--force-retire` retires it without settling the records. What says
 so is a place outside the store that the settings name, the merge ledger, the git history, the
-contact index or undo copies in the cache, or a pointer on the page. Without any of these the store
-never had such a folder: `retire` goes on and says that there is none. It prints file names, which
+contact index or undo copies in the cache, or a pointer on the page. A git history that is cut off
+(a shallow clone) counts too, since it cannot tell. A folder with no record in it is treated like one
+that is not there, because a disk that is not mounted often leaves an empty folder. Without any such
+sign `retire` goes on, and says that records on a disk that is away would not be listed. It prints file names, which
 can be made from an address, to the terminal only: no log, commit message or answer over HTTP has
 them.
 
