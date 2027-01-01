@@ -87,7 +87,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Literal, cast
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answers import (
     engine_text,
     parse_pending_questions,
@@ -123,6 +123,7 @@ from athenaeum.storage import (
     local,
 )
 from athenaeum.store_boundary import (
+    extra_roots_once,
     extra_surface_roots,
 )
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
@@ -169,23 +170,25 @@ def read_text_versioned(path: Path) -> tuple[str | None, str | None]:
     The version is taken before the bytes are read, so a write that passes it as
     ``expect=`` never replaces a file that changed in between.
     """
+    queue_file.require(path)
     door, name = file_door(path)
-    meta = door.meta(name)
+    with queue_file.reading(name):
+        meta = door.meta(name)
     if meta is None:
         return None, None
-    data = door.read(name)
-    if data is None:
+    text = queue_file.read_from(door, name)
+    if text is None:
         return None, None
-    return _universal_newlines(data.decode("utf-8")), meta.version
+    return _universal_newlines(text), meta.version
 
 
 def read_file_text(path: Path) -> str:
     """``path.read_text(encoding="utf-8")`` through the seam (``FileNotFoundError`` if absent)."""
     door, name = file_door(path)
-    data = door.read(name)
-    if data is None:
+    text = queue_file.read_from(door, name)
+    if text is None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
-    return _universal_newlines(data.decode("utf-8"))
+    return _universal_newlines(text)
 
 
 def read_file_bytes(path: Path) -> bytes:
@@ -199,8 +202,10 @@ def read_file_bytes(path: Path) -> bytes:
 
 def file_present(path: Path) -> bool:
     """Whether a file exists at *path* (store content: the queue sidecars)."""
+    queue_file.refuse_folder(path)
     door, name = file_door(path)
-    return door.meta(name) is not None
+    with queue_file.reading(name):
+        return door.meta(name) is not None
 
 
 def is_file(path: Path) -> bool:
@@ -1053,7 +1058,11 @@ SOURCE_DIGEST_LINE_PREFIX = "**Source digest**:"
 
 
 def resolve_source_path(
-    source: str, *, store: storage.StorageFacade, location: str | None = None
+    source: str,
+    *,
+    store: storage.StorageFacade,
+    location: str | None = None,
+    extra_roots: Callable[[], list[Path]] | None = None,
 ) -> Path | None:
     """The live file *source* names, or ``None`` when it names none.
 
@@ -1064,6 +1073,9 @@ def resolve_source_path(
     the same reason (the wiki is flat, so the basename is the stable
     identity). A relative source is resolved against *wiki_root* too, which
     :func:`_classify_source` already documents as a real stored shape.
+
+    *extra_roots* gives the roots of the extra surfaces; a caller with several sources
+    hands one on for all (:func:`source_finder`), or the settings are loaded for each.
     """
     wiki_path = store.directory("wiki", location=location)
     direct = Path(source).expanduser()
@@ -1075,7 +1087,9 @@ def resolve_source_path(
     if is_file(candidate):
         return candidate
     # athenaeum#2619: a page on an extra surface is part of the same lookup space.
-    for extra in extra_surface_roots(store, location=location):
+    if extra_roots is None:
+        extra_roots = extra_roots_once(store, location=location)
+    for extra in extra_roots():
         rel = extra / Path(source)
         if not Path(source).is_absolute() and is_file(rel):
             return rel
@@ -1088,12 +1102,24 @@ def resolve_source_path(
     return None
 
 
+def source_finder(
+    store: storage.StorageFacade, *, location: str | None = None
+) -> Callable[[str], Path | None]:
+    """:func:`resolve_source_path` for many sources: the settings are loaded once, when the
+    first one needs them (athenaeum#4574). For one pass, not to be kept."""
+    roots = extra_roots_once(store, location=location)
+    return lambda source: resolve_source_path(
+        source, store=store, location=location, extra_roots=roots
+    )
+
+
 def source_content_digest(
     sources: Iterable[str],
     *,
     store: storage.StorageFacade,
     location: str | None = None,
     page_digests: dict[Path, str] | None = None,
+    find: Callable[[str], Path | None] | None = None,
 ) -> str:
     """A stable fingerprint of what every page in *sources* CONTAINS.
 
@@ -1118,10 +1144,13 @@ def source_content_digest(
     one-shot call; a caller that reuses a memo across two different instants
     would be comparing one instant's bytes against another's, so the memo is
     deliberately the caller's to scope rather than module state.
+
+    *find* is the caller's :func:`source_finder`, for a caller with many digests to take.
     """
+    find = find or source_finder(store, location=location)
     parts: list[bytes] = []
     for source in sorted(set(sources), key=lambda s: Path(s).name):
-        path = resolve_source_path(source, store=store, location=location)
+        path = find(source)
         digest = page_digests.get(path) if page_digests is not None and path else None
         if digest is None:
             data = b""

@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answer_ingest import _COORDINATE_APPLIED_PREFIXES
 from athenaeum.answers import (
     WRITEBACK_STATUS_RE,
@@ -221,7 +221,7 @@ _Block = PendingQuestion | PendingMerge
 
 def _queue_text(store: StorageFacade, name: str) -> str:
     try:
-        text = store.queue.read(name).decode("utf-8")
+        text = queue_file.read_from(store.queue, name) or ""
     except storage.NotFoundError:
         return ""
     return text.replace("\r\n", "\n").replace("\r", "\n")

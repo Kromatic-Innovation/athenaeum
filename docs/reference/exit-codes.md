@@ -12,7 +12,7 @@ command's `1` means something else.
 | Code | Name | Meaning | Resumable? |
 |---|---|---|---|
 | `0` | — | Clean run — no failed files, no budget/deadline/spend-ceiling trip, no `EXIT_LIBRARIAN_REFUSAL`-eligible zero-progress trip; or `--strict-budget` is off and a non-zero-progress trip happened anyway; or `--allow-degraded` waived an otherwise-refusal-eligible zero-progress trip. | n/a |
-| `1` | — | A file failed processing (retried by a later run, see "When a file is tried again after it failed" below), or `--strict-budget` is set and the run deferred work under any resource budget/ceiling. | Yes — deferred/failed work is picked up by the next run. |
+| `1` | — | A file failed processing (retried by a later run, see "When a file is tried again after it failed" below), a file of the decision queue cannot be read (see "When the decision queue cannot be read" below), or `--strict-budget` is set and the run deferred work under any resource budget/ceiling. | Yes — deferred/failed work is picked up by the next run. |
 | `3` | `EXIT_LIBRARIAN_REFUSAL` | **DEGRADED REFUSAL (issue athenaeum#1135): the run stopped early for a resource reason (`reason=budget` / `spend-ceiling` / `entity-share`) AND committed ZERO files.** Before this code existed, this case fell through to `0` — indistinguishable from a genuine success by exit code, the exact gap this issue closes (`athenaeum drain` already refused loudly on the analogous "made ZERO progress" condition; this brings `athenaeum run` up to the same standard). The `librarian-run-degraded reason=<reason> files=0 [spend=<consumed>/<cap>]` marker line (ERROR) is ALWAYS logged when the predicate holds, regardless of this code — see "Why 3 is its own code" below. Default-ON (no flag needed to opt in); `--allow-degraded` opts OUT (exits `0` instead, marker line still fires); `--strict-budget` takes precedence when both flags are set (its broader "any deferral" check runs first and returns `1`). | **Yes** — nothing was lost; the deferred intake is picked up exactly like any other budget/deadline trip. |
 | `75` | `EXIT_GRACEFUL_PARTIAL` **or** `EXIT_LOCK_HELD` | **Two unrelated constants both evaluate to `75` — see "`75` also collides with `EXIT_LOCK_HELD`" below (issue athenaeum#1379).** (1) `EXIT_GRACEFUL_PARTIAL` (`src/athenaeum/librarian.py`): athenaeum's own internal wall-clock deadline tripped. Partial progress is committed (`git_snapshot`), the remaining/deferred intake is left on disk (`wiki/_deferred_work.md`), and the run stopped itself *before* anything external intervened. (2) `EXIT_LOCK_HELD` (`src/athenaeum/_cli_shared.py`): any of the `_cmd_*` modules that call `_acquire_or_exit` (a count is deliberately not given here — it drifted twice; the enumeration below is the list `tests/test_exit_codes_doc_parity.py` checks) — `athenaeum run` (`_cmd_run.py`), `athenaeum access migrate --apply` (`_cmd_access.py`, issue athenaeum#3303), `athenaeum attribution place`/`athenaeum attribution ack-observe-report` (`_cmd_attribution.py`), `athenaeum audit` (`_cmd_audit.py`), `athenaeum dedupe` (`_cmd_curate.py`; `athenaeum claims` is read-only and never takes the lock), `athenaeum decay-sweep` (`_cmd_decay.py`), `athenaeum decisions challenge-coordinate` (`_cmd_decisions.py`, issue athenaeum#1994), `athenaeum decompose-page` (`_cmd_decompose_page.py`), `athenaeum description backfill --apply` (`_cmd_description.py`, issue athenaeum#2453), `athenaeum correct-notes` (`_cmd_correct_notes.py`), `athenaeum drain` (`_cmd_drain.py`), `athenaeum drops restore` (`_cmd_drops.py`, issue athenaeum#2609), `athenaeum fold-migrate --apply`/`athenaeum fold-migrate --restore` (`_cmd_fold_migrate.py`, issue athenaeum#3619), `athenaeum entity rename --apply` (`_cmd_query.py`, issue athenaeum#2488), `athenaeum import-memory` (`_cmd_import_memory.py`, issue athenaeum#2316), `athenaeum reindex`/`athenaeum ingest`/`athenaeum session-end` (`_cmd_index.py`), `athenaeum decisions recompare --apply` (`_cmd_merges.py`, issue athenaeum#2456), `athenaeum owner set` (`_cmd_owner.py`, issue athenaeum#2652), `athenaeum ingest-answers`/`athenaeum ingest-merges`/`athenaeum reresolve-questions` (`_cmd_pending.py`), `athenaeum pii-restore` (`_cmd_pii_restore.py`), `athenaeum privacy settle`/`athenaeum privacy scrub --apply` (`_cmd_privacy.py`, issues athenaeum#4002 and athenaeum#4003), `athenaeum quarantine requeue --apply`/`athenaeum quarantine release --apply` (`_cmd_quarantine.py`, issues athenaeum#2075 and athenaeum#3540), `athenaeum receipts anchor` (`_cmd_receipts.py`, issue athenaeum#2040), `athenaeum recompile apply`/`athenaeum recompile undo` (`_cmd_recompile.py`, issues athenaeum#2540 and athenaeum#2541; `undo` takes the lock under `--dry-run` too, because the direct-vs-queued decision it reports reads page hashes and git pre-images), `athenaeum reconcile` (`_cmd_reconcile.py`), `athenaeum recover-parked` (`_cmd_recover_parked.py`, issue athenaeum#2078), `athenaeum relate` (`_cmd_relate.py`, issue athenaeum#2535), `athenaeum repair` (`_cmd_repair.py`; the lock is acquired under every mode — `--tag-indent`/`--value-quoting`/`--legacy-source-slugs`/`--backfill-sources`/`--bounce-fold`/`--contact-records`/`--all`), `athenaeum retire` (`_cmd_retire.py`), `athenaeum schema migrate --apply` (`_cmd_schema.py`, issue athenaeum#2453), `athenaeum storage migrate --apply`/`athenaeum storage move-private --apply` (`_cmd_storage.py`, issues athenaeum#3659 and athenaeum#4486; `migrate` only when there is something to move or stamp), or `athenaeum subject-population --from-report --apply` (`_cmd_subject_population.py`) — failed to acquire the run lock in `_acquire_or_exit` — **before any pipeline work started.** Nothing was committed and nothing was deferred to disk, so no clause of the `EXIT_GRACEFUL_PARTIAL` description above applies to it. | **Depends which producer.** `EXIT_GRACEFUL_PARTIAL`: **Yes** — nothing was killed, the next run continues from where this one stopped. `EXIT_LOCK_HELD`: **N/A** — no run happened, so there is nothing to resume; retry once the lock is free. |
 | `124` | `EXIT_EXTERNAL_KILL` | **An external kill signal (SIGTERM/SIGINT) was delivered to the process** — matching coreutils `timeout`(1) semantics, which itself exits 124 when it SIGTERMs a child that overran its wall clock. athenaeum's opt-in signal handler (`install_signal_handlers=True`, the CLI default) makes a best-effort partial-progress commit before re-raising this code, but the STOP REQUEST originated outside athenaeum's own deadline logic. | Best-effort — whatever was committed before the signal is resumable, but the commit itself is not guaranteed (a SIGKILL after the `timeout` grace period gives the handler no chance to run at all). |
@@ -363,6 +363,34 @@ A run that finds only files on hold exits `0` and says how many there are and
 when they are tried again: `Nothing compiled: 2 raw file(s) found, all on hold.
 2 failed before and will be tried again at the first run after
 2026-08-30T13:00:00Z.`
+
+### When the decision queue cannot be read
+
+The queue is four files in `wiki/`: `_pending_questions.md`, `_pending_merges.md` and the
+archive of each. When one of them is not UTF-8 text, may not be read, or
+is a folder, the run logs `librarian-queue-unreadable` with the file and the line, and exits `1` at its end
+(athenaeum#4534). Until the file is repaired:
+
+- no question is asked, no answer is applied and nothing is archived; the four files keep their
+  bytes;
+- a note that raises a question stays in `raw/`, and so does one that names its correspondent,
+  because its compile may ask whose address that is. No page is written from it, and later runs do
+  not ask a model about it. The first run after the repair takes it;
+- a correction batch with a question to ask stays in `raw/` too. `athenaeum ingest` counts it in
+  `set_aside` as `decision-queue`, and its first call after the repair takes it;
+- every other note is compiled as usual, and `athenaeum ingest` records it as taken. Later calls
+  with nothing else to take do no run and exit `0`. The summary of `athenaeum ingest` and
+  `athenaeum session-end` has `queue_unreadable` all the while, and the session-start hook says it
+  in one line.
+
+A queue file that is a link out of `wiki/` closes the queue as well, also when nothing is at the
+other end.
+
+A run that is cut short still exits `75` or `3`, as without this fault.
+
+`athenaeum doctor` names every such file, says what to do about each and how many notes wait;
+`athenaeum decisions list` names the first. `athenaeum decisions scrub-pii` refuses, with exit code
+`1`. An empty file is an empty queue.
 
 ## `athenaeum entity`
 

@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+from athenaeum import pii, storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -33,6 +33,8 @@ from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
+    from athenaeum.contact_records_left import ContactPlace, ContactTie
+    from athenaeum.retire_targets import RetirePlan
     from athenaeum.storage import StorageFacade
 
 #: Recovery is git-only (issue athenaeum#1625 Plan step 7): no tombstone, no
@@ -43,6 +45,13 @@ _RECOVERY_HINT = (
     "provenance-snapshot commit (HEAD~1 immediately after that store's archive "
     "commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git "
     "log --diff-filter=D -- <path>` first if you need to find the commit."
+)
+
+#: The same for a store that keeps no git history (athenaeum#4570).
+_NO_GIT_HINT = (
+    "this store has no git history. What was removed has a copy in the cache until the undo "
+    "window ends (librarian.undo_window_days); after it, look in your backup or the version "
+    "history of your sync service."
 )
 
 #: The off-corpus store is outside git on purpose (a delete there is a true
@@ -66,7 +75,10 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
         f"run before any write. Recovery is git-only: {_RECOVERY_HINT} "
         f"{_OFF_CORPUS_HINT} For wiki pages only, `--mode tombstone` retires "
         "reversibly instead (file and history kept, fold tombstones carried, "
-        "undone by `--restore`), and a page may be named by filename stem."
+        "undone by `--restore`), and a page may be named by filename stem. "
+        "It names the contact files of the person that stay: a page's contact "
+        "records are only renamed to `.retired`. While a private folder that held "
+        "contact details is away, a person's page is refused unless --force-retire is given."
     )
     parser = subparsers.add_parser("retire", help=help_text)
     select = parser.add_mutually_exclusive_group(required=True)
@@ -80,8 +92,9 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
         "a uid naming a wiki page retires that page and its contact records. "
         "Prefix a uid to pin the store: page:<uid>, contact:<uid>, "
         "off-corpus:<uid> (contact:<uid> is how to name the contact records "
-        "of a uid whose page is live). An unknown, ambiguous or refused uid "
-        "aborts the whole run before any write.",
+        "of a uid whose page is live; with --force-retire also those that a merge, a "
+        "repair or an earlier retirement put away as `.retired`). An unknown, ambiguous "
+        "or refused uid aborts the whole run before any write.",
     )
     select.add_argument(
         "--pageless",
@@ -138,8 +151,9 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--force-retire",
         action="store_true",
         help="Override a retirement guard: retire pages a relevance-policy `always` rule protects, "
-        "or the contact records of a uid whose page is live (they would otherwise be its only "
-        "contact records). The override is recorded in the archive commit message, and a "
+        "the contact records of a uid whose page is live (they would otherwise be its only "
+        "contact records), or a page whose contact records are in a private folder that is "
+        "away. The override is recorded in the archive commit message, and a "
         "policy override also in wiki/_relevance_policy_audit.jsonl.",
     )
     parser.add_argument(
@@ -202,6 +216,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         STORE_OFF_CORPUS,
         STORE_PAGE,
         apply_plan,
+        contact_ties,
         plan_pageless_retirement,
         plan_retirement,
         preview_pages,
@@ -223,12 +238,23 @@ def cmd_retire(args: argparse.Namespace) -> int:
     if not args.reason:
         print("--reason is required", file=sys.stderr)
         return 1
-    if args.pageless:
-        plan = plan_pageless_retirement(storage.facade_for(knowledge_root), cfg)
-    else:
-        plan = plan_retirement(
-            storage.facade_for(knowledge_root), _read_uids(args.uids), cfg, force=args.force_retire
-        )
+    try:
+        if args.pageless:
+            plan = plan_pageless_retirement(storage.facade_for(knowledge_root), cfg)
+        else:
+            plan = plan_retirement(
+                storage.facade_for(knowledge_root),
+                _read_uids(args.uids),
+                cfg,
+                force=args.force_retire,
+                cache_dir=local.probe(resolve_cache_dir(args.cache_dir)).resolved,
+            )
+    except storage.AccessDenied:
+        raise
+    except PermissionError as exc:
+        what = f"{exc.strerror}: {exc.filename}" if exc.filename else exc.strerror
+        print(f"  ERR cannot look for what is there; nothing retired: {what}", file=sys.stderr)
+        return 1
 
     if plan.blocked:
         # Nothing has been written: planning is read-only (issue athenaeum#1625
@@ -268,6 +294,8 @@ def cmd_retire(args: argparse.Namespace) -> int:
         summaries = {s.uid: s for s in plan.pageless}
         for t in contacts:
             print(f"    {t.uid}: {len(t.paths)} record(s)")
+            for path in [path for path in t.put_away if path in t.paths]:
+                print(f"      {path.name}")
             summary = summaries.get(t.uid)
             if summary is not None:
                 print(f"      values: {len(summary.masked_values)}")
@@ -275,6 +303,16 @@ def cmd_retire(args: argparse.Namespace) -> int:
                     where = "also on a live record" if live else "on no live record"
                     print(f"        {masked} ({where})")
                 print(f"      origin commit: {summary.origin_commit or 'unknown'}")
+    if any(path in t.paths for t in contacts for path in t.put_away):
+        print(
+            "  note: `decisions unfold` cannot take a merge back whose .retired contact record is "
+            "removed"
+        )
+    if any(t.took_in for t in contacts):
+        print(
+            "  note: other contact records were folded into one that goes; `decisions unfold` "
+            "cannot take those merges back without it"
+        )
     if off:
         print(f"  off-corpus records: {len(off)}")
         for t in off:
@@ -292,7 +330,12 @@ def cmd_retire(args: argparse.Namespace) -> int:
             for name in preview.index_lines_removed:
                 print(f"    {name}")
 
+    named = {t.uid: t.paths[0] if t.store == STORE_PAGE else None for t in pages + contacts}
+    people = contact_ties(wiki_root, named, cfg)
     if not args.apply:
+        _print_what_stays(
+            storage.facade_for(knowledge_root), people, cfg, args, plan=plan, places=plan.places
+        )
         return 2
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
@@ -316,15 +359,18 @@ def cmd_retire(args: argparse.Namespace) -> int:
         for apply_err in report.errors:
             print(f"  ERR {apply_err}", file=sys.stderr)
         pages_done = bool(report.pages and report.pages.committed)
+        has_git = storage.has_repository(knowledge_root)
+        done = "; committed." if has_git else "."
         if pages_done:
-            print(f"\n  retired {len(pages)} page(s); committed.")
+            print(f"\n  retired {len(pages)} page(s){done}")
             rebuild_recall_index(storage.facade_for(knowledge_root), cfg, args)
         if report.contact_records_retired:
-            print(f"  retired {report.contact_records_retired} contact record(s); committed.")
+            print(f"  retired {report.contact_records_retired} contact record(s){done}")
         if report.off_corpus_erased:
             print(f"  erased {report.off_corpus_erased} off-corpus record(s).")
         if pages_done or report.contact_records_retired:
-            print(f"  Recovery: {_RECOVERY_HINT}")
+            print(f"  Recovery: {_RECOVERY_HINT if has_git else _NO_GIT_HINT}")
+        _print_what_stays(store, people, cfg, args, places=plan.places)
         if report.errors:
             return 1
         if not (pages_done or report.contact_records_retired or report.off_corpus_erased):
@@ -334,6 +380,62 @@ def cmd_retire(args: argparse.Namespace) -> int:
         lock.release()
 
 
+def _print_what_stays(
+    store: StorageFacade,
+    people: dict[str, ContactTie],
+    cfg: dict[str, Any],
+    args: argparse.Namespace,
+    *,
+    plan: RetirePlan | None = None,
+    places: list[ContactPlace] | None = None,
+) -> None:
+    """Name the contact files of *people* that stay (athenaeum#4570): with *plan*, after it.
+    *places*: the private folders, when they were looked at before."""
+    from athenaeum.config_core import resolve_cache_dir
+    from athenaeum.retire_targets import contact_places, what_stays
+
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
+    try:
+        if places is None:
+            home = local.probe(args.path.expanduser()).resolved
+            places = contact_places(store, cfg, home=home, cache_dir=cache_dir)
+        left = what_stays(people, cfg, places, cache_dir=cache_dir, plan=plan)
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        # Told after the fact: it must not change how the command ends.
+        print(f"\n  the contact files that stay could not be listed ({type(exc).__name__})")
+        return
+    if never := dict.fromkeys(str(root) for one in left for root in one.never_made):
+        print(
+            f"\n  contact details: no folder {', '.join(never)}, or nothing in it. If you had one, "
+            "for example on another disk, bring it back first: contact records in it would stay "
+            "and are not listed here."
+        )
+    left = [one for one in left if one]
+    if not left:
+        return
+    print("\n  contact files that stay:" if plan is None else "\n  contact files that would stay:")
+    for one in left:
+        print(f"    {one.uid}:")
+        for why in one.unknown:
+            print(f"      not known: {why}")
+        for name in one.files:
+            print(f"      {name}")
+        for name, other in one.with_others:
+            print(f"      {name} (the record of {other}, which took values of this person over)")
+        if one.copies:
+            end = f"the last one goes with the first run after {one.copies_until}"
+            print(f"      at least {one.copies} undo copies in the cache; {end}")
+        for name in one.unread:
+            print(f"      {name} (cannot be read, and may be theirs)")
+    if any(name.endswith(pii.RETIRED_RECORD_SUFFIX) for one in left for name in one.files):
+        print(
+            "  A .retired file has no end date. On a git store `athenaeum retire --uids "
+            "contact:<uid> --force-retire --reason <why> --apply` removes it from the folder and "
+            "keeps it in the history; "
+            "elsewhere delete it by hand."
+        )
+
+
 def _cmd_retire_reversible(
     args: argparse.Namespace,
     store: StorageFacade,
@@ -341,6 +443,7 @@ def _cmd_retire_reversible(
 ) -> int:
     """``--mode tombstone`` / ``--restore`` (athenaeum#3560). Same exit codes as above."""
     knowledge_path = store.directory()
+    from athenaeum.retire_targets import contact_ties
     from athenaeum.retire_tombstone import (
         apply_restore,
         apply_tombstone_retirement,
@@ -397,7 +500,11 @@ def _cmd_retire_reversible(
             print("\n  LEFT PENDING (still name live pages):")
             for line in plan.left_items:
                 print(f"    {line}")
+    by_uid = {e.uid: e.path for e in plan.entries if e.uid}
+    people = contact_ties(knowledge_path / "wiki", by_uid, cfg)
     if not args.apply:
+        if not restoring:
+            _print_what_stays(store, people, cfg, args)
         return 2
     lock = _acquire_or_exit(store, args, cfg)
     if isinstance(lock, int):
@@ -426,6 +533,7 @@ def _cmd_retire_reversible(
                     f"{len(report.withdrawn_items)} question/coordinate item(s)."
                 )
                 print("  Undo: `athenaeum retire --restore --uids <uid-or-stem> ... --apply`.")
+                _print_what_stays(store, people, cfg, args)
             rebuild_recall_index(store, cfg, args)
         return 1 if report.errors else 0
     finally:

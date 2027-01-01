@@ -106,6 +106,10 @@ PRIVATE_STORE_AWAY = "private-store-away"
 #: can add to that page, so the note is kept (athenaeum#4486).
 PRIVATE_PAGE_EXISTS = "private-page-exists"
 
+#: The ``last_error`` of a note that would have asked a question while the decision queue
+#: could not be read (athenaeum#4534). It waits, at no cost, until the queue can be read.
+QUEUE_UNREADABLE = "QueueUnreadable"
+
 #: Every label of such a note: the second is that of one with the ``uid`` of the page.
 PRIVATE_PAGE_LABELS = (PRIVATE_PAGE_EXISTS, "structured-upsert-private-store")
 

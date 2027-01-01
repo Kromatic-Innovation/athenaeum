@@ -31,6 +31,7 @@ Layering: L5.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -95,15 +96,21 @@ def _wants_git_history(config: dict[str, Any]) -> bool:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    from athenaeum.pass_memo import one_pass
+    from athenaeum.pass_memo import one_pass, only_looking
 
     # Several checks load the configuration; in one pass it is parsed, and its
     # notices are logged, once (athenaeum#4430).
     from athenaeum.storage import offline_git
 
     # athenaeum#4508: doctor only looks, so no git it starts may fetch.
-    with one_pass(), offline_git():
+    # athenaeum#4575: and it reads a contact record, or a page, once for all checks.
+    with one_pass(), only_looking(), offline_git():
         return _doctor(args)
+
+
+def _say(line: str) -> None:
+    """To stderr at once: the report on stdout comes at the end."""
+    print(line, file=sys.stderr, flush=True)
 
 
 def _doctor(args: argparse.Namespace) -> int:
@@ -142,6 +149,8 @@ def _doctor(args: argparse.Namespace) -> int:
             str(exc), config, wiki_folder=knowledge_root / "wiki", **options
         )
     else:
-        results = doctor.run_checks(store, scan=bool(getattr(args, "scan", False)), **options)
+        results = doctor.run_checks(
+            store, scan=bool(getattr(args, "scan", False)), before_long=_say, **options
+        )
     print(doctor.format_report(results))
     return doctor.exit_code(results)

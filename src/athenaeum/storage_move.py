@@ -56,7 +56,7 @@ from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+from athenaeum import queue_file, storage
 from athenaeum.answers import split_question_blocks
 from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.decision_framing import asks_about_values_of, names_asked_about
@@ -1315,11 +1315,13 @@ class _RuledMover:
         that do. An item is kept word for word, so its answer is not lost."""
         quotes = self._quotes()
         queues = self.store.queue
+        if (closed := queue_file.problem(queues)) is not None:
+            raise closed
         for queue in _QUEUES:
             meta = queues.meta(queue, location=DEFAULT_ADAPTER_NAME)
             if meta is None:
                 continue
-            text = queues.read(queue, location=DEFAULT_ADAPTER_NAME).decode("utf-8")
+            text = queue_file.read_from(queues, queue, location=DEFAULT_ADAPTER_NAME) or ""
             split = split_merge_blocks if "merges" in queue else split_question_blocks
             taken: dict[str, list[str]] = {}
             rest = text

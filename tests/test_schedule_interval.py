@@ -293,6 +293,7 @@ class _Result:
     did_work = True
     poll_only = False
     file_outcomes = None
+    without_queue = None
 
     def summary(self) -> dict[str, object]:
         return {"command": "ingest"}

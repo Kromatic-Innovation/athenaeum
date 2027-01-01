@@ -205,8 +205,14 @@ there too, because a merge can be undone. If a placement was a mistake, take the
 record and run `place` again with the right answer. To erase such a value for good, take it off
 the contact record and also delete the private record whose name is in the `record` line of the
 suspect file; `athenaeum attribution show` prints the path of that file. A contact record that a
-merge or a repair retired is kept beside the others with the ending `.retired`, with what was on
-it; delete that file too when a value has to go. A note in `raw/` may hold the value as well.
+merge, a repair or the retirement of its page put away is kept beside the others with the ending
+`.retired`, with what was on it and no end date; delete that file too when a value has to go.
+`athenaeum retire --uids <uid>` names these files and the other contact records that may have the
+value, and changes nothing without `--apply`. With the private folder away it refuses the page,
+because it cannot tell. On a git store `athenaeum retire --uids
+contact:<uid> --force-retire --apply` removes the `.retired` ones from the folder, but the git
+history keeps them. Changed or removed contact records also have copies in the cache for
+`librarian.undo_window_days` (7 days by default). A note in `raw/` may hold the value as well.
 Suspects from before are changed by the next runs, at most 500 in one run.
 `athenaeum doctor` counts the ones that are left in its `attribution_files` row.
 
@@ -707,6 +713,21 @@ on that page, and so whose the address is.**
   first in the digest, one at a time. `keep it` marks that person's page `do_not_email`, with
   the reason and the date. When nobody has the address, answer with the name of the person's
   page.
+- A note of your own that asks this about one address marks the page with that address as its
+  name or alias, or the page whose `uid` it gives. When there is none, you get the same question.
+- A note that asks this and names several addresses is one question too, whoever wrote it. It
+  says how many addresses there are, and the listing says whose they are, in the order of the
+  note. The request may not be about all of them ("Do not email Ann, write to Bob instead"), so
+  `keep it` marks nobody: answer with the name of the page of each person who is not to be
+  emailed, one name on a line. When one of the names is not a page, no page is marked and the
+  question stays.
+- When several pages have the name you answer with, none is marked. Answer with the uid, or with
+  both as the listing writes them: `Ada Quill (aaaa0001)`.
+- You are not asked when the page of each address is marked already, or when the note does not say
+  clearly that the request is about one of them: an address stands in the sentence with the
+  request, next to it or in a list under it, or the writer speaks of himself ("do not email me")
+  or of "this address". `athenaeum drops list` has a note you are not asked about, with the reason. This does not hold for a note about one address from a caller who may
+  not read contact details: you are asked about each. Only requests in English are recognised.
 - Such an answer takes up the request alone. When the note has other text, the question says
   so, and the reply to your answer names the file that keeps the note,
   `wiki/_pending_questions_archive.md`. To file the rest, save it as a new note of your own,

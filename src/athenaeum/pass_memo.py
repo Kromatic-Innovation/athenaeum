@@ -48,6 +48,32 @@ def once(key: Hashable, compute: Callable[[], _Result]) -> _Result:
     return memo[key]
 
 
+_LOOKED: ContextVar[dict[Hashable, Any] | None] = ContextVar("athenaeum_looked", default=None)
+
+
+@contextmanager
+def only_looking() -> Iterator[None]:
+    """For a command that changes nothing and answers for one caller, as ``doctor`` does:
+    within this context :func:`looked` keeps what was read, whatever happens to the file
+    meanwhile (athenaeum#4575). Not for a command that writes, nor for a server."""
+    token = _LOOKED.set({})
+    try:
+        yield
+    finally:
+        _LOOKED.reset(token)
+
+
+def looked(key: Hashable, read: Callable[[], _Result]) -> _Result:
+    """``read()``, or what it returned for *key* before within :func:`only_looking`. An
+    error is not kept. The result is shared: the caller must not change it."""
+    memo = _LOOKED.get()
+    if memo is None:
+        return read()
+    if key not in memo:
+        memo[key] = read()
+    return memo[key]
+
+
 # A file that each answer rewrites has a new text every time, so what is worked
 # out from a large text is kept for the latest texts only, file by file.
 _SLOT: ContextVar[str] = ContextVar("athenaeum_pass_memo_slot", default="")

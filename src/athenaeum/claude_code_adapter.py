@@ -918,15 +918,21 @@ def _is_session_start(argv: list[str] | None, raw: str) -> bool:
 
 def _session_start_headline(store: storage.StorageFacade) -> str:
     """The decision-queue digest's one-line headline, or ``""`` when no
-    decision is actionable now (issue athenaeum#2532).
+    decision is actionable now (issue athenaeum#2532). When the queue cannot be read, a
+    line that says so: a scheduled ``ingest`` reports that only where nobody looks.
 
     Reads the persisted queue only -- no model call. Function-local imports,
     same reason as the other lazy imports here (``tests/test_import_budget.py``).
     """
+    from athenaeum import queue_file
     from athenaeum.decision_digest import queue_digest
     from athenaeum.storage import load_config
 
-    digest = queue_digest(store, config=load_config(store.directory()))
+    root = store.directory()
+    closed = queue_file.closed_notice(root.joinpath("wiki", queue_file.QUESTIONS_FILE))
+    if closed:
+        return closed
+    digest = queue_digest(store, config=load_config(root))
     if not digest["actionable_now"]:
         return ""
     return " ".join(str(digest["headline"]).split())
