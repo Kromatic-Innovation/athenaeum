@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from athenaeum import batch as batch_mod
-from athenaeum import librarian, wiki_write_guard
+from athenaeum import compile_file, librarian, wiki_write_guard
 from athenaeum.drops import record_drop
 from athenaeum.note_names import is_note_id
 from athenaeum.storage import gave_to_private_page, note_gives_to_private_page
+from athenaeum.stuck_ledger import load_stuck_ledger
 from tests.conftest import init_git_repo
 from tests.privacy_support import Model, compile_store, opened, seed
 from tests.test_batch_mode import DEFAULT_CLASSIFY_MODEL
@@ -226,3 +228,80 @@ def test_a_refused_page_of_a_stricter_note(
 
 
 LEDGERS = {"type": "_type_rejected.jsonl", "field": "_field_constraint_violations.jsonl"}
+
+
+def _set(root: Path, **settings: Any) -> None:
+    path = root / "athenaeum.yaml"
+    config_ = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config_["librarian"].update(settings)
+    path.write_text(yaml.safe_dump(config_), encoding="utf-8")
+
+
+def _named_nowhere(root: Path) -> None:
+    """The note waits in ``raw/``, and no list, folder or commit of the wiki has its name."""
+    assert (root / "raw" / "sessions" / FILE).read_text(encoding="utf-8").endswith("clock.\n")
+    _nowhere(root, "zzsecret", "Neo Newcomer", "Clock Rule")
+    with opened(root) as store:
+        assert gave_to_private_page(store, f"sessions/{FILE}")
+
+
+@pytest.mark.parametrize("found", [[KEPT, OPEN], [KEPT, OPEN, ASKED]], ids=["", "asked"])
+def test_a_note_that_reaches_its_limit_after_its_private_page(
+    root: Path, found: list[dict[str, Any]]
+) -> None:
+    """Only the live transport has a limit of calls for one note. What was made before it is
+    written, in the run that reaches it."""
+    _set(root, raw_file_max_api_calls=2, quarantine_threshold=1, quarantine_max_attempts=1)
+    for _ in range(3):
+        with pytest.MonkeyPatch.context() as patch:
+            compile_store(root, Finds(*found), patch)
+        assert [p for p in (root / "vault").rglob("*.md") if "Clock Rule" in p.read_text("utf-8")]
+        _named_nowhere(root)
+
+
+@BATCH
+def test_a_later_run_that_reaches_the_limit(root: Path, batch: bool) -> None:
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(Stopped):
+        patch.setattr(batch_mod if batch else librarian, "card_kept", _stop)
+        compile_store(root, Finds(OPEN, KEPT), patch, batch=batch)
+    _set(root, raw_file_max_api_calls=2, quarantine_threshold=1, quarantine_max_attempts=1)
+    more = [{**OPEN, "name": f"Person {name}"} for name in ("Able", "Baker", "Chalk")]
+    for _ in range(2):
+        with pytest.MonkeyPatch.context() as patch:
+            compile_store(root, Finds(*more), patch)
+        _named_nowhere(root)
+
+
+class Garbled(Finds):
+    def respond(self, params: dict[str, Any]) -> str:
+        return "[{"
+
+
+@BATCH
+def test_a_later_run_that_fails(root: Path, batch: bool) -> None:
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(Stopped):
+        patch.setattr(batch_mod if batch else librarian, "card_kept", _stop)
+        compile_store(root, Finds(OPEN, KEPT), patch, batch=batch)
+    for _ in range(4):
+        with pytest.MonkeyPatch.context() as patch:
+            # Each transport counts another kind of failure as a try of the note.
+            model: Model = Finds({**OPEN, "name": "Person Able"})
+            if batch:
+                model = Garbled()
+            else:
+                patch.setattr(compile_file, "admit_page_write", lambda *a, **k: False)
+            compile_store(root, model, patch, batch=batch)
+        _named_nowhere(root)
+    with opened(root) as store:  # the list of this machine has it
+        assert load_stuck_ledger(store)[f"sessions/{FILE}"]["failures"] > 1
+
+
+@pytest.mark.parametrize("made", ["private page", "public page"])
+def test_an_open_note_over_its_limit_is_moved_as_before(root: Path, made: str) -> None:
+    _set(root, raw_file_max_api_calls=2, quarantine_threshold=1, quarantine_max_attempts=1)
+    found = [KEPT, OPEN] if made == "private page" else [OPEN, {**OPEN, "name": "Cy Otherone"}]
+    for _ in range(2):
+        with pytest.MonkeyPatch.context() as patch:
+            compile_store(root, Finds(*found), patch)
+    moved = [p for p in (root / "wiki" / "_quarantine").rglob("*.md")]
+    assert bool(moved) == (made == "public page")
