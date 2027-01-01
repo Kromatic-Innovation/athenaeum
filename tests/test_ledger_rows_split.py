@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from athenaeum import batch as batch_mod
-from athenaeum import librarian
+from athenaeum import librarian, wiki_write_guard
 from athenaeum.drops import record_drop
 from athenaeum.note_names import is_note_id
 from athenaeum.storage import gave_to_private_page, note_gives_to_private_page
@@ -163,3 +163,64 @@ def test_the_question_about_the_sender(root: Path, stop: bool, batch: bool) -> N
     with pytest.MonkeyPatch.context() as patch:
         compile_store(root, Finds(*found), patch, batch=batch)
     _nowhere(root, "zzsecret", "Neo Newcomer", "Clock Rule", "Cy Otherone")
+
+
+@BATCH
+@pytest.mark.parametrize("why", ["type", "field"])
+@pytest.mark.parametrize("kind", ["order", "route"])
+def test_a_refused_page_of_a_stricter_note(
+    tmp_path: Path, monkeypatch: Any, kind: str, why: str, batch: bool
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    order = {
+        "order": ["public", "internal", "personal"],
+        "unlabelled": "internal",
+        "private_part": {"store": "vault"},
+    }
+    settings = (
+        config(labels=order)
+        if kind == "order"
+        else config(routes=[{"page_type": "principle", "to": ["vault"]}])
+    )
+    settings["storage"]["history"] = "git"
+    settings["librarian"] = {"stuck_file_backoff_base_seconds": 0}
+    root = seed(tmp_path / "k", settings)
+    (root / ".gitignore").write_text("vault/\nraw/\n", encoding="utf-8")
+    (root / "wiki" / "_schema").mkdir(exist_ok=True)
+    if why == "field":
+        (root / "wiki" / "_schema" / "field-constraints.md").write_text(
+            "| Type | Field | Rule | Pattern |\n|---|---|---|---|\n"
+            "| concept | body | deny-pattern | Text |\n",
+            encoding="utf-8",
+        )
+    init_git_repo(root)
+    says = "access: personal" if kind == "order" else "type: principle"
+    (root / "raw" / "sessions" / FILE).write_text(
+        f"---\n{says}\nname: Neo Newcomer\n---\n\nzzsecret about the boat.\n", encoding="utf-8"
+    )
+    made = {
+        "name": "Boat thing",
+        "entity_type": "concept",
+        "observations": "zzsecret",
+        "tags": [],
+        "access": "personal",
+    }
+    for _ in range(2):
+        with pytest.MonkeyPatch.context() as patch:
+            if why == "type":  # an earlier step replaces a type the store does not know
+                patch.setattr(wiki_write_guard, "resolve_admitted_wiki_types", lambda *a, **k: {"x"})
+            compile_store(root, Finds(made), patch, batch=batch)
+    _nowhere(root, "zzsecret", "Neo Newcomer")
+    ledger = root / "wiki" / LEDGERS[why]
+    # The batch transport checks no field constraints, and a note that gives a type kept
+    # elsewhere is held before any page of another type is written.
+    assert ledger.exists() == (kind == "order" and (why, batch) != ("field", True))
+    if ledger.exists():
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+        assert rows
+        assert {is_note_id(row["name"]) for row in rows} == {True}
+        assert {row["filename"] for row in rows} == {""}
+
+
+LEDGERS = {"type": "_type_rejected.jsonl", "field": "_field_constraint_violations.jsonl"}
