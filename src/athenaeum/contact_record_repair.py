@@ -57,7 +57,7 @@ from athenaeum.contact_record_fold import (
     settle_removed_uid_records,
     uid_prefixed,
 )
-from athenaeum.merge_provenance import read_merge_provenance
+from athenaeum.merge_provenance import WRITE_KIND_UNFOLD, read_merge_provenance
 from athenaeum.models import (
     ContentReader,
     EntityIndex,
@@ -172,8 +172,13 @@ def _read_wiki_facts(store: storage.StorageFacade) -> _WikiFacts:
                 if absorbed_uid and absorbed_uid != uid:
                     facts.merged_into.setdefault(absorbed_uid, set()).add(uid)
 
-    for rec in read_merge_provenance(wiki_root):
+    undone: set[tuple[str, str]] = set()
+    for rec in reversed(read_merge_provenance(wiki_root)):  # an unfold comes after its merge
         if rec.get("applied") is False:
+            continue
+        merge_id = str(rec.get("merge_id") or "")
+        if rec.get("write_kind") == WRITE_KIND_UNFOLD:
+            undone |= {(merge_id, str(page)) for page in rec.get("unfolded") or []}
             continue
         canonical_slug = slugify(str(rec.get("canonical_slug") or ""))
         if not canonical_slug:
@@ -182,6 +187,8 @@ def _read_wiki_facts(store: storage.StorageFacade) -> _WikiFacts:
         if not isinstance(sources, list):
             continue
         for src in sources:
+            if (merge_id, str(src)) in undone:
+                continue
             stem = Path(str(src)).stem
             if stem and slugify(stem) != canonical_slug:
                 facts.provenance_folds.append((stem, canonical_slug))

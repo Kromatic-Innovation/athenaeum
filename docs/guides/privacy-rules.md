@@ -917,6 +917,8 @@ What happens to a page:
   text is, on this machine only. Copy it over the stub in `whole-pages/` to have the page whole
   again there. The file is no page: nothing finds it, and a second fold of the page gets a file
   of its own (`-2`).
+- If it was ever part of a merge, its file name and uid stay in `wiki/_merge_provenance.jsonl`,
+  which is public, and so does the fact that the person had a contact record, if one was merged.
 - A version of it that a write check had refused (`wiki/_type_rejected/`,
   `wiki/_field_constraint_rejected/`, `wiki/_store_link_rejected/`) moves with it, as
   `whole-pages/_type_rejected-<page>` and so on.
