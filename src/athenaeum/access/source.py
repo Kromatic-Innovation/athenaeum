@@ -10,7 +10,8 @@ installs it for every store an entry point opens.
 The label has up to three parts; this module writes the first two.
 
 **Core** (immutable once written): ``v``, ``request_id``, ``signed_at``,
-``store_id`` (``intake:<directory>`` for a drop), ``transport``; ``submitter``,
+``store_id`` (``intake:<directory>`` for a drop), ``transport``; for a caller over HTTP
+``channel`` and ``may_read`` (:mod:`athenaeum.note_rights`); ``submitter``,
 ``on_behalf_of``, ``asserter{principal, kind, authorship}`` and ``originator``;
 ``host``, ``model``, ``device``; ``content_digest``. A field with no value is left
 out. ``writer_seq`` is part of the signed block, not of this core. What a caller used
@@ -63,7 +64,9 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 
 import yaml
@@ -72,9 +75,9 @@ from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.signing import sign_record
 from athenaeum.access.vocab import AsserterKind, Authorship
 from athenaeum.models import (
-    _FM_RE,
     asserter_identity_key,
-    non_mapping_block_body,
+    has_unreadable_frontmatter,
+    match_frontmatter,
     parse_frontmatter,
     render_frontmatter,
 )
@@ -107,9 +110,27 @@ _OWNER_ID = "owner"
 #: The authorship values this epic produces. Never a member of ``Authorship.RESERVED``.
 _PRODUCED = (Authorship.UNKNOWN, Authorship.DECLARED, Authorship.LOCAL_ACCOUNT)
 
+#: The label of a note whose own one cannot be read: from somebody else, who may read nothing
+#: private and whose word is not the owner's.
+UNCLEAR: Mapping[str, Any] = MappingProxyType(
+    {
+        "v": LABEL_VERSION,
+        "transport": "unknown",
+        "channel": "http",
+        "asserter": {
+            "kind": AsserterKind.SELF.value,
+            "authorship": Authorship.DECLARED.value,
+        },
+    }
+)
+
+#: How many blocks with a label are taken off a note before it gets its own.
+_MOST_FORGED = 20
+
 _LABEL_KEY_LINE = re.compile(
     r"""\A(?:athenaeum_source|"athenaeum_source"|'athenaeum_source')\s*:"""
 )
+_CLOSING_LINE = re.compile(r"\r?\n---[^\S\r\n]*(?:\r?\n|\Z)")
 _TOKEN = re.compile(r"[^\x21-\x7e]+")
 
 
@@ -140,8 +161,20 @@ def read_label(text: str, *, jsonl: bool = False) -> dict[str, Any] | None:
         obj = _json_object(_first_line(text)[0])
         found = obj.get(LABEL_KEY) if obj is not None else None
     else:
-        found = parse_frontmatter(text)[0].get(LABEL_KEY)
+        found = _fields(text).get(LABEL_KEY)
+        if found is None and _broken_with_label(text) is not None:
+            return dict(UNCLEAR)
     return found if isinstance(found, dict) else None
+
+
+def _broken_with_label(text: str) -> "re.Match[str] | None":
+    """The first block of *text* when it cannot be read and has lines of a label: an older
+    release wrote into such blocks. Whose note it is cannot be told any more."""
+    match = match_frontmatter(text)
+    if match is None or not has_unreadable_frontmatter(text):
+        return None
+    lines = match.group(1).split("\n")  # as _drop_key_lines cuts them
+    return match if any(_LABEL_KEY_LINE.match(line) for line in lines) else None
 
 
 def _drop_key_lines(fm: str) -> str:
@@ -162,17 +195,25 @@ def _drop_key_lines(fm: str) -> str:
 
 
 def _strip_markdown(text: str) -> tuple[str, bool]:
-    match = _FM_RE.match(text)
-    if match is None or LABEL_KEY not in parse_frontmatter(text)[0]:
+    match = _broken_with_label(text)
+    if match is not None:
+        start, end = match.span(1)
+        return f"{text[:start]}{_drop_key_lines(match.group(1))}{text[end:]}", True
+    match = match_frontmatter(text)
+    if match is None or LABEL_KEY not in _fields(text):
         return text, False
     remaining = _drop_key_lines(match.group(1))
     if not remaining.strip():
         # Nothing else in the block: the stamper made it. Take the fence and its separator.
-        rest = text[match.end() :]
+        # Only these: the note below may begin with blank lines of its own.
+        closing = _CLOSING_LINE.match(text, match.end(1))
+        rest = text[closing.end() if closing else match.end() :]
         return (rest[1:] if rest.startswith("\n") else rest), True
+    if text.startswith("\r\n", match.end(1)):
+        remaining = remaining.removesuffix("\r")  # of the line break before the label
     start, end = match.span(1)
     candidate = f"{text[:start]}{remaining}{text[end:]}"
-    if LABEL_KEY in parse_frontmatter(candidate)[0]:
+    if LABEL_KEY in _fields(candidate):
         # An unusual spelling of the key: take it out by parsing instead.
         meta, body = parse_frontmatter(text)
         meta.pop(LABEL_KEY, None)
@@ -215,7 +256,7 @@ def _body(text: str, jsonl: bool) -> str:
     """The part of a label-free item its ``content_digest`` covers: everything after the header."""
     if jsonl:
         return _first_line(text)[1]
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     return text[match.end() :] if match else text
 
 
@@ -230,6 +271,8 @@ def verify_label(text: str, *, jsonl: bool = False) -> bool:
         return False
     clean, _ = strip_label(text, jsonl=jsonl)
     found = label.get("content_digest")
+    if not isinstance(found, str):
+        return False  # made by hand, or not to be read any more
     if found == _digest(clean, jsonl):
         return True
     return not jsonl and found == _whole_note_digest(clean)
@@ -240,31 +283,40 @@ def _whole_note_digest(clean: str) -> str | None:
 
     It did not see that block, so it put the label in a block of its own on top and
     digested the whole note (athenaeum#4151). Read only; nothing writes that shape.
-    ``None`` for a note with a body.
+    ``None`` for a note with a body, unless something stands before its block.
     """
-    match = _FM_RE.match(clean)
-    if match is None or match.end() != len(clean):
+    match = match_frontmatter(clean)
+    hidden = match is not None and match.start() > 0  # nor a block after blank lines
+    if match is None or (match.end() != len(clean) and not hidden):
         return None
-    note = clean.rstrip("\r\n")
+    note = clean if hidden else clean.rstrip("\r\n")
     return "sha256:" + hashlib.sha256(note.encode("utf-8")).hexdigest()
 
 
 # -- writing a label ----------------------------------------------------------------
 
 
+def _fields(text: str) -> dict[str, Any]:
+    found = parse_frontmatter(text)[0]
+    return found if isinstance(found, dict) else {}
+
+
 def _insert_markdown(text: str, label: dict[str, Any]) -> str:
     block = yaml.safe_dump(
         {LABEL_KEY: label}, default_flow_style=False, sort_keys=False, allow_unicode=True
     ).rstrip("\n")
-    match = _FM_RE.match(text)
-    # A block that is no set of fields cannot take a key: the label goes above it.
-    if match is None or non_mapping_block_body(text) is not None:
-        return f"---\n{block}\n---\n\n{text}"
+    on_top = f"---\n{block}\n---\n\n{text}"
+    match = match_frontmatter(text)
+    if match is None or LABEL_KEY in _fields(text):
+        return on_top
     newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
     end = match.end(1)
     # An older reader needs a line break after the closing delimiter to see the label.
     tail = "" if match.end() < len(text) or text.endswith("\n") else newline
-    return f"{text[:end]}{newline}{block.replace(chr(10), newline)}{text[end:]}{tail}"
+    inside = f"{text[:end]}{newline}{block.replace(chr(10), newline)}{text[end:]}{tail}"
+    # Read back: a block that is broken, in braces or no set of fields takes no line. The label
+    # then goes above it. A note is never left without: it would count as the owner's.
+    return inside if _fields(inside) == {**_fields(text), LABEL_KEY: label} else on_top
 
 
 def _insert_jsonl(text: str, label: dict[str, Any]) -> str:
@@ -386,6 +438,13 @@ class AccessStamper:
                 name,
             )
         earlier = read_label(text, jsonl=jsonl) if had else None
+        for _ in range(_MOST_FORGED if had else 0):
+            # A block below the one that was taken off, made to look like it. Any that is
+            # still there does not count: only the first block's label does.
+            before = clean
+            clean, again = strip_label(before, jsonl=jsonl)
+            if not again or clean == before:
+                break
         label = self._label(context, ref, clean, jsonl, earlier)
         out = _insert_jsonl(clean, label) if jsonl else _insert_markdown(clean, label)
         return out.encode("utf-8")
@@ -413,6 +472,7 @@ class AccessStamper:
             "signed_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "store_id": who["store_id"],
             "transport": who["transport"],
+            **self._over_http(context),
             "submitter": who["submitter"],
             "on_behalf_of": who["on_behalf_of"],
             "asserter": {
@@ -433,6 +493,15 @@ class AccessStamper:
             if signed is not None:
                 label["signed"] = signed
         return label
+
+    @staticmethod
+    def _over_http(context: RequestContext) -> dict[str, Any]:
+        """What tells a note that came over HTTP, with or without a known principal, from one
+        of the owner's local server, and which private values its caller could read.
+        """
+        if context.channel != "http":
+            return {}
+        return {"channel": "http", "may_read": sorted(context.may_read or ())}
 
     def _held(self, store_id: str) -> bool:
         """Whether *store_id* is a store of the local policy with ``held: true``."""

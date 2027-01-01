@@ -3059,7 +3059,7 @@ class TestStorageConflicts:
             page.write_text("---\nname: Page\n---\nBody.\nAdded meanwhile.\n", encoding="utf-8")
 
         calls = _race_once(monkeypatch, page, concurrent_writer)
-        da._attach_short_name_observation(page, observation="Parked fact.", decision_id="d1")
+        da._attach_short_name_observation(page, observation="Parked fact.")
 
         assert len(calls) == 2
         text = page.read_text(encoding="utf-8")

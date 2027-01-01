@@ -133,6 +133,11 @@ def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_read
 # ---------------------------------------------------------------------------
 
 
+def _withheld(queue: str) -> bool:
+    """Whether the queue asks about the address with a pointer, not with its text."""
+    return 'Entity: "[sensitive:contact-details:' in queue and "ghost@example.com" not in queue
+
+
 class TestDirectPath:
     def test_resolves_to_the_owning_person_never_a_new_page(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
@@ -488,7 +493,7 @@ class TestSyncTransportWiring:
         assert len(result.escalated) == 1
 
         pending = (wiki / "_pending_questions.md").read_text(encoding="utf-8")
-        assert "ghost@example.com" in pending
+        assert _withheld(pending)
         assert "no other subject" in pending  # the raw statement text survives
         # No wiki page whose filename or `name:` carries an address.
         pages = list(wiki.glob("*.md"))
@@ -566,7 +571,7 @@ class TestOverBudgetInterleave:
         # The declined address's escalation landed even though the file
         # was never fully processed (the exception still propagated above).
         pending = (wiki / "_pending_questions.md").read_text(encoding="utf-8")
-        assert "ghost@example.com" in pending
+        assert _withheld(pending)
         assert "no other subject" in pending
         # Nothing else was written — the over-budget file's create action
         # never completed, and no address-named page exists either.
@@ -748,7 +753,7 @@ class TestBatchTransportParity:
         assert len(client.messages.batches.submitted) == 1
 
         pending = (wiki / "_pending_questions.md").read_text(encoding="utf-8")
-        assert "ghost@example.com" in pending
+        assert _withheld(pending)
         assert "no other subject" in pending
         pages = list(wiki.glob("*.md"))
         assert all(p.name == "_pending_questions.md" for p in pages)
@@ -812,7 +817,7 @@ class TestBatchTransportParity:
         page_text = (wiki / "alex.md").read_text(encoding="utf-8")
         assert "Seen at calibration meeting." in page_text
         pending = (wiki / "_pending_questions.md").read_text(encoding="utf-8")
-        assert "ghost@example.com" in pending
+        assert _withheld(pending)
         assert "no other subject" in pending
         # Alex's page updated, the pending-questions escalation written —
         # no address-named page anywhere.
@@ -884,7 +889,7 @@ class TestBatchEscalationStore3919:
         assert result.escalated == 1
         assert len(client.messages.batches.submitted) == 1  # the st.done branch
         assert [kw.get("store") for kw in seen] == [store]
-        assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
+        assert _withheld((wiki / "_pending_questions.md").read_text("utf-8"))
 
     def test_the_main_finalize_flush_gets_the_store(
         self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
@@ -915,7 +920,7 @@ class TestBatchEscalationStore3919:
         assert (result.updated, result.escalated) == (1, 1)
         assert len(client.messages.batches.submitted) == 2  # the main finalize branch
         assert [kw.get("store") for kw in seen] == [store]
-        assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
+        assert _withheld((wiki / "_pending_questions.md").read_text("utf-8"))
 
 # ---------------------------------------------------------------------------
 # athenaeum#2180 — entity_index threading must not change the gate's answer

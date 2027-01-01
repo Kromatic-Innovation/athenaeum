@@ -44,7 +44,8 @@ def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
     settle = sub.add_parser(
         "settle",
         help="Have the librarian decide about the flagged values on pages that are already "
-        "there. A value it matches moves to its private place and a pointer stays.",
+        "there. Each of them that you have not cleared moves to its private place and a "
+        "pointer stays, also when the librarian is not sure or calls it harmless.",
     )
     settle.add_argument("page", nargs="?", help="The uid or file name of one page.")
     settle.add_argument("--all", action="store_true", help="Every page of the wiki.")

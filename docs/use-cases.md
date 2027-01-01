@@ -64,7 +64,7 @@ with them, and what is current, before deciding whether and how to reach out.
 
 Sensitivity is part of this use case, not a separate one: contact data is
 routinely excluded from the corpus and reachable only through the one
-read path with the excluded-fields knob (north star §2.6, §2.10).
+read path with the `serve.sensitive_reads` setting (north star §2.6, §2.10).
 
 ### 2.2 Why are we doing this?
 

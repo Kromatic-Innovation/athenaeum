@@ -191,6 +191,7 @@ from athenaeum.contact_patterns import (
     PII_FLAG,
     find_hard_bounce_code,
     find_inline_emails,
+    is_joined_address,
     iter_phone_spans,
     normalize_identifier,
 )
@@ -505,6 +506,19 @@ def mask_contact_address(value: str) -> str:
     local, _, domain = cleaned.rpartition("@")
     first = local[0] if local else ""
     return f"{first}***@{domain}"
+
+
+#: Every ``***@``, whatever stands beside it. A number has nothing but its first character,
+#: so bold text that ends in a digit (``***Room 4***``) counts as one too.
+_MASKED_ADDRESS = re.compile(r"\*\*\*@|(?<![\w*])[+(\d]\*\*\*(?![\w*])")
+
+
+def has_masked_address(text: str) -> bool:
+    """Whether *text* has what :func:`mask_contact_address` makes of an address or a number.
+
+    It says something about the value, and which value it stands for can be guessed, so it is
+    for those who may read contact details."""
+    return "***" in text and _MASKED_ADDRESS.search(text) is not None
 
 
 def name_field_pii_values(meta: dict[str, Any]) -> list[str]:
@@ -1075,7 +1089,11 @@ def adjudicate_corpus_pii(
             idx
             for idx, entry in enumerate(entries)
             if (entry.value is not None and entry.value == token)
-            or (entry.pattern is not None and re.fullmatch(entry.pattern, token))
+            or (
+                entry.pattern is not None
+                and not is_joined_address(token)
+                and re.fullmatch(entry.pattern, token)
+            )
         ]
 
     out: list[PiiAdjudicatedFinding] = []
@@ -1844,8 +1862,10 @@ def retired_contact_records(contacts_root: Path) -> Iterator[dict[str, Any]]:
 
 def _in_whole_pages(name: str) -> bool:
     """Whether *name*, below a private location, is a page a privacy rule sent there whole
-    (athenaeum#4486). It has the uid of its person and is no contact record."""
-    return name.split("/", 1)[0] == storage.WHOLE_PAGES_DIR
+    (athenaeum#4486). It has the uid of its person and is no contact record. Nor is, in the
+    folder of those pages itself, the text that a folded one had before."""
+    first = name.split("/", 1)[0]
+    return first == storage.WHOLE_PAGES_DIR or first.startswith(storage.FOLDED_TEXT_PREFIX)
 
 
 def contact_record_stamps(
@@ -2420,7 +2440,17 @@ def read_bounce_record(record_path: Path) -> dict[str, Any]:
     """Read an existing contact record's frontmatter, or ``{}`` if absent."""
     if not _present(record_path):
         return {}
-    meta, _ = parse_frontmatter(_read_page_text(record_path))
+    try:
+        text = _read_page_text(record_path)
+    except OSError as exc:
+        if exc.filename is None or isinstance(exc, AccessDenied):
+            raise
+        # The error can reach a caller who may not see an address, and the file is named
+        # after one: only the log names it.
+        log.warning("%s cannot be opened (%s)", record_path.name, exc.strerror)
+        why = f"{exc.strerror}: a contact record or page; the log names it"
+        raise type(exc)(exc.errno, why) from None
+    meta, _ = parse_frontmatter(text)
     return meta if isinstance(meta, dict) else {}
 
 
@@ -5118,7 +5148,8 @@ class TolerantRecordIndex(ExcludedRecordIndex):
             raise
         except OSError as exc:
             self._unreadable.append(path)
-            self._unopened[path] = exc.strerror or type(exc).__name__
+            # The reader's own text says more than a list of reasons needs.
+            self._unopened[path] = (exc.strerror or type(exc).__name__).partition(":")[0]
             self._broken_text[path] = "", set()
 
 
@@ -5267,8 +5298,10 @@ class EntityRead:
     - include on, no record / no values: ``contact == {}``,
       ``redactions == ()``.
 
-    ``contact_record_path`` is ``None`` exactly when no contact record was
-    found — never an error, per the issue's "person whose contact record does
+    ``contact_record`` says whether there is a contact record, and ``None`` when none was
+    looked up. ``contact_record_path`` names its file, and only together with the contact
+    details: such a file is named after an address, so without them it is ``None``. No record is
+    never an error, per the issue's "person whose contact record does
     not exist returns the page with no redaction markers" criterion.
 
     ``classifications`` (issue athenaeum#866) carries the usage classification
@@ -5330,6 +5363,8 @@ class EntityRead:
     #: ``sections.<name>`` and ``value_count`` how many entries it holds. No key
     #: and no payload.
     section_redactions: tuple[RedactionMarker, ...] = ()
+    #: Whether there is a contact record; ``None`` when none was looked up.
+    contact_record: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-serializable dict: paths as ``str``, redactions as a list of dicts.
@@ -5358,6 +5393,7 @@ class EntityRead:
                 if self.contact_record_path is not None
                 else None
             ),
+            "contact_record": self.contact_record,
             "classifications": {
                 name: [item.to_dict() for item in values]
                 for name, values in self.classifications.items()
@@ -5599,7 +5635,11 @@ def _joined_read(
         contact=fields,
         redactions=redactions,
         contact_included=include_excluded,
-        contact_record_path=records[0] if records else None,
+        # A page that is its own record is named by ``page_path`` already.
+        contact_record_path=(
+            records[0] if records and (include_excluded or records[0] == page_path) else None
+        ),
+        contact_record=bool(records),
         classifications=classifications,
         validity=assemble_excluded_validity(record_meta, fields),
         sections=sections,
@@ -6411,6 +6451,7 @@ def read_entity(
             read,
             redactions=(),
             contact_record_path=None,
+            contact_record=None,
             classifications={},
             validity={},
             sections={},
@@ -6463,6 +6504,8 @@ def vault_page_path(
         if path is not None:
             return path
     for vault, root in vault_page_roots(config, knowledge_path).items():
+        if storage.is_refused_location(store, vault):  # asked first, as above
+            continue
         with internal_listing():  # whether a file there carries the uid, not a value
             path = (find_record or resolve_contact_record_for_uid)(root, uid)
         if path is None:
@@ -6580,6 +6623,7 @@ def _vault_page_read(
         redactions=(),
         contact_included=True,
         contact_record_path=page_path,
+        contact_record=True,
         do_not_email=do_not_email_state(None, frontmatter) if by_rule
         else DoNotEmailState(marked=False),
     )
@@ -7018,6 +7062,7 @@ __all__ = [
     "contacts_surface_root",
     "is_pii_class_excluded",
     "find_inline_phones",
+    "has_masked_address",
     "mask_contact_address",
     "SERVICE_ADDRESS_DOMAINS",
     "SERVICE_ADDRESSES",

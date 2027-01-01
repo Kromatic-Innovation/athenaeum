@@ -299,7 +299,7 @@ is force-pushed everywhere (`docs/extending/whole-store-adapter-design.md` §4.5
 The named remediation, **last resort, not a routine tool**:
 
 1. **Identify every commit that ever introduced the misclassified content**
-   (`git log -p --all -- <path>`, or a full-history grep if the content
+   (`git log -p --all --full-history -- <path>`, or a full-history grep if the content
    moved paths). A single `git rm` commit does NOT remove it from history —
    this step is what a naive remediation misses.
 2. **Rewrite history** with a purpose-built tool (`git filter-repo`

@@ -656,6 +656,7 @@ class TestAnIssuerLiftsTheNonLoopbackRefusal:
                 "host": "0.0.0.0",
                 "port": 8000,
                 "path": MCP_PATH,
+                "uvicorn_config": {"log_config": None},
                 "host_origin_protection": False,
             }
         ]

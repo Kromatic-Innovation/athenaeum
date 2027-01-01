@@ -65,7 +65,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions review`](#athenaeum-decisions-review) (command) — Interactive terminal loop over the digest's actionable decisions: numbered options, recommended first, skip/quit; answers are recorded with channel cli/tty and the shown fingerprint. Needs a TTY on stdin (exit 2 otherwise).
 - [`athenaeum decisions revoke-merge-rejection`](#athenaeum-decisions-revoke-merge-rejection) (command) — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - [`athenaeum decisions scan-retractions`](#athenaeum-decisions-scan-retractions) (command) — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
-- [`athenaeum decisions scrub-pii`](#athenaeum-decisions-scrub-pii) (command) — Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the values without approving, rejecting or withdrawing the merge. Dry-run by default; --apply writes.
+- [`athenaeum decisions scrub-pii`](#athenaeum-decisions-scrub-pii) (command) — Take private values out of the files of the review queue: pending questions and their archive, the drop log, refused pages and merge-proposal bodies. No model is called and no question or merge is decided. A dry run gives counts; --apply writes.
 - [`athenaeum decisions unfold`](#athenaeum-decisions-unfold) (command) — Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. The ruling and the answer behind a fold are taken back with it. Dry-run by default; --apply to write. Exits 1 and names what is left when something could not be undone: part of a supersession (run it again to go on), a page that only got a question because its canonical page changed, or a link that two folds share.
 - [`athenaeum decompose-page`](#athenaeum-decompose-page) (command) — Redistribute an aggregate page's per-entity facts onto the company/person pages they concern, then rewrite the page itself. Default is dry-run: it writes a JSON report to --report and changes nothing. --apply attaches the facts and rewrites the source page, and refuses outright while any bullet is unresolved, sourceless or ambiguously sourced without a ruling in --resolutions. Makes no LLM call.
 - [`athenaeum dedupe`](#athenaeum-dedupe) (group) — Find or merge duplicate wiki entries.
@@ -118,7 +118,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum privacy`](#athenaeum-privacy) (group) — Values the privacy rules flag: decide about those pages already have, and see which page writes were held. No value is ever printed.
 - [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - [`athenaeum privacy scrub`](#athenaeum-privacy-scrub) (command) — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you said is not private. Counts only, unless --apply is given.
-- [`athenaeum privacy settle`](#athenaeum-privacy-settle) (command) — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
+- [`athenaeum privacy settle`](#athenaeum-privacy-settle) (command) — Have the librarian decide about the flagged values on pages that are already there. Each of them that you have not cleared moves to its private place and a pointer stays, also when the librarian is not sure or calls it harmless.
 - [`athenaeum provenance`](#athenaeum-provenance) (group) — Read-only provenance-ledger lookups. `adapter --uid <uid>` prints which adapter/source produced a compiled page, from the adapter-provenance ledger.
 - [`athenaeum provenance adapter`](#athenaeum-provenance-adapter) (command) — Print the adapter-provenance ledger row(s) recorded for one compiled page uid -- source, source_object_id, raw_ref, and the captured adapter fields -- or say none were recorded.
 - [`athenaeum push-metrics`](#athenaeum-push-metrics) (group) — Push-precision + coverage baseline: compute/record the precision snapshot, sample sessions for a human-reviewed coverage-audit worksheet, record a single hook-path push, stream the documented NDJSON tail contract over the ledgers, and sample/score the `used` heuristic against human labels.
@@ -676,7 +676,7 @@ Subcommands:
 - `athenaeum decisions review` — Interactive terminal loop over the digest's actionable decisions: numbered options, recommended first, skip/quit; answers are recorded with channel cli/tty and the shown fingerprint. Needs a TTY on stdin (exit 2 otherwise).
 - `athenaeum decisions revoke-merge-rejection` — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - `athenaeum decisions scan-retractions` — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
-- `athenaeum decisions scrub-pii` — Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the values without approving, rejecting or withdrawing the merge. Dry-run by default; --apply writes.
+- `athenaeum decisions scrub-pii` — Take private values out of the files of the review queue: pending questions and their archive, the drop log, refused pages and merge-proposal bodies. No model is called and no question or merge is decided. A dry run gives counts; --apply writes.
 - `athenaeum decisions unfold` — Reverse a fold or a supersession: restore a folded page, or a superseded page with the contested flags, the question and the ruling of the answer that retired it. The ruling and the answer behind a fold are taken back with it. Dry-run by default; --apply to write. Exits 1 and names what is left when something could not be undone: part of a supersession (run it again to go on), a page that only got a question because its canonical page changed, or a link that two folds share.
 
 ## `athenaeum decisions answer`
@@ -883,7 +883,7 @@ Flag any completed merge that relied on a now-retracted source for human review.
 
 ## `athenaeum decisions scrub-pii`
 
-Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the values without approving, rejecting or withdrawing the merge. Dry-run by default; --apply writes.
+Take private values out of the files of the review queue: pending questions and their archive, the drop log, refused pages and merge-proposal bodies. No model is called and no question or merge is decided. A dry run gives counts; --apply writes.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1099,6 +1099,7 @@ List recorded drops, newest first.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
+| `--include-sensitive` | off (flag absent) | — | Show each withheld value you may read, and the whole excerpt. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--limit` | `20` | — | Show at most N drops (default: 20; 0 = unlimited). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
@@ -1535,7 +1536,7 @@ Subcommands:
 
 - `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
 - `athenaeum privacy scrub` — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you said is not private. Counts only, unless --apply is given.
-- `athenaeum privacy settle` — Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
+- `athenaeum privacy settle` — Have the librarian decide about the flagged values on pages that are already there. Each of them that you have not cleared moves to its private place and a pointer stays, also when the librarian is not sure or calls it harmless.
 
 ## `athenaeum privacy holds`
 
@@ -1567,7 +1568,7 @@ For pages compiled before the check before a write: take email addresses and pho
 
 ## `athenaeum privacy settle`
 
-Have the librarian decide about the flagged values on pages that are already there. A value it matches moves to its private place and a pointer stays.
+Have the librarian decide about the flagged values on pages that are already there. Each of them that you have not cleared moves to its private place and a pointer stays, also when the librarian is not sure or calls it harmless.
 
 **Positional arguments:**
 

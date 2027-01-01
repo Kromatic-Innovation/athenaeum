@@ -8,6 +8,14 @@ is **on by default**. This page states what it costs and how to bound or turn
 it off. For the full operating procedure see
 [Daily operation](daily-operation.md).
 
+## Privacy rules
+
+When a text the librarian compiles has an email address, a phone number, a street address or
+another value a [privacy rule](privacy-rules.md) flags, and nobody has decided about it yet, the
+run makes one more model call for that text. The call uses the small model unless you set
+`models.privacy`, and it counts against the run's spend limits. Values you list in
+`wiki/_pii-allowlist.yml` need no call.
+
 ## Page recompile
 
 A page that

@@ -159,10 +159,10 @@ def test_a_caller_with_the_right_gets_the_values_and_nobody_else(
         )
         return found
 
-    (item,) = listed(grant.ALICE, include_sensitive=True)["items"]
-    assert item["withheld_values"] == [HELD[where]]
-    (item,) = listed(grant.ALICE)["items"]
-    assert "withheld_values" not in item and HELD[where] not in json.dumps(item)
+    # The queue names the page and never the value to a caller over HTTP; the page gives it.
+    for flag in (False, True):
+        (item,) = listed(grant.ALICE, include_sensitive=flag)["items"]
+        assert "withheld_values" not in item and HELD[where] not in json.dumps(item)
     assert HELD[where] in reading(served, grant.ALICE, UID, "company")[1]
     for other in (grant.BOB, grant.NOBODY, None):
         for flag in (False, True):

@@ -109,6 +109,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.page_recompile import (
+    PRIVATE_PLACE_REASON,
     RecompileCandidate,
     decode_page_text,
     find_recompile_candidates,
@@ -262,6 +263,8 @@ class PageRecompileRunSummary:
     #: answered, and pages whose verify retries reached their cap this run.
     unreachable: int = 0
     verify_capped: int = 0
+    #: Large pages left as they are because they belong in a private place.
+    private_place: int = 0
     #: Per-page errors the planner reported, for the log line only.
     errors: list[str] = field(default_factory=list)
 
@@ -291,6 +294,7 @@ class PageRecompileRunSummary:
             "input_chars": self.input_chars,
             "unreachable": self.unreachable,
             "verify_capped": self.verify_capped,
+            "private_place": self.private_place,
         }
 
     def as_profile_fields(self) -> dict[str, Any]:
@@ -377,6 +381,13 @@ def run_nightly_page_recompile(
     scan = find_recompile_candidates(store, config, location=location)
     summary.backlog = len(scan.candidates)
     summary.over_ceiling = sum(1 for c in scan.candidates if c.over_ceiling)
+    summary.private_place = sum(b.reason == PRIVATE_PLACE_REASON for b in scan.blocked)
+    if summary.private_place:
+        log.warning(
+            "page-recompile: %d large page(s) are not split because they belong in a private "
+            "place; `athenaeum recompile candidates` names them",
+            summary.private_place,
+        )
     budget, opening = page_budget(scan.candidates, config)
     summary.page_budget = budget
     summary.opening_budget = opening
@@ -617,8 +628,19 @@ def run_nightly_page_recompile(
                 continue
             if outcome.ok:
                 summary.applied += 1
+                private = sum(
+                    i.code in ("sub-page-not-listed", "shared-page-not-linked")
+                    for i in outcome.post_write_issues
+                )
+                if private:
+                    log.warning(
+                        "page-recompile: %d new page(s) went to a private place; "
+                        "`athenaeum recompile list --applied` names them",
+                        private,
+                    )
                 summary.applied_plans.append(
                     {
+                        **({"pages_in_a_private_place": private} if private else {}),
                         "plan_id": outcome.plan_id,
                         "uid": outcome.uid,
                         "sub_pages_created": len(outcome.created_uids),

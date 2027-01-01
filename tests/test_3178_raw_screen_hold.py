@@ -1223,11 +1223,12 @@ def test_whole_page_type_hold_does_not_lapse_on_a_multi_destination_config(
     cfg = _multi_cfg(tmp_path)
     cfg["storage"]["routes"].append({"page_type": "diary", "to": ["vault", "vault_b"]})
     whole = raw_screening.whole_page_types(cfg)
-    for meta in ({"type": "diary"}, {"type": "note"}, {}):
-        assert raw_screening._needs_processing(meta, whole)
+    for said in ("type: diary", "type: note", "topic: x"):
+        assert raw_screening._needs_processing(f"---\n{said}\n---\n", "s/n.md", whole)
     from athenaeum.storage import screen
 
-    assert screen.needs_processing({"type": "note"}, screen.whole_page_types(cfg))
+    note = "---\ntype: note\n---\n"
+    assert screen.needs_processing(note, "s/n.md", screen.whole_page_types(cfg))
 
 
 # ---------------------------------------------------------------------------

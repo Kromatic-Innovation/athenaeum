@@ -7,21 +7,28 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
+import zlib
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from athenaeum import storage
 from athenaeum._cmd_store_link_lint import EXIT_VIOLATIONS_FOUND, cmd_store_link_lint
 from athenaeum.compile_file import _apply_tier3_results
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
+from athenaeum.librarian import run
 from athenaeum.merge_resolution import CROSS_STORE_MERGE_ERROR_CODE, resolve_merge
-from athenaeum.models import EntityIndex, ProcessingResult, RawFile
+from athenaeum.models import EntityIndex, ProcessingResult, RawFile, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+from athenaeum.spend_settings import DEFAULT_CLASSIFY_MODEL
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
+    facade_for,
+    load_config,
     resolve_locator_surfaces,
     surface_visibility,
 )
@@ -33,6 +40,7 @@ from athenaeum.store_boundary import (
 )
 from athenaeum.store_links import guard_entity_store_links, scan_store_links
 from tests.store_support import queue_store, wiki_index
+from tests.test_batch_mode import _FakeClient
 
 PRIVATE_UID = "aaaa1111"
 SHARED_UID = "bbbb2222"
@@ -143,7 +151,32 @@ class TestWriteBoundaryLinkGuard:
         assert "recipes" in caplog.text and "wiki" in caplog.text
         assert (kroot / "wiki" / "_store_link_rejected" / src.name).is_file()
         ledger = (kroot / "wiki" / "_store_link_rejected.jsonl").read_text()
-        assert PRIVATE_UID in ledger and "dddd4444" in ledger
+        assert "dddd4444" in ledger
+        # The ledger and the parked copy are files in the wiki: neither names the target.
+        parked = (kroot / "wiki" / "_store_link_rejected" / src.name).read_text()
+        for told in (PRIVATE_UID, "aaaa1111-alice"):
+            assert told not in ledger and told not in parked
+
+    @pytest.mark.parametrize(
+        "link",
+        [
+            f"[[{PRIVATE_UID}|Zelda Newcomer]]",
+            f"![[{PRIVATE_UID}|Zelda Newcomer]]",
+            "[Zelda Newcomer](aaaa1111-alice.md)",
+            "[Zelda [N.] Newcomer](<aaaa1111-alice.md#top>)",
+            "[Zelda\nNewcomer](../wiki/aaaa1111-alice.md)",
+        ],
+    )
+    def test_the_copy_of_a_refused_link_keeps_no_words_of_it(
+        self, kroot, link, content_reader
+    ) -> None:
+        src = kroot / "recipes" / "dddd4444-stew.md"
+        body = f"Made by {link}, see [the soup](cccc3333-soup.md) and [[Bread|a loaf]]."
+        assert not self._guard(
+            kroot, _config(1), src, {"uid": "dddd4444"}, body, content_reader=content_reader
+        )
+        parked = (kroot / "wiki" / "_store_link_rejected" / src.name).read_text()
+        assert "Made by (withheld), see [the soup](cccc3333-soup.md) and [[Bread|a loaf]]." in parked
 
     @pytest.mark.parametrize(
         "meta,body",
@@ -594,3 +627,100 @@ class TestRoutedCreate:
         )
         assert [e.uid for e in result.created] == ["dddd4444"]
         assert (kroot / "recipes" / entity.filename).is_file()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_an_automatic_link_never_points_at_a_private_page_and_no_record_names_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    root = tmp_path / "knowledge"
+    wiki = root / "wiki"
+    wiki.mkdir(parents=True)
+    (root / "raw" / "sessions").mkdir(parents=True)
+    words = "harbor crane operators maintenance schedule winter overhaul gearbox"
+    config = {
+        "storage": {
+            "history": "none",
+            "routes": [{"page_type": "person", "to": ["vault"]}],
+            "adapters": {
+                "vault": {
+                    "backing_store": "markdown",
+                    "surface_root": "vault",
+                    "sensitive": True,
+                    "corpus_policy": {
+                        "embedded": False,
+                        "recallable": False,
+                        "merge_eligible": False,
+                    },
+                }
+            },
+        },
+        "search_backend": "fts5",
+    }
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    for i in range(60):
+        (wiki / f"cc{i:02d}-x{i}.md").write_text(
+            f"---\nuid: cc{i:02d}\ntype: concept\nname: Topic {i}\n---\n\n"
+            f"unique{i} words number{i} here{i}\n"
+        )
+    public = ("Harbor Crane Overhaul", "Gearbox Guild")
+    for i, text in enumerate(
+        (f"---\ntype: person\n---\nZelda Newcomer does {words}.\n", *(f"{n} does {words}.\n" for n in public))
+    ):
+        (root / "raw" / "sessions" / f"20240410T12000{i}Z-aabbccd{i}.md").write_text(text)
+
+    def responder(params: dict[str, Any]) -> str:
+        asked = params["messages"][0]["content"]
+        if "## Entity to create" in asked:
+            name = re.search(r"^Name: (.+)$", asked, re.M).group(1)
+            return f"# {name}\n\n{words} notes about cranes.\n"
+        if params["model"] == DEFAULT_CLASSIFY_MODEL:
+            return json.dumps(
+                [
+                    {
+                        "name": name,
+                        "entity_type": "person" if name.startswith("Zelda") else "concept",
+                        "tags": [],
+                        "access": "internal",
+                        "observations": words,
+                    }
+                    for name in ("Zelda Newcomer", *public)
+                    if name in asked
+                ]
+            )
+        return "[]"
+
+    def vector(text: str) -> list[float]:
+        counts = [0.0] * 64
+        for word in re.findall(r"[a-z]+", text.lower()):
+            counts[zlib.crc32(word.encode()) % 64] += 1.0
+        return counts
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        "athenaeum.entity_resolution.embed_texts", lambda texts, **kw: [vector(t) for t in texts]
+    )
+    monkeypatch.setattr("anthropic.Anthropic", lambda *a, **k: _FakeClient(responder=responder))
+    loaded = load_config(root)
+
+    assert run(facade_for(root, loaded), batch_mode=batch) == 0
+
+    (private,) = (root / "vault").rglob("*.md")
+    uid = str(parse_frontmatter(private.read_text())[0]["uid"])
+    assert [n for n in wiki.glob("*.md") if "gearbox-guild" in n.name]
+    for path in wiki.rglob("*"):
+        if path.is_file():
+            told = path.read_text(errors="replace")
+            assert uid not in told and private.name not in told, path.name
+
+
+@pytest.mark.parametrize("name", ["desk", "mossreed"])
+def test_a_name_inside_a_value_takes_the_whole_value_with_it(name: str) -> None:
+    from athenaeum.store_links import WITHHELD, _without_names
+
+    config = {"storage": {"history": "none"}}
+    text = f"See [[{name}]] and desk@mossreed.example.com, or ask Ada."
+    assert _without_names(text, {name}, config) == f"See {WITHHELD} and {WITHHELD}, or ask Ada."
+    other = f"See [[{name}]] and ada@fern.example.com."
+    assert _without_names(other, {name}, config) == f"See {WITHHELD} and ada@fern.example.com."

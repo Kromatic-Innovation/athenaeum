@@ -47,10 +47,11 @@ import json
 import re
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import cached_property, partial
 from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,12 +59,15 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import storage
 from athenaeum.answers import split_question_blocks
 from athenaeum.config_core import StorageConfigError, resolve_cache_dir
-from athenaeum.decision_framing import asks_about_values_of
-from athenaeum.models import parse_frontmatter
+from athenaeum.decision_framing import asks_about_values_of, names_asked_about
+from athenaeum.fold_bodies import FOLD_BODY_UNDO_FIELD, is_body_stripped
+from athenaeum.models import opens_frontmatter, parse_frontmatter
 from athenaeum.pending_merges import split_merge_blocks
-from athenaeum.privacy_rules import PageRules, page_rules
+from athenaeum.privacy_rules import PageRules, label_key, page_rules
+from athenaeum.questions_aside import keep_questions
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    FOLDED_TEXT_PREFIX,
     BackendError,
     BackendKeyError,
     ConflictError,
@@ -84,6 +88,7 @@ from athenaeum.storage import (
     read_file,
     read_undo,
     repository,
+    resolve_adapter_for_class,
     resolve_locator_surfaces,
     routed_storage_mapping,
     whole_page_name,
@@ -487,8 +492,6 @@ def undo_move(
 _OPEN_PREFIX = "page-"
 #: The report of one move, under the same folder. It names pages and holds no text of them.
 REPORT_PREFIX = "private-"
-#: Where questions that quote a moved page are kept, beside the page.
-SET_ASIDE_NAME = "_questions.md"
 #: The queue files, whose items may quote a page.
 _QUEUES = (
     "_pending_questions.md",
@@ -581,6 +584,8 @@ class RuledReport:
     finished: int = 0
     #: Queue items that quoted a moved page, now kept beside it.
     questions: int = 0
+    #: For a page that had been folded into another one: where its text from before is now.
+    folded: list[str] = field(default_factory=list)
     #: Ledgers that still quote a moved page. They are records and are not rewritten.
     quoted_in: list[str] = field(default_factory=list)
     unfinished: list[str] = field(default_factory=list)
@@ -618,6 +623,11 @@ def _page_names(store: StorageFacade, location: str, folder: str = "") -> list[s
 def _split(data: bytes) -> tuple[dict[str, Any], str]:
     meta, body = parse_frontmatter(data.decode("utf-8"))
     return (meta if isinstance(meta, dict) else {}), body
+
+
+def _tells_nothing(meta: Mapping[str, Any], data: bytes) -> bool:
+    """Whether the page *data* has frontmatter that cannot be read."""
+    return not meta and opens_frontmatter(data.decode("utf-8", "replace"))
 
 
 class _Held:
@@ -675,7 +685,7 @@ def plan_ruled_pages(config: dict[str, Any] | None, store: StorageFacade) -> Rul
             continue
         if data is None:
             continue
-        if not meta and data.startswith(b"---"):
+        if _tells_nothing(meta, data):
             left.append(LeftPage(name, "", "its frontmatter cannot be read"))
             continue
         chosen = rules.rules_for(meta)
@@ -739,26 +749,21 @@ def _out_of_reach(
                 uid = str(meta.get("uid") or "").strip()
                 found.append((LeftPage(name, uid, why), selecting))
 
-    _found, wiki, home = compile_wiki(store, None)
-    view = dir_view(wiki).pages
-    for meta in view.list(hidden=True):
-        name = meta.key.name
-        if name in pages or name.split("/", 1)[0].startswith("_"):
-            continue
-        why = "it is in a folder of wiki/" if "/" in name else "its name starts with a dot"
-        judge(name, partial(view.read, name), f"{why}; only pages directly in wiki/ move")
-        pages.add(name)
-    reader = storage.content_reader_for(home, config)
-    for name, path in PageLocator(wiki, reader=reader).iter_pages():
-        if name in pages:
-            continue
-        try:
-            text = reader.read(path)
-        except (*_UNREADABLE, NotFoundError, BackendError):
-            why = "it is a link to a file elsewhere, so no rule can be asked; it stays public"
+    for name, read, why in _beside_the_pages(config, store, pages):
+        if read is None:
             found.append((LeftPage(name, "", why), []))
         else:
-            judge(name, partial(bytes, text), "it is a link; only files move")
+            judge(name, read, why)
+    for name, location in _in_other_searchable_stores(config, store):
+        read = partial(_read_page, store, name, location)
+        judge(name, read, f"it is in {location!r}; only wiki/ pages move")
+    return found
+
+
+def _in_other_searchable_stores(
+    config: dict[str, Any] | None, store: StorageFacade
+) -> Iterator[tuple[str, str]]:
+    """``(name, location)`` of the pages of each searchable store but the wiki."""
     adapters = available_adapters(config)
     for location in store.locations():
         policy = adapters[location].corpus_policy if location in adapters else None
@@ -767,9 +772,135 @@ def _out_of_reach(
         with contextlib.suppress(*_UNREADABLE):
             for name in [x.meta.key.name for x in store.pages.list("", location=location)]:
                 if name.endswith(".md"):
-                    read = partial(_read_page, store, name, location)
-                    judge(name, read, f"it is in {location!r}; only wiki/ pages move")
-    return found
+                    yield name, location
+
+
+def _beside_the_pages(
+    config: dict[str, Any] | None, store: StorageFacade, pages: set[str]
+) -> Iterator[tuple[str, Callable[[], bytes | None] | None, str]]:
+    """``(name, how to read it, why no move takes it)`` of each file of the wiki that is not
+    one of *pages*; nothing to read it with for a link to a file that cannot be read."""
+    seen = set(pages)
+    _found, wiki, home = compile_wiki(store, None)
+    view = dir_view(wiki).pages
+    for meta in view.list(hidden=True):
+        name = meta.key.name
+        if name in seen or name.split("/", 1)[0].startswith("_"):
+            continue
+        seen.add(name)
+        why = "it is in a folder of wiki/" if "/" in name else "its name starts with a dot"
+        yield name, partial(view.read, name), f"{why}; only pages directly in wiki/ move"
+    reader = storage.content_reader_for(home, config)
+    for name, path in PageLocator(wiki, reader=reader).iter_pages():
+        if name in seen:
+            continue
+        try:
+            text = reader.read(path)
+        except (*_UNREADABLE, NotFoundError, BackendError):
+            why = "it is a link to a file elsewhere, so no rule can be asked; it stays public"
+            yield name, None, why
+        else:
+            yield name, partial(bytes, text), "it is a link; only files move"
+
+
+@dataclass(frozen=True)
+class KeptElsewhere:
+    """The public files that a setting keeps in another location, as counts: what the
+    setting says of the page and the location -> how many."""
+
+    pages: Mapping[tuple[str, str], int]
+    #: ``(file, type, location)`` of each whose type is written in a way that no setting
+    #: matches, such as ``[person]``, but that compile takes for that type in a note.
+    otherwise: tuple[tuple[str, str, str], ...] = ()
+    #: Files no setting can be asked about, because their frontmatter cannot be read.
+    unread: int = 0
+
+
+def settings_of_kept_pages(config: dict[str, Any] | None) -> str:
+    """A mark of the settings that keep whole pages in another location; ``""`` with none.
+
+    Raises :class:`StorageConfigError` for settings that do not resolve."""
+    rules = page_rules(config)
+    routed = {
+        name: to
+        for name, to in routed_storage_mapping(config).items()
+        if to != DEFAULT_ADAPTER_NAME
+    }
+    if not rules and not routed:
+        return ""
+    said = [[r.label, r.page_type, r.store] for r in rules.rules]
+    text = json.dumps([rules.key if rules else "", said, sorted(routed.items())], default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _public_files(
+    config: dict[str, Any] | None, store: StorageFacade
+) -> Iterator[tuple[str, str, Callable[[], bytes | None] | None]]:
+    """``(name, location, how to read it)`` of each page :func:`plan_ruled_pages` looks at."""
+    names = _page_names(store, DEFAULT_ADAPTER_NAME)
+    for name in names:
+        yield name, DEFAULT_ADAPTER_NAME, partial(_read_page, store, name, DEFAULT_ADAPTER_NAME)
+    for name, read, _why in _beside_the_pages(config, store, set(names)):
+        yield name, DEFAULT_ADAPTER_NAME, read
+    for name, location in _in_other_searchable_stores(config, store):
+        yield name, location, partial(_read_page, store, name, location)
+
+
+def pages_kept_elsewhere(config: dict[str, Any] | None, store: StorageFacade) -> KeptElsewhere:
+    """The public files that belong in another location: by a privacy rule, which is asked as
+    :func:`plan_ruled_pages` asks it, or by where new pages of their type go. Read-only;
+    reads nothing when no setting keeps pages elsewhere."""
+    if not settings_of_kept_pages(config):
+        return KeptElsewhere({})
+    rules = page_rules(config)
+    routed = routed_storage_mapping(config)
+    named = {label_key(name): name for name in routed}
+    folded = {
+        storage.fold_type(name): (name, to)
+        for name, to in routed.items()
+        if to != DEFAULT_ADAPTER_NAME
+    }
+    found: Counter[tuple[str, str]] = Counter()
+    otherwise: list[tuple[str, str, str]] = []
+    unread = 0
+    for name, here, read in _public_files(config, store):
+        try:
+            data = None if read is None else read()
+            meta, _body = _split(data or b"")
+        except (*_UNREADABLE, NotFoundError, BackendError):
+            unread += 1
+            continue
+        if data is None:
+            unread += read is None  # otherwise it is gone since
+            continue
+        if _tells_nothing(meta, data):
+            unread += 1
+            continue
+        rule = rules.rule_for(meta)
+        kind = str(meta.get("type") or "")
+        if rule is not None:
+            target = rule.store
+            what = (
+                f"with the label {rule.label!r}"
+                if rule.label is not None
+                else f"of type {rule.page_type!r}"
+            )
+        else:
+            target = resolve_adapter_for_class(kind, config).name
+            own = named.get(label_key(kind))
+            what = "of another type" if own is None else f"of type {own!r}"
+        if target != DEFAULT_ADAPTER_NAME:
+            if target != here:
+                public = "" if here == DEFAULT_ADAPTER_NAME else f" in {here!r}"
+                found[what + public, target] += 1
+            continue
+        said, readable = storage.raw_file_types(name, data.decode("utf-8"))
+        may_be = sorted(folded[each] for each in said & folded.keys() if folded[each][1] != here)
+        if may_be:
+            otherwise.append((name, *may_be[0]))
+        elif not readable:
+            unread += 1
+    return KeptElsewhere(dict(found), tuple(otherwise), unread)
 
 
 def _links_to(
@@ -871,6 +1002,9 @@ class _RuledMover:
         self.arrived: list[_Open] = []
         #: A step of the clean-up failed, so the records stay open.
         self.failed = False
+        #: The uids of folded pages whose text could not be kept yet: only their undo copy
+        #: has it, so that one stays.
+        self.unkept: set[str] = set()
 
     # -- records ------------------------------------------------------------------
 
@@ -1007,6 +1141,15 @@ class _RuledMover:
         """*move*'s page is in the private store alone. Its undo copies go at once: they are
         whole copies of it. The rest is for :meth:`clean_up`, also the copies under its uid."""
         self.arrived.append(move)
+        try:
+            self._keep_folded_text(move.page)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the only copy stays
+            self.failed = True
+            self.unkept.add(move.page.uid)
+            self.report.unfinished.append(
+                f"the text that {move.page.name} had before its fold ({type(exc).__name__}: {exc})"
+            )
+            return
         pages = self.store.pages
         try:
             self.store.forget_undo(pages.ref(move.page.name))
@@ -1014,6 +1157,36 @@ class _RuledMover:
         except UndoError as exc:
             self.failed = True
             self.report.unfinished.append(f"undo copies ({exc})")
+
+    def _keep_folded_text(self, page: RuledPage) -> None:
+        """Write the text a folded page had beside it, before its undo copies go: the page
+        itself is only a stub by then, and no other copy need exist."""
+        meta, body = _split(self._there(page) or b"")
+        if not is_body_stripped(meta, body):
+            return
+        file = f"{FOLDED_TEXT_PREFIX}{page.name}"
+        try:
+            data = read_undo(str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir=self.undo_cache)
+        except UndoError:
+            kept_before = _folded_texts(self.store, page.target, page.uid)
+            where = (
+                f"An earlier move kept {', '.join(kept_before)} in {page.target!r}"
+                if kept_before
+                else "It may be in the history of the wiki"
+            )
+            self.report.folded.append(
+                f"{page.name} had been folded, and its text from before is not in the undo "
+                f"folder of this machine. {where}"
+            )
+            return
+        kept = whole_page_name(self._free_name(page.target, file, data, but=set(), uid=""))
+        if _read_page(self.store, kept, page.target) is None:
+            self.store.pages.put(kept, data, expect=None, location=page.target)
+        if _read_page(self.store, kept, page.target) != data:
+            raise ConflictError(f"{kept} in {page.target!r} was changed by another writer")
+        self.report.folded.append(
+            f"{page.name} had been folded; its text from before is in {kept} of {page.target!r}"
+        )
 
     def _bring_back(self, move: _Open) -> bool:
         """The page is in neither place: another writer took the private copy away or replaced
@@ -1095,8 +1268,23 @@ class _RuledMover:
         for move in self.arrived:
             data = self._there(move.page)
             if data is not None:
-                out[move.page.name] = _Quotes(move.page, data)
+                out[move.page.name] = _Quotes(move.page, data, self._names_that_stay)
         return out
+
+    @cached_property
+    def _names_that_stay(self) -> set[str]:
+        """The titles and aliases of the pages of the wiki. One of them says nothing about a
+        private page that has it too."""
+        found = set()
+        for name in _page_names(self.store, DEFAULT_ADAPTER_NAME):
+            with contextlib.suppress(*_UNREADABLE):
+                meta, _body = _split(_read_page(self.store, name, DEFAULT_ADAPTER_NAME) or b"")
+                aliases = meta.get("aliases")
+                found.add(_folded(str(meta.get("name") or "")))
+                found.update(
+                    _folded(str(each)) for each in (aliases if isinstance(aliases, list) else ())
+                )
+        return found
 
     def _set_parked_aside(self) -> None:
         """Keep each refused version of an arrived page beside it: it may say what the page
@@ -1123,7 +1311,7 @@ class _RuledMover:
             self.store.forget_undo(ref)
 
     def _set_questions_aside(self) -> None:
-        """Move the queue items that quote an arrived page beside it, and note the ledgers
+        """Move the queue items that name or quote an arrived page beside it, and note the ledgers
         that do. An item is kept word for word, so its answer is not lost."""
         quotes = self._quotes()
         queues = self.store.queue
@@ -1136,14 +1324,16 @@ class _RuledMover:
             taken: dict[str, list[str]] = {}
             rest = text
             for block in split(text):
-                page = next((q.page for q in quotes.values() if q.in_text(block)), None)
+                page = next(
+                    (q.page for q in quotes.values() if q.names(block) or q.in_text(block)), None
+                )
                 if page is not None and (shorter := _without(rest, block)) is not None:
                     rest = shorter
                     taken.setdefault(page.target, []).append(block.strip())
             if not taken:
                 continue
             for target, blocks in taken.items():
-                self._keep_blocks(target, blocks)
+                keep_questions(self.store, target, blocks)
             queues.put(
                 queue, rest.encode("utf-8"), expect=meta.version, location=DEFAULT_ADAPTER_NAME
             )
@@ -1155,7 +1345,7 @@ class _RuledMover:
                 with contextlib.suppress(UnicodeDecodeError, FileNotFoundError, NotFoundError):
                     ref = space.ref(name, location=DEFAULT_ADAPTER_NAME)
                     text = self.store.read(ref).decode("utf-8")
-                    if any(quote.in_text(text) for quote in quotes.values()):
+                    if any(q.names(text) or q.in_text(text) for q in quotes.values()):
                         found.add(name)
         self.report.quoted_in = sorted(found)
 
@@ -1167,34 +1357,17 @@ class _RuledMover:
 
         def ours(ref: Mapping[str, Any] | None, data: bytes) -> bool:
             if ref is not None and ref["namespace"] in ("pages", "quarantine"):
-                return page_uid(data) in uids
+                return page_uid(data) in uids - self.unkept
             if ref is not None and ref["namespace"] != "queue":
                 return False
             text = data.decode("utf-8", "replace")
             if ref is None and any(f"uid: {uid}" in text for uid in uids):
                 return True
+            if ref is not None and any(q.names(text) for q in quotes.values()):
+                return True  # a queue
             return any(quote.in_text(text) for quote in quotes.values())
 
         storage.forget_matching(ours, cache_dir=self.undo_cache)
-
-    def _keep_blocks(self, target: str, blocks: Sequence[str]) -> None:
-        name = whole_page_name(SET_ASIDE_NAME)
-        meta = self.store.pages.meta(name, location=target)
-        old = _read_page(self.store, name, target)
-        text = (
-            "# Questions about pages in this folder\n" if old is None else old.decode("utf-8")
-        )
-        for block in blocks:
-            if block not in text:
-                text = f"{text.rstrip()}\n\n---\n\n{block}\n"
-        self.store.pages.put(
-            name,
-            text.encode("utf-8"),
-            expect=None if meta is None else meta.version,
-            location=target,
-        )
-        # Private text: no copy of an older version belongs in the machine's undo folder.
-        self.store.forget_undo(self.store.pages.ref(name, location=target))
 
     def _refresh_lists(self) -> None:
         from athenaeum.entity_index_cache import page_records
@@ -1225,6 +1398,34 @@ class _RuledMover:
                 remove_pages_derived_data(cache, [move.page.name for move in self.arrived])
 
 
+def _folded_texts(store: StorageFacade, location: str, wanted: str) -> list[str]:
+    """The ``pages`` names in *location* of the texts that a folded page had, by the uid or
+    the file name of the page. More than one when it was folded again."""
+    file = f"{FOLDED_TEXT_PREFIX}{wanted.removesuffix('.md')}.md"
+    start = whole_page_name(FOLDED_TEXT_PREFIX)
+    names = [listed.meta.key.name for listed in store.pages.list(start, location=location)]
+    uid = page_uid(_read_page(store, whole_page_name(file), location)) or wanted
+    return [name for name in sorted(names) if page_uid(_read_page(store, name, location)) == uid]
+
+
+def find_folded_texts(
+    config: dict[str, Any] | None, store: StorageFacade, wanted: str
+) -> tuple[str, list[str]] | None:
+    """``(location, names there)`` of the texts that a folded page had before a privacy rule
+    moved its stub to a private store; ``None`` as well once the page beside is whole again.
+    *wanted* is the uid or the file name of the page. For
+    the owner's own commands: nobody else may learn that such a page exists."""
+    for location in sorted(storage.whole_page_stores(store, config)):
+        with contextlib.suppress(*_UNREADABLE, NotFoundError, BackendError, ReadOnlySurfaceError):
+            names = _folded_texts(store, location, wanted)
+            uid = page_uid(_read_page(store, names[0], location)) if names else ""
+            page = storage.private_page_with(store, config, uid)
+            data = None if page is None else dir_view(page.parent).pages.read(page.name)
+            if names and (data is None or is_body_stripped(*_split(data))):
+                return location, names
+    return None
+
+
 class _Quotes:
     """Whether a text names a page and says something the page says.
 
@@ -1233,13 +1434,16 @@ class _Quotes:
     in a text that does not name the page by its title, alias, uid or file name.
     """
 
-    def __init__(self, page: RuledPage, data: bytes) -> None:
+    def __init__(self, page: RuledPage, data: bytes, public: set[str]) -> None:
         self.page = page
         meta, body = _split(data)
         aliases = meta.get("aliases")
-        names = [page.uid, page.name.removesuffix(".md"), page.title]
-        names.extend(str(x) for x in (aliases if isinstance(aliases, list) else ()) if x)
-        self._names = [_folded(name) for name in names if name]
+        said = [page.title, *(str(x) for x in (aliases if isinstance(aliases, list) else ()))]
+        titles = [_folded(name.strip()) for name in said if name.strip()]
+        #: Its title and aliases that no page of the wiki has.
+        self._titles = {name for name in titles if name not in public}
+        self._names = [_folded(page.uid), _folded(page.name.removesuffix(".md")), *titles]
+        self._names = [name for name in self._names if name]
         title = _words(page.title)
         lines = [line for line in body.splitlines() if _words(line) != title]
         said = [
@@ -1256,14 +1460,41 @@ class _Quotes:
             if size >= 2 and not all(word.isdigit() for word in words):  # no date
                 self._runs.setdefault(size, set()).update(_runs_of(words, size))
 
+    def names(self, text: str) -> bool:
+        """Whether an item of a queue in *text* names the page: its uid or file name anywhere,
+        or its title or an alias, whole, as what the item is about. Such a name does not count
+        when a page of the wiki has it too."""
+        folded = _folded(_plain(text))
+        uid, stem = map(_folded, (self.page.uid, self.page.name.removesuffix(".md")))
+        # A short number can be a year, and one word can be any word.
+        before = "" if len(uid) > 4 or not uid.isdigit() else r"uid\W{0,3}"
+        after = "" if re.search(r"[-\d]", stem) else r"\.md"
+        if re.search(rf"(?<!\w){before}{re.escape(uid)}(?!\w)", folded) or re.search(
+            rf"(?<![\w-]){re.escape(stem)}{after}(?![\w-])", folded
+        ):
+            return True
+        return any(
+            name in self._titles or any(_lists(name, title) for title in self._titles)
+            for name in names_asked_about(folded)
+        ) or any(
+            " " in title and re.search(rf"(?<!\w){re.escape(title)}(?!\w)", source)
+            for source in re.findall(r"(?m)^## .*\(from (.*)\)$", folded)
+            for title in self._titles
+        )
+
     def in_text(self, text: str) -> bool:
         if asks_about_values_of(text, self.page.uid):
             return True  # it quotes nothing, and says what is on the page
         folded = _folded(_plain(text))
-        if not any(name in folded for name in self._names):
+        if not any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", folded) for n in self._names):
             return False
         words = _words(folded)
         return any(not runs.isdisjoint(_runs_of(words, n)) for n, runs in self._runs.items())
+
+
+def _lists(names: str, name: str) -> bool:
+    """Whether *name* is one of *names*, a list with commas. A name can have a comma too."""
+    return re.search(rf"(?:^|, ){re.escape(name)}(?:, |$)", names) is not None
 
 
 def _folded(text: str) -> str:

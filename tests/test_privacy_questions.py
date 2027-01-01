@@ -1693,6 +1693,7 @@ def test_approve_adds_a_rule_that_keeps_the_field_private(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum.privacy_rules import active_rules
+    from athenaeum.storage.local import settings_record
 
     with_field(root, NUMBER)
     compile_store(root, Model({}), monkeypatch)
@@ -1703,6 +1704,7 @@ def test_approve_adds_a_rule_that_keeps_the_field_private(
     rule = next(r for r in active_rules(load_config(root)) if r.name == "door-line")
     assert (rule.field, rule.location, rule.detectors) == ("door_line", "vault", ())
     assert (root / "athenaeum.yaml").read_bytes() == before
+    assert "rule:door-line" in (settings_record(root) or ())  # it cannot get lost unseen
     # Any value of the field is private now, and nobody is asked.
     model = Model({})
     with_field(root, "the blue door", 1, "bbbb0002", "Fern")

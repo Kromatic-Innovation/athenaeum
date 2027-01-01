@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from athenaeum.contact_patterns import is_joined_address
 from athenaeum.pii_classification_decision import CLEARING_CLASSES
 from athenaeum.privacy_rules import PrivacyRule, detect
 from athenaeum.request_context import AccessDenied
@@ -222,7 +223,11 @@ def allowlist_reason(value: str, allowlist: Iterable[AllowlistEntry]) -> str | N
         if entry.value is not None:
             if entry.value == value:
                 return entry.reason
-        elif entry.pattern is not None and re.fullmatch(entry.pattern, value):
+        elif (
+            entry.pattern is not None
+            and not is_joined_address(value)
+            and re.fullmatch(entry.pattern, value)
+        ):
             return entry.reason
     return None
 

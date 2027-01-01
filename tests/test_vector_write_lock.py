@@ -107,13 +107,13 @@ def test_concurrent_build_index_write_sections_never_overlap(
     guard = threading.Lock()
     real = VectorBackend._add_records
 
-    def spy(self: Any, collection: Any, records: Any) -> None:
+    def spy(self: Any, collection: Any, records: Any, *args: Any) -> None:
         with guard:
             state["active"] += 1
             state["max"] = max(state["max"], state["active"])
         time.sleep(0.2)
         try:
-            real(self, collection, records)
+            real(self, collection, records, *args)
         finally:
             with guard:
                 state["active"] -= 1
@@ -149,7 +149,7 @@ def test_full_rebuild_swaps_atomically(
     seen: dict[str, Any] = {}
     real = VectorBackend._add_records
 
-    def spy(self: Any, collection: Any, records: Any) -> None:
+    def spy(self: Any, collection: Any, records: Any, *args: Any) -> None:
         # Mid-rebuild: readers still see the OLD, complete index, and the new
         # one is being built in a sibling dir.
         seen["gen"] = _read_generation(vector_dir)
@@ -157,7 +157,7 @@ def test_full_rebuild_swaps_atomically(
         seen["siblings"] = sorted(
             p.name for p in cache.iterdir() if p.name.startswith(f"{_VECTOR_DIR}.tmp-")
         )
-        real(self, collection, records)
+        real(self, collection, records, *args)
 
     monkeypatch.setattr(VectorBackend, "_add_records", spy)
     backend.build_index(_real_store(wiki.parent), cache, incremental=False)

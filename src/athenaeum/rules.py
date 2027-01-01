@@ -111,6 +111,7 @@ from pydantic import ValidationError as PydanticValidationError
 from athenaeum.clock import now_iso
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.corrections import compute_correction_id
+from athenaeum.corrections_registry import ADDRESS_HANDLE_KEYS
 from athenaeum.corrections_settings import (
     resolve_shape_rules_dispositions_retention_days,
     resolve_shape_rules_log_no_match,
@@ -127,7 +128,9 @@ from athenaeum.models import (
     RawFileTooLargeError,
     parse_frontmatter,
 )
+from athenaeum.note_rights import ALL_RIGHTS, NoteRights, rights_of
 from athenaeum.page_labels import held_back
+from athenaeum.pii import CONTACT_IDENTIFIER_FIELDS
 from athenaeum.provenance import parse_source
 from athenaeum.storage import (
     AccessDenied,
@@ -928,12 +931,19 @@ def _record_and_format(raw: RawFile) -> tuple[dict[str, Any], str]:
 
 
 def build_correction_record(
-    spec: CorrectionSpec, record: dict[str, Any], *, rule_tag: str, schema_version: int = 1
+    spec: CorrectionSpec,
+    record: dict[str, Any],
+    *,
+    rule_tag: str,
+    schema_version: int = 1,
+    writer: NoteRights = ALL_RIGHTS,
 ) -> dict[str, Any]:
     """Resolve *spec* against *record* into an effective §3.2 correction
     record dict (`record`/`correction_id` included). Raises
     :class:`ShapeRuleTransformError` if any value expression cannot
-    resolve — the caller treats that as a per-record fallthrough.
+    resolve — the caller treats that as a per-record fallthrough. So is a
+    correction that names its page by an address, or sets a contact field,
+    when *writer* may not read contact details: the compile asks the owner.
 
     Every record this function returns carries a structured ``rule_origin``
     marker (issue athenaeum#2331, TG3, failure class F5) naming the compiling
@@ -951,6 +961,10 @@ def build_correction_record(
         raise ShapeRuleTransformError(
             f"resolved target is not a non-empty mapping: {target!r}"
         )
+    handle = target.get("handle")
+    by_address = isinstance(handle, dict) and not ADDRESS_HANDLE_KEYS.isdisjoint(handle)
+    if not writer.may_read() and (by_address or spec.field in CONTACT_IDENTIFIER_FIELDS):
+        raise ShapeRuleTransformError("the writer of the note may not read contact details")
     value = resolve_value_expr(spec.value, record)
     if spec.observed_at is not None:
         observed_at = resolve_value_expr(spec.observed_at, record)
@@ -2306,7 +2320,7 @@ def run_shape_rule_phase(
             if corr_spec is not None:
                 try:
                     corr_record = build_correction_record(
-                        corr_spec, record, rule_tag=rule_tag
+                        corr_spec, record, rule_tag=rule_tag, writer=rights_of(raw)
                     )
                 except ShapeRuleTransformError as exc:
                     log.warning(
@@ -2479,6 +2493,11 @@ def run_shape_rule_phase(
             assert matched_rule.rollup is not None  # guaranteed by schema
             try:
                 group_key = resolve_value_expr(matched_rule.rollup.group_by, record)
+                if not (writer := rights_of(raw)).may_read() and matched_rule.correction:
+                    # Before it joins a group of notes that may be compiled.
+                    build_correction_record(
+                        matched_rule.correction, record, rule_tag=rule_tag, writer=writer
+                    )
             except ShapeRuleTransformError as exc:
                 log.warning(
                     "shape-rules: rule %s matched %s but its rollup group_by "
@@ -2506,7 +2525,7 @@ def run_shape_rule_phase(
         assert matched_rule.correction is not None  # guaranteed by schema
         try:
             corr_record = build_correction_record(
-                matched_rule.correction, record, rule_tag=rule_tag
+                matched_rule.correction, record, rule_tag=rule_tag, writer=rights_of(raw)
             )
         except ShapeRuleTransformError as exc:
             log.warning(

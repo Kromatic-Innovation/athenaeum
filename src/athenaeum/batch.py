@@ -95,6 +95,7 @@ from athenaeum.compile_routing import (
     classify_route,
     correspondent_from_raw,
     resolved_correspondent_uid,
+    route_question,
 )
 from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
 from athenaeum.intake import (
@@ -103,6 +104,7 @@ from athenaeum.intake import (
     tier0_passthrough,
 )
 from athenaeum.intake_destination import (
+    belongs_in_a_private_place,
     destination_for_new_entity,
     store_away_for,
     vault_page_exists,
@@ -118,12 +120,14 @@ from athenaeum.models import (
     RawFile,
     TokenUsage,
     WikiEntity,
-    parse_access,
+    do_not_log,
     parse_frontmatter,
     render_frontmatter,
     resolve_page_type,
+    shown_name,
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
+from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_labels import labelled
 from athenaeum.page_settings import resolve_page_size_threshold_chars
@@ -145,6 +149,8 @@ from athenaeum.provider import (
     text_or_truncated,
     with_retry,
 )
+from athenaeum.questions_aside import for_the_public_queue
+from athenaeum.queue_privacy import answered_page
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
 from athenaeum.relevance_classify import gate_classified_entities, gate_update_actions
@@ -153,7 +159,7 @@ from athenaeum.relevance_policy_file import load_relevance_policy
 from athenaeum.run_settings import resolve_batch_failure_report_after
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.screening import keep_note_access
+from athenaeum.screening import keep_note_access, note_access
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.spend import BATCH_RETENTION_DAYS
 from athenaeum.spend_settings import resolve_spend_ledger_enabled
@@ -173,20 +179,30 @@ from athenaeum.storage import (
     screen_raw_for_read,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.strict_notes import (
+    PAGE_FAILED,
+    Hold,
+    hold_after_model,
+    hold_before_model,
+    hold_for_private_page,
+    private_pages,
+)
 from athenaeum.stricter_note import (
     WITHHELD,
     NoteGuard,
     NotPlacedError,
+    asked_openly,
     card_kept,
     guard_for,
     keep_off_pages,
     keep_pointers,
-    label_rule,
+    kept_apart,
     ledger_ref,
     ledger_text,
     log_failure,
     note_done,
     private_ref,
+    rests_on_a_guard,
 )
 from athenaeum.structured_upsert import (
     STATUS_APPLIED,
@@ -201,12 +217,14 @@ from athenaeum.tiers import (
     Tier2ParseStats,
     TruncatedCreateResponseError,
     access_is_stricter_than_default,
+    address_questions,
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     check_page_size_gate,
     classify_read_end,
     existing_body_needs_full_echo,
     first_names,
+    for_answered_page,
     gate_create_name_classifications,
     hint_claim_cap,
     hold_past_cap,
@@ -241,6 +259,7 @@ from athenaeum.tiers import (
     unread_passages,
     unwritten_claim_escalation,
     unwritten_update_escalation,
+    without_addresses,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type
 
@@ -834,6 +853,10 @@ class _BatchItemError(Exception):
     """A required per-request batch result was errored/canceled/expired."""
 
 
+class _PageGone(Exception):
+    """The page a note updates went away after its batch was sent."""
+
+
 def _note_request_error(
     result: "BatchRunResult", st: "_FileState", results: Any, cid: str
 ) -> None:
@@ -888,6 +911,8 @@ class _FileState:
     # kinds are flushed identically and both count toward
     # BatchRunResult.escalated.
     address_escalations: list[EscalationItem] = field(default_factory=list)
+    #: The new private pages the model read in the note, made or not.
+    private_names: set[str] = field(default_factory=set)
     failed: bool = False
     done: bool = False
     # athenaeum#4542: the synchronous transport's drop bookkeeping. A note Tier 0 handled
@@ -987,6 +1012,9 @@ class BatchRunResult:
     unplaced: list[RawFile] = field(default_factory=list)
     #: Stricter notes kept because their new page was refused (athenaeum#4490).
     refused: list[RawFile] = field(default_factory=list)
+    #: Every note that was worked through and stays in ``raw/``, for whatever reason: its
+    #: text is not released to the next commit (athenaeum#3178).
+    retained_refs: list[str] = field(default_factory=list)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
     #: wall-clock deadline arrived. Kept SEPARATE from ``failed_refs`` (which
@@ -1048,7 +1076,7 @@ WORK_DOC_VERSION = 1
 
 def _note_access(raw: RawFile) -> str:
     """The ``access:`` level *raw* carries, or ``""``."""
-    return parse_access(parse_frontmatter(raw.content)[0])
+    return note_access(raw.content)
 
 
 def _action_to_json(action: EntityAction) -> dict[str, Any]:
@@ -1150,6 +1178,7 @@ def _tier3_work_document(states: list["_FileState"]) -> dict[str, Any]:
             "escalations": [
                 _escalation_to_json(e) for e in st.address_escalations
             ],
+            "private_names": sorted(st.private_names),
             "sync_merges": [_action_to_json(a) for a in st.sync_merges],
             "creates": {cid: _action_to_json(a) for cid, a in st.create_ids},
             "merges": {
@@ -1362,6 +1391,22 @@ def _note_held(
         digest=raw.read_hash,
     )
     result.privacy_held[raw.ref] = HeldNote(raw, remembered, written, waits=not other)
+
+
+def _keep_note(result: BatchRunResult, st: _FileState, hold: Hold) -> None:
+    """Keep the note of *st* and write nothing of it, as a live run does (athenaeum#3174)."""
+    log.warning("  Raw %s is kept: %s", st.raw.ref, hold.reason)
+    st.address_escalations.clear()  # they quote the note, for a public queue
+    st.skipped.append(hold.label)
+    st.retain_raw = st.done = True
+    result.kept_notes[st.raw.ref] = (st.raw, hold.label, False)
+
+
+def _actions_of(st: _FileState) -> list[EntityAction]:
+    """What is done with the note of *st*, also when its work was sent by an earlier run."""
+    created = [action for _cid, action in st.create_ids]
+    merged = [entry[1] for entry in st.merge_ids]
+    return [*created, *st.sync_creates, *merged, *st.sync_merges]
 
 
 def process_batch_run(
@@ -1739,6 +1784,16 @@ def process_batch_run(
                 st.matched = [m for m in st.matched if m[1] not in st.hint_set.uids]
             for name, _uid, fpath in st.matched:
                 log.info("  T1 match: %s → %s", name, fpath.name)
+            hold = hold_before_model(
+                raw,
+                [uid for _n, uid, _p in st.matched],
+                index,
+                config,
+                apart=kept_apart(_guard(raw)),
+            )
+            if hold is not None:
+                _keep_note(result, st, hold)
+                continue
 
             # Deterministic self-resolving-document guard (athenaeum#300 follow-up,
             # athenaeum#304): flag embedded self-confirmation claims BEFORE the
@@ -2172,6 +2227,9 @@ def process_batch_run(
             st.matched = [m for m in st.matched if m[1] == _owner_uid]
         # Same rule as ``compile_file.process_one`` (athenaeum#320 §5).
         keep_note_access(classified, st.note_access)
+        private_names = private_pages(classified, config)
+        st.private_names = set(private_names)
+        do_not_log(private_names)
         # Issue athenaeum#680: never mint a wiki entity from a filename/path (a code
         # artifact) — the repo is the source of truth for its own code, so a
         # memory of it is stale by construction. Dropped at creation, on the
@@ -2182,7 +2240,7 @@ def process_batch_run(
         for _name in _dropped_code:
             log.info(
                 "  T3 create skipped (issue athenaeum#680, code artifact): %s (%s)",
-                _name,
+                shown_name(_name),
                 st.raw.ref,
             )
         # Issue athenaeum#1126: batch-transport parity with process_one — never
@@ -2206,6 +2264,12 @@ def process_batch_run(
             address_store, address_location = store, location
         else:
             address_store, address_location = parent_store, None
+        # A person's answer said whose page the statement goes to.
+        _answered_uid = answered_page(st.raw, address_store, config)
+        _answered_page = index.get_by_uid(_answered_uid) if _answered_uid else None
+        if _answered_page is not None:
+            classified = [for_answered_page(st.raw, _answered_uid, _answered_page)]
+            st.matched = []
         address_outcome = resolve_address_named_classifications(
             classified,
             store=address_store,
@@ -2215,6 +2279,7 @@ def process_batch_run(
             if any(carries_email_shape(c.name) for c in classified)
             else None,
             entity_index=index,
+            look_up=rights_of(st.raw).may_read(),
         )
         classified = address_outcome.kept
         # athenaeum#4490: an address from a stricter note is not logged.
@@ -2224,33 +2289,23 @@ def process_batch_run(
             log.info(
                 "%s: address=%s uid=%s name=%r (%s)",
                 TIER2_ADDRESS_RESOLVED_MARKER,
-                WITHHELD if _private else _address,
+                WITHHELD if _private else without_addresses(_address),
                 _uid,
                 WITHHELD if _private else _display_name,
                 st.raw.ref,
             )
+        st.address_escalations.extend(
+            address_questions(
+                address_outcome.declined, st.raw, look_up=rights_of(st.raw).may_read()
+            )
+        )
         for _ref_name, _reason in address_outcome.declined:
             log.warning(
                 "%s: ref=%s address=%s reason=%s",
                 TIER2_ADDRESS_UNRESOLVED_MARKER,
                 st.raw.ref,
-                WITHHELD if _private else _ref_name,
+                WITHHELD if _private else without_addresses(_ref_name),
                 _reason,
-            )
-            st.address_escalations.append(
-                EscalationItem(
-                    raw_ref=st.raw.ref,
-                    entity_name=_ref_name,
-                    conflict_type="classification_failed",
-                    description=(
-                        f"This statement's subject ({_ref_name!r}) is an "
-                        "email address that resolves to no known entity "
-                        f"(reason: {_reason}); no address-named page was "
-                        "created (athenaeum#1126). The statement text "
-                        f"follows so the fact is not lost:\n\n"
-                        f"{parked(st.raw.content, st.raw.ref)}"
-                    ),
-                )
             )
         # Issue athenaeum#1173: create-path name gate, same call as the sync
         # transport (compile_file.process_one) — sits immediately after the
@@ -2403,13 +2458,25 @@ def process_batch_run(
                 withhold_unread=access_is_stricter_than_default(st.raw.content),
             )
         )
+        hold = hold_after_model(
+            st.raw,
+            st.actions,
+            asked_openly(_guard(st.raw), st.address_escalations),
+            private_names,
+            index,
+            config,
+            apart=kept_apart(_guard(st.raw)),
+        )
+        if hold is not None:
+            _keep_note(result, st, hold)
+            continue
         st.relevance_drops += [(d.reason, d.excerpt) for d in _rel_drops]
         # athenaeum#4490: before any page body is read for a merge request, a page the
         # note may not join gets a pointer and the note's actions for it are dropped.
         try:
             guard = _guard(st.raw)
             if guard is not None:
-                st.actions, kept_off = keep_off_pages(guard, st.actions, index)
+                st.actions, kept_off = keep_off_pages(guard, st.actions, index, st.raw)
                 st.updated_uids.extend(kept_off)
         except NotPlacedError as exc:
             log.warning("  %s; the note stays in raw/", exc)
@@ -2744,7 +2811,7 @@ def process_batch_run(
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
     # athenaeum#4191: the attribution checks read the run's index too.
-    attribution_context = build_attribution_context(
+    run_context = build_attribution_context(
         parent_store,
         resolved_config,
         entity_index=index,
@@ -2865,6 +2932,7 @@ def process_batch_run(
         if st.deferred:
             deferred_now.append(st.raw.ref)
             continue
+        attribution_context = replace(run_context, writer=rights_of(st.raw))
         if finalized_any and _expired():
             # athenaeum#4159: keep the result if a handle holds this file's.
             result.deadline_tripped = True
@@ -2909,26 +2977,46 @@ def process_batch_run(
                 # ``st.done`` was set at classification time with nothing
                 # else to write. Flush the escalation(s) before unlinking —
                 # otherwise the raw file's deletion below destroys the fact.
-                tier4_escalate(
-                    st.address_escalations,
-                    wiki_dir / "_pending_questions.md",
-                    config=resolved_config,
-                    store=parent_store,
+                _demoted = sum(
+                    1
+                    for _e in st.address_escalations
+                    if _e.conflict_type == "oversize_log_demote"
                 )
+                try:
+                    st.address_escalations = for_the_public_queue(
+                        parent_store,
+                        resolved_config,
+                        st.address_escalations,
+                        note=st.raw.ref,
+                        made=st.created,
+                        changed=st.updated_uids,
+                        private_names=st.private_names,
+                        index=index,
+                        location=location,
+                    )
+                    tier4_escalate(
+                        st.address_escalations,
+                        wiki_dir / "_pending_questions.md",
+                        config=resolved_config,
+                        store=parent_store,
+                    )
+                except Exception:
+                    # Such as a private place that cannot be written: this note waits,
+                    # the others of the run do not.
+                    log.exception("Failed to process %s", st.raw.ref)
+                    result.failed_refs.append(st.raw.ref)
+                    continue
                 result.escalated += len(st.address_escalations)
                 # Issue athenaeum#1248: same derived-from-conflict_type counting
                 # as the main finalize branch below and the synchronous
                 # transport's _apply_tier3_results. Issue athenaeum#2550
                 # removed the sibling oversize_suppressed/oversize_split
                 # counting that used to sit here.
-                result.oversize_log_demoted += sum(
-                    1
-                    for _e in st.address_escalations
-                    if _e.conflict_type == "oversize_log_demote"
-                )
+                result.oversize_log_demoted += _demoted
             result.updated += len(st.updated_uids)
             if st.retain_raw or st.raw.changed_on_disk():
                 log.warning("  Retained (not deleted): %s", st.raw.path)
+                result.retained_refs.append(st.raw.ref)
                 _rows_of_the_kept(st)
                 continue
             if not _consume(st, nothing_made=not (st.created or st.updated_uids)):
@@ -2972,7 +3060,7 @@ def process_batch_run(
                         "tier3-create-preamble-rejected-skipped ref=%s name=%s: "
                         "action skipped, NOT treated as a raw-file failure",
                         st.raw.ref,
-                        action.name,
+                        shown_name(action.name),
                     )
                     escalations.append(
                         truncated_create_escalation(
@@ -2991,6 +3079,24 @@ def process_batch_run(
                 new_entities.append(new_entity)
 
             guard = _guard(st.raw)
+            # Asked again, before any page gets a line about the note: the work may have
+            # been sent before the setting was made.
+            _actions = _actions_of(st)
+            hold = hold_after_model(
+                st.raw,
+                _actions,
+                asked_openly(guard, escalations),
+                private_pages(_actions, resolved_config),
+                index,
+                resolved_config,
+                apart=kept_apart(guard),
+            )
+            if hold is not None:
+                _release(st.raw.ref)
+                _keep_note(result, st, hold)
+                result.skipped += 1
+                result.retained_refs.append(st.raw.ref)
+                continue
             for cid, action, page_path, meta, existing_body in st.merge_ids:
                 if guard is not None:
                     # A batch can be collected after the page or the settings changed.
@@ -3099,7 +3205,7 @@ def process_batch_run(
                         "tier3-create-preamble-rejected-skipped ref=%s name=%s: "
                         "action skipped, NOT treated as a raw-file failure",
                         st.raw.ref,
-                        action.name,
+                        shown_name(action.name),
                     )
                     escalations.append(
                         truncated_create_escalation(
@@ -3120,10 +3226,8 @@ def process_batch_run(
                 existing_path = index.page_for_update(action.existing_uid or "")
                 page_text = _read_page_text(existing_path) if existing_path else None
                 if existing_path is None or page_text is None:
-                    escalations.append(
-                        unwritten_update_escalation(action, st.raw.ref, st.raw.content)
-                    )
-                    continue
+                    # It was there when the batch was sent.
+                    raise _PageGone(action.existing_uid or "")
                 if guard is not None:
                     if not guard.accepts(page_text):
                         guard.keep_off(existing_path, index=index)
@@ -3244,6 +3348,22 @@ def process_batch_run(
                 result.kept_notes[st.raw.ref] = (
                     st.raw, stuck_ledger_mod.PRIVATE_STORE_AWAY, False
                 )
+                result.retained_refs.append(st.raw.ref)
+                continue
+            _private_names = private_pages(_actions, resolved_config)
+            # And once more, with the questions the merges raised.
+            _open = asked_openly(guard, escalations)
+            hold = hold_after_model(
+                st.raw, _actions, _open, _private_names, index, resolved_config,
+                apart=kept_apart(guard),
+            ) or hold_for_private_page(
+                st.raw, new_entities, _open, _private_names, parent_store, resolved_config,
+                location=location, constraints=False, apart=kept_apart(guard),
+            )  # fmt: skip
+            if hold is not None:
+                _keep_note(result, st, hold)
+                result.skipped += 1
+                result.retained_refs.append(st.raw.ref)
                 continue
             # The same last guard as ``compile_file._apply_tier3_results``: a merge
             # that would drop most of a page is queued instead of written.
@@ -3287,12 +3407,17 @@ def process_batch_run(
                 # No field-constraint guard runs on this transport, so the
                 # shrink guard above is all that can hold a merge back here.
                 admitted=_admitted,
+                raw=st.raw,
             )
             for _reason in _route.reasons:
                 log.warning(
                     "  Routing divergence (%s): %s", st.raw.ref, _reason
                 )
-            if _route.prevented:
+            if _route.asks:
+                escalations.append(
+                    route_question(st.raw, _route, parked(st.raw.content, st.raw.ref))
+                )
+            elif _route.prevented:
                 escalations.append(
                     EscalationItem(
                         raw_ref=st.raw.ref,
@@ -3370,7 +3495,13 @@ def process_batch_run(
             # ``TestBatchSyncEquivalence::test_wiki_output_identical`` is that
             # contract -- so a write-boundary behaviour added to one belongs on
             # both or on neither.
-            stamp_related_edges(new_entities, relatedness_run_index(store, location=location))
+            stamp_related_edges(
+                new_entities,
+                relatedness_run_index(store, location=location),
+                keep_out=lambda e: belongs_in_a_private_place(
+                    store, resolved_config, parse_frontmatter(e.render())[0], location=location
+                ),
+            )
             written_entities: list[WikiEntity] = []
             # Per-type target surface (athenaeum#2618), resolved up front so a
             # class mapped to a non-indexed surface raises before any write.
@@ -3393,7 +3524,7 @@ def process_batch_run(
                     ):
                         log.warning("  Refused (page already in vault %s)", _dest.vault)
                         _link_refused = _refused_otherwise = True
-                        _private_exists = _private_exists or bool(_dest.whole_pages)
+                        _private_exists = True
                         _create_roots[-1] = None
                         _create_vaults.append(None)
                     else:
@@ -3479,7 +3610,19 @@ def process_batch_run(
 
             if guard is not None:  # any raised by a refusal while writing
                 escalations = guard.redact(escalations)
+            _demoted = sum(1 for _e in escalations if _e.conflict_type == "oversize_log_demote")
             if escalations:
+                escalations = for_the_public_queue(
+                    parent_store,
+                    resolved_config,
+                    escalations,
+                    note=st.raw.ref,
+                    made=[*st.created, *new_entities],
+                    changed=[*st.updated_uids, *updated_uids],
+                    private_names=st.private_names | set(_private_names),
+                    index=index,
+                    location=location,
+                )
                 tier4_escalate(
                     escalations,
                     wiki_dir / "_pending_questions.md",
@@ -3500,9 +3643,7 @@ def process_batch_run(
             # both were folded into the same `escalations` list above. Issue
             # athenaeum#2550 removed the sibling oversize_suppressed/
             # oversize_split counting that used to sit here.
-            result.oversize_log_demoted += sum(
-                1 for _e in escalations if _e.conflict_type == "oversize_log_demote"
-            )
+            result.oversize_log_demoted += _demoted
             result.skipped += len(st.skipped)
             if _private_exists:
                 result.kept_notes[st.raw.ref] = (
@@ -3538,6 +3679,19 @@ def process_batch_run(
                 ),
             ):
                 result.failed_refs.append(st.raw.ref)
+            else:
+                continue  # the raw file is gone
+            result.retained_refs.append(st.raw.ref)
+        except _PageGone as gone:
+            # No page has a line of this note yet, and none gets one: a later run reads it
+            # whole, so no page gets its part twice (:func:`_states_for_write_handle`). A
+            # pointer to a stricter note may be there, and is not written a second time.
+            log.warning(
+                "merge target %s is gone, keeping the note for a later run (%s)",
+                gone,
+                st.raw.ref,
+            )
+            result.retained_refs.append(st.raw.ref)
         except _BatchItemError as exc:
             log.error(
                 "Batch result failed for %s (request %s) — retried next run",
@@ -3555,6 +3709,10 @@ def process_batch_run(
             )
             result.failed_refs.append(st.raw.ref)
         except Exception as exc:  # noqa: BLE001 -- logged below
+            if isinstance(exc, ValueError) and private_pages(_actions_of(st), resolved_config):
+                _keep_note(result, st, PAGE_FAILED)  # the message may quote the page
+                result.retained_refs.append(st.raw.ref)
+                continue
             log_failure(log, st.raw)
             _note_held(
                 result, st.raw, facade_for(wiki_dir.parent, config), config, exc, written=_wrote
@@ -3908,6 +4066,8 @@ def _states_for_write_handle(
                 for e in (_escalation_from_json(x) for x in escalations)
                 if e is not None
             ]
+        names = entry.get("private_names")
+        st.private_names = {str(x) for x in names} if isinstance(names, list) else set()
         sync_merges = entry.get("sync_merges")
         if isinstance(sync_merges, list):
             st.sync_merges = [
@@ -3926,6 +4086,7 @@ def _states_for_write_handle(
                 keep_note_access([action], _note_access(raw))
                 st.create_ids.append((cid, action))
         merges = entry.get("merges")
+        page_gone = False
         if isinstance(merges, dict):
             for cid in sorted(merges):
                 spec = merges[cid]
@@ -3941,17 +4102,19 @@ def _states_for_write_handle(
                 page = Path(page_path)
                 page_text = _read_page_text(page)
                 if page_text is None:
+                    # The page was moved, renamed or removed since. The note is still
+                    # there: keep all of it, and a later run reads it against the pages of
+                    # then. What it says about other pages waits too, or they would get
+                    # it twice. No copy goes into a question.
                     log.warning(
-                        "collect: merge target %s is gone, escalating its note "
-                        "(%s, batch %s)",
+                        "collect: merge target %s is gone, keeping its note for a later "
+                        "run (%s, batch %s)",
                         page_path,
                         ref,
                         handle.batch_id,
                     )
-                    st.address_escalations.append(
-                        unwritten_update_escalation(action, st.raw.ref, st.raw.content)
-                    )
-                    continue
+                    page_gone = True
+                    break
                 # ``meta`` is re-parsed from the page rather than restored from
                 # the handle, so no YAML scalar has to survive a JSON round
                 # trip. The BODY is the stored one, which the merge ops were
@@ -3973,6 +4136,11 @@ def _states_for_write_handle(
                         stored_body,
                     )
                 )
+        if page_gone:
+            _log_discard("page-gone", ref, handle.batch_id)
+            out._count("page-gone")
+            dropped.append(ref)
+            continue
         states.append(st)
     return states, dropped
 
@@ -4373,7 +4541,7 @@ def collect_pending_batches(
                 # athenaeum#4490: a card keeps a note as a compile screens it, so a
                 # re-read raw is screened and gated again before anything may copy it.
                 knowledge = wiki_dir.parent
-                if label_rule(config, knowledge) is None:
+                if not rests_on_a_guard(config, knowledge):
                     return
                 screen_raw_for_read(raw, config=config, knowledge_root=knowledge)
                 guard_for(raw, parent_store, config, root=knowledge)

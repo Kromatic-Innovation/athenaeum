@@ -131,6 +131,11 @@ class Placement:
 _STAYS = Placement(None, None, "page")
 
 
+def _slot(kind: str, key: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+    """What a placement is found by. A page type is the same whatever its letter case."""
+    return kind, ((key[0].casefold(), *key[1:]) if kind in (RECORD, FIELD) else key)
+
+
 def _describe(kind: str, key: tuple[str, ...]) -> str:
     if kind == RECORD:
         return f"whole page type {key[0]!r}"
@@ -154,8 +159,9 @@ class PlacementTable:
     entries: tuple[PlacementEntry, ...]
 
     def _find(self, kind: str, key: tuple[str, ...]) -> PlacementEntry | None:
+        wanted = _slot(kind, key)
         for entry in self.entries:
-            if entry.kind == kind and entry.key == key:
+            if entry.kind == kind and _slot(kind, entry.key) == wanted:
                 return entry
         return None
 
@@ -275,7 +281,7 @@ def build_placement_table(
     entries = _entries(routes, config)
     first_seen: dict[tuple[str, tuple[str, ...]], PlacementEntry] = {}
     for entry in entries:
-        slot = (entry.kind, entry.key)
+        slot = _slot(entry.kind, entry.key)
         earlier = first_seen.setdefault(slot, entry)
         if earlier is entry or earlier.setting == entry.setting:
             continue

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -332,26 +333,6 @@ class EditResult:
     policy: RelevancePolicy
 
 
-def rule_edit_is_noop(
-    knowledge_store: StorageFacade,
-    verdict: str,
-    type_: str | None = None,
-    tag: str | None = None,
-    subject: str | None = None,
-    store: str | None = None,
-    *,
-    location: str | None = None,
-) -> bool:
-    """True when the rule is identical to the policy file's current last rule.
-
-    Such an edit changes nothing, so the remote path must not queue a proposal
-    for it (an approval would be a no-op). Raises :class:`RelevancePolicyError`
-    for an invalid rule, exactly as :func:`validate_rule` does.
-    """
-    key = normalize_rule(verdict, type_, tag, subject, store)
-    return _plan_edit(knowledge_store, key, location=location)[1] is None
-
-
 def apply_rule_edit(
     knowledge_store: StorageFacade,
     verdict: str,
@@ -528,18 +509,42 @@ def read_proposals_ledger(
 
 
 def list_pending_proposals(
-    knowledge_store: StorageFacade, *, location: str | None = None
+    knowledge_store: StorageFacade, *, location: str | None = None, each: bool = False
 ) -> list[dict[str, Any]]:
-    """Filed ``relevance-policy-edit`` proposals awaiting approval."""
+    """Filed ``relevance-policy-edit`` proposals awaiting approval.
+
+    Of several for one rule only the first, which an answer settles for all of them; with
+    *each* every one.
+    """
     records = read_proposals_ledger(knowledge_store, location=location)
     resolved = _resolved_ids(records)
-    return [
+    waiting = [
         r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved
     ]
+    if each:
+        return waiting
+    first: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for record in waiting:
+        first.setdefault(_rule_of(record), record)
+    return list(first.values())
 
 
-def _proposal_id(key: RuleKey, created_at: str) -> str:
-    payload = json.dumps({"rule": list(key), "at": created_at}, sort_keys=True)
+#: So many proposals remote callers may file in one day (UTC), whatever the rules.
+MAX_REMOTE_PROPOSALS_A_DAY = 200
+
+
+class DailyLimitReached(RelevancePolicyError):
+    """Remote callers have filed :data:`MAX_REMOTE_PROPOSALS_A_DAY` proposals today."""
+
+
+def _rule_of(record: dict[str, Any]) -> tuple[Any, ...]:
+    """The rule a proposal is for. One filed before the Store column has four elements."""
+    return (tuple(record.get("rule_key") or ()) + (None,) * 5)[:5]
+
+
+def _proposal_id(key: RuleKey, created_at: str, nonce: str = "") -> str:
+    at = f"{created_at} {nonce}".strip()
+    payload = json.dumps({"rule": list(key), "at": at}, sort_keys=True)
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
 
 
@@ -555,30 +560,64 @@ def file_rule_edit_proposal(
     transport: str = "http",
     now: datetime | None = None,
     location: str | None = None,
+    remote: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """File a proposal; ``(record, created)``.
 
     The rule is validated up front so an invalid proposal is never queued.
     A second request for a rule that already has a pending proposal returns
-    that proposal (``created=False``). The policy file is NOT touched.
+    that proposal (``created=False``), unless *remote*: a remote caller gets its own, and
+    :func:`list_pending_proposals` puts them together. One of a remote caller for the rule
+    the policy already ends with is recorded and settled at once: nobody has to answer it,
+    and its caller is told what every other one is. The policy file is NOT touched.
+
+    Raises:
+        DailyLimitReached: for a *remote* caller, whatever the rule. Only what such
+            callers filed counts.
     """
     key = validate_rule(knowledge_store, verdict, type_, tag, subject, store, location=location)
-    for rec in list_pending_proposals(knowledge_store, location=location):
-        # A record filed before the Store column has a four-element key.
-        if (tuple(rec.get("rule_key") or ()) + (None,) * 5)[:5] == key:
-            return rec, False
     created_at = now_iso(now)
+    settled = remote and _plan_edit(knowledge_store, key, location=location)[1] is None
+    if remote:
+        filed = [
+            rec
+            for rec in read_proposals_ledger(knowledge_store, location=location)
+            if rec.get("remote") and str(rec.get("created_at") or "")[:10] == created_at[:10]
+        ]
+        if len(filed) >= MAX_REMOTE_PROPOSALS_A_DAY:
+            raise DailyLimitReached(
+                "No more proposals are taken from remote callers today. Try again tomorrow, "
+                "or set the rule on the computer that holds the knowledge folder."
+            )
+    else:
+        for rec in list_pending_proposals(knowledge_store, location=location):
+            if _rule_of(rec) == key:
+                return rec, False
     record = {
         "v": LEDGER_VERSION,
         "kind": PROPOSAL_KIND,
-        "id": _proposal_id(key, created_at),
+        "id": _proposal_id(key, created_at, secrets.token_hex(8) if remote else ""),
         "created_at": created_at,
         "transport": transport,
         "rule": _rule_dict(key),
         "rule_key": list(key),
         "rationale": rationale,
+        **({"remote": True} if remote else {}),
     }
-    _append_record(proposals_path(knowledge_store, location=location), record)
+    ledger = proposals_path(knowledge_store, location=location)
+    _append_record(ledger, record)
+    if settled:
+        _append_record(
+            ledger,
+            {
+                "v": LEDGER_VERSION,
+                "kind": APPROVE_KIND,
+                "id": record["id"],
+                "created_at": created_at,
+                "answered_at": created_at,
+                "note": "the policy already ends with this rule",
+            },
+        )
     return record, True
 
 
@@ -598,7 +637,8 @@ def resolve_rule_edit_proposal(
     now: datetime | None = None,
     location: str | None = None,
 ) -> ResolveResult:
-    """Approve (apply the edit, audited) or reject a pending proposal."""
+    """Approve (apply the edit, audited) or reject a pending proposal, and with it every
+    other one that waits for the same rule."""
     records = read_proposals_ledger(knowledge_store, location=location)
     proposal = next(
         (r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) == proposal_id),
@@ -615,15 +655,21 @@ def resolve_rule_edit_proposal(
     ledger = proposals_path(knowledge_store, location=location)
 
     def _record(kind: str) -> None:
-        rec = {
-            "v": LEDGER_VERSION,
-            "kind": kind,
-            "id": proposal_id,
-            "created_at": now_iso(now),
-            "answered_at": now_iso(now),
-            "note": note,
-        }
-        _append_record(ledger, rec)
+        same = [
+            str(other.get("id"))
+            for other in list_pending_proposals(knowledge_store, location=location, each=True)
+            if _rule_of(other) == _rule_of(proposal) and str(other.get("id")) != proposal_id
+        ]
+        for answered in (*same, proposal_id):  # the one that was answered last, as the end mark
+            rec = {
+                "v": LEDGER_VERSION,
+                "kind": kind,
+                "id": answered,
+                "created_at": now_iso(now),
+                "answered_at": now_iso(now),
+                "note": note,
+            }
+            _append_record(ledger, rec)
 
     if not approve:
         _record(REJECT_KIND)

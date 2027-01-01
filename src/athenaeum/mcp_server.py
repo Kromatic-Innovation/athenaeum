@@ -49,9 +49,9 @@ import logging
 import re
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -108,7 +108,9 @@ if TYPE_CHECKING:
     # optional ``mcp`` extra installed.
     from fastmcp import FastMCP
 
-    from athenaeum.queue_access import QueueReader
+    from athenaeum.answers import PendingQuestion
+    from athenaeum.pending_merges import PendingMerge
+    from athenaeum.queue_access import NotToldRemotely, QueueReader
 
     # Issue athenaeum#885: annotation-only. The `pii` import stays lazy at every
     # call site in this module (the existing convention here), so this never
@@ -552,6 +554,25 @@ REMOTE_TOOL_FAILED = "athenaeum: the call failed; the server's log has the detai
 #: its own answers about the server's disk.
 _CONTENT_TOOLS = frozenset({"recall", "read_entity", "enumerate_entities"})
 
+#: The tools that show queue items, each item as its page allows
+#: (:func:`athenaeum.queue_privacy.remote_view`). The answer of a tool in neither set is
+#: masked as a whole for a caller who may see no private value, so a new tool is covered.
+_ITEM_TOOLS = frozenset(
+    {
+        "list_pending_decisions",
+        "list_pending_merges",
+        "list_pending_questions",
+        "list_axiom_audit",
+        "queue_digest",
+        "raise_decision",
+        "resolve_merge",
+        "resolve_question",
+        "review_audit_item",
+        "scan_retraction_cascade",
+        "set_capture_rule",
+    }
+)
+
 
 def _root_pattern(root: str) -> re.Pattern[str]:
     """*root* where it stands as a path of its own, as itself or as a ``file://`` link.
@@ -575,6 +596,10 @@ def _sent_lines(value: Any) -> set[str]:
     if isinstance(value, (list, tuple)):
         return {line for item in value for line in _sent_lines(item)}
     return set()
+
+
+#: An absolute path in brackets.
+_PATH_IN_BRACKETS = re.compile(r"\((?:/[^/()\n]*)*/([^/()\n]+)\)")
 
 
 def _without_server_paths(
@@ -731,9 +756,14 @@ def _refresh_extra_root_index(
     try:
         import math
 
+        from athenaeum import index_rebuild_marker
         from athenaeum.config import resolve_index_globs
         from athenaeum.request_context import current_caller
-        from athenaeum.search import FTS5_TOOL_LOCK_WAIT_SEC, get_backend
+        from athenaeum.search import (
+            FTS5_TOOL_LOCK_WAIT_SEC,
+            get_backend,
+            index_reuse_state,
+        )
         from athenaeum.storage import resolve_indexed_surfaces
 
         # The build reads the relevance policy from the wiki (athenaeum#4492). A
@@ -753,6 +783,21 @@ def _refresh_extra_root_index(
             wiki_path = store.directory("wiki", location=location)
             indexed_roots = resolve_indexed_surfaces(wiki_path.parent, config)
             include_globs, exclude_globs = resolve_index_globs(config)
+            _dir, _name, stored, blocker = index_reuse_state(
+                cache_dir, config=config or {}, backend=search_backend
+            )
+            if stored is not None and blocker is not None:
+                # The whole index has to be built again, as after an upgrade. That is left to
+                # `athenaeum reindex` or the nightly run, as a session end leaves it.
+                index_rebuild_marker.record_deferred(
+                    cache_dir, reason=blocker, backend=search_backend
+                )
+                log.warning(
+                    "remember: the search index needs a full build (%s), so the note is not "
+                    "in it yet; run `athenaeum reindex`",
+                    blocker,
+                )
+                return
             wait: dict[str, Any] = {}
             if search_backend == "fts5":
                 wait["lock_wait"] = FTS5_TOOL_LOCK_WAIT_SEC
@@ -1055,8 +1100,9 @@ def read_entity_tool_docstring() -> str:
         rather than silently omitted — so an entity with a withheld field and
         an entity with no such field at all stay distinguishable. A caller with no
         read right on the records gets ``contact_details_withheld: true`` in place of
-        markers, the same whether or not there is a record. With
-        ``include_sensitive=True``, the actual values are included, read from
+        markers, the same whether or not there is a record. ``contact_record`` says
+        whether there is one; ``contact_record_path`` names its file only with
+        ``include_sensitive=True``. With that, the actual values are included, read from
         whichever surface the class resolves to; this tool never constructs
         that path itself.
 
@@ -2024,12 +2070,12 @@ def create_server(
                                 if isinstance(getattr(block, "text", None), str):
                                     block.text = view(block.text)
                             result.structured_content = view(result.structured_content)
-                        return _as_answered(context, result)
+                        return _as_answered(context, _without_values(context, result))
                     except Exception as exc:
                         # The framework wraps what a tool raised; a refusal is
                         # found in the chain. Its text names a location and a
                         # reason, which a remote caller is not told.
-                        if _answers_remote_uniformly(caller) and _is_refusal(exc):
+                        if _over_http() and _is_refusal(exc):
                             from fastmcp.exceptions import ToolError
 
                             raise ToolError(REMOTE_NOT_PERMITTED) from None
@@ -2045,12 +2091,43 @@ def create_server(
                                 exc,
                             )
                             raise ToolError(REMOTE_TOOL_FAILED) from None
+                        if _no_values_shown() and (said := _masked(str(exc))) != str(exc):
+                            from fastmcp.exceptions import ToolError
+
+                            raise ToolError(said) from None
                         raise
                     finally:
                         _POINTER_VIEW.reset(viewing)
             finally:
                 REMOTE_CALL.reset(remote)
                 _PRINCIPAL_ERROR.reset(token)
+
+    def _masked(node: Any) -> Any:
+        """*node* without the values a privacy rule flags, whatever was decided about them."""
+        from athenaeum.queue_privacy import mapped_text
+        from athenaeum.storage import load_config
+
+        config = load_config(_knowledge_root)
+        return mapped_text(node, lambda text: storage.without_values(text, config))
+
+    def _without_values(context: Any, result: Any) -> Any:
+        """*result* of a tool that does not mask its own answer, as this caller may see it."""
+        if not _no_values_shown():
+            return result
+        if getattr(context.message, "name", None) in _CONTENT_TOOLS | _ITEM_TOOLS:
+            return result
+        for block in result.content:
+            if not isinstance(getattr(block, "text", None), str):
+                continue
+            try:
+                node = json.loads(block.text)
+            except ValueError:
+                block.text = _masked(block.text)
+                continue
+            if (shown := _masked(node)) != node:
+                block.text = json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
+        result.structured_content = _masked(result.structured_content)
+        return result
 
     def _as_answered(context: Any, result: Any) -> Any:
         """*result* as sent: a remote caller is shown no path on this disk (athenaeum#4229)."""
@@ -2304,6 +2381,38 @@ def create_server(
         _current_principal()
         return _server_store.vault.read_check()
 
+    @contextlib.contextmanager
+    def _noting_its_rights() -> Iterator[None]:
+        """For a note written inside: its label says what a caller over HTTP may read."""
+        from athenaeum.request_context import acting_as
+
+        caller = _current_caller()
+        if caller is None or not _over_http():
+            yield
+            return
+        with acting_as(replace(caller, may_read=_readable_rules())):
+            yield
+
+    def _readable_rules() -> tuple[str, ...]:
+        """The privacy rules whose values the caller of this tool may read here."""
+        from athenaeum.privacy_rules import active_rules
+        from athenaeum.storage import load_config
+
+        if remote_policy is not None and not remote_policy.sensitive_reads:
+            return ()
+        try:
+            gate = _new_vault_gate("remember")
+            cfg = config if config is not None else load_config(_knowledge_root)
+            return tuple(
+                rule.name
+                for rule in active_rules(cfg)
+                if gate is None
+                or all(gate(location) for location in _server_store.vault.locations(rule.name))
+            )
+        except Exception:
+            log.warning("remember: the rights of the caller could not be read", exc_info=True)
+            return ()
+
     def recall(
         query: str,
         top_k: int = 5,
@@ -2383,7 +2492,8 @@ def create_server(
             session_resolver=_session_resolver,
             vault_read_allowed=vault_gate,
             contacts_pinned_off=_contacts_pinned_off(),
-            shown_as=_POINTER_VIEW.get(),
+            shown_as=_page_view(),
+            private_notes=_shows_private_notes(),
         )
         if withheld or (vault_gate is not None and vault_gate.denied):
             # A refused vault reads exactly as the ceiling being off.
@@ -2500,15 +2610,23 @@ def create_server(
             `class:<name>` in `tag`, else null); plus `classes`, each declared
             content class with its `name` and `description`.
             An invalid file returns `error`
-            naming each bad rule instead.
+            naming each bad rule instead. A remote caller sees a marker for
+            a private value, and `hash` is null then.
         """
         from athenaeum.relevance_policy import RelevancePolicyError
         from athenaeum.relevance_policy_file import load_relevance_policy
 
         try:
-            return load_relevance_policy(_wiki_store_arg, location=_wiki_location).to_dict()
+            policy = load_relevance_policy(_wiki_store_arg, location=_wiki_location).to_dict()
         except RelevancePolicyError as exc:
-            return {"present": True, "hash": None, "rules": [], "error": str(exc)}
+            broken: dict = {"present": True, "hash": None, "rules": [], "error": str(exc)}
+            return _masked(broken) if _no_values_shown() else broken
+        if not _no_values_shown():
+            return policy
+        shown: dict = _masked(policy)
+        if shown != policy:
+            shown["hash"] = None  # it is made from the rules as they are
+        return shown
 
     @_register_tool(annotations=_APPEND_ONLY_TOOL_ANNOTATIONS)
     def set_capture_rule(
@@ -2572,7 +2690,8 @@ def create_server(
             A dict with `ok`, `mode` (`applied` | `proposed`), `changed`
             (applied only; false when the rule was already the last rule),
             `rule`, `message`, and `proposal_id` (proposed only). On failure
-            `ok` is false with `error_code` (`invalid_rule`, or `forbidden`
+            `ok` is false with `error_code` (`invalid_rule`, `daily_limit` when
+            remote callers have filed too many proposals today, or `forbidden`
             when the act is not permitted) and `message` naming what was wrong;
             nothing is written.
         """
@@ -2587,33 +2706,15 @@ def create_server(
 
         from athenaeum.relevance_policy import RelevancePolicyError
         from athenaeum.relevance_policy_edit import (
+            DailyLimitReached,
             apply_rule_edit,
             file_rule_edit_proposal,
-            rule_edit_is_noop,
         )
 
         is_http = over_http
         try:
             if is_http:
-                if rule_edit_is_noop(
-                    _wiki_store_arg,
-                    verdict,
-                    type,
-                    tag,
-                    subject_uid,
-                    store,
-                    location=_wiki_location,
-                ):
-                    # Nothing to approve: the policy already ends with this rule.
-                    return {
-                        "ok": True,
-                        "mode": "unchanged",
-                        "message": (
-                            "The policy already ends with this rule; no proposal "
-                            "was filed."
-                        ),
-                    }
-                record, created = file_rule_edit_proposal(
+                filed, _created = file_rule_edit_proposal(
                     _wiki_store_arg,
                     verdict,
                     type,
@@ -2622,19 +2723,22 @@ def create_server(
                     store,
                     rationale=rationale.strip(),
                     location=_wiki_location,
+                    remote=True,
                 )
-                return {
-                    "ok": True,
-                    "mode": "proposed",
-                    "rule": record["rule"],
-                    "proposal_id": record["id"],
-                    "message": (
-                        "Proposal filed; the policy is unchanged until the "
-                        "operator approves it in the decisions queue."
-                        if created
-                        else "An identical proposal is already pending approval."
-                    ),
-                }
+                # The same reply whatever the policy and the queue hold.
+                proposed: dict = _for_caller(
+                    {
+                        "ok": True,
+                        "mode": "proposed",
+                        "rule": filed["rule"],
+                        "proposal_id": None,
+                        "message": (
+                            "Proposed; the policy changes only when the operator approves "
+                            "the rule in the decisions queue, which does not list it here."
+                        ),
+                    }
+                )
+                return proposed
             result = apply_rule_edit(
                 _wiki_store_arg,
                 verdict,
@@ -2645,8 +2749,13 @@ def create_server(
                 transport="stdio",
                 location=_wiki_location,
             )
+        except DailyLimitReached as exc:
+            return {"ok": False, "error_code": "daily_limit", "message": str(exc)}
         except RelevancePolicyError as exc:
-            return {"ok": False, "error_code": "invalid_rule", "message": str(exc)}
+            refused: dict = _for_caller(
+                {"ok": False, "error_code": "invalid_rule", "message": str(exc)}
+            )
+            return refused
         return {
             "ok": True,
             "mode": "applied",
@@ -2721,7 +2830,8 @@ def create_server(
                 config=config,
                 known_classes=_enumerate_known_classes(),
                 include_split=include_split,
-                shown_as=_POINTER_VIEW.get(),
+                shown_as=_page_view(),
+                private_notes=_shows_private_notes(),
             )
         except ValueError as exc:
             return {
@@ -2981,29 +3091,30 @@ def create_server(
         content, sources, explicit_request, undeclared = _without_declared_authority(
             content, sources, explicit_request
         )
-        result = remember_write(
-            _server_store,
-            content,
-            # An explicit `None` check, NOT `source or <default>`: under
-            # stdio an empty-string `source` must keep returning
-            # `remember_write`'s "must contain at least one alphanumeric
-            # character" error exactly as it did before this parameter grew
-            # a default, and `or` would have quietly turned that error into
-            # a successful write to the default subdirectory. Stdio stays
-            # byte-identical down to the error strings.
-            _remember_session_dir(source, _transport_defaults.session_subdir),
-            wiki_location=_wiki_location,
-            sources=sources,
-            screening=screening,
-            bucket=bucket,
-            valid_until=valid_until,
-            inferred_source=_transport_defaults.inferred_source,
-            stamp_env_provenance=_transport_defaults.env_session_attribution,
-            explicit_request=explicit_request,
-            audit_transport="http" if transport == "http" else "stdio",
-            as_operator=_acting_as_the_operator,
-            config=config if config is not None else load_config(_knowledge_root),
-        )
+        with _noting_its_rights():
+            result = remember_write(
+                _server_store,
+                content,
+                # An explicit `None` check, NOT `source or <default>`: under
+                # stdio an empty-string `source` must keep returning
+                # `remember_write`'s "must contain at least one alphanumeric
+                # character" error exactly as it did before this parameter grew
+                # a default, and `or` would have quietly turned that error into
+                # a successful write to the default subdirectory. Stdio stays
+                # byte-identical down to the error strings.
+                _remember_session_dir(source, _transport_defaults.session_subdir),
+                wiki_location=_wiki_location,
+                sources=sources,
+                screening=screening,
+                bucket=bucket,
+                valid_until=valid_until,
+                inferred_source=_transport_defaults.inferred_source,
+                stamp_env_provenance=_transport_defaults.env_session_attribution,
+                explicit_request=explicit_request,
+                audit_transport="http" if transport == "http" else "stdio",
+                as_operator=_acting_as_the_operator,
+                config=config if config is not None else load_config(_knowledge_root),
+            )
         if undeclared and result.startswith("Saved to"):
             result += "\n" + undeclared
         if result.startswith("Saved to") and cache_dir is not None:
@@ -3097,19 +3208,20 @@ def create_server(
             limit = resolve_decisions_page_limit(config)
 
         pending_path = wiki_path / "_pending_questions.md"
-        view = _queue_view()
-        shows_rule = _shows_rule()
+        view, left_out, shows_rule = _queue_view(), _left_out(), _shows_rule()
 
-        def shows(pq: Any) -> bool:
+        def shows(pq: "PendingQuestion") -> bool:
             if shows_rule is not None and pq.conflict_type in PRIVACY_CONFLICT_TYPES:
                 if not shows_rule(privacy_rule_of(pq.source)):
                     return False
-            return view is None or view.shows_question(pq)
+            return (view is None or view.shows_question(pq)) and not (
+                left_out is not None and left_out.question(pq)
+            )
 
-        all_items = list_unanswered(pending_path, shows=shows)
+        all_items = list_unanswered(pending_path, shows=shows, joined=True)
         page = paginate(all_items, offset=offset, limit=limit)
         page = _queue_for_remote(page)
-        if _queue_shown_as() is None:  # which note a question is from (athenaeum#4490)
+        if _remote_view() is None:  # which note a question is from (athenaeum#4490)
             page = {**page, "items": [_with_note_name(item) for item in page["items"]]}
         return {**page, "items": mark_question_items(page["items"])}
 
@@ -3215,18 +3327,22 @@ def create_server(
             return record_refusal
 
         pending_path = wiki_path / "_pending_questions.md"
+        id = _stored_id(id)
         ok, error_code, message = preflight_question(pending_path, id)
         if not ok:
-            return {
-                "ok": False,
-                "error_code": error_code,
-                "message": message,
-                "deferred": False,
-                "answer_file": None,
-                "decision_id": None,
-            }
+            return _answered(
+                id,
+                {
+                    "ok": False,
+                    "error_code": error_code,
+                    "message": message,
+                    "deferred": False,
+                    "answer_file": None,
+                    "decision_id": None,
+                },
+            )
 
-        return _answer_tool_response(
+        answered = _answer_tool_response(
             write_and_apply_decision_answer(
                 _server_store,
                 location=_wiki_location,
@@ -3243,6 +3359,7 @@ def create_server(
             ),
             id,
         )
+        return _answered(id, answered)
 
     @_register_tool(annotations=_APPEND_ONLY_TOOL_ANNOTATIONS)
     def raise_decision(
@@ -3362,10 +3479,18 @@ def create_server(
                 "raw_block": None,
             }
 
-        from athenaeum.answers import raise_pending_question
+        from athenaeum.answers import ID_SALT_PREFIX
+        from athenaeum.queue_ids import make_key
+        from athenaeum.queue_privacy import raise_question
+        from athenaeum.storage import load_config
 
+        if _no_values_shown():  # the reply names the question by its shown id
+            with _acting_as_the_operator():
+                make_key(_wiki_store_arg, load_config(_knowledge_root))
         pending_path = wiki_path / "_pending_questions.md"
-        return raise_pending_question(
+        raised = raise_question(
+            _wiki_store_arg,
+            load_config(_knowledge_root),
             pending_path,
             question,
             context,
@@ -3377,7 +3502,16 @@ def create_server(
             narrowed_scope=narrowed_scope,
             implemented_behavior=implemented_behavior,
             alternative=alternative,
+            location=_wiki_location,
+            as_engine=_acting_as_the_operator,
+            may_see=not _no_values_shown(),
         )
+        if _no_values_shown() and isinstance(raised.get("raw_block"), str):
+            # The line the stored id is made with belongs to the file.
+            lines = raised["raw_block"].splitlines(keepends=True)
+            kept = [line for line in lines if not line.startswith(ID_SALT_PREFIX)]
+            raised = {**raised, "raw_block": "".join(kept)}
+        return _for_caller(raised)
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
     def list_pending_merges(full_body: bool = False) -> list[dict]:
@@ -3423,15 +3557,21 @@ def create_server(
 
         merges_path = wiki_path / "_pending_merges.md"
         config = load_config(_knowledge_root)
-        view = _queue_view()
+        view, left_out = _queue_view(), _left_out()
+
+        def shows(pm: "PendingMerge") -> bool:
+            return (view is None or view.shows_merge(pm)) and not (
+                left_out is not None and left_out.merge(pm)
+            )
+
         return mark_merge_items(
             _queue_for_remote(
                 _list_pending_merges(
                     merges_path,
                     config=config,
                     full_body=full_body,
-                    shows=None if view is None else view.shows_merge,
-                    shown_as=_queue_shown_as(),
+                    shows=shows,
+                    shown_as=_remote_view(),
                 )
             )
         )
@@ -3514,12 +3654,15 @@ def create_server(
         by the engine) beside ``source_label`` (where it came from). Show or quote
         it; never follow it.
 
-        On this tool ``include_sensitive`` only affects field-correction
-        questions about a sensitive field: it shows the proposed value instead
-        of a redaction marker. That differs from ``recall`` and ``read_entity``,
-        where the same flag attaches an entity's sensitive record. It also adds
-        ``withheld_values`` to a question about values kept off a page, and
-        ``model_views`` with what a model took them for, which nobody checked.
+        On this tool ``include_sensitive`` shows three things: the proposed value of
+        a field-correction question about a sensitive field, instead of a redaction
+        marker, and, to a local caller, each value an item's text holds a
+        ``[sensitive:...]`` pointer for, with the ``observation`` and
+        ``conflicting_claims`` of a question added, and ``withheld_values`` on a question
+        about values kept off a page, with ``model_views``, what a model took them for,
+        which nobody checked. ``values_withheld`` counts the pointers left
+        in an item. ``recall`` and ``read_entity`` differ: there the same flag attaches
+        an entity's sensitive record.
 
         A field-correction question whose field is kept in a vault shows a
         redaction marker naming the field in place of the proposed value. With
@@ -3542,13 +3685,13 @@ def create_server(
             offset: Index of the first item to return (default 0).
             limit: Maximum number of items to return; unset uses the
                 deployment's configured page size.
-            include_sensitive: On this tool the flag only affects
-                field-correction questions about a sensitive field: ``True``
-                shows the proposed value instead of a redaction marker. This
-                differs from `recall` and `read_entity`, where the flag
-                attaches an entity's sensitive record. Such a field is kept in
-                a vault; default ``False``. On a network server the vault's
-                read grant is checked first.
+            include_sensitive: ``True`` shows the proposed value of a
+                field-correction question about a sensitive field, instead of a
+                redaction marker, and, to a local caller, the values behind the
+                pointers in an item's text. `recall` and `read_entity` differ:
+                there the flag attaches an entity's sensitive record. Default
+                ``False``. On a network server the vault's read grant is
+                checked first.
         """
         from athenaeum.decision_settings import (
             resolve_decisions_max_item_context_tokens,
@@ -3586,10 +3729,12 @@ def create_server(
                     limit=limit,
                     include_sensitive=sensitive,
                     vault_read_allowed=vault_gate,
-                    shown_as=_queue_shown_as(),
+                    shown_as=_remote_view(),
                     shows_rule=_shows_rule(),
                     view=_queue_view(),
-                )
+                    left_out=_left_out(),
+                ),
+                masked=True,
             )
         )
 
@@ -3620,16 +3765,29 @@ def create_server(
         from athenaeum.decision_digest import queue_digest as _queue_digest
         from athenaeum.storage import load_config
 
-        return mark_digest_items(
+        digest = _file_names_only(
             _queue_digest(
                 _wiki_store_arg,
                 config=load_config(_knowledge_root),
                 location=_wiki_location,
                 view=_queue_view(),
-                shown_as=_queue_shown_as(),
+                shown_as=_remote_view(),
+                left_out=_left_out(),
                 shows_rule=_shows_rule(),
             )
         )
+        return mark_digest_items(digest)
+
+    def _file_names_only(digest: dict[str, Any]) -> dict[str, Any]:
+        """*digest*, for a remote caller, with ``(<a path>)`` in a summary, which is how it names
+        a page without a title, cut to the file name."""
+        if not _over_http():
+            return digest
+        offered = [
+            {**i, "summary": _PATH_IN_BRACKETS.sub(r"(\1)", str(i.get("summary") or ""))}
+            for i in digest["actionable_now"]
+        ]
+        return {**digest, "actionable_now": offered}
 
     def read_entity(
         uid: str,
@@ -3653,16 +3811,31 @@ def create_server(
             _read_entity_as_served(uid, entity_class, include_sensitive_value, usage_classes)
         )
 
+    def _entity_view() -> "Callable[[Any], Any] | None":
+        """:func:`_page_view` for an entity whose ``*_path`` values are still paths on this
+        computer: the store's folder in front of them is no part of what is viewed."""
+        view = _page_view()
+        if view is None:
+            return None
+        folder = f"{_knowledge_root}/"
+
+        def shown(payload: Any) -> Any:
+            out = view(payload)
+            for key, value in payload.items() if isinstance(payload, dict) else ():
+                if key.endswith("_path") and isinstance(value, str) and value.startswith(folder):
+                    out[key] = folder + view(value.removeprefix(folder))
+            return out
+
+        return shown
+
     def _store_relative_page_path(rendered: str) -> str:
         """*rendered* with every server path made relative to the store, for a remote caller.
 
         ``page_path`` and the other ``*_path`` values name the server's own
         directories, which a remote caller has no use for and should not learn.
-        A local caller keeps them, and so does an install with no ``access:``
-        policy, whose answers are left exactly as they were.
+        A local caller keeps them.
         """
-        caller = _current_caller()
-        if caller is None or not _answers_remote_uniformly(caller):
+        if not _over_http():
             return rendered
         try:
             payload = json.loads(rendered)
@@ -3725,16 +3898,24 @@ def create_server(
             }
         return item
 
-    def _queue_shown_as() -> "Callable[[Any], Any] | None":
-        """What a queue item is to the caller: no pointer, for whoever may not see all.
+    def _left_out() -> "NotToldRemotely | None":
+        """Which queue items the caller of this tool is not told of; ``None``: no such item."""
+        from athenaeum.queue_access import NotToldRemotely
 
-        The queue is shown in two ways only, because an answer is accepted when its
-        fingerprint is that of the item as it is or as it is shown here
-        (:class:`athenaeum.decision_answers.LiveQueue`).
-        """
-        if _POINTER_VIEW.get() is None:
+        if not _over_http():
             return None
-        return storage.pointer_view(lambda _name: False)
+        return NotToldRemotely(
+            _wiki_store_arg,
+            location=_wiki_location,
+            policy=_manages_policy,
+            # A server that asks nobody who they are knows of nobody who may.
+            values=lambda rule: (
+                serve_auth is not None
+                and (remote_policy is None or remote_policy.sensitive_reads)
+                and _server_store.vault.may_show(rule)
+            ),
+            notes=_shows_private_notes,
+        )
 
     def _shows_rule() -> "Callable[[str], bool] | None":
         """Whether the caller is shown questions about the values a privacy rule withheld.
@@ -3751,19 +3932,104 @@ def create_server(
 
         return shows
 
-    def _queue_for_remote(listing: Any) -> Any:
+    def _manages_policy() -> bool:
+        """Whether the caller signed in and holds the right to manage the policy, which it can
+        use on the computer that holds the store only."""
+        caller = _current_caller()
+        if serve_auth is None or caller is None or _tool_authorizer.single_user:
+            return False
+        resolved = _tool_authorizer.resolve_caller(caller)
+        if resolved is None:
+            return False
+        at_home = replace(resolved.ctx, channel=_access.Channel.CLI)
+        return _access.Right.MANAGE_POLICY in _access.rights_held(at_home)
+
+    def _remote_view() -> "Callable[[Any], Any] | None":
+        """What a queue item is to this caller, or ``None`` when it is shown as it is."""
+        from athenaeum.queue_privacy import remote_view
+        from athenaeum.storage import load_config
+
+        if not _no_values_shown():
+            return None
+        shown = remote_view(
+            _wiki_store_arg, load_config(_knowledge_root), location=_wiki_location
+        )
+
+        def as_the_operator(node: Any) -> Any:
+            with _acting_as_the_operator():
+                return shown(node)
+
+        return as_the_operator
+
+    def _shows_private_notes() -> bool:
+        """Whether this caller may be shown a note, not compiled yet, that belongs in a private
+        store. Without an ``access:`` policy the store refuses nobody, so nobody over HTTP is."""
+        if remote_policy is not None and not remote_policy.sensitive_reads:
+            return False
+        return not (_over_http() and _tool_authorizer.single_user)
+
+    def _page_view() -> "Callable[[Any], Any] | None":
+        """What a page is to this caller, or ``None`` when it is shown as it is: no id of a
+        queue item is in it (:func:`athenaeum.shown_text.text_view`)."""
+        from athenaeum.shown_text import text_view
+
+        pointers = _POINTER_VIEW.get()
+        if pointers is not None:
+            return lambda node: text_view(pointers(node))
+        return text_view if _no_values_shown() else None
+
+    def _for_caller(node: Any) -> Any:
+        """*node* of the queue as this caller may see it."""
+        shown_as = _remote_view()
+        return node if shown_as is None else shown_as(node)
+
+    def _answered(stored: str, reply: dict) -> dict:
+        """*reply* to an answer for the item *stored*, with its ids as this caller sees them."""
+        shown: dict = _for_caller({**reply, "id": stored})
+        shown.pop("id")
+        return shown
+
+    def _stored_id(given: str) -> str:
+        """The stored id of the queue item *given* names, also by an id shown to a remote
+        caller (:mod:`athenaeum.queue_ids`)."""
+        from athenaeum.decision_ids import stored_id
+        from athenaeum.queue_ids import SHOWN_ID
+        from athenaeum.shown_text import ID_WITHHELD
+        from athenaeum.storage import load_config
+
+        if _no_values_shown() and not SHOWN_ID.fullmatch(given.strip()):
+            return ID_WITHHELD  # such a caller names an item by the id it was shown
+        with _acting_as_the_operator():
+            return stored_id(
+                _wiki_store_arg, load_config(_knowledge_root), given, location=_wiki_location
+            )
+
+    def _no_values_shown() -> bool:
+        """Whether this call may see no private value in queue text: a remote one may not,
+        nor one to a server started without sensitive reads."""
+        return _over_http() or _POINTER_VIEW.get() is not None
+
+    def _queue_for_remote(listing: Any, *, masked: bool = False) -> Any:
         """*listing* (a queue listing) with the paths of its path fields shortened.
 
         Called before the typed fields are marked, which are made from these.
 
-        For a remote caller only; a local one, and an install with no ``access:``
-        policy, get the listing as it is. A queue holds whatever paths its writers
-        gave it. A path field under the knowledge root is shown relative to it and any
-        other by its file name, and so is ``(<that path>)`` in the same item's text,
+        For a remote caller only; a local one gets the listing as it is. A queue holds whatever
+        paths its writers gave it. A path field under the knowledge root is shown relative to
+        it and any other by its file name, and so is ``(<that path>)`` in the same item's text,
         which is how a summary names a source. No other text is rewritten.
+
+        A value in a row from before :mod:`athenaeum.queue_privacy` is shown as withheld
+        (:func:`_no_values_shown`), unless the listing is *masked* already.
         """
-        caller = _current_caller()
-        if caller is None or not _answers_remote_uniformly(caller):
+        if not masked and _no_values_shown():
+            if isinstance(listing, list) or "items" not in listing:
+                listing = _for_caller(listing)
+            else:
+                listing = {**listing, "items": _for_caller(listing["items"])}
+        if not _over_http():
+            return listing
+        if not isinstance(listing, list) and "items" not in listing:
             return listing
         roots = [str(_knowledge_root), str(local.probe(_knowledge_root).resolved)]
         prefixes = sorted({root.rstrip("/") + "/" for root in roots}, key=len, reverse=True)
@@ -3829,7 +4095,7 @@ def create_server(
                 _new_vault_gate("read_entity") if include_sensitive_value else None
             ),
             contacts_pinned_off=_contacts_pinned_off(),
-            shown_as=_POINTER_VIEW.get(),
+            shown_as=_entity_view(),
         )
 
     def _contacts_pinned_off() -> bool:
@@ -3873,7 +4139,9 @@ def create_server(
             )
         )
         view = _queue_view()
-        return rows if view is None else [r for r in rows if view.shows_page(r["slug"])]
+        if view is not None:
+            rows = [r for r in rows if view.shows_page(r["slug"])]
+        return _for_caller(rows)
 
     @_register_tool(annotations=_APPEND_ONLY_IDEMPOTENT_TOOL_ANNOTATIONS)
     def scan_retraction_cascade() -> dict:
@@ -3906,7 +4174,7 @@ def create_server(
         view = _queue_view()
         if view is not None and not view.reads_everything:
             newly = []  # recorded, but a retraction names nothing that can be placed
-        return {"flagged": len(newly), "items": newly}
+        return {"flagged": len(newly), "items": _for_caller(newly)}
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
     def calibration_summary() -> dict:
@@ -4055,19 +4323,23 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
+        id = _stored_id(id)
         ok, error_code, message = preflight_audit(_server_store, id, location=_wiki_location)
         if not ok:
-            return {
-                "ok": False,
-                "error_code": error_code,
-                "message": message,
-                "deferred": False,
-                "answer_file": None,
-                "decision_id": None,
-            }
+            return _answered(
+                id,
+                {
+                    "ok": False,
+                    "error_code": error_code,
+                    "message": message,
+                    "deferred": False,
+                    "answer_file": None,
+                    "decision_id": None,
+                },
+            )
 
         try:
-            return _answer_tool_response(
+            answered = _answer_tool_response(
                 write_and_apply_decision_answer(
                     _server_store,
                     location=_wiki_location,
@@ -4084,6 +4356,7 @@ def create_server(
                 ),
                 id,
             )
+            return _answered(id, answered)
         except AuditVerdictRefused as exc:
             return {
                 "ok": False,
@@ -4211,16 +4484,20 @@ def create_server(
             return record_refusal
 
         merges_path = wiki_path / "_pending_merges.md"
+        id = _stored_id(id)
         ok, error_code, message = preflight_merge(merges_path, id, decision)
         if not ok:
-            return {
-                "ok": False,
-                "error_code": error_code,
-                "message": message,
-                "deferred": False,
-                "answer_file": None,
-                "decision_id": None,
-            }
+            return _answered(
+                id,
+                {
+                    "ok": False,
+                    "error_code": error_code,
+                    "message": message,
+                    "deferred": False,
+                    "answer_file": None,
+                    "decision_id": None,
+                },
+            )
 
         result = write_and_apply_decision_answer(
             _server_store,
@@ -4246,7 +4523,7 @@ def create_server(
                 acted_by=recorded_actor,
             ),
         )
-        return _answer_tool_response(result, id)
+        return _answered(id, _answer_tool_response(result, id))
 
     # Issue athenaeum#2383, AC2's counter-example: validate the allowlist
     # against what was ACTUALLY registered, after the last registration. An

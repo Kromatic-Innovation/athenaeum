@@ -702,6 +702,9 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=getattr(args, "json", False))
+    if unusable is not None:
+        return unusable
     cache_dir = getattr(args, "cache_dir", None)
 
     try:
@@ -758,6 +761,7 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
     from dataclasses import asdict
 
     from athenaeum import storage_move
+    from athenaeum.questions_aside import SET_ASIDE_NAME
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
@@ -767,11 +771,14 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
     store = facade_for(knowledge_root, config)
     if not args.apply:
         plan = storage_move.plan_ruled_pages(config, store)
+        otherwise = storage_move.pages_kept_elsewhere(config, store).otherwise
         if args.json:
-            sys.stdout.write(json.dumps({"dry_run": True, **asdict(plan)}) + "\n")
+            payload = {"dry_run": True, **asdict(plan), "written_otherwise": otherwise}
+            sys.stdout.write(json.dumps(payload) + "\n")
             return 0
         print(f"dry run: {len(plan.pages)} page(s) would move to a private store")
         _print_ruled(plan.pages, plan.left, plan.links, plan.unused)
+        _print_written_otherwise(otherwise)
         if plan.pages:
             print("re-run with --apply to move them. `athenaeum run` moves them too.")
         return 0
@@ -786,17 +793,22 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
         return lock
     with lock:
         report = storage_move.move_ruled_pages(config, store)
+    otherwise = storage_move.pages_kept_elsewhere(config, store).otherwise
     if args.json:
-        sys.stdout.write(json.dumps({"dry_run": False, **asdict(report)}) + "\n")
+        payload = {"dry_run": False, **asdict(report), "written_otherwise": otherwise}
+        sys.stdout.write(json.dumps(payload) + "\n")
         return 1 if report.unfinished else 0
     print(f"moved {len(report.moved)} page(s) to a private store")
     if report.finished:
         print(f"finished {report.finished} move(s) an earlier run had started")
     _print_ruled(report.moved, report.left, report.links, report.unused)
+    _print_written_otherwise(otherwise)
+    for line in report.folded:
+        print(f"  {line}")
     if report.questions:
         print(
             f"{report.questions} question(s) quoted a moved page. They are now in "
-            f"{storage_move.SET_ASIDE_NAME} beside the pages."
+            f"{SET_ASIDE_NAME} beside the pages."
         )
     if report.quoted_in:
         print("These records still quote a moved page. They are not rewritten:")
@@ -817,6 +829,16 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
     for line in report.unfinished:
         print(f"not finished: {line}", file=sys.stderr)
     return 1 if report.unfinished else 0
+
+
+def _print_written_otherwise(otherwise: "Any") -> None:
+    if otherwise:
+        print(
+            f"{len(otherwise)} page(s) may be of a type that is kept elsewhere, but the type is "
+            "written in another way, so they do not move. Correct their `type:` line:"
+        )
+    for name, kind, _location in otherwise:
+        print(f"  perhaps {name}: of type {kind!r}?")
 
 
 def _print_ruled(pages: "Any", left: "Any", links: "Any", unused: "Any") -> None:

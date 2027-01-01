@@ -205,8 +205,10 @@ from athenaeum.storage import (
     HistoryError,
     UndoError,
     dir_view,
+    in_the_pages_that_are_read,
     local,
     open_history_store,
+    private_page_with,
     read_file,
     read_undo,
     repository,
@@ -976,6 +978,7 @@ def _queue_undo_proposal(
     store: StorageFacade,
     *,
     pending_path: Path | None,
+    config: dict[str, Any] | None = None,
     location: str | None = None,
 ) -> dict[str, Any]:
     """Raise ONE decision item for a plan whose undo is not directly safe.
@@ -988,16 +991,26 @@ def _queue_undo_proposal(
     item would ask them the same question several times with no way to
     answer it once.
     """
-    from athenaeum.answers import raise_pending_question
+    from athenaeum.queue_privacy import raise_question
 
     target = pending_path or (store.directory("wiki", location=location) / "_pending_questions.md")
+    # The question is a file in the wiki: of a page in a private place it says only
+    # that it changed.
+    private = {
+        page.uid
+        for page in computed.blocked
+        if not in_the_pages_that_are_read(store, config, Path(page.path).parent, location=location)
+        or private_page_with(store, config, page.uid) is not None
+    }
+    subject = "a page" if computed.uid in private else f"page {computed.uid}"
+    entity = "" if computed.uid in private else computed.uid
     question = (
-        f"Undo recompile plan {computed.plan_id} on page {computed.uid} "
+        f"Undo recompile plan {computed.plan_id} on {subject} "
         "even though it is no longer directly reversible?"
     )
     lines = [
         f"Recompile plan: {computed.plan_id}",
-        f"Recompiled page uid: {computed.uid}",
+        f"Recompiled {subject}",
         f"Not directly undoable: {computed.reason}.",
         "",
         "Nothing was written. Each page below blocks a direct undo, with a "
@@ -1007,6 +1020,14 @@ def _queue_undo_proposal(
         "addition -- undo would delete it.",
     ]
     for page in computed.blocked:
+        if page.uid in private:
+            lines += [
+                "",
+                "### A page in a private place",
+                f"Reason: {page.reason}. Its text is not copied here. "
+                f"`athenaeum recompile undo {computed.plan_id} --dry-run --json` shows it.",
+            ]
+            continue
         lines += [
             "",
             f"### {page.uid} ({page.path})",
@@ -1020,11 +1041,14 @@ def _queue_undo_proposal(
         "snapshot commit in the knowledge store, which reverses the whole "
         "apply including any merged section's originals.",
     ]
-    return raise_pending_question(
+    return raise_question(
+        store,
+        None,
         target,
         question,
         "\n".join(lines),
-        entity=computed.uid or "(page recompile)",
+        entity=entity or "(page recompile)",
+        location=location,
         source=f"page-recompile-undo:{computed.plan_id}",
         kind="question",
     )
@@ -1242,7 +1266,7 @@ def write_undo(
 
         if computed.action == UNDO_QUEUED:
             item = _queue_undo_proposal(
-                computed, store, pending_path=pending_path, location=location
+                computed, store, pending_path=pending_path, location=location, config=config
             )
             return UndoOutcome(
                 action=UNDO_QUEUED,

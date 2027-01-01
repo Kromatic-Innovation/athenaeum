@@ -651,9 +651,8 @@ def test_the_screen_and_the_legacy_hold_agree_on_what_is_configured(cfg: Any) ->
     assert screen_mod.hold_active(cfg) == storage.hold_active(cfg)
     assert screen_mod.whole_page_types(cfg) == raw_screening.whole_page_types(cfg)
     assert screen_mod.out_of_scope_sources(cfg) == raw_hold.out_of_scope_sources(cfg)
-    meta = {"type": "contact"}
-    whole = screen_mod.whole_page_types(cfg)
-    assert screen_mod.needs_processing(meta, whole) == raw_screening._needs_processing(meta, whole)
+    asked = ("---\ntype: contact\n---\n", "s/n.md", screen_mod.whole_page_types(cfg))
+    assert screen_mod.needs_processing(*asked) == raw_screening._needs_processing(*asked)
 
 
 def test_an_appended_chunk_is_screened_like_a_put(tmp_path: Path, owner: Any) -> None:

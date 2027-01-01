@@ -28,19 +28,30 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.answers import PendingQuestion, parse_pending_questions
+from athenaeum.answers import (
+    PendingQuestion,
+    address_not_looked_up,
+    engine_text,
+    parse_pending_questions,
+)
 from athenaeum.calibration import AUDIT_KIND, read_calibration_ledger
-from athenaeum.page_labels import QUESTION_PREFIX, labels_of
+from athenaeum.note_rights import NOT_LOOKED_UP
+from athenaeum.page_labels import PUBLIC_REF_PREFIX, QUESTION_PREFIX, STRICTER_NOTE
 from athenaeum.pending_merges import PendingMerge, parse_pending_merges
+from athenaeum.pii import has_masked_address
+from athenaeum.privacy_rules import DEFAULT_RULE_NAME
 from athenaeum.request_context import internal_listing
 from athenaeum.verdicts import page_id_for_path
 
-__all__ = ["QueueReader"]
+__all__ = ["RULE_PROPOSAL", "NotToldRemotely", "QueueReader"]
+
+#: The type of the item for a capture rule somebody proposed.
+RULE_PROPOSAL = "relevance-policy-edit"
 
 #: The back-reference a widen question carries to the merge it is about.
 _PROPOSAL_REF_RE = re.compile(r"\(proposal ([0-9a-f]{6,})\)")
@@ -79,6 +90,102 @@ def _file_keys(stem: str) -> set[str]:
     stem = stem.lower()
     uid = _UID_RE.match(stem)
     return {stem} if uid is None else {stem, uid.group()}
+
+
+#: How the source of a question begins that stands for text in a private store.
+_ABOUT_PRIVATE_TEXT = (QUESTION_PREFIX, PUBLIC_REF_PREFIX)
+
+
+def _texts(node: Any) -> Iterator[str]:
+    """Every text of a queue item but the page a merge would write, which is no text about it."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, Mapping):
+        for name, value in node.items():
+            if not str(name).startswith("draft_"):
+                yield from _texts(value)
+    elif isinstance(node, (list, tuple)):
+        for value in node:
+            yield from _texts(value)
+
+
+class NotToldRemotely:
+    """Whether an item, or an answer that names one, is left out for a caller over HTTP.
+
+    A proposed capture rule is, unless the caller holds the right to manage the policy
+    (*policy*). So is a question about an address nobody looked up
+    (:mod:`athenaeum.note_rights`) and one about a withheld value
+    (:mod:`athenaeum.privacy_questions`), unless the caller signed in and may read the values
+    of the privacy rule it is about (*values*, by the rule's name). An item of any kind that
+    names an address half masked (:func:`athenaeum.pii.mask_contact_address`) needs the right
+    to read contact details: it says whose the address may be. A question of a note that
+    is kept private, or that gave text to a page that is, is one for those who are shown such
+    notes (*notes*). Each is asked when
+    there is such an item. Whoever proposed the rule or wrote the note has the reply to that.
+    """
+
+    def __init__(
+        self,
+        store: storage.StorageFacade,
+        *,
+        location: str | None = None,
+        policy: Callable[[], bool] = lambda: False,
+        values: Callable[[str], bool] = lambda _rule: False,
+        notes: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._wiki = storage.side_view(store, "wiki", location=location).root
+        self._may_manage = functools.cache(policy)
+        self._may_read = functools.cache(values)
+        self._may_see_notes = functools.cache(notes)
+
+    @functools.cached_property
+    def _asked(self) -> dict[str, bool]:
+        """By id, whether the caller is told of a question. Answered ones included."""
+        files = ("_pending_questions.md", "_pending_questions_archive.md")
+        return {
+            pq.id: not self.question(pq)
+            for name in files
+            for pq in parse_pending_questions(self._wiki / name)
+        }
+
+    def question(self, pq: PendingQuestion) -> bool:
+        return self._is_left_out(
+            pq.conflict_type, pq.source, address_not_looked_up(pq)
+        ) or self._names_an_address(pq.raw_block)
+
+    def merge(self, pm: PendingMerge) -> bool:
+        return self._names_an_address(pm.merge_target_name, pm.rationale)
+
+    def _names_an_address(self, *texts: str) -> bool:
+        return any(map(has_masked_address, texts)) and not self._may_read(DEFAULT_RULE_NAME)
+
+    def _is_left_out(self, conflict_type: str, source: str, address: bool) -> bool:
+        if source.startswith(_ABOUT_PRIVATE_TEXT) and not self._may_see_notes():
+            return True
+        if conflict_type.startswith("privacy-"):  # its source is ``privacy:<rule>:<record>``
+            rule = (source.split(":") + [""])[1]
+            return not (rule and self._may_read(rule))
+        return address and not self._may_read(DEFAULT_RULE_NAME)
+
+    def __call__(self, item: Mapping[str, Any]) -> bool:
+        kind = item.get("type")
+        if kind == RULE_PROPOSAL:
+            return not self._may_manage()
+        if self._names_an_address(*_texts(item)):
+            return True
+        if kind not in ("question", "coordinate", "confirmation"):
+            return False
+        payload = item.get("payload")
+        if isinstance(payload, Mapping) and "question" in payload:
+            conflict_type = str(payload.get("conflict_type") or "")
+            return self._is_left_out(
+                conflict_type,
+                str(payload.get("source") or ""),
+                conflict_type == "classification_failed"
+                and NOT_LOOKED_UP in str(payload["question"]),
+            )
+        told = self._asked.get(str(item.get("id")))
+        return not (self._may_read(DEFAULT_RULE_NAME) if told is None else told)
 
 
 class QueueReader:
@@ -126,10 +233,10 @@ class QueueReader:
         settings no longer say where that is, only the owner is.
         """
         try:
-            labels = labels_of(storage.root_config(self._store))
+            places = storage.read_locations(STRICTER_NOTE, storage.root_config(self._store))
         except storage.StorageConfigError:
-            labels = None
-        return self.owner if labels is None else self.may_read(labels.store)
+            places = ()
+        return all(map(self.may_read, places)) if places else self.owner
 
     @functools.cached_property
     def reads_everything(self) -> bool:
@@ -249,6 +356,8 @@ class QueueReader:
             return False
         if self.reads_everything:
             return True
+        if pq.source.startswith(PUBLIC_REF_PREFIX):  # it does not say in which location
+            return False
         if self._names_a_refused_folder(pq.raw_block):
             return False
         places: _Places = [
@@ -268,7 +377,7 @@ class QueueReader:
             places += self._place(pq.source)
         # What the text names can hold the question back and never lets it through.
         mentioned = [place for page_id in named for place in self._place_id(page_id)]
-        for ref in _PROPOSAL_REF_RE.findall(pq.description):
+        for ref in _PROPOSAL_REF_RE.findall(engine_text(pq)):
             mentioned += self._proposal_places(ref)
         return self._allows(places) and (not mentioned or self._allows(mentioned))
 

@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Mapping
@@ -52,31 +53,42 @@ from typing import Any, NamedTuple
 
 from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, parse_frontmatter
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
-from athenaeum.storage.attribution_key import stored_attribution_key
-from athenaeum.storage.backend import ANY
+from athenaeum.storage import local
+from athenaeum.storage.attribution_key import AttributionKeyError, stored_attribution_key
+from athenaeum.storage.backend import ANY, BackendKeyError
+from athenaeum.storage.declared_type import raw_file_types
 from athenaeum.storage.facade import StorageFacade, as_store
 from athenaeum.storage.local import LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.paths import PathRefused, is_within_path, names_within
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
+    FOLDED_TEXT_PREFIX,
     WHOLE_PAGES_DIR,
     PrivateStoreAway,
     ReadOnlySurfaceError,
     available_adapters,
     chosen_private_root,
+    location_off_the_index,
     page_rule_for,
+    page_write_root_for_class,
     placement_for,
     resolve_adapter_for_class,
     rule_target_names,
+    store_opaque_filenames,
+    types_off_the_index,
     vault_for_path,
+    vault_page_roots,
+    vault_route_for_page_type,
     whole_page_folders,
     whole_page_write_root,
 )
+from athenaeum.storage.screen import whole_page_types
 from athenaeum.storage.undo import page_uid
+from athenaeum.storage.value_key import ValueKey
 from athenaeum.storage.wiki_dir import dir_view
 
 __all__ = [
@@ -86,6 +98,7 @@ __all__ = [
     "WholePagePlace",
     "DiscardedPlacement",
     "append_ledger",
+    "declared_location",
     "field_destination",
     "is_issued",
     "location_destination",
@@ -93,10 +106,17 @@ __all__ = [
     "may_mean_page_moved_since",
     "move_record",
     "name_key",
+    "note_is_private",
+    "location_of_note",
     "place_of_new_page",
     "private_names_away",
     "private_page_matches",
     "private_page_with",
+    "private_page_holds",
+    "private_type_in_wiki",
+    "gives_private_type",
+    "left_by_older_versions",
+    "raw_text",
     "whole_page_stores",
     "put_record",
     "record_destination",
@@ -106,6 +126,7 @@ __all__ = [
     "remove_record_entry",
     "require_whole_page_place",
     "store_cache_dir",
+    "texts_of_raw_note",
     "store_config",
     "store_key",
     "value_class_destination",
@@ -114,6 +135,9 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+#: A uid that can be the start of a file name as it is.
+_SAFE_UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 #: What only this module holds: the constructor of :class:`Destination` refuses without it.
 _ISSUER = object()
@@ -340,10 +364,14 @@ class PrivatePagesUnknown(ReadOnlySurfaceError):
 
 
 class WholePagePlace(NamedTuple):
-    """Where a privacy rule sends a new page: the location's name and the folder in it."""
+    """Where a setting sends a new page whole: the location's name and the folder in it."""
 
     location: str
     root: Path
+    #: The location gives new pages file names without the page's name (athenaeum#3077).
+    opaque_filenames: bool = False
+    #: ``False`` for another store that is searched: its pages are in the index.
+    private: bool = True
 
 
 class _Kept(NamedTuple):
@@ -427,7 +455,11 @@ def _kept_in(store: StorageFacade, folder: Path) -> dict[str, _Kept]:
     stamps: Mapping[str, Any] | None = pages.stamps()
     if stamps is None:  # a link among them, or no folder on disk
         stamps = {meta.key.name: meta.version for meta in pages.list(hidden=True)}
-    known[folder] = {name: look(name, stamp) for name, stamp in stamps.items()}
+    known[folder] = {
+        name: look(name, stamp)
+        for name, stamp in stamps.items()
+        if not name.startswith(FOLDED_TEXT_PREFIX)  # not a page: what one said before its fold
+    }
     return known[folder]
 
 
@@ -495,6 +527,118 @@ def private_names_away(store: StorageFacade, config: dict[str, Any] | None) -> f
     return frozenset(key for kept in _away(store, config).values() for key in kept["names"])
 
 
+def _routed_page_with(
+    store: StorageFacade, config: dict[str, Any] | None, uid: str
+) -> Path | None:
+    """The page with *uid* that a ``storage.routes`` rule for its type sent to a private
+    location (athenaeum#3174). Every writer starts the name of such a file with the uid, so
+    only files with that name are read. A contact record beside them is of no such type."""
+    if _SAFE_UID.fullmatch(uid) is None:
+        return None
+    for location, root in vault_page_roots(config, _knowledge_path(store)).items():
+        files = dir_view(root).files
+        for found in files.list(uid, recursive=False, pattern=f"{uid}*.md"):
+            name = found.key.name
+            if name != f"{uid}.md" and not name.startswith(f"{uid}-"):
+                continue
+            data = files.read(name) or b""
+            meta, _body = parse_frontmatter(data.decode("utf-8", "replace"))
+            kind = str(meta.get("type") or "") if isinstance(meta, dict) else ""
+            if page_uid(data) == uid and vault_route_for_page_type(kind, config) == location:
+                return root / name
+    return None
+
+
+#: Bytes of a page that are read to see its type.
+_PAGE_HEAD = 1 << 13
+
+
+def gives_private_type(config: dict[str, Any] | None, name: str, text: str) -> bool:
+    """Whether the file *name* with *text* gives a type kept outside the index or discarded,
+    or has a block that cannot be read and may give one."""
+    whole = whole_page_types(config)
+    said, readable = raw_file_types(name, text)
+    return bool(whole) and (not readable or not said.isdisjoint(whole))
+
+
+def raw_text(store: StorageFacade, name: str) -> str:
+    """The text of *name* below ``raw/``, ``""`` when there is none that can be read."""
+    return _text_or_empty(dir_view(store.directory("raw")).files, name)
+
+
+def _text_or_empty(files: Any, name: str) -> str:
+    try:
+        return (files.read(name) or b"").decode("utf-8", "replace")
+    except (OSError, ValueError, local.LocalRefusal, BackendKeyError):
+        return ""
+
+
+def left_by_older_versions(
+    store: StorageFacade, config: dict[str, Any] | None
+) -> tuple[list[str], list[str]]:
+    """What older versions left in ``wiki/`` of notes whose type is kept in a private place:
+    ``(files in quarantine, memory pages made of such a file)`` (athenaeum#3174). A memory
+    page names its files; one whose file is gone from ``raw/`` is told by that name alone."""
+    if not whole_page_types(config):
+        return [], []
+    root = dir_view(store.directory()).files
+    try:
+        aside = [m.key.name for m in root.list("wiki/_quarantine/")]
+        pages = [m.key.name for m in root.list("wiki/", recursive=False, pattern="auto-*.md")]
+    except (OSError, local.LocalRefusal, BackendKeyError):
+        return [], []
+    kept = [n for n in aside if gives_private_type(config, n, _text_or_empty(root, n))]
+    made = []
+    for page in pages:
+        sources = re.findall(r"^## From `([^`]+)`", _text_or_empty(root, page), re.MULTILINE)
+        files = (f"raw/auto-memory/{source}" for source in sources)
+        if any(gives_private_type(config, f, _text_or_empty(root, f)) for f in files):
+            made.append(page)
+    return kept, made
+
+
+def private_type_in_wiki(store: StorageFacade, config: dict[str, Any] | None) -> str | None:
+    """The first page in ``wiki/`` of a type kept outside the index (athenaeum#3174). A page
+    that cannot be read may be one. Reads the start of each page until it finds one."""
+    private = types_off_the_index(config)
+    if not private:
+        return None
+    pages = dir_view(store.directory("wiki")).files
+    for found in pages.list(recursive=False, pattern="*.md"):
+        name = found.key.name
+        if name.startswith("_"):
+            continue
+        data = pages.read(name, _PAGE_HEAD) or b""
+        head = data.decode("utf-8", "replace")
+        if len(data) == _PAGE_HEAD and has_unreadable_frontmatter(head):  # it goes on
+            head = (pages.read(name) or b"").decode("utf-8", "replace")
+        said, readable = raw_file_types(name, head)
+        if not readable or not said.isdisjoint(private):
+            return name
+    return None
+
+
+def private_page_holds(
+    store: StorageFacade, config: dict[str, Any] | None, uid: str, note: str
+) -> bool:
+    """Whether the private page *uid* says all that the structured note *note* does, in the
+    same words: a run that was stopped had written it and not removed the note."""
+    try:
+        path = private_page_with(store, config, uid)
+        data = None if path is None else dir_view(path.parent).files.read(path.name)
+    except (OSError, ReadOnlySurfaceError, StorageConfigError, local.LocalRefusal, BackendKeyError):
+        return False
+    if data is None:
+        return False
+    meta, body = parse_frontmatter(data.decode("utf-8", "replace"))
+    said, text = parse_frontmatter(note)
+    if not isinstance(meta, dict) or not isinstance(said, dict):
+        return False
+    return text.strip() == body.strip() and all(
+        meta.get(key) == value for key, value in said.items() if key != "intake_format"
+    )
+
+
 def stored_key_of(store: StorageFacade, config: dict[str, Any] | None) -> bytes | None:
     """:func:`~athenaeum.storage.attribution_key.stored_attribution_key` for *store*: its
     key, ``None`` when none is found. Makes and writes nothing."""
@@ -522,8 +666,9 @@ def key_store_is_away(store: StorageFacade, config: dict[str, Any] | None) -> bo
 def private_page_with(
     store: StorageFacade, config: dict[str, Any] | None, uid: str
 ) -> Path | None:
-    """The page with *uid* that a privacy rule sent whole to a private store, or ``None``.
-    For one in a store that is not there now: the folder it was in.
+    """The page with *uid* that a privacy rule, or a ``storage.routes`` rule for its type,
+    sent whole to a private store, or ``None``. For one a privacy rule sent to a store that
+    is not there now: the folder it was in.
 
     Asked for a yes or no: nothing of the page may leave the caller.
     """
@@ -534,6 +679,8 @@ def private_page_with(
         for name, kept in _kept_in(store, folder).items():
             if kept.uid == uid:
                 return folder / name
+    if (routed := _routed_page_with(store, config, uid)) is not None:
+        return routed
     for location, there in _away(store, config).items():
         if name_key(uid) in there["uids"]:
             return available_adapters(config)[location].resolve_root(home) / WHOLE_PAGES_DIR
@@ -589,12 +736,38 @@ def private_page_matches(
     return False
 
 
+def _made_page_is_private(store: StorageFacade, config: dict[str, Any] | None, uid: str) -> bool:
+    """Whether the page made for *uid* while it was flagged is in a private store: its uid is
+    another one, which follows from *uid* and the store's key (athenaeum#4490).
+
+    Raises :class:`PrivateStoreAway` when the key cannot be asked and *uid* is none that
+    athenaeum makes, so that it may be such a value.
+    """
+    home = _knowledge_path(store)
+    if uid.isdigit() or not (whole_page_folders(config, home) or vault_page_roots(config, home)):
+        return False
+    secret, known = None, not key_store_is_away(store, config)
+    try:
+        secret = stored_key_of(store, config) if known else None
+    except (AttributionKeyError, AccessDenied):
+        known = False
+    if not known and _SAFE_UID.fullmatch(uid) is None:
+        raise PrivateStoreAway(
+            "the store's key cannot be asked, so whether the page is in a private store is not "
+            "known"
+        )
+    return secret is not None and (
+        private_page_with(store, config, ValueKey(secret).page_id("uid", uid)) is not None
+    )
+
+
 def place_of_new_page(
     store: StorageFacade, config: dict[str, Any] | None, meta: Mapping[str, Any]
 ) -> WholePagePlace | None:
-    """Where the page with the frontmatter *meta* starts when a privacy rule has a say
-    (athenaeum#4486); ``None`` when none has. The one question before a page that is not
-    there yet is written to the wiki.
+    """Where the page with the frontmatter *meta* starts when a privacy rule, or a setting
+    that sends its whole type to another location, has a say; ``None`` when none has. The one
+    question before a page that is not there yet is written to the wiki. A privacy rule comes
+    first.
 
     Raises :class:`PrivatePageExists` when its uid is that of a page in a private store,
     whatever label *meta* has. Raises :class:`PrivatePagesUnknown` for every page when the
@@ -603,21 +776,100 @@ def place_of_new_page(
     it. The writer then keeps its source.
     """
     uid = str(meta.get("uid") or "").strip()
-    if not uid:
+    kind = str(meta.get("type") or "").strip()
+    routed = location_off_the_index(kind, config)
+    if not uid and routed is None:
         return None  # nothing could read such a page in a private store, so none is moved
+    home = _knowledge_path(store)
     try:  # first: a later refusal names a location
-        for _name, folder in whole_page_folders(config, _knowledge_path(store)):
+        for _name, folder in whole_page_folders(config, home):
             _kept_in(store, folder)
+        for folder in vault_page_roots(config, home).values():
+            dir_view(folder).files.meta(f"{WHOLE_PAGES_DIR}.md")
     except AccessDenied:
         raise PrivatePagesUnknown(
             "a new page is started only for someone who may read every private store, so that "
             "it is no public copy of a page there"
         ) from None
+    if not uid:
+        raise ReadOnlySurfaceError(
+            f"pages of type {kind!r} are kept in {routed!r}, and one without a uid could not be "
+            "read there"
+        )
     rule = page_rule_for(meta, config)
     root, _folders = whole_page_destination(store, config, rule)
-    if private_page_with(store, config, uid) is not None:
+    if private_page_with(store, config, uid) is not None or _made_page_is_private(
+        store, config, uid
+    ):
         raise PrivatePageExists("the page is in a private store, so no public page is started")
-    return None if rule is None or root is None else WholePagePlace(rule.store, root)
+    if rule is not None and root is not None:
+        return WholePagePlace(rule.store, root, store_opaque_filenames(rule.store, config))
+    if routed is None:
+        location = resolve_adapter_for_class(kind, config).name
+        if location == DEFAULT_ADAPTER_NAME:
+            return None
+        root = page_write_root_for_class(kind, config, home)
+        return WholePagePlace(location, root, store_opaque_filenames(location, config), False)
+    if vault_route_for_page_type(kind, config) != routed:
+        raise ReadOnlySurfaceError(
+            f"pages of type {kind!r} are kept in {routed!r}, which is not indexed and not "
+            "marked sensitive, so no page is written there"
+        )
+    # The checks are those of a privacy rule. Such pages are at the top of the location.
+    whole = whole_page_write_root(routed, config, home)
+    return WholePagePlace(routed, whole.parent, store_opaque_filenames(routed, config))
+
+
+def texts_of_raw_note(store: StorageFacade, raw_ref: str) -> list[str]:
+    """The text of each raw note *raw_ref*, ``<source>/<file name>``, can mean: the file may be
+    in a folder below that of its source. One that cannot be read is ``""``.
+    For a yes or no about the note: nothing of it may leave the caller."""
+    source, _, name = raw_ref.partition("/")
+    view = dir_view(_knowledge_path(store))
+    texts = []
+    try:
+        for each in list(view.files.list(f"raw/{source}/")) if source and name else []:
+            if each.key.name.rpartition("/")[2] == name.rpartition("/")[2]:
+                data = view.files.read(each.key.name)
+                texts.append("" if data is None else data.decode("utf-8", errors="replace"))
+    except (OSError, ValueError):
+        texts.append("")
+    return texts
+
+
+def declared_location(
+    content: str, config: dict[str, Any] | None, name: str = ""
+) -> str | None:
+    """The location outside the index a note belongs in by the type it gives itself, else
+    ``None``. Frontmatter that cannot be read may say so, and counts as if it did. *name*,
+    the path below the raw folder, counts for a memory file."""
+    private = types_off_the_index(config)
+    if not private:
+        return None
+    said, readable = raw_file_types(name, content)
+    hit = next((private[each] for each in sorted(said) if each in private), None)
+    return hit if hit is not None or readable else next(iter(private.values()))
+
+
+def note_is_private(store: Any, raw_ref: str, content: str = "") -> bool:
+    """Whether the raw note *raw_ref* belongs in a private place by the type it gives, so that
+    no record, question or log line may quote it. *content* is what would be quoted."""
+    return location_of_note(store, raw_ref, content) is not None
+
+
+def location_of_note(store: Any, raw_ref: str, content: str = "") -> str | None:
+    """The location outside the index that :func:`note_is_private` found, or ``None``."""
+    if not isinstance(store, StorageFacade):
+        return None
+    config = store_config(store)
+    if not types_off_the_index(config):
+        return None
+    texts = [content] if content else []
+    found = [declared_location(text, config, raw_ref) for text in texts]
+    if not any(found):
+        texts = texts_of_raw_note(store, raw_ref)
+        found = [declared_location(text, config, raw_ref) for text in texts]
+    return next(filter(None, found), None)
 
 
 def store_config(store: StorageFacade) -> dict[str, Any] | None:

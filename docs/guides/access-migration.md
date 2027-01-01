@@ -124,7 +124,10 @@ What it says:
   are acts, accepted only from the machine that holds the store.
 - Nothing is granted to `anyone`. A caller the issuer signs in but the registry
   does not list is refused.
-- `contact_details: readable` leaves contact details where they are. Keep
+- `contact_details: readable` only turns off routing by pattern. The privacy rule that
+  ships still takes email addresses, phone numbers and street addresses that you have not
+  cleared off a page when it is compiled: see
+  [The shipped rule](privacy-rules.md#the-shipped-rule). Keep
   `--sensitive-reads off` on the server (the `remote` profile sets it), so no
   sensitive value reaches a remote caller.
 

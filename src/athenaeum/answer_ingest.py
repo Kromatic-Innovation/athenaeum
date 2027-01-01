@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from athenaeum.corrections import PointerMemo
     from athenaeum.entity_index_cache import PageMemo
@@ -57,6 +57,7 @@ from athenaeum.answers import (
     PendingQuestion,
     answer_body,
     answer_digest,
+    asks_the_same,
     block_digest,
     cut_answer_reason,
     first_answer_token,
@@ -67,6 +68,8 @@ from athenaeum.answers import (
     read_text,
     read_versioned,
     render_archive_block,
+    resolve_by_id,
+    says_the_same,
     split_question_blocks,
     write_text,
 )
@@ -85,7 +88,16 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
+from athenaeum.note_rights import (
+    KEPT_WHERE,
+    NOT_LOOKED_UP,
+    OPT_OUT,
+    OTHER_TEXT,
+    where_the_rest_is,
+)
 from athenaeum.page_labels import QUESTION_PREFIX
+from athenaeum.privacy_decide import UndecidedText
+from athenaeum.queue_privacy import QueuePrivacy, note_answered_page, page_of_address, revealed
 from athenaeum.sidecar_blocks import (
     one_line,
     outside_fences,
@@ -108,7 +120,13 @@ _MAX_ANSWER_NAME_ATTEMPTS = 1000
 #: What a read of a file that is gone or unreadable can raise (``OSError`` on
 #: the old direct reads; the storage layer adds a refusal and a bad-name error).
 _READ_ERRORS = (OSError, local.LocalRefusal, storage.BackendKeyError)
+#: What withholding a value raises when its private place cannot be used.
+_WITHHOLD_ERRORS = (*_READ_ERRORS, storage.AccessDenied, UndecidedText)
 _NOTED_LINE_RE = re.compile(r"^\*\*Noted\*\*: (?P<digest>[0-9a-f]{12})$", re.MULTILINE)
+
+
+class _CannotWithhold(Exception):
+    """A value of a question could not be put away, so its text cannot be written."""
 
 
 # ---------------------------------------------------------------------------
@@ -627,6 +645,81 @@ def _ruling_lead(pq: PendingQuestion) -> str:
     )
 
 
+#: An answer that keeps a statement about an address and says nothing else.
+_KEEP_RE = re.compile(r"(?:yes|keep(?: it)?|approved?|confirm(?:ed)?)", re.IGNORECASE)
+
+
+def _page_of_the_address(
+    pq: PendingQuestion, answer_body: str, store: storage.StorageFacade, location: str | None
+) -> str:
+    """The uid of the page a statement about an address goes to, or ``""``.
+
+    For a question whose note was written by somebody who may not know whose the address is
+    (:mod:`athenaeum.note_rights`), once a person said to keep the statement.
+    """
+    if pq.answered_by_agent or not (
+        KEPT_WHERE in pq.question or pq.question.startswith(OPT_OUT)
+    ):
+        return ""
+    if not _KEEP_RE.fullmatch(_bare_text(answer_body)):
+        return ""  # it says more, such as who it is; the librarian reads that
+    return page_of_address(pq.question, store, location)
+
+
+def _apply_opt_out(
+    pq: PendingQuestion,
+    statement: str,
+    answer_body: str,
+    store: storage.StorageFacade,
+    index: "EntityIndex | None",
+    location: str | None,
+    config: dict[str, Any] | None,
+) -> tuple[str, str]:
+    """Mark the page a request not to be emailed is about, once a person said which.
+
+    The mark is :func:`athenaeum.tier0_marks.mark_do_not_email`'s. The address itself is not
+    in the reason: the page does not hold it.
+    """
+    from athenaeum.models import parse_frontmatter
+    from athenaeum.pii import detect_do_not_email_fact
+    from athenaeum.tier0_marks import mark_do_not_email
+
+    uid = _page_of_the_address(pq, answer_body, store, location)
+    path = index.get_by_uid(uid) if index is not None and uid else None
+    if index is not None and not uid and not pq.answered_by_agent:
+        named = index.lookup(answer_body.strip().rstrip("."))
+        if named is not None and named.uid:
+            uid, path = named.uid, named.path
+    if path is None:
+        return "held", (
+            "no page was marked; answer with the name of the page of the person who asks "
+            "not to be emailed"
+        )
+    meta, text = parse_frontmatter(statement)
+    addresses: dict[str, str] = {}
+    text = storage.pointer_pattern().sub(
+        lambda found: addresses.setdefault(found[0], f"a{len(addresses)}@withheld.invalid"), text
+    )
+    fact = detect_do_not_email_fact(text)
+    reason = text.strip() if fact is None else fact.reason
+    for address in (*addresses.values(), *([fact.identifier] if fact is not None else [])):
+        reason = reason.replace(address, "the address")
+    try:
+        marked = mark_do_not_email(
+            uid,
+            path,
+            reason=reason,
+            observed_at=(meta or {}).get("observed_at") or pq.created_at,
+            store=store,
+            config=config,
+        )
+    except storage.ReadOnlySurfaceError as exc:
+        return "held", str(exc)
+    if marked is None:
+        return "held", "the page has no frontmatter to mark"
+    return "marked", "the page is marked do_not_email" + ("" if marked[1] else ", as it was before")
+
+
 def _render_reingest_note(
     pq: PendingQuestion, statement: str, answer_body: str, resolved_at: str
 ) -> str:
@@ -684,6 +777,24 @@ def _render_carried_note(pq: PendingQuestion, answer_body: str, resolved_at: str
     )
 
 
+def _answer_alike(pending_path: Path) -> None:
+    """Give the answer somebody typed under one question to the open ones with an equal note."""
+    if NOT_LOOKED_UP not in (read_versioned(pending_path)[0] or ""):
+        return
+    questions = parse_pending_questions(pending_path)
+    open_ones = {key: pq for pq in questions if not pq.answered and (key := says_the_same(pq))}
+    for pq in questions if open_ones else []:
+        key = says_the_same(pq)
+        if key in open_ones and pq.answered and answer_body(pq):
+            resolve_by_id(
+                pending_path,
+                open_ones.pop(key).id,
+                answer_body(pq),
+                agent=pq.answered_by_agent,
+                unidentified=pq.answerer_unknown,
+            )
+
+
 def _apply_reingest_answer(
     pq: PendingQuestion,
     store: storage.StorageFacade,
@@ -694,6 +805,9 @@ def _apply_reingest_answer(
     filename_ts: str,
     lost_note: bool = False,
     archived: "set[tuple[str, str]] | None" = None,
+    index_of: "Callable[[], EntityIndex | None] | None" = None,
+    config: dict[str, Any] | None = None,
+    alike: Sequence[PendingQuestion] = (),
 ) -> tuple[str, str]:
     """Apply an answered ``classification_failed`` notice (issue athenaeum#2705).
 
@@ -718,6 +832,11 @@ def _apply_reingest_answer(
       note no longer resolves, and the answer is one word that means nothing
       without them. Reported, never held: holding it would wait forever on a
       file that was consumed by design.
+
+    - ``"marked"`` -- a request not to be emailed: the page is marked, and nothing is
+      re-submitted.
+    - ``"held"`` -- the same, and no page to mark was found. The question stays, until
+      the answer to one of *alike*, the questions that ask the same, settles it.
 
     *lost_note* (athenaeum#4242) is an ordinary question whose note is gone and
     that names no page: the text the question stored goes back into intake with
@@ -744,6 +863,11 @@ def _apply_reingest_answer(
             return "closed", f"{gone} and the answer {answer_text!r} means nothing without it"
     else:
         statement, origin = _retained_reingest_statement(pq, roots)
+    # A question from before :mod:`athenaeum.queue_privacy` holds the note as it was written.
+    try:
+        statement = QueuePrivacy(store, None, location=location).text(statement)
+    except _WITHHOLD_ERRORS as exc:
+        raise _CannotWithhold(type(exc).__name__) from exc
     if not statement and _is_bare_verdict(answer_text):
         return (
             "unrecoverable",
@@ -752,6 +876,19 @@ def _apply_reingest_answer(
             "the fact by hand if it still matters",
         )
 
+    if pq.question.startswith(OPT_OUT) and index_of is not None:
+        outcome = _apply_opt_out(pq, statement, answer_text, store, index_of(), location, config)
+        for other in alike if outcome[0] == "held" else ():
+            said = answer_body(other)
+            if other.id != pq.id and said and _parse_reingest_dismissal(said) is not None:
+                return "dismissed", "another note asks the same, and that was dismissed"
+            if other.id != pq.id and said:
+                again = _apply_opt_out(other, statement, said, store, index_of(), location, config)
+                outcome = again if again[0] == "marked" else outcome
+        return outcome
+    if owner := _page_of_the_address(pq, answer_text, store, location):
+        # Not in the note: it has the pointer of the address, and may be committed.
+        note_answered_page(store, config, pq.id, owner)
     reingest_dir = raw_root / _REINGEST_DIR
     # `pq.id` is 12 hex chars; its first 8 make the name match intake's
     # canonical `<ts>-<8hex>.md` shape (`intake.RAW_FILE_RE`), and are what
@@ -1550,9 +1687,20 @@ def _apply_one_field_correction(
     if answer_token is None:
         return "held", "answer is not a recognized ratify/reject token"
 
-    parsed = corrections.parse_escalated_correction(pq.description)
+    description = revealed(pq.description, store).replace(storage.REVEALED_MARK, "")
+    parsed = corrections.parse_escalated_correction(description)
     if isinstance(parsed, str):
-        return "held", parsed
+        # With a value missing it cannot match its id. A reject needs no value.
+        unread = corrections.withheld_correction_id(description)
+        if unread is None:
+            return "held", parsed
+        if answer_token == "reject":
+            who = "answerer unknown:" if pq.answerer_unknown else "operator"
+            return "rejected", f"{who} rejected correction {unread}; no write"
+        return "held", (
+            "the value withheld from this question could not be read; "
+            "make its private place readable, or answer reject"
+        )
 
     if answer_token == "reject":
         if parsed.value_ref is not None:
@@ -2217,12 +2365,19 @@ def ingest_answers(
         NOT counted — it stays in ``pending_path``).
     """
     raw_root = store.directory("raw", location=location)
+    _answer_alike(pending_path)
     text, pending_version = read_versioned(pending_path)
     if text is None:
         return 0
     blocks = split_question_blocks(text)
     if not blocks:
         return 0
+    #: The answered questions that ask the same, and what became of the first of them.
+    alike: dict[tuple[str, ...], list[PendingQuestion]] = {}
+    for twin in parse_pending_questions(pending_path) if NOT_LOOKED_UP in text else []:
+        if twin.answered and (key := asks_the_same(twin)) is not None:
+            alike.setdefault(key, []).append(twin)
+    outcomes: dict[tuple[tuple[str, ...], str], tuple[str, str]] = {}
     # The text to look for in the queue file, where it is not the text to work on.
     in_file = {_without_stale_mark(block): block for block in blocks}
     blocks = list(map(_without_stale_mark, blocks))
@@ -2355,6 +2510,18 @@ def ingest_answers(
     if report is not None:
         report.blocks_total = len(blocks)
 
+    def wait_for_private_place(pq: PendingQuestion, why: str) -> None:
+        """Leave the answered *pq* as it is for a later pass; the other answers go on."""
+        unanswered.append(pq)
+        log.warning(
+            "answers: %s waits: a private value in it could not be put away (%s)", pq.id, why
+        )
+        if report is not None:
+            report.held += 1
+            report.could_not_apply.append(
+                f"{pq.id}: a private value in it could not be put away ({why})"
+            )
+
     for block_index, block_text in enumerate(blocks, start=1):
         if report is not None:
             report.blocks_done = block_index - 1
@@ -2443,6 +2610,7 @@ def ingest_answers(
         existing_state = status_match.group("state").lower() if status_match else None
 
         will_hold = False
+        repeated = False
         hold_refs: list[str] = []
         # athenaeum#4164 lane: a dead page a source write-back must not touch.
         dead_hold: str | None = None
@@ -2482,12 +2650,21 @@ def ingest_answers(
         if was_marked:
             pq = replace(pq, applied_answer=_applied_before(marked_text))
         deleted_before, unsure = False, None
+        # What the note about the answer says of the question: one from before
+        # athenaeum.queue_privacy can name a value.
+        step = QueuePrivacy(store, config, location=location)
+        try:
+            clean = step.question(pq)
+            clean_block = step.text(pq.raw_block) if pq.fingerprint else ""
+        except _WITHHOLD_ERRORS as exc:
+            wait_for_private_place(pq, type(exc).__name__)
+            continue
         if writeback_class == "source" and existing_state != "waived" and not stranded:
-            note = _render_answer_raw_file(pq, iso_ts)
+            note = _render_answer_raw_file(clean, iso_ts)
             deleted_before, unsure = _deleted_before(
                 pq,
                 source_roots,
-                partial(_written_note, store, _slugify(pq.entity), note, location),
+                partial(_written_note, store, _slugify(clean.entity), note, location),
                 marked=was_marked,
             )
             if unsure and was_marked and existing_state == "held":
@@ -2520,14 +2697,28 @@ def ingest_answers(
             and not stranded
             and not kept_off
         ):
-            reingest_outcome = _apply_reingest_answer(
-                pq,
-                store,
-                source_roots,
-                location=location,
-                resolved_at=iso_ts,
-                filename_ts=filename_ts,
-            )
+            same = asks_the_same(pq)
+            repeated = same is not None and (same, answer_body(pq)) in outcomes
+            try:
+                if same is not None and repeated:
+                    reingest_outcome = outcomes[same, answer_body(pq)]
+                else:
+                    reingest_outcome = _apply_reingest_answer(
+                        pq,
+                        store,
+                        source_roots,
+                        location=location,
+                        resolved_at=iso_ts,
+                        filename_ts=filename_ts,
+                        index_of=_wiki_index,
+                        config=cfg,
+                        alike=[] if same is None else alike.get(same, []),
+                    )
+                if same is not None and reingest_outcome[0] != "held":
+                    outcomes[same, answer_body(pq)] = reingest_outcome
+            except _CannotWithhold as exc:
+                wait_for_private_place(pq, str(exc))
+                continue
             if reingest_outcome[0] == "unrecoverable":
                 log.warning(
                     "answers: answer for entity=%s (id=%s) is unrecoverable "
@@ -2538,6 +2729,8 @@ def ingest_answers(
                 )
         if stranded:
             will_hold, dead_hold = True, stranded
+        elif reingest_outcome is not None and reingest_outcome[0] == "held":
+            will_hold, dead_hold = True, reingest_outcome[1]
         elif deleted_before:
             pass
         elif unsure:
@@ -2571,16 +2764,20 @@ def ingest_answers(
                     if not gone:
                         gone_reason = f"no source ref resolved; {gone_reason}"
                 if gone:
-                    lost_outcome = _apply_reingest_answer(
-                        pq,
-                        store,
-                        source_roots,
-                        location=location,
-                        resolved_at=iso_ts,
-                        filename_ts=filename_ts,
-                        lost_note=True,
-                        archived=_resubmitted_answers(archive_path, archive_memo),
-                    )
+                    try:
+                        lost_outcome = _apply_reingest_answer(
+                            pq,
+                            store,
+                            source_roots,
+                            location=location,
+                            resolved_at=iso_ts,
+                            filename_ts=filename_ts,
+                            lost_note=True,
+                            archived=_resubmitted_answers(archive_path, archive_memo),
+                        )
+                    except _CannotWithhold as exc:
+                        wait_for_private_place(pq, str(exc))
+                        continue
                 else:
                     will_hold = True
             else:
@@ -2781,10 +2978,10 @@ def ingest_answers(
         # A block held before ``**Noted**:`` cannot say, so it is noted again,
         # except a re-ingest, whose own note carries the answer.
         unsaid = reworded or (noted is None and writeback_class != "reingest")
-        if writeback_class != "privacy" and (
-            existing_state is None or (existing_state == "held" and unsaid and not refreshed)
-        ):
-            slug = _slugify(pq.entity)
+        if repeated or writeback_class == "privacy":
+            pass  # the note about the first of them says it; one about a value gets none
+        elif existing_state is None or (existing_state == "held" and unsaid and not refreshed):
+            slug = _slugify(clean.entity)
 
             # Issue athenaeum#1116 AC2: classify by PROVENANCE, never re-guess from
             # content — a question raised against off-corpus-recalled content
@@ -2812,7 +3009,7 @@ def ingest_answers(
 
             if recall_ref is not None:
                 raw_text = _render_answer_raw_file(
-                    pq, iso_ts, source_field=off_corpus_recall_source(recall_ref)
+                    clean, iso_ts, source_field=off_corpus_recall_source(recall_ref)
                 )
                 # Operator ruling (athenaeum#3526): a re-ingested off-corpus recall is
                 # written to the off-corpus location the storage seam resolves, or the
@@ -2848,7 +3045,7 @@ def ingest_answers(
                     pq.source,
                 )
             else:
-                raw_text = _render_answer_raw_file(pq, iso_ts)
+                raw_text = _render_answer_raw_file(clean, iso_ts)
                 if _written_note(store, slug, raw_text, location) is None:
                     _write_new_answer_note(store, filename_ts, slug, raw_text, location)
 
@@ -2951,8 +3148,13 @@ def ingest_answers(
                         report.carried_over.append(f"{pq.id} ({pq.entity}): {detail}")
                     elif outcome == "dismissed":
                         report.reingest_dismissed += 1
+                    elif outcome == "marked":
+                        report.corrections_applied += 1
+                        report.notes.append(f"{pq.id}: {detail}")
                     else:
                         report.unrecoverable += 1
+                    if OTHER_TEXT in pq.question:
+                        report.notes.append(f"{pq.id}: {where_the_rest_is(archive_path, [pq.id])}")
         elif writeback_class == "schema-amendment":
             skip_writeback = True
             archive_status_line = (
@@ -3067,7 +3269,7 @@ def ingest_answers(
             with storage.checked_files(checked) as seen:
                 try:
                     edited = _writeback_source(
-                        pq,
+                        clean,
                         source_roots,
                         client=client,
                         config=config,
@@ -3127,7 +3329,8 @@ def ingest_answers(
             # description at the first line starting with ``**`` (an intervening
             # bold passage line drops Passage 2), which silently emptied the
             # pair_text / side-norm anchors.
-            side_passages = extract_passages(pq.raw_block)
+            # A question from before athenaeum.queue_privacy can hold values.
+            side_passages = extract_passages(clean_block)
             side_a_norm = (
                 normalize_side(side_passages[0]) if len(side_passages) >= 1 else None
             )

@@ -122,8 +122,10 @@ same value is never copied to several stores; backups are the storage medium's j
 ## Whole pages in a vault
 
 A `storage.routes` rule with a `page_type`, no `fields`, and a vault as its
-`to` destination sends every page of that type to the vault: compile (entity creation,
-batch apply and page recompile) writes the new page there, not under `wiki/`.
+`to` destination sends every new page of that type to the vault, not to `wiki/`, whatever
+starts the page: compile (entity creation, batch apply, page recompile and structured notes)
+and `athenaeum owner set` write it there. A correction or a merge answer that would have to
+start such a page is refused.
 Some records are sensitive as a whole, not field by field.
 
 ```yaml
@@ -139,20 +141,105 @@ storage:
 - **Read one by uid.** `read_entity` finds the page by its uid in the vault. With
   the read flag set (`include_sensitive`) it returns the page; without it the
   answer says a page exists and is withheld (`withheld: true`) and carries no field
-  value, no body and no file name.
+  value, no body and no file name. A caller over HTTP who may not read the vault gets the
+  answer for a uid that no page has, with the flag and without it.
 - **An update finds its page inside the vault only.** A name that matches a page
   in the main store is not a match, and a vault page's name never matches in the
   main store. A page whose name the vault already holds is not written a second
-  time; the raw note is kept.
+  time; the raw note is kept. A structured note is matched by its `uid`: when a page of the
+  vault has it, the note is kept in `raw/`, whatever type the note gives.
+- **When the vault cannot take a page, the note stays in `raw/`** and the log says why: the
+  vault is read-only, for example, or the note has a `uid` and no name. No page is started in
+  `wiki/` instead. A note that waits for the vault is tried again by itself; one that is itself
+  at fault is tried three times and then left until you change it. `athenaeum doctor` counts
+  both.
+- **Connect the disk of a vault before a run.** When the folder of a vault outside the
+  knowledge folder is missing and can be made, it is made, and new pages are written into it.
+  Pages on the disk are not seen meanwhile, so a note with the `uid` of one and another type
+  can start a page in `wiki/`.
+- **The type a note gives counts, for all of the note.** The model reads a note without a
+  `uid` and chooses the type of each page. When the note's frontmatter has a `type:` that is
+  kept in the vault, only a new page of that type is made of the note, and it goes to the vault.
+  When the note is also about something else, the whole note is kept on a card in the vault, as
+  [a stricter note](../guides/privacy-rules.md#keep-a-stricter-note-off-a-looser-page) is, with
+  or without a rule for labels. A page in `wiki/` that it is about gets one line that points to
+  the card, and nothing of the text. A page of another type that would have been new is not
+  made: you are asked once, and the question points to the card, which names the page. Write a
+  note of its own if that part may be public. When no page of the type comes of the note, or it
+  could not be made, the note stays in `raw/`, is tried three times and is then
+  counted by `athenaeum doctor`. So does a note that is also about something else when the
+  location is not marked `sensitive: true`, because it takes no cards. A note with no `type:`
+  goes where the model's type says, page by page.
+- **How the type may be written.** Letter case does not matter, in a note or in a rule, nor do
+  full-width letters and invisible characters. A list, or a text with commas, other marks or the
+  word "and" or "or" between the types, counts when one of its values is such a type; so do `entity_type`, `metadata.type`, a `type` in any
+  record of a note in JSON, and the start of an auto-memory file's name. When the frontmatter or
+  a record cannot be read, the note is kept. A letter of
+  another alphabet that looks the same is another letter: such a type is not recognised. Two
+  rules for one type in two spellings are refused when they name different places.
+- **A kept note is only in `raw/`.** Nothing is written from it, or from a page for a private
+  location that could not be made, and athenaeum does not commit the note while it is there. While
+  `wiki/` holds a page of such a type, or one whose frontmatter cannot be read, every new note
+  waits to be committed until it is compiled, because it may be about that page. Compiled notes
+  then leave `raw/` without having been in git, and only the undo folder of the cache has a copy
+  for a time. `athenaeum doctor` names the page. The list of notes that failed (`wiki/_stuck_files.json`) does
+  not name such a note; that is kept in the cache of this machine. A note over a size, call or time
+  limit is not moved to `wiki/_quarantine/` when it has such a type or none: it stays in
+  `raw/` and is tried again after a week.
+- **Contact details stay in the page.** A page kept whole in a vault keeps the email addresses
+  and phone numbers in its text, and the model is not asked about them.
+- **Auto-memory files** with such a type are compiled into no page. They stay in `raw/`, and
+  `athenaeum doctor` counts them.
+- **Every other auto-memory file is screened before it is compiled**, also one that gives no
+  page type, such as one with only `metadata: type: feedback`.
+- **`recall` shows nobody a raw file that says it is of such a type.** One that says so in another
+  way, such as the kind in a memory file's name, `recall` and `enumerate_entities` show only to a
+  caller who may read the location its page belongs in. One whose frontmatter cannot be
+  read, and tells nothing, is shown only to those who may read every such location.
+- **Pages made of auto-memory notes are not kept in a vault.** With a rule for
+  `page_type: auto-memory` no new one is written, and the notes stay in `raw/`.
+- **A rule places new pages only.** A page of the type that is in `wiki/` stays there, and
+  compile adds nothing to it: a note about it waits in `raw/`, and is tried again by itself
+  once the page has moved or the setting has changed (after an hour at first, later after up to
+  20 hours). Once the page is in the vault compile cannot add to it, so a note about it stays in
+  `raw/`, and `athenaeum doctor` says what to do with it. To move such pages, add a
+  [privacy rule](../guides/privacy-rules.md#keep-whole-pages-in-a-private-store) with
+  `select: {page_type: ...}` and the same location: `athenaeum storage move-private` lists
+  them, and moves them with `--apply`. `athenaeum doctor` counts them, from the figures
+  `athenaeum run` and `athenaeum status --scan` keep (row `pages_kept_elsewhere`): by type, or
+  by the label a privacy rule selects. A type written in another way, such as `[person]`, is
+  counted as "perhaps": correct the `type:` line, and `move-private` names the pages. It does
+  not see files whose name starts with `_`, or ends in something else than `.md`. After a change of these settings, or a move, run
+  `athenaeum status --scan` for new figures. Commits made
+  before the move still hold them, and the next push sends them, also if nothing was pushed
+  before. When the vault already has a page with the same `uid`,
+  both files are kept there, and `read_entity` returns the one that was moved: join them by
+  hand.
+- **Look once for what is outside the vault**, after you add such a rule and after an upgrade.
+  Nothing is moved by itself. `athenaeum doctor` counts the first four of these places; the
+  others are for you to look through:
+  - pages of the type in `wiki/` (row `pages_kept_elsewhere`);
+  - notes that went over a limit, in `wiki/_quarantine/`, and their entries in
+    `wiki/_quarantine.jsonl`;
+  - memory pages made of such a file, `wiki/auto-*.md`;
+  - such notes under `raw/` in the last commit (row `raw_values_in_history`);
+  - text such a note added to pages of other types, for example that of a company it names;
+  - facts that were left out, in `wiki/_drops.jsonl`;
+  - questions and merges, open or answered, in `wiki/_pending_questions.md`,
+    `wiki/_pending_merges.md` and their archives;
+  - names of notes, in `wiki/_stuck_files.json`, `wiki/_quarantine_candidates.json` and
+    `wiki/_index.md`;
+  - all of these in earlier commits, and in every copy they were pushed to.
 - **A link from the main store to a vault page is refused.** The write is parked
   and logged by uid, as any other refused link. A page inside a vault may link
   anywhere.
 - **The run summary counts pages written per vault** (`vault-pages`), and
   logs neither a title nor any body text for them.
-- **Other routes are unchanged.** A page type routed to a location in the index
-  stays indexed and searchable. A `storage.mapping` entry, a field rule, or a
-  location that is outside the index but not a vault is still refused for compile
-  with `SurfaceNotIndexedError`.
+- **Other routes.** A page type sent to another location in the index, by a rule or by
+  `storage.mapping`, stays indexed and searchable; structured notes and corrections start its
+  pages there too. A merge answer, a duplicate merge and `athenaeum owner set` still write to
+  `wiki/`. A location that is outside the index but not a vault takes no page: compile refuses
+  it with `SurfaceNotIndexedError`, and a structured note stays in `raw/`.
 
 ## What it refuses
 

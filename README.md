@@ -177,7 +177,8 @@ duplicate, drifting, and contradictory pages that nobody can arbitrate. One comp
 only writer, so the schema stays consistent, duplicates merge, contradictions get caught —
 and everything a merge or a removal replaces is first copied to a local undo area, so a bad
 merge can be undone within the undo window (`librarian.undo_window_days`, 7 days by
-default), or through your storage medium after it (on a git store, one `revert`).
+default), or through your storage medium after it (on a git store, one `revert`). A page that
+moves to a private store is the exception: its undo copies are deleted.
 → [modules/librarian](docs/modules/librarian.md)
 
 **Agents append; they never edit.** Once a bad write is in the store it is
@@ -206,6 +207,14 @@ must not be able to reach PII or client-confidential pages — and "visible unle
 private" means one missed label is a leak. A restricted reader sees only what the `access:`
 policy grants it, by store and location; a page's own labels do not decide.
 → [modules/sensitivity](docs/modules/sensitivity.md)
+
+**Private values stay off pages, and only you let one stay.** A privacy rule says what one
+kind of private information is and where it goes. One rule ships and needs no setting: when a
+page is compiled, email addresses, phone numbers and street addresses move to a private place
+and leave a pointer. A model may call a value private, but it cannot decide that one stays on a
+page. When it is not sure, you get a question in `athenaeum decisions list`, and without an
+answer the value stays private. The rules find what their detectors recognise, and nothing else.
+→ [guides/privacy-rules](docs/guides/privacy-rules.md)
 
 **The background compiler is bounded.** An unattended LLM batch job with no ceiling turns a
 bad day into an unbounded bill, and two overlapping runs writing the same store is a
@@ -330,7 +339,8 @@ Stated plainly, because you will hit these:
   a removal replaces into a local undo area and purges it after the undo window
   (`librarian.undo_window_days`, 7 days by default). After that, recovery is through your
   storage medium: git history for a git store, the service's version history for a synced
-  folder. A plain directory has none. See [the undo window](docs/design/undo-window.md).
+  folder. A plain directory has none. A page that a privacy rule moves to a private store
+  leaves no undo copy, and there is no undo command for the move. See [the undo window](docs/design/undo-window.md).
 
 Full list: [docs/index.md#limitations](docs/index.md#limitations).
 

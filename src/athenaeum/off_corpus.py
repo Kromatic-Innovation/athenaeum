@@ -249,12 +249,13 @@ def query_off_corpus(
     backend_name: str,
     top_k: int,
     type_filter: Any = None,
+    **options: Any,
 ) -> tuple[list[tuple[str, str, float]], Path] | None:
     """Query the off-corpus index shard. ``None`` when off-corpus is disabled.
 
     *get_backend* and *degraded_error* are :func:`athenaeum.search.get_backend` and
     :class:`athenaeum.search.DegradedIndexError`, passed in by the caller
-    (athenaeum#3345).
+    (athenaeum#3345). *options* go to the engine's query as they are.
 
     Returns ``(hits, off_corpus_root)`` — the caller (:mod:`athenaeum.recall_service`)
     needs the root to resolve hit filenames back to on-disk paths, the same
@@ -291,6 +292,7 @@ def query_off_corpus(
             wiki_store=store,
             wiki_location=oc_location,
             type_filter=type_filter,
+            **options,
         )
     except (degraded_error, NotImplementedError):
         return [], root

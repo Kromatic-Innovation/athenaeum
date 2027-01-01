@@ -39,22 +39,30 @@ from athenaeum.intake_decision import (
     StoreInfo,
     decide,
 )
-from athenaeum.models import ContentReader, parse_frontmatter
+from athenaeum.models import ContentReader, EntityIndex, parse_frontmatter
 from athenaeum.relevance_policy import RelevancePolicy
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    AccessDenied,
+    BackendError,
     PageLocator,
     PrivateStoreAway,
     ReadOnlySurfaceError,
     StorageConfigError,
     SurfaceNotIndexedError,
     available_adapters,
+    dir_view,
+    in_the_pages_that_are_read,
+    location_destination,
+    location_off_the_index,
     name_key,
     page_rule_for,
     page_write_root_for_store,
     private_names_away,
+    private_page_with,
     resolve_adapter_for_class,
     store_opaque_filenames,
+    vault_of_page,
     vault_route_for_page_type,
     whole_page_destination,
 )
@@ -225,7 +233,10 @@ def store_away_for(
             return exc
         except ReadOnlySurfaceError as exc:
             meta, _ = parse_frontmatter(entity.render())
-            if page_rule_for(meta, config) is not None:
+            if (
+                page_rule_for(meta, config) is not None
+                or location_off_the_index(entity.type, config) is not None
+            ):
                 return PrivateStoreAway(str(exc))
         except StorageConfigError:
             continue  # answered where the page is written
@@ -252,3 +263,86 @@ def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) ->
             log.info("a page with the name of a new page is in a private store already")
             return True
     return False
+
+
+def belongs_in_a_private_place(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    meta: Mapping[str, Any],
+    *,
+    location: str | None = None,
+) -> bool:
+    """Whether a page with frontmatter *meta* is kept in a private place: a privacy rule
+    selects it, or a new page of its type is written outside the pages that are read."""
+    if page_rule_for(meta, config) is not None:
+        return True
+    kind = str(meta.get("type") or "")
+    if not kind:
+        return False
+    tags = meta.get("tags")
+    try:
+        root = destination_for_entity(
+            kind, config, store, tags=tuple(tags) if isinstance(tags, list) else ()
+        ).root
+    except ReadOnlySurfaceError:
+        # A location that takes no page can still be one that everybody reads.
+        kept_in = resolve_adapter_for_class(kind, config).name
+        root = location_destination(store, config, location=kept_in).root
+    except StorageConfigError:
+        return True  # nowhere in the wiki takes it
+    try:
+        return not in_the_pages_that_are_read(store, config, root, location=location)
+    except StorageConfigError:
+        # The settings of this call do not name the wiki written to; ask about the default one.
+        return not in_the_pages_that_are_read(store, config, root)
+
+
+def private_place_of_page(
+    store: StorageFacade | None,
+    config: dict[str, Any] | None,
+    uid: str,
+    index: EntityIndex | None = None,
+    *,
+    location: str | None = None,
+) -> str | None:
+    """The private location the page *uid* is in, or goes to when it is in *index*; ``None``
+    for a page that is kept in none. ``""`` when that cannot be told now, or which one it is:
+    what asks is about to name the page in a question or the log."""
+    if store is None or not uid:
+        return None
+    try:
+        kept = private_page_with(store, config, uid)
+        if kept is not None:
+            return vault_of_page(store, config, kept) or ""
+        page = None if index is None else index.get_by_uid(uid)
+        if page is None:
+            return None
+        text = (dir_view(page.parent).files.read(page.name) or b"").decode("utf-8")
+        meta, _body = parse_frontmatter(text)
+        meta = meta or {}
+        if not belongs_in_a_private_place(store, config, meta, location=location):
+            return None
+        rule = page_rule_for(meta, config)
+        kind = str(meta.get("type") or "")
+        return (rule.store if rule is not None else location_off_the_index(kind, config)) or ""
+    except (
+        AccessDenied,  # on purpose: then it cannot be told, and nobody is named
+        BackendError,
+        ReadOnlySurfaceError,
+        StorageConfigError,
+        OSError,
+        ValueError,
+    ):
+        return ""
+
+
+def page_is_private(
+    store: StorageFacade | None,
+    config: dict[str, Any] | None,
+    uid: str,
+    index: EntityIndex | None = None,
+    *,
+    location: str | None = None,
+) -> bool:
+    """Whether :func:`private_place_of_page` names one, or cannot tell."""
+    return private_place_of_page(store, config, uid, index, location=location) is not None

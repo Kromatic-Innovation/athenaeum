@@ -23,8 +23,9 @@ markdown ``[label](page.md)`` link. A link whose target does not resolve to a
 page is not judged. With no extra surface configured, or a source page on a
 rank-0 surface, nothing can be forbidden and the work is skipped.
 
-Layering: L2. Imports :mod:`athenaeum.store_boundary`, :mod:`athenaeum.models`,
-:mod:`athenaeum.storage`, :mod:`athenaeum.storage.filestore`; nothing at L3+.
+Layering: tier 6 (routines). Imports :mod:`athenaeum.queue_privacy`,
+:mod:`athenaeum.store_boundary`, :mod:`athenaeum.models`,
+:mod:`athenaeum.storage`, :mod:`athenaeum.storage.filestore`.
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.models import ContentReader, EntityIndex, parse_frontmatter
+from athenaeum.privacy_rules import awake_rules
+from athenaeum.queue_privacy import QueuePrivacy
 from athenaeum.storage import (
     PageLocator,
     content_reader_for,
@@ -65,9 +68,14 @@ log = logging.getLogger(__name__)
 #: with the write paths that call this guard).
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(?:\|[^\[\]\n]*)?\]\]")
 _MD_LINK_RE = re.compile(r"\]\(\s*<?([^)<>\s]+)>?\s*\)")
+#: The same links with the words they show, which can be the name of the target.
+_WHOLE_LINK_RE = re.compile(
+    r"!?\[\[[^\[\]\n]+\]\]|!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\([^()\n]*\)"
+)
 
 STORE_LINK_REJECTED_DIR_NAME = "_store_link_rejected"
 STORE_LINK_REJECTED_LEDGER_NAME = "_store_link_rejected.jsonl"
+WITHHELD = "(withheld)"
 
 
 @dataclass(frozen=True)
@@ -191,7 +199,8 @@ def _starts_public_copy(
     if _resolved(page_path.parent) != _resolved(wiki_dir) or local.probe(page_path).exists:
         return False
     try:
-        return storage.place_of_new_page(store, config, meta) is not None
+        place = storage.place_of_new_page(store, config, meta)
+        return place is not None and place.private
     except storage.ReadOnlySurfaceError:
         return True
 
@@ -306,6 +315,25 @@ def guard_entity_store_links(
     return False
 
 
+def _without_names(text: str, names: Collection[str], config: dict[str, Any] | None) -> str:
+    """*text* without *names*, each link that has one, and each value a rule flags that has
+    one: what is left of a value is no longer found as one."""
+    places = [m.span() for name in names for m in re.finditer(re.escape(name), text)]
+    whole = [m.span() for m in _WHOLE_LINK_RE.finditer(text)]
+    found = storage.flagged_spans(awake_rules(config), text, None, config).spans
+    whole += [(s.start, s.end) for s in found]
+    while more := [p for p in whole if any(p[0] < b and a < p[1] for a, b in places)]:
+        places += more
+        whole = [p for p in whole if p not in more]
+    out: list[str] = []
+    at = 0
+    for start, end in sorted(places):
+        if start >= at:
+            out += [text[at:start], WITHHELD]
+        at = max(at, end)
+    return "".join([*out, text[at:]])
+
+
 def _refuse_write(
     store: storage.StorageFacade,
     filename: str,
@@ -318,7 +346,18 @@ def _refuse_write(
     """Park *rendered*, ledger the *violations* and log them (the refusal's side effects)."""
     wiki_dir = store.directory("wiki", location=location)
     view = storage.dir_view(wiki_dir)
-    view.files.put(f"{STORE_LINK_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
+    # The target is on a more private surface than the page: nothing under the wiki
+    # says which page it is.
+    told = {
+        text
+        for v in violations
+        for text in (v.ref, v.target_uid, v.target_page, PurePosixPath(v.target_page).stem)
+        if text
+    }
+    rendered = _without_names(rendered, told, storage.root_config(store))
+    # The names first: with a pointer in one, the rest of it would stay.
+    parked = QueuePrivacy(store, None, location=location).note(rendered)
+    view.files.put(f"{STORE_LINK_REJECTED_DIR_NAME}/{filename}", parked.encode("utf-8"))
     for v in violations:
         log.warning(
             "write REFUSED (%s): page %s on surface %r links to page %s on the "
@@ -335,7 +374,10 @@ def _refuse_write(
         "ts": now_iso(),
         "filename": filename,
         "source": source,
-        "violations": [v.__dict__ for v in violations],
+        "violations": [
+            {**v.__dict__, "target_uid": WITHHELD, "target_page": WITHHELD, "ref": WITHHELD}
+            for v in violations
+        ],
     }
     view.files.append(
         STORE_LINK_REJECTED_LEDGER_NAME,

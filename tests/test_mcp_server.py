@@ -578,12 +578,12 @@ class TestRecallHeaderRendering:
             "name: Deploy target\n"
             "tags:\n  - infra\n"
             "valid_from: '2026-04-01'\n"
-            "valid_until: '2026-12-31'\n"
+            "valid_until: '2099-12-31'\n"
             "---\n\n"
             "The deploy target is the staging cluster.\n"
         )
         result = recall_search(wiki_store(wiki), "deploy target")
-        assert "**Valid:** 2026-04-01 → 2026-12-31" in result
+        assert "**Valid:** 2026-04-01 → 2099-12-31" in result
 
     def test_contradiction_flagged_status_rendered(self, tmp_path: Path) -> None:
         wiki = self._wiki(tmp_path)

@@ -141,7 +141,7 @@ def _picked_members(
 ) -> set[Path]:
     """The members of the report's *rows* that a privacy rule picks: in a report from before
     the rule, for discovery offers none (athenaeum#4486)."""
-    if not _storage.label_rules(config):
+    if not _storage.label_rules(config) and not _storage.whole_page_types(config):
         return set()
     found: set[Path] = set()
     for ref in {str(member) for row in rows for member in row.get("member_paths", ())}:
@@ -177,7 +177,10 @@ def forget_picked_memories(
     config = config if config is not None else load_config(root)
     roots = resolve_extra_intake_roots(root, config=config)
     output_path = resolve_cluster_output_path(store, config=config)
-    rows = read_cluster_rows(output_path) if _storage.label_rules(config) else []
+    ruled = (
+        _storage.label_rules(config) or _storage.whole_page_types(config) or label_rule(config)
+    )
+    rows = read_cluster_rows(output_path) if ruled else []
     changed = False
     kept: list[dict[str, Any]] = []
     for row in rows:

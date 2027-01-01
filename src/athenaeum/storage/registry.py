@@ -2186,6 +2186,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         shape="dir",
         owners=(
             "quarantine.py:QUARANTINE_DIR_NAME",
+            "storage/raw_hold.py:PARKED_DIRNAME",
         ),
     ),
     ArtifactDeclaration(
@@ -2320,7 +2321,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         operational_scope="store-durable",
         location="a private location's root",
         source_ref=(
-            "storage_move.py SET_ASIDE_NAME (whole-pages/_questions.md, athenaeum#4486): the "
+            "questions_aside.py SET_ASIDE_NAME (whole-pages/_questions.md, athenaeum#4486): the "
             "queue items that quoted a page a privacy rule moved there"
         ),
         face="store",
@@ -2329,7 +2330,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="whole-pages/_questions.md",
         private=True,
         owners=(
-            "storage_move.py:SET_ASIDE_NAME",
+            "questions_aside.py:SET_ASIDE_NAME",
         ),
     ),
     ArtifactDeclaration(
@@ -3137,7 +3138,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="pending_batches",
         anchor="cache",
         path="pending_batches.json",
-        private=False,
+        private=True,
         owners=(
             "batch_state.py:_STORE_NAME",
         ),

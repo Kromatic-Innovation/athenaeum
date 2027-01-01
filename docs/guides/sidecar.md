@@ -159,7 +159,7 @@ registers `index-check`, `sidecar`, `precompact` and `session-end`.
 
 | Subcommand | Event | What it does |
 |---|---|---|
-| `index-check` | `SessionStart` | Warns about broken `~/.claude/projects/*/memory` symlinks, runs `drift-check`, rewrites `config.env` from `athenaeum.yaml` (keeping cached credential lines), caches the stopword list, fetches missing credentials, and reports the index page count and staleness. It never rebuilds in the foreground. When there is no index it starts a detached `rebuild` and says recall is unavailable this session. |
+| `index-check` | `SessionStart` | Warns about broken `~/.claude/projects/*/memory` symlinks, runs `drift-check`, rewrites `config.env` from `athenaeum.yaml` (keeping cached credential lines), caches the stopword list, fetches missing credentials, and reports the index page count and staleness. It also warns when `athenaeum.yaml` cannot be used. It never rebuilds in the foreground. When there is no index it starts a detached `rebuild` and says recall is unavailable this session. |
 | `drift-check` | `SessionStart` | Lists memory files under `raw/auto-memory/`, `raw/retros/` and `wiki/` that are untracked or modified in the knowledge directory's git repository. Read-only: it changes nothing, and its status read does not refresh the git index. A nightly run holding `.athenaeum.lock` with a live PID silences it. A lock with a dead or unreadable holder does not, and the report names it. |
 | `sidecar` | `SessionStart` | Lists up to three wiki pages whose first 30 lines match a keyword from the working directory. |
 | `precompact` | `PreCompact` | Reminds the model to call `remember` before the context is compacted. |
@@ -185,7 +185,8 @@ own only when you do not use `index-check`.
    also reads ([which indexes exist](../modules/recall.md#which-indexes-exist-and-what-keeps-them-current)). Exit `75` (a
    graceful stop) falls back to `athenaeum reindex`. Any other failure also
    falls back, but the stamp is then not advanced, so the next trigger
-   retries the ingest.
+   retries the ingest. When `athenaeum.yaml` cannot be used, `reindex` stops
+   too and the old index stays in use.
 
 Every step is logged to `rebuild.log` in the cache. The log is rotated to
 `rebuild.log.1` when it is larger than `KNOWLEDGE_REBUILD_LOG_MAX_BYTES`.
@@ -293,11 +294,13 @@ Athenaeum has two phases:
 `raw/claude-session`) is what bridges the gap between the two phases without
 waiting for a compile: `recall` returns a matching note from either raw
 intake root immediately, with no model call, labelled `[uncompiled]` and
-ranked below every compiled wiki page. **That note is returned VERBATIM —
-whatever text was saved — and it stays returnable from ANY session reading
-the same knowledge directory, not just the one that saved it, until it is
-compiled** (after which the raw file is normally removed, so the compiled
-wiki page is what a later `recall` returns instead). The per-turn hook can
+ranked below every compiled wiki page. **On your computer that note is returned
+VERBATIM — whatever text was saved — and it stays returnable from ANY session
+reading the same knowledge directory, not just the one that saved it, until it
+is compiled.** Over HTTP, a fixed text stands in place of each value a
+[privacy rule](privacy-rules.md) flags, and a note that may belong in a private
+store is left out. (After the compile the raw file is normally removed, so the compiled
+wiki page is what a later `recall` returns instead.) The per-turn hook can
 surface the same uncompiled content too, since it queries the identical
 index `recall` does — but the hook's own rendering does not add the
 `[uncompiled]` marker or the below-wiki ranking, so treat anything it

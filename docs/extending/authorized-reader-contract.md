@@ -87,9 +87,18 @@ counts a mark on any record or page of any of them. When a record that may be th
 be read, the answer is `do_not_email.marked` with a `reason` that says so, because nobody knows
 what is in it. A broken record may be theirs when their `uid`, as a word, or one of their addresses
 is anywhere in it. The log names the file, once. `read_entity` with the contact details names it in
-the reason too; nobody else gets the name, since it is made from an address. The nightly run does not copy that to the page. Versions up to 0.39.1 read the first record
-only; `athenaeum doctor` names the people that made a difference for, in the row
-`do_not_email_marks`.
+the reason too; nobody else gets the name, since it is made from an address.
+The nightly run does not copy the mark a broken record gives to the page. Versions up to 0.39.1
+read the first record only; `athenaeum doctor` names the people that made a difference for, in the
+row `do_not_email_marks`.
+
+A contact record's file is named after an address, so `contact_record_path` is `null` without the
+contact details, and `contact_record` says whether there is a record. For a class with no private
+location the page is its own record: `contact_record` is always `true` then, and
+`contact_record_path` names the page. `IdentifierFacts.record_path`,
+`BounceJoin.person_record` and `Deliverability.person_record` do name the file, for a reader that
+has the right to the records. The name can be made from another address of the person than the one
+asked about, so do not pass it on.
 
 ## 1. The authorized-reader model
 

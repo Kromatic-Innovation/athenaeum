@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from athenaeum import contact_patterns, pii
-from athenaeum.models import slugify
+from athenaeum.models import RawFile, parse_frontmatter, slugify
+from athenaeum.note_rights import ALL_RIGHTS, rights_of
 from athenaeum.pii_attribution import AttributionContext, value_key_secret_of
 from athenaeum.privacy_decide import awake_rules, flagged_spans, undecided
 from athenaeum.storage import (
@@ -50,6 +51,7 @@ __all__ = [
     "public_line",
     "public_links",
     "public_name",
+    "uid_is_not_looked_up",
     "repeatable_id",
     "reset_shortened_names",
     "shortened_names",
@@ -159,11 +161,25 @@ def repeatable_id(
     key = open_value_key(lambda: value_key_secret_of(store, config))
     if key is None:
         raise undecided("the key for the name of a page cannot be used")
-    return _id_under(key, *about)
+    return key.page_id(*about)
 
 
-def _id_under(key: ValueKey, *about: object) -> str:
-    return key.exact("\0".join(["page", *map(str, about)]))[:16]
+def uid_is_not_looked_up(raw: RawFile, config: dict[str, Any] | None) -> bool:
+    """Whether the ``uid`` of the note *raw* holds a value its writer may not read.
+
+    No page is looked for then, and none is made: which page a note went to, or that it went to
+    none, would tell the writer whether some page has that value. The note stays in ``raw/``,
+    whatever pages there are.
+    """
+    rights = rights_of(raw)
+    if rights == ALL_RIGHTS:
+        return False
+    meta, _body = parse_frontmatter(raw.content)
+    uid = str(meta.get("uid") or "").strip() if isinstance(meta, dict) else ""
+    if not uid:
+        return False
+    found = flagged_spans(awake_rules(config), uid, None, config)
+    return found.failed or any(not rights.may_read(s.rule) for s in found.spans if s.rule)
 
 
 def page_uid(
@@ -227,7 +243,7 @@ def page_uid(
         return uid
     if secret is None:  # no key was ever made, so no uid was
         return uid
-    made = _id_under(ValueKey(secret), "uid", uid)
+    made = ValueKey(secret).page_id("uid", uid)
     if kept(made):
         return made
     if has_page(uid) or kept(uid):

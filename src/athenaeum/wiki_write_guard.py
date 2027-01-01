@@ -45,7 +45,8 @@ to every existing shallow, underscore-excluding wiki scan
 ``wiki_index.rebuild_index``) without this module having to touch that
 exclusion convention itself.
 
-Layering: L2 leaf. Imports only :mod:`athenaeum.entity_schema` (declared
+Layering: tier 6 (routines). Imports :mod:`athenaeum.queue_privacy` (what a parked
+page may hold), :mod:`athenaeum.entity_schema` (declared
 types), :mod:`athenaeum.schemas` (``KNOWN_TYPES``), :mod:`athenaeum.storage.filestore`
 (the shared durable JSONL-append primitive), and :mod:`athenaeum.storage.filestore`
 — none of which import back into :mod:`athenaeum.intake`,
@@ -64,6 +65,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.entity_schema import declared_entity_classes
+from athenaeum.queue_privacy import QueuePrivacy
 from athenaeum.schemas import KNOWN_TYPES
 
 log = logging.getLogger(__name__)
@@ -140,15 +142,19 @@ def guard_entity_write_type(
         return True
 
     view = storage.dir_view(wiki_dir)
+    withheld = QueuePrivacy(store, None, location=location)
     if private_ref is None:
-        view.files.put(f"{TYPE_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
+        parked = withheld.note(rendered)
+        view.files.put(f"{TYPE_REJECTED_DIR_NAME}/{filename}", parked.encode("utf-8"))
 
     record = {
         "ts": now_iso(),
         "filename": filename if private_ref is None else "",
         "type": etype,
         "uid": str(meta.get("uid", "") or ""),
-        "name": str(meta.get("name", "") or "") if private_ref is None else private_ref,
+        "name": (
+            withheld.text(str(meta.get("name", "") or "")) if private_ref is None else private_ref
+        ),
         "source": source,
     }
     view.files.append(

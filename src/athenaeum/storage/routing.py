@@ -65,10 +65,10 @@ import sys
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import athenaeum.storage.registry as _registry
 from athenaeum import privacy_rules
@@ -81,6 +81,7 @@ from athenaeum.storage import keep_local, load_config, local, paths
 from athenaeum.storage.backend import page_changes
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.storage.config_file import settings_in_file
+from athenaeum.storage.declared_type import fold_type
 from athenaeum.storage.filestore import (
     FilesystemStore,
     ReadOnlySurfaceError,
@@ -994,9 +995,7 @@ def surface_class_for_page_class(
     if not cls:
         return ""
     configured = configured_excluded_read_mapping(config)
-    if cls in configured:
-        return configured[cls]
-    return cls
+    return next((at for name, at in configured.items() if name.casefold() == cls.casefold()), cls)
 
 
 def resolve_excluded_fields(
@@ -1464,25 +1463,38 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
         raise StorageConfigError(
             f"storage.routes must be a list of rules, got {type(raw).__name__}"
         )
-    routes = tuple(_parse_route(i, item) for i, item in enumerate(raw))
+    # A page type is the same whatever its letter case: the first spelling stands for all.
+    spelling: dict[str, str] = {}
+    parsed = [_parse_route(i, item) for i, item in enumerate(raw)]
+    routes = tuple(
+        route
+        if route.page_type is None
+        else replace(
+            route, page_type=spelling.setdefault(route.page_type.casefold(), route.page_type)
+        )
+        for route in parsed
+    )
+    respelt = {was.index for was, now in zip(parsed, routes) if was.page_type != now.page_type}
     for route in routes:
         if len(route.to) > 1:
             raise _multi_destination_error(route)
 
-    seen: set[tuple[str, str, str | None]] = set()
+    seen: dict[tuple[str, str, str | None], tuple[str, ...]] = {}
     for route in routes:
         kind = "page_type" if route.page_type is not None else "sensitivity_class"
         subject = route.page_type if route.page_type is not None else route.sensitivity_class
         assert subject is not None
         for name in route.fields if route.fields is not None else (None,):
             key = (kind, subject, name)
+            if key in seen and route.index in respelt and seen[key] == route.to:
+                continue  # one rule in two spellings
             if key in seen:
                 where = f"{kind} {subject!r}" + (f" field {name!r}" if name else "")
                 raise StorageConfigError(
                     f"storage.routes names {where} more than once; there is no ordering "
                     "between rules, so each page type (and field) takes one rule"
                 )
-            seen.add(key)
+            seen[key] = route.to
 
     mapping = resolve_storage_mapping(config)
     field_target: dict[str, tuple[str, ...]] = {}
@@ -1496,7 +1508,11 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
                 )
         if route.page_type is None:
             continue
-        if route.page_type in mapping:
+        folded = {name.casefold(): place for name, place in mapping.items()}
+        same_place = route.page_type not in mapping and route.to == (
+            folded.get(route.page_type.casefold()),
+        )
+        if route.page_type.casefold() in folded and not same_place:
             raise StorageConfigError(
                 f"page type {route.page_type!r} is named in both storage.routes and "
                 "storage.mapping; keep one"
@@ -1738,11 +1754,35 @@ def route_for_sensitivity_class(
     return None
 
 
+_V = TypeVar("_V")
+
+
+class _ByPageType(dict[str, _V]):
+    """A table by page type, whatever its letter case."""
+
+    def __setitem__(self, page_type: str, value: _V) -> None:
+        super().__setitem__(page_type.casefold(), value)
+
+    def __getitem__(self, page_type: str) -> _V:
+        return super().__getitem__(page_type.casefold())
+
+    def __contains__(self, page_type: object) -> bool:
+        return isinstance(page_type, str) and super().__contains__(page_type.casefold())
+
+
+def _as_written(page_type: str | None, config: dict[str, Any] | None) -> str:
+    """*page_type* as ``storage.routes`` or ``storage.mapping`` spells it, if one names it."""
+    name = (page_type or "").strip()
+    named = [route.page_type for route in configured_routes(config) if route.page_type]
+    named.extend(resolve_storage_mapping(config))
+    return next((each for each in named if each.casefold() == name.casefold()), name)
+
+
 def _discard_rules(
     config: dict[str, Any] | None,
 ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """``(page types discarded whole, page type -> {field -> rule})`` from ``to: []`` rules."""
-    whole: dict[str, str] = {}
+    whole: dict[str, str] = _ByPageType()
     fields: dict[str, dict[str, str]] = {}
     for route in configured_routes(config):
         if not route.discard or route.page_type is None:
@@ -1782,7 +1822,7 @@ def discarded_page_types(config: dict[str, Any] | None) -> dict[str, str]:
     The capture gates feed this to the intake decision (athenaeum#3168): a page
     type listed here is not captured.
     """
-    return dict(_discard_rules(config)[0])
+    return _discard_rules(config)[0]
 
 
 # Per-rule count of values discarded this run (athenaeum#3168). Rule names only:
@@ -1997,6 +2037,7 @@ def route_for(
 
     if page_type is None or not page_type.strip():
         return RouteDecision((), None, False)
+    page_type = _as_written(page_type, config)
 
     # A ``to: []`` rule decides first: its decision has no targets and names the
     # rule (athenaeum#3168), which is what tells it apart from "no rule matched".
@@ -2217,10 +2258,30 @@ def vault_route_for_page_type(page_type: str | None, config: dict[str, Any] | No
     if not cls:
         return None
     for route in configured_routes(config):
-        if route.page_type != cls or route.fields is not None or route.discard:
+        if route.page_type is None or route.page_type.casefold() != cls.casefold():
+            continue
+        if route.fields is not None or route.discard:
             continue
         return route.to[0] if is_sensitive(route.to[0], config) else None
     return None
+
+
+def location_off_the_index(page_type: str | None, config: dict[str, Any] | None) -> str | None:
+    """The location outside the search index that a setting sends whole pages of *page_type*
+    to, else ``None``. It is a vault, or compile refuses to write a page there."""
+    adapter = resolve_adapter_for_class(page_type, config)
+    if adapter.name == DEFAULT_ADAPTER_NAME or adapter.corpus_policy.embedded:
+        return None
+    return adapter.name
+
+
+def types_off_the_index(config: dict[str, Any] | None) -> dict[str, str]:
+    """Each page type a setting keeps outside the index, as
+    :func:`athenaeum.storage.fold_type` spells it -> its location (athenaeum#3174)."""
+    named = [route.page_type for route in configured_routes(config) if route.page_type]
+    named.extend(resolve_storage_mapping(config))
+    found = {fold_type(name): location_off_the_index(name, config) for name in named if name != "*"}
+    return {name: location for name, location in found.items() if location is not None}
 
 
 #: The folder of a private location that holds the pages a privacy rule sent there whole
@@ -2243,6 +2304,11 @@ def label_rules(config: dict[str, Any] | None) -> privacy_rules.PageRules:
         return privacy_rules.page_rules(config)
     except StorageConfigError:
         return privacy_rules.PageRules()
+
+
+#: Before the file name of a folded page there: the text it had before the fold. Such a file
+#: has the page's uid and is no page.
+FOLDED_TEXT_PREFIX = "_folded-"
 
 
 def whole_page_name(filename: str) -> str:

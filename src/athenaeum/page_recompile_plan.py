@@ -2236,7 +2236,14 @@ def plan_page(
     """
     wiki_path = store.directory("wiki", location=location)
     from athenaeum.models import parse_frontmatter
-    from athenaeum.page_recompile import BlockedPage, classify_page_text, segment_page
+    from athenaeum.page_recompile import (
+        PRIVATE_PLACE_HINT,
+        PRIVATE_PLACE_REASON,
+        BlockedPage,
+        belongs_in_a_private_place,
+        classify_page_text,
+        segment_page,
+    )
     from athenaeum.page_relations import is_inactive_relation_target
 
     usage = usage if usage is not None else TokenUsage()
@@ -2282,6 +2289,12 @@ def plan_page(
             plan=None,
             usage=usage,
             error="page is inactive (tombstoned, retired or superseded)",
+        )
+
+    # Before the model and the ledger: neither gets anything of a page that is to move.
+    if belongs_in_a_private_place(store, config, meta_dict, location=location):
+        return PlanRunResult(
+            plan=None, usage=usage, error=f"{PRIVATE_PLACE_REASON}: {PRIVATE_PLACE_HINT}"
         )
 
     # AC6 of issue athenaeum#2541: an undone apply is not re-drafted while

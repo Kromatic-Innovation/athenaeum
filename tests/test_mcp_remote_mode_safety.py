@@ -629,6 +629,9 @@ class TestConcurrentRememberAndRecall:
         at_the_door = threading.Barrier(threads_n)
 
         class _CountingBackend:
+            def incremental_reuse_blocker(self, *_args: object) -> None:
+                return None
+
             def build_index(self, *_args: object, **_kwargs: object) -> None:
                 nonlocal inside, peak
                 with bookkeeping:

@@ -599,7 +599,9 @@ def test_a_use_in_the_defining_module_is_outside_the_scan() -> None:
 #: file names to learn which location a page is in. Neither returns anything it read
 #: that way; the pages and items themselves are read and filtered as the caller.
 INTERNAL_LISTING_CALLERS = frozenset(
-    {"pii", "identity_resolution", "decisions", "enumeration", "queue_access"}
+    # decision_answers: the queue as a remote caller is shown it, to compare the id and the
+    # fingerprint an answer names. No value comes out: every one is a marker there.
+    {"pii", "identity_resolution", "decisions", "decision_answers", "enumeration", "queue_access"}
 )
 
 

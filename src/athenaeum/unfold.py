@@ -754,7 +754,7 @@ def _queue_unfold_proposal(
     ``context``/description text rather than a structured payload field,
     since ``question_to_decision`` has no free-form payload slot today.
     """
-    from athenaeum.answers import raise_pending_question
+    from athenaeum.queue_privacy import raise_question
 
     wiki_root = store.directory("wiki")
     pending_path = pending_path or (Path(wiki_root) / "_pending_questions.md")
@@ -780,7 +780,9 @@ def _queue_unfold_proposal(
             "```",
         ]
     context = "\n".join(line for line in context_lines if line)
-    return raise_pending_question(
+    return raise_question(
+        store,
+        None,
         pending_path,
         question,
         context,

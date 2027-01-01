@@ -557,7 +557,8 @@ def test_rules_commented_out_on_purpose_are_asked_about_once(
         _untracked(root)
         _write(root)
         record = (root / _RECORD).read_text(encoding="utf-8")
-        assert f"sections: {' '.join(sorted(['storage', section]))}" in record
+        rules = ["privacy.rules"] if section == "privacy" else []
+        assert f"sections: {' '.join(sorted(['storage', section, *rules]))}\n" in record
         assert "mine" not in record and "concept" not in record
     (root / "athenaeum.yaml").write_text(_commented_out(section), encoding="utf-8")
 

@@ -124,6 +124,7 @@ from athenaeum.storage import (
     is_back,
     load_config,
     named_location,
+    note_settings,
     own_field,
     pointer_pattern,
     put_value_back,
@@ -1595,6 +1596,7 @@ def _write_rule(rule: _NewRule) -> tuple[str, str]:
     try:
         files = dir_view(rule.root).files
         files.put(rule.path, rule.text.encode("utf-8"), expect=None)
+        note_settings(rule.root)  # so the rule is missed if its file is ever lost
     except (ConflictError, OSError) as exc:
         return f"{rule.path} could not be written ({type(exc).__name__}); answer again", ""
     return "", f"added {rule.path}; "

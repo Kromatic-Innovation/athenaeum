@@ -21,6 +21,7 @@ Layering: L3 service. Imports the settings modules (L2),
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -218,7 +219,11 @@ def set_owner(
             # The page is labelled "personal"; a privacy rule may keep such pages elsewhere.
             meta, _ = parse_frontmatter(entity.render())
             place = storage.place_of_new_page(store, load_config(root), meta)
+            if place is not None and not place.private:
+                place = None  # a searched store may have other readers; this page is personal
             folder = wiki_root if place is None else place.root
+            opaque = place is not None and place.opaque_filenames
+            entity = dataclasses.replace(entity, opaque_filename=opaque)
             page = folder / entity.filename
             try:
                 # Create only: a page that appeared since the lookup is found again.

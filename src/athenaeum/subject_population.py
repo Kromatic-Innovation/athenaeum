@@ -141,7 +141,6 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import yaml
 
-from athenaeum.answers import raise_pending_question
 from athenaeum.cluster_comparator import auto_memory_root
 from athenaeum.dimensions import UNDETERMINABLE_SUBJECT
 from athenaeum.embedding import embed_texts
@@ -157,12 +156,13 @@ from athenaeum.entity_resolution import (
     resolve_same_subject,
 )
 from athenaeum.models import (
-    _FM_RE,
     AutoMemoryFile,
     has_unreadable_frontmatter,
+    match_frontmatter,
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.queue_privacy import raise_question
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -933,7 +933,7 @@ def insert_subject(text: str, subject: str) -> str | None:
     through ``yaml.dump`` (not an f-string) so a subject id that happens to
     look numeric is still quoted correctly.
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None or has_unreadable_frontmatter(text):
         return None
     end = match.end(1)
@@ -969,7 +969,9 @@ def apply_subject_population(
     changed = 0
     for decision in report.decisions:
         if decision.reason == "undeterminable-ambiguous":
-            raise_pending_question(
+            raise_question(
+                store,
+                None,
                 pending_path,
                 question=(
                     f"Which existing subject, if any, is {decision.name!r} "
@@ -1371,6 +1373,7 @@ def apply_raw_member_subject_population(
     report: SubjectPopulationReport,
     registry: SubjectRegistry,
     *,
+    store: StorageFacade,
     registry_path: Path,
     pending_path: Path | None = None,
 ) -> tuple[int, list[dict[str, Any]]]:
@@ -1410,7 +1413,9 @@ def apply_raw_member_subject_population(
     rollback_rows: list[dict[str, Any]] = []
     for decision in report.decisions:
         if decision.reason == "undeterminable-ambiguous":
-            raise_pending_question(
+            raise_question(
+                store,
+                None,
                 pending_path,
                 question=(
                     f"Which existing subject, if any, is {decision.name!r} "

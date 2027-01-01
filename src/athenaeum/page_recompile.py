@@ -74,9 +74,10 @@ from athenaeum.footnote_markers import (
     INLINE_MARKER_RE,
     parse_footnote_definitions,
 )
+from athenaeum.intake_destination import belongs_in_a_private_place
 from athenaeum.models import (
-    _FM_RE,
     _safe_load_frontmatter,
+    match_frontmatter,
     non_mapping_block_body,
     parse_frontmatter,
     validity_bound_str,
@@ -123,7 +124,7 @@ def _frontmatter_block_is_malformed(text: str) -> bool:
     see :func:`find_recompile_candidates`'s own comment for where that
     case is deliberately routed instead.
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None:
         return False
     try:
@@ -276,6 +277,15 @@ def classify_page_text(
     )
 
 
+#: Why a page whose own type or rule keeps it in a private store is not recompiled.
+PRIVATE_PLACE_REASON = "belongs-in-a-private-place"
+
+PRIVATE_PLACE_HINT = (
+    "move it first with `athenaeum storage move-private` (where `storage.routes` keeps "
+    "its type private, add a privacy rule for the type)"
+)
+
+
 def decode_page_text(raw: bytes) -> str:
     """*raw* as ``Path.read_text(encoding="utf-8")`` returned it: UTF-8, universal newlines.
 
@@ -284,6 +294,23 @@ def decode_page_text(raw: bytes) -> str:
     behind the storage seam.
     """
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def unless_private(
+    outcome: RecompileCandidate | BlockedPage | None,
+    text: str,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    location: str | None = None,
+) -> RecompileCandidate | BlockedPage | None:
+    """*outcome* of :func:`classify_page_text`, or a blocked page when the candidate with
+    *text* belongs in a private place."""
+    if isinstance(outcome, RecompileCandidate) and belongs_in_a_private_place(
+        store, config, parse_frontmatter(text)[0], location=location
+    ):
+        return BlockedPage(path=outcome.path, uid="", reason=PRIVATE_PLACE_REASON)
+    return outcome
 
 
 def find_recompile_candidates(
@@ -321,6 +348,7 @@ def find_recompile_candidates(
             blocked.append(BlockedPage(path=fpath, uid="", reason="unreadable"))
             continue
         outcome = classify_page_text(fpath, text, threshold=threshold, ceiling=ceiling)
+        outcome = unless_private(outcome, text, store, config, location=location)
         if isinstance(outcome, RecompileCandidate):
             candidates.append(outcome)
         elif isinstance(outcome, BlockedPage):

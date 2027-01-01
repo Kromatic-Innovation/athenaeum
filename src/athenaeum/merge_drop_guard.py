@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from athenaeum import models
-from athenaeum.models import is_tombstone, parse_frontmatter, slugify
+from athenaeum.models import is_tombstone, opens_frontmatter, parse_frontmatter, slugify
 from athenaeum.storage import BackendKeyError, local, read_file
 
 
@@ -207,7 +207,7 @@ def fold_drops(pm: PendingMerge, target: str, sources: Iterable[str]) -> list[st
             continue
         meta = dict(parse_frontmatter(text)[0])
         if not meta:
-            unreadable = unreadable or text.startswith("---")
+            unreadable = unreadable or opens_frontmatter(text)
         elif not is_tombstone(meta):
             metas.append(meta)
     dropped = dropped_fields(_draft_parts(pm.draft_merged_body)[0], metas)
@@ -281,7 +281,7 @@ def bodies_only(pm: PendingMerge) -> list[str]:
     names = []
     for source in pm.sources:
         text = None if source == target else _read_text(source)
-        if text is not None and text.strip() and not text.startswith("---"):
+        if text is not None and text.strip() and not opens_frontmatter(text):
             names.append(Path(source).name)
     return names
 

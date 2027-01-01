@@ -790,9 +790,10 @@ def test_a_caller_with_no_right_to_the_vault_is_told_nothing_of_the_uid(
         assert cold == warm
         assert warm[1] == ask("nobody", include)[1]
         assert "not found" in warm[1][1]
-        # The rows a refused look-up of a page wrote before there was an index.
+        # The right is asked for first, so the folder is not looked at, whatever the uid.
         assert warm[0].count(("read", "denied")) == 1
-        assert warm[0].count(("list", "granted")) == warm[0].count(("read", "granted")) == 2
+        assert warm[0].count(("list", "granted")) == warm[0].count(("read", "granted")) == 0
+        assert warm[0] == ask("nobody", include)[0]
 
 
 def test_the_warm_up_covers_both_layouts(

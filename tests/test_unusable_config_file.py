@@ -40,6 +40,9 @@ BROKEN = {
     "not-a-mapping": b"- one\n- two\n",
     "not-utf-8": b"storage: \xff\xfe\n",
     "impossible-date": b"since: 2026-13-45\n",
+    "tag-bool": f"a: !!bool {SECRET}\n".encode(),
+    "tag-timestamp": f"a: !!timestamp {SECRET}\n".encode(),
+    "tag-int": b"a: !!int ''\n",
     "unreadable": None,
     "directory": None,
 }
@@ -100,8 +103,8 @@ def broken(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: Any) -> 
         (root / "athenaeum.yaml").chmod(0o644)
 
 
-#: The two cases that always stopped the command that read the file.
-NEVER_READ = {"not-utf-8", "impossible-date"}
+#: The cases that always stopped the command that read the file.
+NEVER_READ = {"not-utf-8", "impossible-date", "tag-bool", "tag-timestamp", "tag-int"}
 
 
 def test_loading_it_warns_and_marks_the_defaults(
@@ -503,3 +506,22 @@ def test_the_hooks_do_not_fail_a_session(
         monkeypatch.setattr("sys.stdin", io.StringIO(event))
         assert claude_code_lifecycle.main([hook]) == 0
     assert _state(broken) == before
+
+
+@pytest.mark.parametrize("how", ["tag-bool", "tag-timestamp", "tag-int"])
+def test_doctor_and_a_session_start_say_it_without_the_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
+    import io
+
+    from athenaeum import claude_code_adapter
+
+    root = _store(tmp_path)
+    _break(root, how)
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(root))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    cli.main(["doctor", "--path", str(root)])
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"hook_event_name": "SessionStart"}'))
+    claude_code_adapter.main(None)
+    said = "".join(capsys.readouterr())
+    assert said.count("a value in it cannot be read") >= 2 and SECRET not in said

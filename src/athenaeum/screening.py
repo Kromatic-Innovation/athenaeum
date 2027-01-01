@@ -67,6 +67,7 @@ import re
 from collections.abc import Iterable
 from typing import Protocol
 
+from athenaeum.models import note_blocks, parse_access
 from athenaeum.storage_settings import (
     _ACCESS_RANK,
     VALID_MEDICAL_ACTIONS,
@@ -83,6 +84,15 @@ def more_restrictive(a: str, b: str) -> str:
     ra = _ACCESS_RANK.get((a or "").strip().lower(), -1)
     rb = _ACCESS_RANK.get((b or "").strip().lower(), -1)
     return a if ra >= rb else b
+
+
+def note_access(text: str) -> str:
+    """The strictest ``access:`` level the note *text* gives, or ``""``: also one that another
+    block hides (:func:`athenaeum.models.note_blocks`)."""
+    level = ""
+    for block in note_blocks(text)[0]:
+        level = more_restrictive(level, parse_access(block))
+    return level
 
 
 class _HasAccess(Protocol):

@@ -209,7 +209,7 @@ class TestDropLedger:
         )
         raw_ledger_text = store.ledgers.read(DROP_LEDGER_FILENAME).decode("utf-8")
         assert "priya.k@example.com" not in raw_ledger_text
-        assert "[sensitive:contact-details" in raw_ledger_text
+        assert "[sensitive:contact-details:" in raw_ledger_text
 
 
 # ---------------------------------------------------------------------------

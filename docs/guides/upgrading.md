@@ -7,13 +7,12 @@
 You need no setting for this. The rule that ships, `contact-details`, looks for email
 addresses, phone numbers and street addresses in what athenaeum writes on a page.
 
-| | Up to 0.39.1 | From 0.40 |
-| --- | --- | --- |
-| Email address or phone number on a page the librarian writes | Cut out with nothing in its place, also a shop's own number, and kept in a private suspect file (`athenaeum attribution`) | Moved to a private record, with a pointer where it stood |
-| One of them in the name of a new page | Stayed in the name, the file name and the index | Cut out of the name, which gets a mark, "Ann Reed (3f9a2c41)"; in the text a pointer |
-| The same in a note that is taken in as it is | Stayed on the page | Moved in the same way |
-| Street address | Stayed on the page | Moved in the same way |
-| A value listed in `wiki/_pii-allowlist.yml` | Cut out by the librarian as well | Stays on the page |
+| | What 0.40 does |
+| --- | --- |
+| Email address, phone number or street address on a page the librarian writes | Moved to a private record, with a pointer where it stood |
+| One of them in the name of a new page | Cut out of the name, which gets a mark, "Ann Reed (3f9a2c41)"; in the text a pointer |
+| One of them in a note that is taken in as it is | Moved in the same way |
+| A value listed in `wiki/_pii-allowlist.yml` | Stays on the page |
 
 **Only you can let a value stay.** When the model does not call a value private, you get a
 question about it in `athenaeum decisions list`. Count on one for each such value on each page it
@@ -102,6 +101,107 @@ before this change therefore keeps tier 1 (new remote writes are stored as `clau
 command line, or by editing the file on the machine that holds the store). Review
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.
+
+## I want to upgrade to 0.40.0
+
+This release is about privacy rules: what is private on your pages, where it goes, and what you
+are asked. Read this section before the first run. The full list of changes is in the
+[CHANGELOG](../../CHANGELOG.md).
+
+### What changes without you doing anything
+
+- **Contact details leave pages when they are compiled.** The rule that ships needs no setting. See
+  [what 0.40 does with addresses and phone numbers](#i-want-to-know-what-040-does-with-addresses-and-phone-numbers-on-my-pages).
+- **You get new questions** in `athenaeum decisions list`, about each such value the model does not
+  call private. Without an answer the value stays private.
+- **A page can be held.** When a page would get a flagged value nobody has decided about, for example
+  from a merge, a split or a correction, it is not written. It keeps what it had, and the note or
+  answer waits. `athenaeum privacy holds` lists these pages. No setting turns this off.
+- **One more model call** for each compiled text that has such values. It uses the small model unless
+  you set `models.privacy`. See [Nightly cost](nightly-cost.md#privacy-rules).
+- **Log lines are masked.** An email address appears as `c***@example.org`, and a phone number by its last
+  two digits.
+- **A new file**, `wiki/_store/settings-seen`, is written and committed. It holds the names of the
+  settings sections and rules you use, and nothing else.
+
+### What stops, and why
+
+- **A store that had settings stops when they are gone.** This is so when `athenaeum.yaml` is missing
+  or empty, or when its `storage:`, `privacy:` or `access:` held something and is now empty.
+  athenaeum cannot tell a lost file from one you emptied, and the settings say what is private. `run`,
+  `reindex`, `session-end`, the `privacy` commands, `decisions scrub-pii` and
+  `serve --transport http` then exit `1`, and nothing is written. `recall`, `decisions list` and
+  `status` still work, with a warning. The message says how to get the file back. To go on with the
+  defaults, write `auto_recall: true` into a new `athenaeum.yaml`; if you emptied a section on
+  purpose, delete its line. A store that never had settings goes on as before. See
+  [Write a rule](privacy-rules.md#write-a-rule).
+- **An unquoted `action: off`** under `sensitivity.routing.classes` is refused. Write `"off"` with the
+  quotes.
+- **Scripts and agents cannot answer `not private` or `approve`.** These two answers need a terminal,
+  or `--confirmed-by-owner`. See
+  [When nobody is sure](privacy-rules.md#when-nobody-is-sure).
+- **Python code that indexes raw folders** has to say who calls, or it gets `NoCallerError`. Wrap the
+  call in `with acting_as(RequestContext.system("cli")):`.
+
+### What to do once, in this order
+
+1. Run `athenaeum run` with the version you have, so that no note waits. A waiting note whose label
+   does not say that it is yours is treated as somebody else's after the upgrade, and you may be asked
+   about it.
+2. On every computer that shares the store, stop nightly runs, syncing and `athenaeum serve`.
+3. Upgrade every one of these computers, and name your extras: see
+   [Upgrading an install that has extras](install.md#i-want-to-upgrade-an-install-that-has-extras).
+   An older version cannot resolve the new pointers. With `sync.mode: integrate` this matters twice:
+   only the new version joins the `settings-seen` files of two computers.
+4. List the values you know to be public, such as your switchboard, in `wiki/_pii-allowlist.yml`, each
+   with a `reason`. The [sample](privacy-rules.md#what-happens-to-a-flagged-value) shows how. Do this
+   before the first run and before step 8: both withhold what is not listed.
+5. Run `athenaeum reindex` on every computer, because each has its own index. The nightly
+   `athenaeum run` does it too. Until then `athenaeum session-end` and `remember` leave the index as it
+   is, and new notes are not found.
+6. Run `athenaeum doctor` on every computer, and follow the `fix:` line of each row that says `WARN`
+   or `FAIL`. New rows to read are `settings_file`, `allowlist`, `privacy_questions`,
+   `privacy_holds`, `queue_values`, `do_not_email_marks` and `contact_record_owner`.
+7. Run `athenaeum privacy settle --all --dry-run` on one computer. It asks no model, writes nothing,
+   and counts the flagged values on the pages you have. A page stays as it is until the librarian next
+   merges something into it. To clean them all now, run it without `--dry-run`: it calls the model, and takes off every value you have not
+   cleared.
+8. On the same computer, run `athenaeum decisions scrub-pii`. It counts the values in the files of the
+   review queue. **Before you add `--apply`, save what you need from merge proposals:** in the drafts
+   in `wiki/_pending_merges.md` the command deletes email addresses and phone numbers and keeps them
+   nowhere, also a public address or an order number that looks like a phone number.
+   `athenaeum storage lint-pii` shows the values. Copy what you need, or list what is public in
+   `wiki/_pii-allowlist.yml`. Then run `athenaeum decisions scrub-pii --apply`. In the other files it
+   puts pointers in place of the values and keeps them in their private place.
+9. Turn runs, syncing and `athenaeum serve` on again. After the first run, answer
+   `athenaeum decisions list`.
+
+Steps 7 and 8 clean files, not earlier commits. The next push sends those commits, also if nothing
+was pushed before.
+
+A pointer resolves only where its private record is. When no setting names a place for private
+values, the records stay on the computer that made them, in `excluded/`. Name a private location
+before the first run if you want them on every computer, or back that folder up. See
+[What happens to a flagged value](privacy-rules.md#what-happens-to-a-flagged-value).
+
+### What remote callers see
+
+This is about `athenaeum serve --transport http`. On your own computer nothing here changes.
+
+- A caller who may not read a withheld value gets `[sensitive:<rule> — value withheld]` in its place.
+- In a note that is not compiled yet, every remote caller gets that text for each flagged value, and
+  searches the note as it is shown.
+- Each item in the decision queue has another id, `rid-` and 24 letters. Ids noted before the upgrade
+  are not used: list the queue again.
+- A word or number of 12 or more hexadecimal digits appears as `[id withheld]`, unless it is the uid of a
+  page in a link, a file name or after `uid`.
+- Questions about whose an address is are listed only for a caller who signed in and may read contact
+  details.
+- A rule proposed with `set_capture_rule` is listed on your computer, and for a signed-in caller with the
+  right `manage-policy`. All remote callers together can propose 200 a day.
+
+More is in [Questions, the drop log and refused
+pages](privacy-rules.md#questions-the-drop-log-and-refused-pages).
 
 ## I want to upgrade to 0.39.1
 

@@ -77,7 +77,8 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import EscalationItem, parse_frontmatter
+from athenaeum.note_rights import KEPT_WHERE, NOT_LOOKED_UP, SEEN_AFTERWARDS, rights_of
 from athenaeum.storage import BackendKeyError, local, read_file
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -261,6 +262,9 @@ def resolved_correspondent_uid(
     ``batch.process_batch_run``) so the two transports cannot drift — see this
     module's docstring for why that contract is load-bearing.
 
+    ``""`` also for a note whose writer may not read contact details
+    (:mod:`athenaeum.note_rights`): :func:`classify_route` asks the owner instead.
+
     ``""`` means the guard is inactive, and there are three ways to get it,
     all of them ordinary: the file names no correspondent at all (the
     overwhelming majority of the corpus), the address resolves to no page, or
@@ -274,7 +278,7 @@ def resolved_correspondent_uid(
     default wiki and for a surface's wiki alike (athenaeum#3919); *location* is
     accepted for the callers that name the wiki and is not read.
     """
-    if raw is None:
+    if raw is None or not rights_of(raw).may_read():
         return ""
     ref = correspondent_from_raw(raw)
     if not ref.address:
@@ -304,6 +308,8 @@ class RouteVerdict:
     prevented: tuple[int, ...] = ()
     logged: tuple[int, ...] = ()
     reasons: tuple[str, ...] = ()
+    #: The names of the pages not written, when the owner is asked whose page it is.
+    asks: tuple[str, ...] = ()
 
     @property
     def active(self) -> bool:
@@ -314,6 +320,55 @@ class RouteVerdict:
         return tuple(sorted({*self.prevented, *self.logged}))
 
 
+def _route_by_name(
+    ref: CorrespondentRef, pending_updates: list[tuple[Path, str]], will_write: "Collection[int]"
+) -> RouteVerdict:
+    if not ref.address:
+        return RouteVerdict()
+
+    def plain(name: object) -> str:
+        return " ".join(str(name or "").split()).casefold()
+
+    people: dict[int, str] = {}
+    for position in sorted(will_write):
+        meta, _ = parse_frontmatter(pending_updates[position][1])
+        if plain(meta.get("type")) != PERSON_ENTITY_TYPE:
+            continue
+        aliases = meta.get("aliases")
+        names = [meta.get("name"), *(aliases if isinstance(aliases, list) else [])]
+        if ref.display_name and plain(ref.display_name) in map(plain, names):
+            return RouteVerdict()
+        people[position] = str(meta.get("name") or "a person")
+    if not people:
+        return RouteVerdict()
+    return RouteVerdict(
+        prevented=tuple(people),
+        reasons=("no updated page has the name of the note's correspondent; the owner is asked",),
+        asks=tuple(dict.fromkeys(people.values())),
+    )
+
+
+def route_question(raw: "RawFile", route: RouteVerdict, statement: str) -> EscalationItem:
+    """The question whose page a note belongs on, for :attr:`RouteVerdict.asks`.
+
+    *statement* is the text of the note as a question keeps it.
+    """
+    ref = correspondent_from_raw(raw)
+    who = f"{ref.display_name} ({ref.address})" if ref.display_name else ref.address
+    return EscalationItem(
+        raw_ref=raw.ref,
+        entity_name=ref.display_name or ref.address,
+        conflict_type="classification_failed",
+        description=(
+            f"The note is from a conversation with {who}, and its text was about to go to the "
+            f"page of somebody else: {', '.join(route.asks)}. The writer of the note "
+            f"{NOT_LOOKED_UP} and nothing was written there. If the note may be kept, answer "
+            f"'keep it', and {KEPT_WHERE}. {SEEN_AFTERWARDS}If it belongs to somebody else, "
+            f"say to whom. Answer 'dismiss' to drop it. The note:\n\n{statement}"
+        ),
+    )
+
+
 def classify_route(
     *,
     correspondent_uid: str,
@@ -321,6 +376,7 @@ def classify_route(
     updated_uids: list[str],
     created_uids: list[str] | None = None,
     admitted: "Collection[int] | None" = None,
+    raw: "RawFile | None" = None,
 ) -> RouteVerdict:
     """Decide which proposed updates diverge from the correspondent's page.
 
@@ -373,13 +429,19 @@ def classify_route(
     from the pending content's own rendered frontmatter -- the exact bytes
     that would land on disk -- so a company or project update from the same
     file is left entirely alone.
+
+    For a *raw* whose writer may not read contact details the address is not resolved. Its
+    person pages are written only when one of them has the correspondent's name; else the
+    owner is asked (:attr:`RouteVerdict.asks`, :func:`route_question`).
     """
-    if not str(correspondent_uid).strip():
-        return RouteVerdict()
-    wanted = str(correspondent_uid).strip()
     will_write = (
         range(len(pending_updates)) if admitted is None else frozenset(admitted)
     )
+    if raw is not None and not rights_of(raw).may_read():
+        return _route_by_name(correspondent_from_raw(raw), pending_updates, will_write)
+    if not str(correspondent_uid).strip():
+        return RouteVerdict()
+    wanted = str(correspondent_uid).strip()
 
     reached = wanted in {
         str(updated_uids[i]).strip()

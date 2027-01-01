@@ -676,10 +676,10 @@ def embedded(root: Path, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     seen: list[list[str]] = []
     real = search.VectorBackend._add_records
 
-    def add(self: Any, collection: Any, records: Any) -> Any:
+    def add(self: Any, collection: Any, records: Any, *args: Any) -> Any:
         records = list(records)
         seen.append([record[0] for record in records])
-        return real(self, collection, records)
+        return real(self, collection, records, *args)
 
     monkeypatch.setattr(search.VectorBackend, "_add_records", add)
     return seen
@@ -837,10 +837,10 @@ def test_the_fts5_lock_is_free_while_a_page_is_embedded(
     free: list[bool] = []
     real = search.VectorBackend._add_records
 
-    def add(self: Any, collection: Any, records: Any) -> Any:
+    def add(self: Any, collection: Any, records: Any, *args: Any) -> Any:
         with local.try_lock("fts5_build_lock", cache_dir=cache) as taken:
             free.append(taken)
-        return real(self, collection, records)
+        return real(self, collection, records, *args)
 
     monkeypatch.setattr(search.VectorBackend, "_add_records", add)
     _handler(monkeypatch, _write_new)

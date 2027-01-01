@@ -513,9 +513,10 @@ def test_a_pointer_to_a_value_in_a_second_place_needs_both(
 
 def test_the_review_lists_are_made_from_what_the_caller_sees(tmp_path: Path) -> None:
     from athenaeum.decision_answers import current_fingerprints
+    from athenaeum.queue_ids import make_key
     from athenaeum.tiers import EscalationItem, tier4_escalate
 
-    found: list[dict[str, Any]] = []
+    found: list[Any] = []
     for record in (ID_ONE, ID_TWO):
         root = two_pointers(tmp_path, ID_ONE, record)
         wiki, config = root / "wiki", load_config(root)
@@ -528,6 +529,7 @@ def test_the_review_lists_are_made_from_what_the_caller_sees(tmp_path: Path) -> 
         )
         with opened(root) as store:
             tier4_escalate([item], wiki / "_pending_questions.md", config=config, store=store)
+            make_key(store, config)
         (wiki / "_pending_merges.md").write_text(
             f'# Pending Merges\n\n## [2024-04-10] Merge: "Ada"\n- [ ]\n'
             f"**Sources**: wiki/{PERSON_PAGE}, wiki/{COMPANY_PAGE}\n\n"
@@ -540,8 +542,7 @@ def test_the_review_lists_are_made_from_what_the_caller_sees(tmp_path: Path) -> 
         assert ID_ONE[:4] not in whole and ID_TWO[:4] not in whole
         merges = json.loads(ask(server, "list_pending_merges").splitlines()[0])["result"]
         listed = json.loads(ask(server, "list_pending_decisions").splitlines()[0])["items"]
-        merge = next(item for item in listed if item["type"] == "merge")
-        found.append({"merges": merges, "fingerprint": merge["fingerprint"]})
+        found.append([{**merge, "id": ""} for merge in merges])  # an id is keyed
         # An answer that names what either caller was shown is not stale.
         local = json.loads(
             ask(serve(root, sensitive_reads=None), "list_pending_decisions").splitlines()[0]

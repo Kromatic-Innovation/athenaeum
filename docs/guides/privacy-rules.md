@@ -14,15 +14,31 @@ pages](#keep-whole-pages-in-a-private-store).
 The rules live in your settings, so a store that had settings does not go on without them:
 an empty or missing `athenaeum.yaml` stops every write, and so does a `storage:`, `privacy:`
 or `access:` that is there and empty if that section held something before. If you emptied it
-on purpose, delete its line. A file cut short in the middle of a section cannot be told from
+on purpose, delete its line. The same goes for the rules themselves: when a rule had a file
+in `privacy-rules/` and no file and no setting has it any more, or when `rules:` has nothing
+after it and held rules before, everything stops and the message names the rule and how to get
+it back. A rule goes by its `name`, so you may rename its file or move it into
+`athenaeum.yaml`; one whose `name` you change counts as removed. To remove rules on purpose, name them, or write `rules: []`:
+
+```yaml
+privacy:
+  removed_rules: [health]
+```
+
+A name listed there whose rule is there again does nothing: the rule applies. Take the name out
+then, or the next loss of that rule is not noticed; `athenaeum doctor` names it. One case is not
+noticed: a rule file deleted and committed before the store had a record.
+
+A file cut short in the middle of a section cannot be told from
 a complete one. A store had settings when one of those three sections held
 something you set. It is known from the committed
 versions of the file and from the record `wiki/_store/settings-seen`, which holds the names
-of those sections and nothing else. It is written with the first page written
-after you upgraded and committed with that page. Limit: a store that has only taken
-`remember` notes since then has no record; what you committed still counts. A store with neither,
-such as one that never committed the file and has not written a page since you upgraded, gets the
-defaults; `athenaeum doctor` warns about an empty file there. A page that a new rule makes
+of those sections and of the rules in `privacy-rules/`, and nothing else. It is written with the first page written
+after you upgraded and committed with that page; in a store without git history, the first
+`remember` note writes it too. Limit: a file you put into `raw/` by hand writes no record; what
+you committed still counts. A store with neither, such as one that never committed the file and
+has written nothing since you upgraded, gets the defaults; `athenaeum doctor` warns about an
+empty file there. A page that a new rule makes
 private leaves the search index at the next ordinary `athenaeum reindex`.
 
 Put rules in `athenaeum.yaml`:
@@ -65,7 +81,7 @@ loading. So does any other file in that folder or in a folder inside it, such as
 
 | Key | Meaning |
 |---|---|
-| `name` | Lower-case letters, digits and hyphens, at most 64, starting with a letter. Keep it: a later release records it next to the values it files. |
+| `name` | Lower-case letters, digits and hyphens, at most 64, starting with a letter. Keep it: the name is part of every pointer and of every recorded answer. After a rename only the owner can resolve the old pointers. |
 | `description` | Required. What is, and is not, this kind of information. |
 | `detectors` | Optional names of recognisers: `email`, `phone`, `street-address`, or one your code registers. A detector only flags. |
 | `to` | Exactly one of `field` or `page_type` (or `store`, in a rule with `select`). A field that belongs on the page, such as `uid`, `type` or `name`, is refused. |
@@ -113,6 +129,10 @@ Square protests". Nothing is lost: the pointer's record holds the exact text and
 goes back on that page; list it in `wiki/_pii-allowlist.yml` to keep it on every page from
 then on.
 
+The patterns also miss some values: a bare run of digits glued to a word, numbers written
+as `+41 44 555 01 34`, and French numbers without `+33`. A part number made of such groups
+can be withheld as a phone.
+
 A matched email address or phone number is filed on the person's contact record when a
 setting keeps that field off the page and it is clear whose it is. In every other case
 it is kept in a record of its own. The place is that of the value's own field: the
@@ -144,8 +164,8 @@ of them to see its pointers.
 The search engines hold the fixed text in place of each pointer: the full-text index, the
 optional vector index and the keyword search. No search finds a page by a pointer's id,
 the owner's included. The text that a hook adds to a turn comes from the index, so it
-shows the fixed text as well. An index made by an older version still holds the ids until
-it is next built: run `athenaeum reindex` once after the upgrade. That build reads every
+shows the fixed text as well. Run `athenaeum reindex` once after the upgrade, so that the
+index is built in this way. That build reads every
 page once and writes again only the pages with a pointer; a store without pointers
 rewrites nothing.
 
@@ -280,7 +300,9 @@ the value; `read_entity` with `include_sensitive=true` shows that. `athenaeum de
 --include-sensitive` shows the value too and, when the librarian took it for something harmless,
 the words that made it think so: `The page's words, chosen by a model and checked by nobody:
 "..."`. They are a hint and can be wrong or put there by somebody. Who may not read the value sees
-neither. The answers:
+neither. The list shows both only on the computer that has the store: over HTTP the queue gives
+no caller the value of such a question, whatever they may read. One who may read it is told of the
+question, and gets the value from `read_entity` with `include_sensitive=true`. The answers:
 
 - `private`: the value stays off this page and nobody asks again, also when an allowlist entry
   covers it.
@@ -542,7 +564,7 @@ later notes, and you are asked again when a note brings such a value; what is on
 
 This is the net under the steps above: it catches a value that a writer did not have decided
 about. Just before a page others may read is written, athenaeum checks the text under its
-frontmatter once more. If a rule flags a value there and nobody has decided that it may
+frontmatter once more, and its names, summary, aliases and file name. If a rule flags a value there and nobody has decided that it may
 stay, the page is not written at all. Nothing is taken out or changed: the page keeps what
 it had, and what it was to be written from stays where it is.
 
@@ -594,9 +616,14 @@ field is stored nowhere is left, because removing it would lose it. Without `--a
 only counts. When the recorded decisions or an entry of the allowlist
 cannot be read it stops and changes nothing.
 
+Neither `settle` nor `scrub` cleans earlier commits, and the next push sends them, also if nothing
+was pushed before.
+
 What `scrub` takes off is kept in the private location. A value filed with a person is on that
 page's own record. A parked one is a file under `_attribution/suspects/` there, and
-`athenaeum attribution show <file name without .md>` prints its value.
+`athenaeum attribution show <file name without .md>` prints its value. When it is about a
+person whose page is kept private, no question is put in the queue; the log of the run says how
+many there are.
 
 A page without a `uid` in its front matter is left alone, because nothing can be recorded for
 it. `scrub` counts its values and names it by its place among the wiki's pages sorted by file
@@ -627,11 +654,164 @@ what the rule is about.
 
 What is not checked:
 
-- The frontmatter, and the lists of questions and merges. Only the text under the
-  frontmatter is.
+- The other fields of the frontmatter, and the lists of questions and merges. Checked are the
+  text under the frontmatter, `name`, `preferred_name`, `description`, the aliases and the
+  file name.
 - File names a detector does not know as a value. A page called `ann-example-com.md` is written.
 - Pages set aside, such as the copies in `wiki/_type_rejected/`. Search does not show them.
 - Pages that arrive by git, through a pull or a sync.
+
+## Questions, the drop log and refused pages
+
+The files of the review queue hold text from notes and pages: pending questions and their
+archive, the drop log and the folders of refused pages. That text goes through the same
+rules, without a model call; only the text of a question that a merge raises gets one, as
+[above](#what-happens-to-a-flagged-value). A value that was cleared for the page the question is about
+stays, and so does one in the allowlist. Any other flagged value is withheld with a
+pointer, also when it is only unsure. If the private place cannot be written, the question
+is not written and the note is tried again.
+
+`athenaeum decisions list --include-sensitive`, `athenaeum drops list --include-sensitive`
+and the `include_sensitive` option of `list_pending_decisions` show the values on the
+computer that has the store, to a caller who may read the private place. Over HTTP the value
+behind a pointer is not shown in the queue. With `serve.sensitive_reads: on`, a signed-in caller with
+a read grant on the private place gets two things there, with `include_sensitive=true`: the proposed value of a field correction, and
+what the card of a [stricter note](#keep-a-stricter-note-off-a-looser-page) says. For a question they also add its `observation` and
+`conflicting_claims`, which the list leaves out otherwise. `values_withheld` counts the
+values an item still withholds, those two texts included. When you answer, write the
+pointer where you mean the value. Text you type yourself is kept as you typed it. The
+proposed value of a field correction is withheld too, and is looked up when you ratify it.
+
+A caller who may not read private values and raises a decision gets the fixed text
+`[sensitive:<rule> — value withheld]` for each value in it. Nothing is looked up and nothing
+is kept, so write such a decision without the value or raise it on the computer that holds
+the knowledge folder. When a remote caller lists the queue, the same text stands for every
+withheld value, and `fingerprint`, `digest_id` and every count in the reply are made from it.
+The part of a recommendation that was stored cut short is left out.
+
+Some items name an address or number half masked, such as `a***@example.org`: a question about
+whose an address is, a proposal to merge two pages because of one, and an audit of such a
+decision. On your computer they are shown as before. A remote caller is not told of them, in no
+list, count or digest, unless it signed in and may read contact details. Nor is it told of a
+question whose text is kept in a private store, unless it may see such text.
+
+A note from a caller who may not read contact details waits for your answer where it is about
+an address. On your computer the listing says `the address belongs to:` and the name. Answer
+`keep it` to file the statement on that person's page, say who it is when nobody has the
+address, or answer `dismiss`. **After `keep it`, whoever wrote the note can see the statement
+on that page, and so whose the address is.**
+
+- When the `uid` of such a note holds a value a rule flags, no page is looked for and none is
+  made: the note stays in `raw/`. Give it another `uid`, or save it as a note of your own.
+- When the statement asks not to email somebody, the question says so first and is offered
+  first in the digest, one at a time. `keep it` marks that person's page `do_not_email`, with
+  the reason and the date. When nobody has the address, answer with the name of the person's
+  page.
+- Such an answer takes up the request alone. When the note has other text, the question says
+  so, and the reply to your answer names the file that keeps the note,
+  `wiki/_pending_questions_archive.md`. To file the rest, save it as a new note of your own,
+  without the request.
+- When such a note is also stricter than the page (see [Keep a stricter note off a looser
+  page](#keep-a-stricter-note-off-a-looser-page)), the question names only its card, and an
+  answer marks no page. Read the card, and set `do_not_email: true` on the person's page yourself.
+- Several requests not to email one address are one question, which says how many notes ask it
+  and shows each different note, frontmatter included. Other statements are one question only
+  when the whole note is equal. An answer is for every note that was shown: when another note
+  joins, the `fingerprint` changes, and an answer that names the older one is refused as
+  `stale`. An answer without a fingerprint, or typed into the file, is for the equal notes only.
+- A remote caller is not told of these questions, in no list, count or digest, unless it signed
+  in (`serve.auth`) and may read contact details. It has the reply it got when it saved the note.
+- The page an answer names is kept in `_attribution/answered-pages.jsonl` in the private
+  location. When you chose a folder of your own as that location, git does not ignore the
+  file there: keep that folder out of a public repository.
+- The address of a note's sender (`correspondent_email`) is recorded only after an answer.
+  When such a note was about to go to the page of somebody with another name than the sender's
+  (`correspondent_name`), you are asked whose page it belongs on.
+- A shape rule that finds its page by an address, or sets one, leaves such a note to the
+  compile.
+- Such a note that `librarian.structured_upsert` would add to a page that is there is held when
+  it has a private value. It stays in `raw/`: take the value out, or file the note yourself.
+- A new address or number that the model gives to the person of the page is filed in the
+  contact record, with a pointer on the page.
+- What you listed in `wiki/_pii-allowlist.yml` is withheld and asked about too when such a
+  note brings it to a page that has a withheld value. A value you called `not private` stays
+  where the page shows it already.
+
+The note's `athenaeum_source` label says what its writer could read (`may_read`). A note that an
+older version saved is treated as from somebody else when its label does not say that it is
+yours. Notes of your own, and of a remote caller who may read contact details, are filed as before.
+
+A remote caller sees another `id` for every item, `rid-` and 24 letters, made with the
+store's own key. Decisions are answered on the computer that holds the knowledge folder, not
+by a remote caller. There `athenaeum decisions answer` and the answer tools take this id and
+the stored one. Every other command takes the stored one, which local output and the files
+show. An id that a remote caller noted before the upgrade is not used: list the
+queue again to get the new one. Two synced computers that do not share the key show
+different ids for the same item. The key is made when a run needs it, when `athenaeum serve`
+starts, or when a remote caller raises a decision. Without it the ids in a remote reply are
+empty.
+
+A capture rule that a remote caller proposes with `set_capture_rule` is listed on the
+computer that holds the knowledge folder, where you approve or reject it, and for a remote
+caller who signed in and has the right `manage-policy`. Any other caller gets the
+same reply to every proposal, and no list, count or digest it sees changes with one. In a
+store without an `access:` section nobody has that right over HTTP, the owner included, so use
+`athenaeum decisions list` on that computer.
+
+A note that is not compiled yet has values nobody has decided about. Every remote caller, also
+one who may read contact details, and any caller of a server with `serve.sensitive_reads: off`,
+sees the fixed text for each value a rule flags in it, in `recall` and `enumerate_entities`, and
+a search looks at the note as it is shown. An address from the allowlist is covered too until the
+compile. A note whose file name or `uid` holds a value is left out. A note that a rule for whole
+pages sends to a private store is left out too, unless the caller may read that store; without an
+`access:` section nobody over HTTP is shown one. The `uid` of a compiled page is not covered:
+when it is a value, give that page another `uid`. In `relevance_policy` the same
+text stands for a value in a rule, and `hash` is then null.
+
+In every text a remote caller gets, from the queue or from a page, a word or number of 12 or
+more hexadecimal digits is replaced by `[id withheld]`. That also hides harmless ones, such
+as a commit, and a long number in a text the caller sent, when the reply repeats it. The uid of a page stays where it is written as one: in a link, a file name, a
+field for another page or after `uid`. A search by a remote caller looks at the pages as they
+are shown, so such words find nothing. Run `athenaeum reindex` after an upgrade: the
+search index has to be built once more for this. Otherwise the nightly `athenaeum run` does it.
+Until then a remote search takes longer, and a note saved with `remember` is not found.
+
+A text in the queue can end in the middle of a value. What is there of the value is
+withheld from a remote caller when it looks like the start of an address or a number. The
+first part of an address without a dot (`canary…`) looks like any other word and is shown.
+
+**Before you run `athenaeum decisions scrub-pii --apply`:** in the drafts in
+`wiki/_pending_merges.md` it deletes each email address and phone number and keeps them nowhere,
+also a public address or an order number that looks like a phone number. `athenaeum storage
+lint-pii` shows the values. Copy what you need first, or list what is public in
+`wiki/_pii-allowlist.yml`.
+
+The upgrade itself does not change the files that are there. `athenaeum decisions
+scrub-pii` counts the values in them, and `--apply` puts pointers in their place, except in those drafts; each
+question keeps its id. It can be stopped and run again. It leaves an answered question that
+was not applied yet, and text it cannot read as a question. A settled pair in
+`raw/_resolved_contradictions.jsonl` loses its text instead. `athenaeum doctor` warns while
+these files hold values (`queue_values`).
+
+Values can still remain in these places:
+
+- `wiki/_corrections_parked.json`: the address, value and note of a field correction that
+  waits for its page. The nightly run that tries it again may not look up a withheld value.
+- `wiki/_pending_merges.md`: `scrub-pii` still uses its older check there, which finds email
+  addresses and phone numbers only.
+- `wiki/_triage_recommendations.jsonl`: what the researcher wrote.
+- `wiki/_stuck_files.json`, `wiki/_quarantine.jsonl` and `wiki/_pending_retractions.jsonl`:
+  rows from before the upgrade. New rows follow the rules.
+- Names of notes and files, also where another file names them.
+- Answers somebody typed.
+- Notes set aside in `wiki/_quarantine/`, which stay whole so that they can be put back.
+  Where unread notes are held out of commits, they are held out of them too.
+- Git history. Cleaning files does not clean earlier commits, and the next push sends them, also if
+  nothing was pushed before.
+
+`athenaeum doctor` does not look at the parked corrections, the recommendations, those three
+files, the notes set aside or git history. It counts values in typed answers but does not warn about them. A
+value the detectors do not recognise is not found anywhere.
 
 ## Values that are not kept at all
 
@@ -640,6 +820,8 @@ stored nowhere for that page is **discarded**: it is cut before the model is ask
 it, nobody is asked about it, and the run summary counts it. A page the librarian writes is not
 held for it; one written in another way is. One such rule is enough, also when another rule that
 flags the same value keeps it, and an entry for `page_type: "*"` covers pages with no `type:` too.
+In this sample `badge-number` stands for a detector your own code registers. With a name that
+nobody registered, athenaeum stops and names the detectors it knows.
 
 ```yaml
 privacy:
@@ -698,7 +880,7 @@ privacy:
 
 | Key | Meaning |
 |---|---|
-| `select` | Exactly one of `label` or `page_type`. Upper and lower case make no difference. A label written as a plain `yes`, `no`, `on`, `off`, `true` or `false` is read by YAML as true or false, so a rule for `yes` also picks pages labelled `on` or `true`, and one for `no` also `off` or `false`. |
+| `select` | Exactly one of `label` or `page_type`. Upper and lower case make no difference. A label written as a plain `yes`, `no`, `on`, `off`, `true` or `false` is read by YAML as true or false, so a rule for `yes` also picks pages labelled `on` or `true`, and one for `no` also `off` or `false`. **The label must be at the top level of the frontmatter:** with `access: personal` inside `metadata:` a note is not picked, and gets a public page. A type counts inside `metadata:` too. |
 | `to.store` | The location. It must be `sensitive: true` and outside the corpus. |
 | `privacy.labels.key` | The frontmatter key that holds a page's label. Without it: `access`. |
 
@@ -726,6 +908,15 @@ What happens to a page:
   `whole-pages/`, no public page with its uid is started. Refused versions of the page
   (`whole-pages/_type_rejected-<page>` and the like) and its questions in
   `whole-pages/_questions.md` stay there; delete them or move them by hand.
+- If you move a page out of `wiki/` by hand instead, run `athenaeum reindex --full`
+  afterwards. The next index update takes the page out of every search, but its text can stay
+  in the file `wiki-index.db` until the index is built anew.
+- A page that had been folded into another one is only a short stub, and its text from before
+  is in the undo folder. That text is kept as `whole-pages/_folded-<page>` before the undo
+  copies go. `athenaeum decisions unfold <page>` then does not restore it; it says where the
+  text is, on this machine only. Copy it over the stub in `whole-pages/` to have the page whole
+  again there. The file is no page: nothing finds it, and a second fold of the page gets a file
+  of its own (`-2`).
 - A version of it that a write check had refused (`wiki/_type_rejected/`,
   `wiki/_field_constraint_rejected/`, `wiki/_store_link_rejected/`) moves with it, as
   `whole-pages/_type_rejected-<page>` and so on.
@@ -740,22 +931,32 @@ What happens to a page:
 - Links to it stay on the other pages, which can still be written. The report lists them. A
   *new* link from a public page to a private one is refused, as before. If the location also
   holds contact records, a link to a person whose own page is public is not such a link.
-- A question in the queue that quotes the page, or is about a value taken off it, moves to `whole-pages/_questions.md`, word for
-  word. It is not asked any more, and an answer you had written into it is not applied. A
-  question that asks about several pairs of pages moves as one. A quote is six words in a row,
-  or the whole text of a page or field that is shorter, in a question that also has the page's
-  title, an alias, its uid or its file name. A shorter quote, a text of one word, or a quote in
-  a question that does not name the page is not found: **such a question stays in the public
-  queue.** The report names a queue file that still quotes the page when the file as a whole
-  names it. Read the queue once after a move.
+- A question in a queue, or a proposal to merge, that names the page goes to
+  `whole-pages/_questions.md`, word for word: one with its uid or file name, one that is about
+  its title or an alias, and one that quotes it or is about a value taken off it. It is not
+  asked any more, and an answer you had written into it is not applied. A question that asks
+  about several pages moves as one. A title that a page in `wiki/` has too does not count. A
+  quote is six words in a row, or the whole text of a page or field that is shorter, in a
+  question that also has the page's title, an alias, its uid or its file name. A shorter quote,
+  a text of one word, or a title inside the text of a question about something else is not
+  found: **such a question stays in the public queue.** The report names a queue file that still
+  quotes the page when the file as a whole names it. Read the queue once after a move.
+- A question that comes up later and has to name a private page, such as whose the address of a
+  sender is, is asked in the public queue without a name. It has a short id, and the full
+  question is under that id in `whole-pages/_questions.md`. When the location is not there, the
+  full question is not kept.
+- When a note gives text to a private page, every question it raises is asked that way, also one
+  about a public page: the question can quote the note. This works only for people and things the
+  model recognised in the note. Somebody it missed can still be named in a question.
 
-The run's log has counts only and names the file with the full report: the pages, the links and
+About a move, the run's log has counts only and names the file with the full report: the pages, the links and
 the records that still quote a page. The file is on this machine, outside the store.
 
 What stays behind:
 
 - **Earlier commits.** If the wiki is in a git repository, commits made before the move
-  still hold the page, and so does every copy they were pushed to. The report says so, or
+  still hold the page, and so does every copy they were pushed to. The next push sends them, also
+  if nothing was pushed before. The report says so, or
   that git could not say. Nothing here changes commits.
 - **Records and notes.** Run records in `wiki/` (files such as `_drops.jsonl`) that quote the
   page are listed by the report and not rewritten. Raw notes under `raw/` are not looked at.
@@ -804,8 +1005,17 @@ have no `uid` and that no rule moves:
   itself for someone who may read the private location, and for nobody else. The same goes for a
   note that waits in `raw/`. One without a label is found by everybody who may use `recall`, until
   a run finds that it is about a page in a private location, or needs one that is away: from then
-  on, only by those who may read every private location.
+  on, only by those who may read every private location. What runs find out is kept in the cache
+  folder of the machine. Until a run has finished there, only those who may read every private
+  location find any waiting note. A server that uses a cache folder of its own never shows them
+  to anybody else. All this holds with only a rule for a label too.
 - The label must be at the top level of the file: `access:` inside `metadata:` is not seen.
+- Blank lines, a byte order mark or an HTML comment before the frontmatter do not matter. When the
+  frontmatter of a note cannot be read, its label is not known: while a rule selects pages by
+  label, no page is made of the note, it stays in `raw/`, outside commits, and
+  `athenaeum doctor` names it. A memory file is treated in the same way. A note that starts with
+  a line of `---` is text, unless what follows names `type:`, `access:` or `metadata:`, or is
+  closed by a second line and starts with a field: then it is held if it cannot be read.
 - A rule for `page_type: reference`, `project`, `user` or `feedback` also keeps every memory file
   of that kind out of `wiki/`.
 - Every other memory file, also one without a label, is compiled and committed as without the
@@ -839,8 +1049,8 @@ memory files that waited in `raw/` are compiled and committed at the next run.
 If the location is on a disk that is not connected, this machine still knows which pages are
 there, and a note for one of them waits in `raw/`. So does a new page that belongs there, also
 while the location is read-only. Such a
-note is tried again after an hour, then after longer pauses, up to a day, so after the disk is
-back it can take a day until it is compiled. Until then nothing of the note is written, also not
+note is tried again after an hour, then after longer pauses, up to 20 hours, so after the disk is
+back it can take that long until it is compiled. Until then nothing of the note is written, also not
 what it says about public pages. `athenaeum doctor` counts the notes that wait.
 
 The list is made at the end of each run and holds no names, only hashes. It is in athenaeum's
@@ -878,8 +1088,8 @@ privacy:
     private_part: {store: vault}
 ```
 
-`order`, `unlabelled` and `private_part` go together; with `key` alone the rule
-is off. A label selects a rule. It is not access control.
+`order`, `unlabelled` and `private_part` go together; with `key` alone this rule
+is off, and the key only names the label for rules with `select: {label: ...}`. A label selects a rule. It is not access control.
 
 A note joins a page only when the page's label is at least as strict as the
 note's. A note whose label cannot be told counts as the strictest, and a page
@@ -891,8 +1101,9 @@ object, or an object to a line, with comment lines before them passed over. With
 several records the strictest counts. Invisible characters are dropped before
 reading. The same key under `metadata:` counts as a label too, as `metadata.type`
 counts as a type; with both, the stricter one. A label cannot be told when it is not in `order`, or when the opening
-frontmatter block cannot be read, has the key twice, follows blank lines, is
-followed directly by a second block, or writes the key in another case.
+frontmatter block cannot be read, has the key twice, is followed directly by a
+second block, or writes the key in another case, or when the key is in a block
+below a heading. Blank lines and comments of HTML before the block do not matter.
 
 A block that is a sentence, a list or a number is the note's own text and carries
 no label. It cannot be told when a line in it begins with the key, also indented,
@@ -974,7 +1185,9 @@ The same labels also limit other writes:
   note's text. Its page, kind and claims are on the card, and listing the
   decisions with `include_sensitive` shows them.
 - An opt-out in a stricter note still sets `do_not_email: true` on the page;
-  its wording and date go to the card.
+  its wording and date go to the card. Not one from a caller who may not read
+  contact details: its address is not looked up, so you get a question that names
+  the card. Read the card and mark the page yourself.
 - A memory stricter than `unlabelled` is left out of the page compiled from its
   cluster, and stays in `raw/`. A warning gives the count. A compiled page that
   is written again keeps its label and its pointers.
@@ -991,6 +1204,17 @@ name the pages a note is about.
 
 Pages compiled before you added the rule are not changed or split, and
 questions already open keep their text.
+
+A split of a large page writes no name of a sub-page or shared page on a public page when that
+page goes to a private location. The record of recompile plans, `wiki/_page_recompiles.jsonl`,
+is written before the type of a new page is known, so it still holds the name, description and
+file path of such a page: search it for them. Rows that pages have already are not removed.
+`athenaeum status --scan` counts and
+lists the pages whose `related:` names a page in a private place; take the row out by hand, and
+look for the name in the page's text too. `athenaeum storage store-link-lint` does not report them.
+
+A large page that itself belongs in a private location is not split. The nightly run says in one
+line how many there are, and `athenaeum recompile candidates` names them.
 
 ## The shipped rule
 

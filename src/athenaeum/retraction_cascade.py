@@ -200,6 +200,7 @@ def scan_retraction_cascade(
         if isinstance(rec.get("id"), str)
     }
 
+    config = storage.store_config(store)
     newly: list[dict[str, Any]] = []
     for sup in supersessions:
         retracted = sup.retracts
@@ -220,7 +221,8 @@ def scan_retraction_cascade(
                 merge_id=merge_id,
                 canonical_slug=str(rec.get("canonical_slug", "")),
                 retracted_ref=retracted,
-                reason=sup.reason,
+                # The whole reason stays in the log it comes from, which is private.
+                reason=storage.without_values(sup.reason, config) if sup.reason else sup.reason,
                 created_at=sup.at,
             )
             if record["id"] in seen_ids:

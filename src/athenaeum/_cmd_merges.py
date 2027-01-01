@@ -70,7 +70,7 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.merge_provenance import read_merge_provenance
-from athenaeum.models import _FM_RE
+from athenaeum.models import match_frontmatter
 from athenaeum.pending_merges import (
     _universal_newlines,
     is_file,
@@ -78,7 +78,14 @@ from athenaeum.pending_merges import (
     read_file_text,
     resolved_path,
 )
-from athenaeum.storage import BackendKeyError, facade_for, load_config, local
+from athenaeum.queue_scrub import QueueScrub, queue_path, scrub_queue
+from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
+    facade_for,
+    load_config,
+    local,
+)
 
 if TYPE_CHECKING:
     from athenaeum.pending_merges import RevalidationResult
@@ -94,7 +101,7 @@ def _frontmatter_block(text: str) -> str | None:
     carries no leading frontmatter block at all — the body-only shape
     (issue athenaeum#2125).
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     return None if match is None else text[: match.end()]
 
 
@@ -933,10 +940,8 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
     )
     merges_path = knowledge_root / "wiki" / "_pending_merges.md"
     config = load_config(knowledge_root)
-    if getattr(args, "apply", False):
-        # Open the store of the knowledge root so the queue rewrite is gated by it
-        # (athenaeum#3853).
-        facade_for(knowledge_root, config)
+    # Opened first so the queue rewrite is gated by the store of this root (athenaeum#3853).
+    store = facade_for(knowledge_root, config)
     try:
         result = scrub_pending_merges(
             merges_path,
@@ -953,12 +958,33 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
         # ``_cmd_storage._scrub_merge_sidecar``'s.
         print(f"error: could not read {merges_path}: {exc}", file=sys.stderr)
         return 1
+    try:
+        queue = scrub_queue(
+            store,
+            config,
+            apply=getattr(args, "apply", False),
+            progress=lambda line: print(line, file=sys.stderr, flush=True),
+        )
+    except (OSError, local.LocalRefusal, BackendKeyError, ConflictError, ValueError) as exc:
+        # The text of the error can name a file, never a value.
+        print(
+            f"error: the other queue files were not finished ({type(exc).__name__}: {exc}); "
+            "run the command again once that is settled",
+            file=sys.stderr,
+        )
+        return 1
 
     if args.json:
         sys.stdout.write(
             json.dumps(
                 {
                     "applied": result.applied,
+                    "queue_files": queue.values,
+                    "queue_values": queue.total,
+                    "in_answers": queue.in_answers,
+                    "waiting_for_answer_to_apply": queue.waiting,
+                    "left_in_place": queue.left,
+                    "unreadable": queue.unreadable,
                     "blocks_scanned": result.blocks_scanned,
                     "values_redacted": result.values_redacted,
                     "scrubbed": [
@@ -1024,7 +1050,42 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
             "adjudicate any false positive in `wiki/_pii-allowlist.yml` — an "
             "allowlisted value is left untouched."
         )
+    _print_queue_scrub(queue)
     return 0
+
+
+def _print_queue_scrub(queue: QueueScrub) -> None:
+    """The part of ``decisions scrub-pii`` about the other queue files. Counts only."""
+    verb = "Withheld" if queue.applied else "Would withhold"
+    if queue.total:
+        print(f"{verb} {queue.total} value(s) in {len(queue.values)} other queue file(s):")
+        for name, count in sorted(queue.values.items()):
+            print(f"  - {queue_path(name)}: {count}")
+        if queue.applied:
+            print("Earlier commits of the knowledge folder still hold them.")
+        else:
+            print("Dry-run: nothing was written. Re-run with --apply.")
+    else:
+        print("0 values to withhold in the other queue files")
+    if queue.waiting:
+        print(
+            f"NOTE: {queue.waiting} value(s) are in answered questions not applied yet. Run "
+            "`athenaeum ingest-answers`, then this command again.",
+            file=sys.stderr,
+        )
+    if queue.in_answers:
+        print(
+            f"NOTE: {queue.in_answers} value(s) are in answers somebody typed; they were left.",
+            file=sys.stderr,
+        )
+    if queue.left:
+        print(
+            f"NOTE: {queue.left} value(s) were left: in a name or path of a question, in text "
+            "that is no question, or in a question listed below. Look at the file by hand.",
+            file=sys.stderr,
+        )
+    for where in queue.unreadable:
+        print(f"NOTE: {queue_path(where)} was left as it is.", file=sys.stderr)
 
 
 def _verdict_counts(result) -> dict[str, int]:
@@ -1217,10 +1278,11 @@ def _cmd_provenance(args: argparse.Namespace) -> int:
     SAME function rather than a second copy.
     """
     wiki_root = _resolve_wiki_root(args)
+    merge_id = getattr(args, "merge_id", None)
     records = read_merge_provenance(
         wiki_root,
         canonical_slug=getattr(args, "canonical_slug", None),
-        merge_id=getattr(args, "merge_id", None),
+        merge_id=merge_id,
     )
     if args.json:
         sys.stdout.write(json.dumps(records) + "\n")
@@ -1252,6 +1314,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     from athenaeum import supersession_undo, unfold
     from athenaeum.fold_bodies import FoldBodyAgedOut, is_body_stripped
     from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
+    from athenaeum.storage_move import find_folded_texts
     from athenaeum.triage_kinds import KIND_MERGE
     from athenaeum.triage_measure import count_taken_back
     from athenaeum.triage_settled import release_answer, settled_kind, still_settled
@@ -1271,6 +1334,20 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
         by_uid = _resolve_page_by_uid(store, args.page)
         path = by_uid[0] if len(by_uid) == 1 else None
     if path is None:
+        config = load_config(wiki_root.parent)
+        if (kept := find_folded_texts(config, store, args.page)) is not None:
+            location, names = kept
+            msg = (
+                f"{args.page!r} was folded, and a privacy rule has moved it to {location!r}, so "
+                "this command does not put it back. Its text from before the fold is in "
+                f"{', '.join(names)} there: copy it over the page beside it to have the page whole "
+                "again"
+            )
+            return _emit(
+                {"ok": False, "kind": "fold", "error": msg, "store": location, "texts": names},
+                f"error: {msg}",
+                1,
+            )
         msg = f"{args.page!r} is not an existing wiki page under {wiki_root}"
         return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
 
@@ -1487,10 +1564,9 @@ def _add_scrub_pii_subparser(sub: argparse._SubParsersAction) -> argparse.Argume
     scrub_p = sub.add_parser(
         "scrub-pii",
         help=(
-            "Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path "
-            "for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the "
-            "values without approving, rejecting or withdrawing the merge. Dry-run by default; "
-            "--apply writes."
+            "Take private values out of the files of the review queue: pending questions and "
+            "their archive, the drop log, refused pages and merge-proposal bodies. No model is "
+            "called and no question or merge is decided. A dry run gives counts; --apply writes."
         ),
     )
     add_path_json_args(scrub_p)

@@ -51,9 +51,9 @@ from athenaeum.answers import parse_pending_questions, resolve_by_id
 from athenaeum.clock import now_iso
 from athenaeum.decay_sweep import _READ_ERRORS, _repository_at
 from athenaeum.models import (
-    _FM_RE,
     RETIRED_STATUS,
     is_retired,
+    match_frontmatter,
     parse_frontmatter,
     slugify,
 )
@@ -87,7 +87,7 @@ class RetireTextError(ValueError):
 
 
 def _split_block(text: str) -> tuple[re.Match[str], list[str]]:
-    m = _FM_RE.match(text)
+    m = match_frontmatter(text)
     if m is None:
         raise RetireTextError("page has no frontmatter block")
     return m, m.group(1).split("\n")

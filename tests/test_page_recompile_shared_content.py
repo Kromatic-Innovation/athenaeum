@@ -15,6 +15,7 @@ already uses for its own hand-built plans, rather than through
 
 from __future__ import annotations
 
+import logging
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -22,8 +23,9 @@ from typing import Any
 import pytest
 import yaml
 
+from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.page_recompile import segment_page
+from athenaeum.page_recompile import find_recompile_candidates, segment_page
 from athenaeum.page_recompile_apply import write_apply
 from athenaeum.page_recompile_plan import (
     SCOPE_CROSS_PAGE,
@@ -31,6 +33,7 @@ from athenaeum.page_recompile_plan import (
     RecompilePlan,
     append_plan_record,
     page_content_hash,
+    plan_page,
 )
 from athenaeum.page_recompile_queue import VERDICT_APPROVE, queue_plan_for_approval
 from athenaeum.page_recompile_undo import UNDO_DIRECT, compute_undo, write_undo
@@ -611,6 +614,272 @@ class TestTwoSharedGroupsClaimingTheSameSubject:
         )
 
 
+_VAULT = {
+    "backing_store": "markdown",
+    "surface_root": "vault",
+    "sensitive": True,
+    "corpus_policy": {"embedded": False, "recallable": False, "merge_eligible": False},
+}
+
+
+def _split_plan(store) -> str:
+    ids = _unit_ids()
+    plan = RecompilePlan(
+        uid="page0001",
+        content_hash=page_content_hash(_BODY),
+        dispositions=((ids[0], "parent"), (ids[1], "child:g1")),
+        groups=(
+            PlanGroup(key="g1", name="Private Part", description="Kept apart.", confidence=0.9),
+        ),
+        merges=(),
+        page_actions=(),
+        summary=_SUMMARY,
+        scope=SCOPE_CROSS_PAGE,
+        issues=(),
+        verified=None,
+    )
+    plan_id = append_plan_record(plan, store)
+    queue_plan_for_approval(store, plan_id=plan_id, plan=plan, outline={})
+    return plan_id
+
+
+def _kept_private(how: str) -> dict:
+    """A configuration that keeps the seeded page's own type in a private place."""
+    config = _config(shared_type=None)
+    if how == "routes-excluded":
+        config["storage"] = {"routes": [{"page_type": "reference", "to": ["excluded"]}]}
+        return config
+    config["storage"] = {"adapters": {"vault": _VAULT}}
+    if how == "routes-vault":
+        config["storage"]["routes"] = [{"page_type": "reference", "to": ["vault"]}]
+    else:
+        config["privacy"] = {
+            "rules": [
+                {"name": "kept", "select": {"page_type": "reference"}, "to": {"store": "vault"}}
+            ]
+        }
+    return config
+
+
+class _NoModel:
+    @property
+    def messages(self):
+        raise AssertionError("the model was asked about a page that is to move")
+
+
+@pytest.mark.parametrize("how", ["routes-vault", "routes-excluded", "rule"])
+class TestAPageThatBelongsInAPrivatePlace:
+    def _start(self, wiki: Path, how: str):
+        source, _subject_a, _subject_b = _seed(wiki)
+        (wiki.parent / "athenaeum.yaml").write_text(
+            yaml.safe_dump(_kept_private(how)), encoding="utf-8"
+        )
+        _init_git_repo(wiki.parent)
+        config = load_config(wiki.parent)
+        return source, config, facade_for(wiki.parent, config)
+
+    def test_it_is_not_planned(self, wiki: Path, how: str) -> None:
+        _source, config, store = self._start(wiki, how)
+
+        result = plan_page(store=store, uid="page0001", client=_NoModel(), config=config)
+
+        assert result.plan is None
+        assert result.error.startswith("belongs-in-a-private-place")
+        assert "move-private" in result.error
+        assert not (wiki / "_page_recompiles.jsonl").exists()
+
+    def test_an_earlier_plan_is_not_applied(self, wiki: Path, how: str) -> None:
+        source, config, store = self._start(wiki, how)
+        plan_id = _split_plan(store)
+        before = source.read_text(encoding="utf-8")
+
+        outcome = write_apply(store, plan_id=plan_id, config=config, verdict=VERDICT_APPROVE)
+
+        assert not outcome.ok
+        assert [i.code for i in outcome.issues] == ["belongs-in-a-private-place"]
+        assert source.read_text(encoding="utf-8") == before
+        assert not list(wiki.parent.rglob("*private-part*.md"))
+
+    def test_it_is_no_candidate(self, wiki: Path, how: str) -> None:
+        _source, config, store = self._start(wiki, how)
+        config.setdefault("librarian", {})["page_size_threshold_chars"] = 10
+
+        scan = find_recompile_candidates(store, config)
+
+        assert "page0001" not in [c.uid for c in scan.candidates]
+        assert "belongs-in-a-private-place" in [b.reason for b in scan.blocked]
+
+
+def test_a_split_names_no_private_sub_page_on_its_parent(wiki: Path) -> None:
+    # A sub-page is given `access: internal` where its parent has no label, so a rule
+    # for that label selects the sub-page and not the parent.
+    source, _subject_a, _subject_b = _seed(wiki)
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("access: internal\n", ""), encoding="utf-8"
+    )
+    config = _config(shared_type=None)
+    config["storage"] = {"adapters": {"vault": _VAULT}}
+    config["privacy"] = {
+        "rules": [{"name": "kept", "select": {"label": "internal"}, "to": {"store": "vault"}}]
+    }
+    (wiki.parent / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    _init_git_repo(wiki.parent)
+    config = load_config(wiki.parent)
+    store = facade_for(wiki.parent, config)
+    plan_id = _split_plan(store)
+
+    outcome = write_apply(store, plan_id=plan_id, config=config, verdict=VERDICT_APPROVE)
+
+    assert outcome.ok, (outcome.reason, outcome.issues)
+    assert [i.code for i in outcome.post_write_issues] == ["sub-page-not-listed"]
+    (sub_page,) = (wiki.parent / "vault").rglob("*.md")
+    meta = _read_meta(sub_page)
+    assert meta["parent"] == "page0001"
+    written = source.read_text(encoding="utf-8")
+    for told in ("Private Part", "Kept apart.", "Sub-pages", str(meta["uid"])):
+        assert told not in written
+
+
+def _label_split(wiki: Path):
+    """A split whose sub-page goes to a private place and whose parent stays in the wiki."""
+    source, _subject_a, _subject_b = _seed(wiki)
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("access: internal\n", ""), encoding="utf-8"
+    )
+    config = _config(shared_type=None)
+    config["storage"] = {"adapters": {"vault": _VAULT}}
+    config["privacy"] = {
+        "rules": [{"name": "kept", "select": {"label": "internal"}, "to": {"store": "vault"}}]
+    }
+    (wiki.parent / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    _init_git_repo(wiki.parent)
+    config = load_config(wiki.parent)
+    store = facade_for(wiki.parent, config)
+    plan_id = _split_plan(store)
+    outcome = write_apply(store, plan_id=plan_id, config=config, verdict=VERDICT_APPROVE)
+    assert outcome.ok, (outcome.reason, outcome.issues)
+    (sub_page,) = (wiki.parent / "vault").rglob("*.md")
+    return config, store, plan_id, sub_page
+
+
+def test_the_question_about_an_undo_says_nothing_of_a_private_page(wiki: Path) -> None:
+    config, store, plan_id, sub_page = _label_split(wiki)
+    uid = str(_read_meta(sub_page)["uid"])
+    sub_page.write_text(sub_page.read_text(encoding="utf-8") + "\nA later word.\n")
+
+    outcome = write_undo(store, plan_id=plan_id, config=config)
+
+    assert outcome.action == "queued"
+    asked = (wiki / "_pending_questions.md").read_text(encoding="utf-8")
+    assert "A page in a private place" in asked
+    for told in (uid, sub_page.name, "Private Part", "A later word", "vault/"):
+        assert told not in asked
+
+
+def test_the_owner_can_list_the_sub_pages_in_a_private_place(wiki: Path, capsys) -> None:
+    _config_, _store, _plan_id, sub_page = _label_split(wiki)
+    uid = str(_read_meta(sub_page)["uid"])
+
+    assert main(["recompile", "list", "--applied", "--path", str(wiki.parent)]) == 0
+
+    assert f"new pages in a private place: {uid}" in capsys.readouterr().out
+
+
+def test_status_finds_an_old_parent_that_names_a_private_sub_page(wiki: Path) -> None:
+    from athenaeum.status import format_status, status
+
+    config, store, _plan_id, sub_page = _label_split(wiki)
+    clean = status(store)
+    assert (clean["pages_naming_private"], clean["pages_naming_private_count"]) == ([], 0)
+    assert "names a page in a private place" not in format_status(clean)
+    uid = _read_meta(sub_page)["uid"]
+    row = {"uid": uid, "role": "child", "via": "split"}
+    parent = _write_page(wiki, uid="aa00aa00", name="Old parent", body="Text.\n", related=[row])
+    gone = {"uid": "ffffffff", "role": "child", "via": "split"}
+    _write_page(wiki, uid="bb00bb00", name="Lost child", body="Text.\n", related=[gone])
+
+    found = status(store)
+    assert found["pages_naming_private"] == [parent.name]
+    shown = format_status(found)
+    assert "names a page in a private place: 1" in shown and parent.name in shown
+    assert uid not in shown
+    # Without a scan the kept count is shown, and no page name.
+    kept = status(store, scan=False)
+    assert (kept["pages_naming_private"], kept["pages_naming_private_count"]) == (None, 1)
+    assert "names a page in a private place: 1" in format_status(kept)
+
+
+def test_status_says_when_a_private_place_cannot_be_asked(
+    wiki: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum import status as status_mod
+    from athenaeum import storage
+
+    def away(*_args: Any) -> None:
+        raise storage.PrivateStoreAway("not there")
+
+    _config_, store, _plan_id, sub_page = _label_split(wiki)
+    row = {"uid": _read_meta(sub_page)["uid"], "role": "child", "via": "split"}
+    _write_page(wiki, uid="aa00aa00", name="Old parent", body="Text.\n", related=[row])
+    monkeypatch.setattr(storage, "private_page_with", away)
+    with caplog.at_level(logging.WARNING):
+        info = status_mod.status(store)
+    assert info["pages_naming_private_count"] is None
+    assert "were not counted" in caplog.text
+
+
+@pytest.mark.parametrize("how", ["routes-vault", "routes-excluded", "rule"])
+def test_the_nightly_and_status_count_a_page_that_belongs_in_a_private_place(
+    wiki: Path, how: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum.page_recompile_nightly import run_nightly_page_recompile
+    from athenaeum.status import status
+
+    source, _subject_a, _subject_b = _seed(wiki)
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("---\n", "---\nneeds_split: true\n", 1),
+        encoding="utf-8",
+    )
+    (wiki.parent / "athenaeum.yaml").write_text(
+        yaml.safe_dump(_kept_private(how)), encoding="utf-8"
+    )
+    config = load_config(wiki.parent)
+    store = facade_for(wiki.parent, config)
+    with caplog.at_level(logging.WARNING):
+        summary = run_nightly_page_recompile(store, client=_NoModel(), config=config)
+    assert summary.to_dict()["private_place"] == 1
+    said = [r.getMessage() for r in caplog.records if "belong in a private place" in r.getMessage()]
+    assert len(said) == 1 and "1 large page(s)" in said[0]
+    reasons = status(store)["page_recompile"]["blocked_by_reason"]
+    assert reasons["belongs-in-a-private-place"] == 1
+
+
+def test_a_location_whose_folder_is_not_there_yet_is_not_private(wiki: Path) -> None:
+    source, _subject_a, _subject_b = _seed(wiki)
+    config = _config(shared_type=None)
+    config["storage"] = {
+        "routes": [{"page_type": "reference", "to": ["shelf"]}],
+        "adapters": {
+            "shelf": {
+                "backing_store": "markdown",
+                "surface_root": "shelf",
+                "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+            }
+        },
+    }
+    (wiki.parent / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    _init_git_repo(wiki.parent)
+    config = load_config(wiki.parent)
+    store = facade_for(wiki.parent, config)
+    plan_id = _split_plan(store)
+
+    outcome = write_apply(store, plan_id=plan_id, config=config, verdict=VERDICT_APPROVE)
+
+    assert outcome.ok, (outcome.reason, outcome.issues)
+    assert not outcome.post_write_issues
+    assert "Private Part" in source.read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # athenaeum#4535: a shared page routed to a private store gets no link, and
 # the apply says so instead of trying and being refused.
@@ -618,7 +887,9 @@ class TestTwoSharedGroupsClaimingTheSameSubject:
 
 
 class TestASharedPageInAPrivateStore:
-    def test_no_link_is_written_and_the_outcome_says_so(self, wiki: Path) -> None:
+    def test_no_link_is_written_and_the_outcome_says_so(
+        self, wiki: Path, capsys
+    ) -> None:
         source, subject_a, subject_b = _seed(wiki)
         config = _config(shared_type="concept")
         config["privacy"] = {
@@ -663,6 +934,9 @@ class TestASharedPageInAPrivateStore:
         assert "Rule A and Rule B" in shared.read_text(encoding="utf-8")
         assert (subject_a.read_bytes(), subject_b.read_bytes()) == before
         assert "Relationship" not in source.read_text(encoding="utf-8")
+        uid = str(_read_meta(shared)["uid"])
+        assert main(["recompile", "list", "--applied", "--path", str(wiki.parent)]) == 0
+        assert f"new pages in a private place: {uid}" in capsys.readouterr().out
 
 
 def test_a_location_whose_folder_is_not_there_yet_still_gets_the_links(wiki: Path) -> None:

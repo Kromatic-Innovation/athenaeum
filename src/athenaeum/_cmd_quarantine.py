@@ -27,7 +27,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
+from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _refuse_unusable_config
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import RunLock
 
@@ -72,6 +72,9 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
     if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
+
+    if (unusable := _refuse_unusable_config(load_config(knowledge_root))) is not None:
+        return unusable
 
     if args.action == "release":
         if not args.id:

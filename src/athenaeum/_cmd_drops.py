@@ -27,7 +27,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _refuse_unusable_config,
+    _resolve_knowledge_root,
+)
 from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
@@ -62,6 +67,12 @@ def add_drops_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--json",
         action="store_true",
         help="Emit machine-readable JSON instead of plain text.",
+    )
+
+    list_p.add_argument(
+        "--include-sensitive",
+        action="store_true",
+        help="Show each withheld value you may read, and the whole excerpt.",
     )
 
     restore_p = sub.add_parser(
@@ -103,6 +114,7 @@ def _cmd_drops_list(args: argparse.Namespace) -> int:
     """``athenaeum drops list``. Exit codes: 0 always (read-only; an empty
     ledger is not an error)."""
     from athenaeum.drops import iter_drops
+    from athenaeum.queue_privacy import cut_text, resolve_pointers
     from athenaeum.storage import facade_for
 
     store = facade_for(_resolve_knowledge_root(args))
@@ -111,17 +123,22 @@ def _cmd_drops_list(args: argparse.Namespace) -> int:
     if limit:
         records = records[:limit]
 
+    sensitive = bool(getattr(args, "include_sensitive", False))
+    rows = [resolve_pointers(r.to_dict(), store, include_sensitive=sensitive) for r in records]
+
     if getattr(args, "json", False):
-        print(json.dumps([r.to_dict() for r in records], indent=2, sort_keys=True))
+        print(json.dumps(rows, indent=2, sort_keys=True))
         return 0
 
     if not records:
         print("No drops recorded.")
         return 0
-    for rec in records:
-        reason = f" reason={rec.reason!r}" if rec.reason else ""
-        print(f"{rec.ts}  {rec.raw_ref}  stage={rec.stage}{reason}  run={rec.run_id}")
-        print(f"    {rec.excerpt[:120]!r}")
+    for rec in rows:
+        reason = f" reason={rec['reason']!r}" if rec["reason"] else ""
+        print(f"{rec['ts']}  {rec['raw_ref']}  stage={rec['stage']}{reason}  run={rec['run_id']}")
+        print(f"    {(rec['excerpt'] if sensitive else cut_text(rec['excerpt'], 120))!r}")
+        if rec.get("values_withheld"):
+            print(f"    {rec['values_withheld']} value(s) withheld")
     print(f"\n{len(records)} drop(s) shown. Restore one with: athenaeum drops restore <ref>")
     return 0
 
@@ -138,6 +155,9 @@ def _cmd_drops_restore(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=getattr(args, "json", False))
+    if unusable is not None:
+        return unusable
 
     store = facade_for(knowledge_root, config)
     lock: "RunLock | int" = _acquire_or_exit(store, args, config)

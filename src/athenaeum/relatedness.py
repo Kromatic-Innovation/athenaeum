@@ -120,7 +120,7 @@ import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -503,6 +503,7 @@ def stamp_related_edges(
     max_edges: int = DEFAULT_MAX_EDGES,
     min_pages: int = DEFAULT_MIN_INDEX_PAGES,
     max_body_chars: int = DEFAULT_MAX_BODY_CHARS,
+    keep_out: Callable[[Any], bool] | None = None,
 ) -> int:
     """Add proposed edges to each newly-created entity, in place.
 
@@ -511,8 +512,9 @@ def stamp_related_edges(
     already-exists rule, applied within the run.
 
     Edges ALREADY on an entity (the ``split-from`` rows the oversize split
-    writes) are preserved, and a duplicate target is never appended twice:
-    this signal adds to the page's edge set, it does not own it. Returns the
+    writes) are preserved. An entity *keep_out* names gets its own edges and leaves
+    the index again, so no later page links to it. A duplicate target is never appended
+    twice: this signal adds to the page's edge set, it does not own it. Returns the
     number of edges added.
     """
     if index is None:
@@ -541,6 +543,8 @@ def stamp_related_edges(
             entity.related.append(edge)
             existing.add(edge["uid"])
             added += 1
+        if keep_out is not None and keep_out(entity):
+            index.remove(uid)
     return added
 
 

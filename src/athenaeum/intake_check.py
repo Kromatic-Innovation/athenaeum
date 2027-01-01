@@ -54,7 +54,7 @@ from athenaeum.intake import (
     _read_first_line,
     unsupported_format_key,
 )
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import opens_frontmatter, parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import StorageFacade, content_reader_for, load_schema_list, local
 
@@ -292,7 +292,7 @@ def _check_prose(text: str, vocab: Vocabulary, add: Any) -> None:
     meta, _body = parse_frontmatter(text)
     if not isinstance(meta, dict):
         meta = {}
-    if not meta and text.lstrip().startswith("---"):
+    if not meta and opens_frontmatter(text):
         add(
             "prose-frontmatter-unparseable",
             SEVERITY_WARNING,

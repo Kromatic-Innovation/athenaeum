@@ -69,6 +69,7 @@ from athenaeum.decision_framing import (
     answerable_as,
     counted,
     framing_type,
+    is_opt_out,
     priority_for,
     reversibility_for,
     routing_for,
@@ -88,6 +89,7 @@ from athenaeum.decisions import (
     presentations_shown,
     stored_framing,
 )
+from athenaeum.queue_access import RULE_PROPOSAL
 from athenaeum.triage_recommendations import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
 
 log = logging.getLogger(__name__)
@@ -107,14 +109,31 @@ def _budget_key(decision_type: str) -> str:
 
 
 def _answered_today(
-    store: storage.StorageFacade, today: str, *, location: str | None = None
+    store: storage.StorageFacade,
+    today: str,
+    *,
+    location: str | None = None,
+    left_out: Callable[[dict[str, Any]], bool] | None = None,
 ) -> Counter[str]:
     counts: Counter[str] = Counter()
     for event in read_decision_budget_events(store, location=location):
         answered_at = event.get("answered_at")
         if isinstance(answered_at, str) and answered_at[:10] == today:
+            named = {"type": event.get("decision_type"), "id": event.get("decision_id")}
+            if left_out is not None and left_out(named):
+                continue
             counts[_budget_key(str(event.get("decision_type") or ""))] += 1
     return counts
+
+
+def _is_remote_rule(item: dict[str, Any]) -> bool:
+    """Whether *item* is a capture rule that somebody proposed over HTTP."""
+    payload = item.get("payload")
+    return (
+        item.get("type") == RULE_PROPOSAL
+        and isinstance(payload, dict)
+        and payload.get("transport") == "http"
+    )
 
 
 def _page_recompile_backlog(
@@ -174,15 +193,17 @@ def queue_digest(
     view: QueueView | None = None,
     shown_as: Callable[[Any], Any] | None = None,
     shows_rule: Callable[[str], bool] | None = None,
+    left_out: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     """The decision-queue digest.
 
     *view* is the caller of the server the digest is for
     (:func:`athenaeum.decisions.collect_unframed_decisions`). One who may not read every
     page is told of the items they are shown and nothing else: no answer counts and no
-    page backlog, which are about all pages. *shown_as* is for a remote
-    caller, applied before a text is cut or counted, and *shows_rule* says which questions
-    about withheld values that one is told of.
+    page backlog, which are about all pages. *shown_as* is what an item is to a remote
+    caller, so ``digest_id`` is made from what they see. An item, an answer and a closed
+    answer that *left_out* is true for is in no field. *shows_rule* says which questions
+    about withheld values a caller without sensitive reads is told of.
 
     ``config`` is the loaded ``athenaeum.yaml`` mapping (caps, batch size,
     recompile thresholds); ``None`` uses the built-in defaults. ``now`` is
@@ -206,6 +227,7 @@ def queue_digest(
         view=view,
         shown_as=shown_as,
         shows_rule=shows_rule,
+        left_out=left_out,
     )
     narrowed = view is not None and not view.reads_everything
     stored = {} if narrowed else load_presentations(store, location=location)
@@ -250,7 +272,9 @@ def queue_digest(
     answered: Counter[str] = (
         Counter()
         if narrowed
-        else _answered_today(store, budget_day.isoformat(), location=location)
+        else _answered_today(
+            store, budget_day.isoformat(), location=location, left_out=left_out
+        )
     )
     per_type_daily = {
         t: {
@@ -261,13 +285,22 @@ def queue_digest(
         for t, cap in sorted(caps.items())
     }
 
+    requests = [item for item in pending if is_opt_out(item)]
+    first_request = min(
+        requests, key=lambda d: (str(d.get("created_at") or ""), str(d.get("id"))), default=None
+    )
     ranked: list[tuple[bool, float, str, str, dict[str, Any], dict[str, Any]]] = []
     for item in pending:
         dtype = str(item.get("type") or "")
         # athenaeum#4239: listed, but never one of the few offered.
         if answerable_as(dtype) is None or item.get("not_offered"):
             continue
-        prio = priority_for(item, routing=routing_for(framing_type(item)), today=today)
+        prio = priority_for(
+            item,
+            routing=routing_for(framing_type(item)),
+            today=today,
+            urgent=item is first_request,
+        )
         created = str(item.get("created_at") or "")
         presentation = framing_of(item)
         recommendation = (presentation or {}).get("recommendation")
@@ -279,12 +312,17 @@ def queue_digest(
     ranked.sort(key=lambda r: r[:4])
 
     remaining = {t: v["remaining"] for t, v in per_type_daily.items()}
+    remote_rule_offered = False
     actionable: list[dict[str, Any]] = []
     digest_basis: list[list[str]] = []
     for _confident, _neg, _created, _iid, item, prio in ranked:
         if len(actionable) >= batch_size:
             break
         dtype = str(item.get("type") or "")
+        if _is_remote_rule(item):
+            if remote_rule_offered:
+                continue  # one a digest, so that they leave room for the other items
+            remote_rule_offered = True
         if dtype in remaining:
             if remaining[dtype] <= 0:
                 continue
@@ -308,6 +346,8 @@ def queue_digest(
     ).hexdigest()
 
     closed = recent(stats.get("not_applied", []), now=when)
+    if left_out is not None:
+        closed = [c for c in closed if not left_out({"type": "question", "id": c.get("id")})]
     if shown_as is not None:
         closed = shown_as(closed)
 

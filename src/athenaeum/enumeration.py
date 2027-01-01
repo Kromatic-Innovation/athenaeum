@@ -141,6 +141,7 @@ from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.raw_access import raw_files_shown
 from athenaeum.request_context import internal_listing
 from athenaeum.search import FTS5_TOOL_LOCK_WAIT_SEC, FTS5Backend, IndexBusy
+from athenaeum.shown_text import uncompiled_view
 from athenaeum.storage import (
     BackendKeyError,
     IndexedRoot,
@@ -149,6 +150,7 @@ from athenaeum.storage import (
     local,
     refused_locations,
     scan_checks,
+    tellable_name,
 )
 
 if TYPE_CHECKING:
@@ -424,6 +426,7 @@ def enumerate_entities(
     include_split: bool = False,
     location: str | None = None,
     shown_as: Callable[[Any], Any] | None = None,
+    private_notes: bool = True,
 ) -> EnumerationResult:
     """Return every ``entity_type`` page matching *predicates*, paginated.
 
@@ -564,7 +567,11 @@ def enumerate_entities(
     # One decision per location for the scan; the pages returned are read again below.
     once: dict[Any, Any] = {}
     found_at: dict[int, tuple[Path, str]] = {}
-    raw_shown = raw_files_shown(store, config, indexed_roots_list)
+    raw_shown = raw_files_shown(
+        store, config, indexed_roots_list, private_notes=private_notes
+    )
+    intake = {s.prefix for s in map(as_indexed_surface, indexed_roots_list) if s.intake}
+    tellable = tellable_name(config)
     for filename in candidate_filenames:
         if raw_shown is not None and not raw_shown(filename):
             continue
@@ -583,7 +590,12 @@ def enumerate_entities(
         if not meta:
             continue
         if shown_as is not None:
-            meta = shown_as(meta)
+            if filename.partition("/")[0] in intake and "/" in filename:
+                if not (tellable(filename) and tellable(str(meta.get("uid") or ""))):
+                    continue  # what it is called by cannot be told
+                meta = uncompiled_view(shown_as, config)(meta)
+            else:
+                meta = shown_as(meta)
         if resolve_page_type(meta) != entity_type:
             # Defensive: a stale index entry (schema-version mismatch window,
             # concurrent edit) should never leak a wrong-typed hit.

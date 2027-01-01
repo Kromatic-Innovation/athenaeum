@@ -254,7 +254,7 @@ class TestCompileWrite:
         assert not [p for p in (root / "wiki").glob("*.md") if "widget" in p.name.lower()]
         assert vault_page_counts().get("vault", 0) >= 1
 
-    def test_recompile_writes_a_new_page_to_the_vault(self, tmp_path: Path) -> None:
+    def test_a_page_of_a_vault_type_is_moved_and_not_split(self, tmp_path: Path) -> None:
         from athenaeum.page_recompile_apply import write_apply
         from tests.test_page_recompile_apply import _BODY, _simple_plan, _wiki_store, _write_page
 
@@ -262,9 +262,8 @@ class TestCompileWrite:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY, type="reference")
         _simple_plan(wiki, body=_BODY)
         outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=_cfg())
-        assert outcome.ok, outcome.issues
-        assert next((wiki.parent / "vault").glob(f"{outcome.created_uids[0]}*.md"))
-        assert vault_page_counts() == {"vault": 1}
+        assert [i.code for i in outcome.issues] == ["belongs-in-a-private-place"]
+        assert not list(wiki.parent.glob("vault/*.md")) and vault_page_counts() == {}
 
 
 class TestNotInAnyIndex:

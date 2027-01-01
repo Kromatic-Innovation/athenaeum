@@ -861,11 +861,15 @@ def test_a_card_is_committed_like_any_card_of_its_location(
         "---\naccess: confidential\naccess: open\n---\nx\n",
         "---\n{access: confidential, access: open}\n---\nx\n",
         "---\naccess: confidential\nx: [\n---\nx\n",
-        "\n---\naccess: confidential\n---\nx\n",
+        "# About\n\n---\naccess: confidential\n---\nx\n",
+        "---\nname: a\n---\n# About\n---\naccess: confidential\n---\nx\n",
+        "---\naccess: open\n---\n---\naccess: confidential\nname: [x\n---\nx\n",
+        "---\nmetadata:\n  access: confidential\n  access: open\n---\nx\n",
         "---\nAccess: confidential\n---\nx\n",
         "---\nrear entrance\n",
     ],
-    ids=["stacked", "twice", "flow_twice", "broken", "blank", "case", "open_fence"],
+    ids=["stacked", "twice", "flow_twice", "broken", "below_heading", "second_below",
+         "second_broken", "twice_nested", "case", "open_fence"],
 )
 def test_an_unreadable_label_counts_as_the_strictest(text: str) -> None:
     rule = label_rule({"privacy": {"labels": LABELS}})
@@ -875,6 +879,8 @@ def test_an_unreadable_label_counts_as_the_strictest(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "\n---\naccess: confidential\n---\nx\n",
+        "<!-- note -->\n---\naccess: confidential\n---\nx\n",
         "\ufeff---\naccess: confidential\n---\nx\n",
         "\u200b---\naccess: confidential\n---\nx\n",
         "---\n\u2060access: confidential\n---\nx\n",
@@ -885,8 +891,8 @@ def test_an_unreadable_label_counts_as_the_strictest(text: str) -> None:
         '# from the sync\n{"access": "confidential"}\n',
         '// from the sync\n[\n  {"access": "confidential"},\n  {"text": "x"}\n]\n',
     ],
-    ids=["bom", "zero_width", "hidden_key", "record", "second_record", "array", "pretty",
-         "comment", "comment_array"],
+    ids=["blank", "html_comment", "bom", "zero_width", "hidden_key", "record", "second_record",
+         "array", "pretty", "comment", "comment_array"],
 )
 def test_what_a_reader_takes_as_a_field_is_read(text: str) -> None:
     rule = label_rule({"privacy": {"labels": LABELS}})

@@ -241,7 +241,7 @@ class TestApplyRawMemberSubjectPopulation:
         registry_path = tmp_path / "wiki" / "_subject_registry.json"
         registry_path.parent.mkdir(parents=True, exist_ok=True)
         changed, rows = apply_raw_member_subject_population(
-            report, registry, registry_path=registry_path
+            report, registry, store=store, registry_path=registry_path
         )
         assert changed == 1
         assert registry_path.is_file()
@@ -315,7 +315,7 @@ class TestApplyRawMemberSubjectPopulation:
             if decision.reason == "minted":
                 reloaded.seed_minted(decision.subject, decision.uid)
         changed, rows = apply_raw_member_subject_population(
-            report, reloaded, registry_path=registry_path
+            report, reloaded, store=store, registry_path=registry_path
         )
         assert changed == 1
         assert rows[0]["subject"] == minted_id
@@ -364,7 +364,7 @@ class TestRollbackRow:
         registry_path = tmp_path / "wiki" / "_subject_registry.json"
         registry_path.parent.mkdir(parents=True, exist_ok=True)
         changed, rows = apply_raw_member_subject_population(
-            report, registry, registry_path=registry_path
+            report, registry, store=store, registry_path=registry_path
         )
         assert changed == 1
         assert rows[0]["prior_subject_state"] == "undeterminable"

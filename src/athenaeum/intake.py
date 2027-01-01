@@ -46,6 +46,7 @@ no reserved subtree and no separate discovery function").
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -77,7 +78,6 @@ from athenaeum.intake_settings import (
     resolve_raw_retention_max_source_bytes,
 )
 from athenaeum.models import (
-    _FM_RE,
     AI_ATTRIBUTED_SOURCE_TYPES,
     AutoMemoryFile,
     ContentReader,
@@ -86,6 +86,8 @@ from athenaeum.models import (
     WikiEntity,
     coerce_source_type,
     has_unreadable_frontmatter,
+    match_frontmatter,
+    opens_frontmatter,
     parse_asserter,
     parse_bucket,
     parse_claim_kind,
@@ -103,11 +105,13 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
+from athenaeum.note_rights import rights_of
 from athenaeum.page_names import (
     page_uid,
     public_links,
     public_name,
     repeatable_id,
+    uid_is_not_looked_up,
     with_cut_values,
     without_slugs,
 )
@@ -133,6 +137,7 @@ from athenaeum.storage import (
     out_of_scope_sources,
 )
 from athenaeum.store_ids import is_store_id
+from athenaeum.store_links import admit_page_write
 
 log = logging.getLogger(__name__)
 
@@ -233,10 +238,10 @@ def _declared_prose_format(path: Path) -> tuple[bool, object]:
         data = files.read(path.name, limit)
         if data is None:
             return False, None
-        if not data.lstrip().startswith(b"---"):
-            return False, None
         text = data.decode("utf-8", errors="replace")
-        closed = _FM_RE.match(text) is not None
+        if not opens_frontmatter(text):
+            return False, None
+        closed = match_frontmatter(text) is not None
         if closed or limit is None or len(data) < limit:
             if not closed or INTAKE_FORMAT_KEY.encode() not in data:
                 return False, None
@@ -355,7 +360,7 @@ def persist_recovered_origin_session_id(
         existing = meta.get("originSessionId")
         if existing is not None and str(existing).strip():
             return None
-        match = _FM_RE.match(text)
+        match = match_frontmatter(text)
         if match is None:
             return None
         newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
@@ -704,21 +709,37 @@ def memory_kind(name: str, meta: dict[str, Any] | None) -> str | None:
 def memory_is_picked(
     config: dict[str, Any] | None, name: str, meta: dict[str, Any] | None, text: str
 ) -> bool:
-    """Whether a privacy rule for whole pages picks a memory file (athenaeum#4486).
+    """Whether a privacy rule for whole pages picks a memory file (athenaeum#4486), or a type
+    it says is kept outside the index (athenaeum#3174).
 
     What memory files say is compiled into public pages that no rule moves, so such a file
     is compiled into none and stays in ``raw/``, out of commits."""
-    rules = storage.label_rules(config)
-    return bool(
-        rules and memory_kind(name, meta) and storage.raw_file_rules(rules, name, text)
-    )
+    from athenaeum.strict_notes import memory_location
+
+    kind = memory_kind(name, meta)
+    if kind is None:
+        return False
+    if storage.raw_file_rules(storage.label_rules(config), name, text):
+        return True
+    try:
+        ref = f"auto-memory/{name}"
+        if memory_location(text, kind, config, ref) is not None:
+            return True
+        # A type that is routed nowhere: no page of it is made, so no memory page quotes it.
+        said = {*storage.raw_file_types(ref, text)[0], storage.fold_type(kind)}
+        return not storage.whole_page_types(config).isdisjoint(said)
+    except storage.StorageConfigError:
+        return False  # settings that cannot be read are reported elsewhere
 
 
 def count_picked_memories(knowledge_dir: Path, config: dict[str, Any] | None) -> int:
-    """How many memory files stay in ``raw/`` because a privacy rule picks them. For
+    """How many memory files stay in ``raw/`` because of :func:`memory_is_picked`. For
     ``athenaeum doctor``."""
     found = 0
-    if not storage.label_rules(config):
+    try:
+        if not storage.label_rules(config) and not storage.whole_page_types(config):
+            return found
+    except storage.StorageConfigError:
         return found
     for root in resolve_extra_intake_roots(knowledge_dir, config=config):
         view = storage.dir_view(root, external_roots=[default_projects_root()])
@@ -1189,8 +1210,8 @@ def discover_auto_memory_files(
         )
     if picked:
         log.warning(
-            "auto-memory: %d file(s) that a privacy rule picks stay in raw/ and are compiled "
-            "into no page",
+            "auto-memory: %d file(s) that a privacy rule picks, or whose type is kept outside "
+            "the index, stay in raw/ and are compiled into no page",
             picked,
         )
     return files
@@ -1907,9 +1928,10 @@ def tier0_passthrough(
     caller) leaves a ``type: person`` raw on the ORIGINAL wiki/*index*
     path, byte-for-byte unchanged.
 
-    A page a privacy rule selects (athenaeum#4486) is written to its private store at once,
-    and is in no index; the entity returned for it has no name, because callers log it. A
-    note for a page that is in a private store starts nothing and gives ``None``:
+    A page a privacy rule selects (athenaeum#4486), or one of a type that is kept whole in a
+    private location (athenaeum#3174), is written there at once and is in no index; the
+    entity returned for it has no name, because callers log it. A note for a page that is in
+    a private store starts nothing and gives ``None``:
     :func:`athenaeum.structured_upsert.tier0_structured_upsert`, the next step on both
     transports, then keeps the note.
 
@@ -1917,6 +1939,8 @@ def tier0_passthrough(
     function or by :mod:`athenaeum.person_registry`, so this branch cannot
     make a provider call regardless of *person_registry*.
     """
+    from athenaeum.strict_notes import declared_location
+
     wiki_dir = store.directory("wiki", location=location)
     meta, body = parse_frontmatter(raw.content)
     if not meta:
@@ -1928,6 +1952,8 @@ def tier0_passthrough(
         return None
     if etype not in valid_types:
         return None
+    if uid_is_not_looked_up(raw, storage.store_config(store)):
+        return None  # tier0_structured_upsert, the next step, keeps it
 
     target_registry = person_registry if etype == PERSON_TYPE else None
     if target_registry is not None:
@@ -1953,15 +1979,20 @@ def tier0_passthrough(
         return None  # kept by the step that keeps notes of private pages
     if made_for != uid:
         return None
-    private = None
+    place = None
     if location in (None, storage.DEFAULT_ADAPTER_NAME):
         try:
-            private = storage.place_of_new_page(store, storage.store_config(store), meta)
+            place = storage.place_of_new_page(store, storage.store_config(store), meta)
         except storage.ReadOnlySurfaceError:
             return None
-    if private is not None:
-        target_root, target_registry = private.root, None
-    else:
+    private = place if place is not None and place.private else None
+    if private is None and declared_location(raw.content, storage.store_config(store)):
+        return None  # it also says it is of a private type: tier0_structured_upsert keeps it
+    if place is not None:
+        if index.get_by_uid(uid) is not None:
+            return None  # a person page is looked for in the registry only, above
+        target_root, target_registry = place.root, None
+    if private is None:
         config = storage.store_config(store)
         cut: list[str] = []
         # The uid starts the file name, so a flagged value in it is left out like one in a name.
@@ -2020,6 +2051,8 @@ def tier0_passthrough(
     meta["updated"] = today
 
     filename = f"{uid}-{slugify(name)}.md"
+    if place is not None and place.opaque_filenames:
+        filename = f"{uid}.md"
     out_path = target_root / filename
     target_view = storage.dir_view(target_root)
     if target_view.files.meta(filename) is not None:
@@ -2055,7 +2088,12 @@ def tier0_passthrough(
     # custom-namespace fields are still accepted (extra="allow"), but the
     # uid/type/name contract is enforced. Raises pydantic.ValidationError
     # on failure; caller treats that as a real bug, not a fall-through.
-    validate_wiki_meta(meta, declared_types=valid_types)
+    try:
+        validate_wiki_meta(meta, declared_types=valid_types)
+    except ValueError:
+        if private is None:
+            raise
+        return None  # the message may quote the page; tier0_structured_upsert keeps the note
 
     # Issue athenaeum#714 intake AC: "intake rejects observed_at later than
     # recorded_at". THIS is the intake boundary the AC names, so the anchor
@@ -2090,9 +2128,20 @@ def tier0_passthrough(
             page_name=name,
             source_ref=raw.ref,
             entity_index=index,
+            writer=rights_of(raw),
         )
         entity.body = body
-    target_view.pages.put(filename, (render_frontmatter(meta) + "\n" + body).encode("utf-8"))
+    text = render_frontmatter(meta) + "\n" + body
+    if place is not None and private is None:
+        # Another searched store may have other readers, so its links are checked as those
+        # of a page compile makes there (athenaeum#2619).
+        entity = dataclasses.replace(entity, opaque_filename=place.opaque_filenames)
+        config = storage.store_config(store)
+        if not admit_page_write(
+            store, out_path, text, index=index, config=config, source="tier0-passthrough"
+        ):
+            return None
+    target_view.pages.put(filename, text.encode("utf-8"))
     if private is not None:
         storage.note_vault_page(private.location)
         return nameless
@@ -2103,7 +2152,7 @@ def tier0_passthrough(
             )
         )
     else:
-        index.register(entity)
+        index.register(entity, root=None if place is None else place.root)
     return entity
 
 

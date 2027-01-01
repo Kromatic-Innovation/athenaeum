@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.ledger_records import count_by_reason
-from athenaeum.models import _FM_RE, has_unreadable_frontmatter, parse_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, match_frontmatter, parse_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 if TYPE_CHECKING:
@@ -161,7 +161,10 @@ def normalize_description(value: object) -> str | None:
     if not text:
         return None
     if len(text) > DESCRIPTION_MAX_CHARS:
-        cut = text[: DESCRIPTION_MAX_CHARS - 1]
+        from athenaeum.queue_privacy import cut_text
+
+        # Not inside a street address, which could not be recognised after that.
+        cut = cut_text(text, DESCRIPTION_MAX_CHARS - 1)
         if " " in cut:
             cut = cut[: cut.rfind(" ")]
         text = cut.rstrip(" ,;:-") + "…"
@@ -355,7 +358,7 @@ def _triage_page(
     the final word for this page; ``None`` means "candidate" and the caller
     decides the value.
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None:
         return PageOutcome(path, None, "no-frontmatter"), None, ""
 
@@ -589,7 +592,7 @@ def insert_description(text: str, description: str) -> str | None:
     contains no double quote, backslash, or newline, so no emitter is needed
     and the index's line scanner reads it back verbatim.
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None or has_unreadable_frontmatter(text):
         return None
     value = normalize_description(description)
@@ -852,7 +855,7 @@ def replace_description(text: str, new: str) -> str | None:
     source is recorded. Line endings and every byte of the body are kept.
     ``None`` unless the result reads back with only those three changed.
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None:
         return None
     before, _ = parse_frontmatter(text)

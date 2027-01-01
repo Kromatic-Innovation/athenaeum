@@ -80,6 +80,7 @@ if TYPE_CHECKING:
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
+from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, OTHER_TEXT, note_text
 from athenaeum.pagination import paginate
 from athenaeum.pass_memo import kept, latest, one_pass, reading
 from athenaeum.sidecar_blocks import (
@@ -279,6 +280,12 @@ _COMPILED_PAGE_PREFIX = "**Compiled page**:"
 # recomputed once parsed: a human/agent edit to the description must not
 # touch this line, or the id-stability guarantee breaks.
 ID_SALT_PREFIX = "**Id salt**:"
+
+#: The id a question had before its header or question line was rewritten to take a private
+#: value out (:mod:`athenaeum.queue_scrub`), on a line between the two. It counts instead of
+#: the one computed from them.
+KEPT_ID_PREFIX = "**Id**:"
+_KEPT_ID_RE = re.compile(r"\*\*Id\*\*: ([0-9a-f]{12})")
 
 
 def render_conflicting_claims_field(text: str) -> str:
@@ -1013,9 +1020,14 @@ def _parse_block_text(
         return None
 
     # Find the checkbox line — first non-blank line after the header.
+    # Only the engine writes above it, so a kept id counts there and nowhere else.
     checkbox_idx: int | None = None
+    kept_id = ""
     for idx in range(1, len(lines)):
         if lines[idx].strip() == "":
+            continue
+        if not kept_id and (kept := _KEPT_ID_RE.fullmatch(lines[idx].strip())):
+            kept_id = kept.group(1)
             continue
         if CHECKBOX_RE.match(lines[idx]):
             checkbox_idx = idx
@@ -1320,7 +1332,7 @@ def _parse_block_text(
         answer_lines.pop()
 
     parsed = PendingQuestion(
-        id=_make_id(lines[0], question, id_salt),
+        id=kept_id or _make_id(lines[0], question, id_salt),
         entity=_unescape_entity(header_match.group("entity")),
         source=header_match.group("ref"),
         question=question,
@@ -1557,14 +1569,85 @@ REWORD_MARK = "not one of the accepted words"
 # ---------------------------------------------------------------------------
 
 
+#: So many characters of different notes one question for the owner shows. More of them are
+#: the next question, so that none is ever cut or left out.
+JOINED_NOTES_CHARS = 40_000
+
+
+def address_not_looked_up(pq: PendingQuestion) -> bool:
+    """Whether *pq* is about an address whose note waits (:mod:`athenaeum.note_rights`)."""
+    return pq.conflict_type == "classification_failed" and NOT_LOOKED_UP in pq.question
+
+
+def says_the_same(pq: PendingQuestion) -> tuple[str, ...] | None:
+    """What two questions about an address nobody looked up share when their notes are equal;
+    ``None`` for every other question."""
+    if not address_not_looked_up(pq):
+        return None
+    return pq.question.partition(NOT_LOOKED_UP)[0], note_text(pq.observation)
+
+
+def asks_the_same(pq: PendingQuestion) -> tuple[str, ...] | None:
+    """What a question about an address nobody looked up has in common with others like it;
+    ``None`` for every other question.
+
+    Requests not to email one address are one question, which shows every different note.
+    Any other statement is one with an equal note only.
+    """
+    same = says_the_same(pq)
+    return same[:1] if same is not None and same[0].startswith(OPT_OUT) else same
+
+
+def asked_together(questions: Iterable[PendingQuestion]) -> dict[str, list[PendingQuestion]]:
+    """For the owner's listings: by the id of each question :func:`asks_the_same` knows, all
+    those listed as one with it. The first of them is the one that is listed."""
+    groups: dict[tuple[bool, tuple[str, ...]], list[PendingQuestion]] = {}
+    texts: dict[int, set[str]] = {}  # of the group that is being filled, by its identity
+    size: dict[int, int] = {}
+    found: dict[str, list[PendingQuestion]] = {}
+    for pq in questions:
+        same = asks_the_same(pq)
+        if same is None:
+            continue
+        key = (pq.answered, same)
+        group = groups.setdefault(key, [])
+        text = note_text(pq.observation)
+        more = 0 if text in texts.get(id(group), ()) else len(text)
+        if group and size[id(group)] + more > JOINED_NOTES_CHARS:
+            group, more = [], len(text)
+            groups[key] = group
+        texts.setdefault(id(group), set()).add(text)
+        size[id(group)] = size.get(id(group), 0) + more
+        group.append(pq)
+        found[pq.id] = group
+    return found
+
+
+def different_notes(group: Iterable[PendingQuestion]) -> list[str]:
+    """The notes the questions of *group* keep, each text once."""
+    return list(dict.fromkeys(note_text(pq.observation) for pq in group))
+
+
+def question_for_all(group: list[PendingQuestion]) -> str:
+    """The question of *group* as it is listed: it says so when any of the notes has other text."""
+    question = group[0].question
+    if OTHER_TEXT in question or not any(OTHER_TEXT in pq.question for pq in group):
+        return question
+    return f"{question} {OTHER_TEXT}."
+
+
 def list_unanswered(
     pending_path: Path,
     *,
     offset: int = 0,
     limit: int | None = None,
     shows: Callable[[PendingQuestion], bool] | None = None,
+    joined: bool = False,
 ) -> list[dict]:
     """Return unanswered pending questions as dicts suitable for MCP output.
+
+    With *joined* several notes that ask the same are one item, whose ``asked_by_notes``
+    says how many and whose ``notes`` has each different text (:func:`asked_together`).
 
     *shows* leaves out each question it answers false for, before the slice; ``None``
     (every caller but the server) lists them all.
@@ -1586,12 +1669,18 @@ def list_unanswered(
     an empty page. Ordering is the file's block order, which is stable for a
     static backing file — consecutive pages neither duplicate nor skip items.
     """
+    waiting = [
+        pq
+        for pq in parse_pending_questions(pending_path)
+        if not pq.answered and (shows is None or shows(pq))
+    ]
+    together = asked_together(waiting) if joined else {}
     items = [
         {
             "id": pq.id,
             "entity": pq.entity,
             "source": pq.source,
-            "question": pq.question,
+            "question": question_for_all(together.get(pq.id, [pq])),
             "conflict_type": pq.conflict_type,
             "description": pq.description,
             "created_at": pq.created_at,
@@ -1607,9 +1696,14 @@ def list_unanswered(
                 if pq.previous_answer and not pq.conflict_type.startswith("privacy-")
                 else {}
             ),
+            **(
+                {"asked_by_notes": len(group), "notes": different_notes(group)}
+                if len(group := together.get(pq.id, [pq])) > 1
+                else {}
+            ),
         }
-        for pq in parse_pending_questions(pending_path)
-        if not pq.answered and (shows is None or shows(pq))
+        for pq in waiting
+        if together.get(pq.id, [pq])[0] is pq
     ]
 
     return paginate(items, offset=offset, limit=limit)["items"]
@@ -1707,6 +1801,19 @@ def _entity_words(entity: str) -> str:
     entity containing a literal `"` or `\\` round-trips through the header grammar
     (:data:`_HEADER_RE`) instead of corrupting it."""
     return one_line(entity).replace("\\", "\\\\").replace('"', '\\"')
+
+
+#: The source of a question somebody raised with ``raise_decision``.
+AGENT_RAISED = "agent-raised"
+
+
+def engine_text(pq: PendingQuestion) -> str:
+    """The description of *pq* where the engine wrote it, else ``""``.
+
+    An id in it leads to another item. In the text of whoever called ``raise_decision`` it
+    leads nowhere.
+    """
+    return "" if pq.source == AGENT_RAISED else pq.description or ""
 
 
 def raise_pending_question(
@@ -1897,7 +2004,7 @@ def raise_pending_question(
     else:
         default_entity = "(agent-raised decision)"
     ent = entity.strip() or default_entity
-    ref = source.strip() or "agent-raised"
+    ref = source.strip() or AGENT_RAISED
     header = f'## [{created_at}] Entity: "{_entity_words(ent)}" (from {one_line(ref)})'
 
     for _attempt in range(RMW_ATTEMPTS):
@@ -2044,8 +2151,12 @@ def resolve_by_id(
     answered_at: str | None = None,
     agent: str = "",
     unidentified: bool = False,
+    for_all_shown: bool = False,
 ) -> dict:
-    """Locate a block by id, flip ``[ ]`` -> ``[x]``, append the answer body.
+    """Locate a block by id, flip ``[ ]`` -> ``[x]``, append the answer body. The open ones
+    with an equal note (:func:`says_the_same`) get the answer too. With *for_all_shown*, for
+    an answer that names what its author was shown, all that were listed with it do
+    (:func:`asked_together`).
 
     *agent* is the id of the agent answering, when one is (athenaeum#4194);
     the block then records it. *unidentified* records an answerer that said it
@@ -2063,6 +2174,8 @@ def resolve_by_id(
     - ``message`` (str): human-readable status / failure text.
     - ``resolved_block`` (str | None): the rewritten block on success;
       ``None`` otherwise.
+    - ``not_taken_up`` (list, on success): the ids of the answered questions whose note has
+      text the answer does not take up (:data:`athenaeum.note_rights.OTHER_TEXT`).
 
     (The legacy ``block`` / ``error`` aliases this dict used to carry for
     ``resolved_block`` / ``message``-on-failure were removed in
@@ -2091,9 +2204,17 @@ def resolve_by_id(
 
         new_block_text: str | None = None
         rewritten_blocks: list[str] = []
+        parsed = [parse_block(block, block_index=n) for n, block in enumerate(blocks, start=1)]
+        open_ones = [pq for pq in parsed if pq is not None and not pq.answered]
+        group = asked_together(open_ones).get(question_id, [])
+        same = next((says_the_same(pq) for pq in group if pq.id == question_id), None)
+        alike = {
+            pq.id
+            for pq in (group if for_all_shown else open_ones)
+            if same is not None and (for_all_shown or says_the_same(pq) == same)
+        }
 
-        for block_index, block_text in enumerate(blocks, start=1):
-            pq = parse_block(block_text, block_index=block_index)
+        for block_text, pq in zip(blocks, parsed, strict=True):
             if pq is None:
                 rewritten_blocks.append(block_text)
                 continue
@@ -2102,6 +2223,17 @@ def resolve_by_id(
             # carries the synthesized ``- [ ]`` line, so the repair persists in
             # the rewritten file. For normal blocks the two are identical.
             if pq.id != question_id:
+                if not pq.answered and pq.id in alike:
+                    rewritten_blocks.append(
+                        _rewrite_block_as_answered(
+                            pq.raw_block,
+                            answer,
+                            answered_at=answered_at,
+                            agent=agent,
+                            unidentified=unidentified,
+                        )
+                    )
+                    continue
                 rewritten_blocks.append(pq.raw_block)
                 continue
             if pq.answered:
@@ -2147,6 +2279,11 @@ def resolve_by_id(
             "error_code": None,
             "message": "ok",
             "resolved_block": new_block_text,
+            "not_taken_up": [
+                pq.id
+                for pq in open_ones
+                if pq.id in {question_id, *alike} and OTHER_TEXT in pq.question
+            ],
         }
     raise storage.ConflictError(f"{pending_path} kept changing; the answer was not recorded")
 

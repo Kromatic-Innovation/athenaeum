@@ -51,6 +51,10 @@ class ValueKey:
         text = b"exact\0" + value.encode("utf-8")
         return hmac.new(self._secret, text, hashlib.sha256).hexdigest()
 
+    def page_id(self, *about: object) -> str:
+        """The repeatable id of a page made from *about*, such as a uid that was flagged."""
+        return self.exact("\0".join(["page", *map(str, about)]))[:16]
+
     def seal(self, text: str) -> str:
         """A seal only who has the key can make for *text*. It is another function than the
         hashes above: those of values a note brings are written down for everybody to read."""

@@ -31,6 +31,7 @@ Layering: tier 6 (routines).
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -38,7 +39,7 @@ import re
 import secrets
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -47,6 +48,7 @@ from typing import TYPE_CHECKING, Any, cast
 from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
 from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
+from athenaeum.note_rights import ALL_RIGHTS, NoteRights
 from athenaeum.pii_attribution import AttributionContext
 from athenaeum.privacy_rules import (
     CLEAR,
@@ -83,6 +85,7 @@ from athenaeum.storage import (
     WAITING,
     WHOLE_FIELD,
     AccessDenied,
+    BackendKeyError,
     Cards,
     Checked,
     Clears,
@@ -104,10 +107,14 @@ from athenaeum.storage import (
     own_field,
     page_links,
     placement_for,
+    pointers_in,
     read_clears,
+    read_file,
     recent_holds,
     reconcile_allowlist,
     rule_revision,
+    stored_allowlist,
+    withheld_marker,
 )
 
 if TYPE_CHECKING:
@@ -122,10 +129,13 @@ __all__ = [
     "PRIVACY_DECIDE_SYSTEM",
     "Settled",
     "UndecidedText",
+    "Opened",
+    "Standing",
     "Withheld",
     "decide_again",
     "decide_values",
     "deciding",
+    "masked_text",
     "held_memory",
     "parse_decision",
     "remember_held",
@@ -230,6 +240,8 @@ class Settled:
     outcomes: tuple[Outcome, ...] = ()
     cleared: frozenset[str] = frozenset()
     undecided: tuple[tuple[int, int, str], ...] | None = None
+    #: Whether a value a setting stores nowhere was cut out: no pointer shows where.
+    discarded: bool = False
 
 
 @dataclass
@@ -995,6 +1007,10 @@ class _Page:
     key: ValueKey
     #: ``None``: the ledger or the key cannot be used, so no decision is taken from or to it.
     clears: Clears | None
+    #: Whether the text goes on the page, so that its pointers are carried by it.
+    on_page: bool = True
+    #: See :attr:`athenaeum.storage.cards.Cards.list_later`.
+    list_later: bool = False
     _cards: dict[tuple[str, str], Cards] = field(default_factory=dict)
 
     @property
@@ -1005,6 +1021,9 @@ class _Page:
     def cards(self, item: Flagged) -> Cards:
         """The cards of the rule of *item* in the place its field has; one object for each."""
         rule = self.rules[item.rule]
+        slot = (rule.name, f"field {rule.field_of(item.detector)}")
+        if slot in self._cards:
+            return self._cards[slot]
         decider = _DECIDER.get()
         cards = Cards(
             self.store,
@@ -1014,7 +1033,53 @@ class _Page:
             field=rule.field_of(item.detector),
             warned=None if decider is None else decider.warned,
         )
-        return self._cards.setdefault((rule.name, cards.location), cards)
+        cards = self._cards.setdefault((rule.name, cards.location), cards)
+        cards.list_later = self.list_later
+        self._cards[slot] = cards
+        return cards
+
+    @functools.cached_property
+    def _text_now(self) -> str | None:
+        """The page as it is before this note; ``""`` for a new one, ``None`` when it cannot
+        be read."""
+        index = self.context.entity_index
+        path = None if index is None else index.get_by_uid(self.uid)
+        try:
+            if path is None:
+                stem = self.uid.removeprefix("name:")
+                if stem == self.uid:
+                    return None if index is None else ""
+                data = self.store.pages.read(f"{stem}.md", location=DEFAULT_ADAPTER_NAME)
+            else:
+                data = read_file(path)
+        except (OSError, BackendKeyError, local.LocalRefusal):
+            return None
+        return "" if data is None else data.decode("utf-8", "replace")
+
+    @functools.cached_property
+    def _withholds(self) -> bool:
+        """Whether a value is withheld on the page, whatever it is and whichever rule did it."""
+        text = self._text_now
+        return text is None or bool(pointers_in(text))
+
+    @functools.cached_property
+    def _in_clear(self) -> frozenset[str]:
+        """The keys of the flagged values that stand on the page."""
+        text = self._text_now or ""
+        rules = tuple(self.rules.values())
+        spans = flagged_spans(rules, text, self.page_type, self.context.config).spans
+        return frozenset(self.key.of(text[s.start : s.end]) for s in spans)
+
+    def may_stay(self, rule: str, value: str, *, allowlisted: bool) -> bool:
+        """Whether a recorded clear of *value*, or the allowlist, counts for this note.
+
+        It does for a writer who may read the value. For any other the result depends only on
+        what the page shows: the allowlist counts on a page where nothing is withheld, and
+        what the owner cleared counts where it stands on the page already.
+        """
+        if self.context.writer.may_read(rule):
+            return True
+        return not self._withholds if allowlisted else self.key.of(value) in self._in_clear
 
     def _gone(self, uid: str) -> bool:
         index = self.context.entity_index
@@ -1046,6 +1111,85 @@ class _Page:
             return STATE_UNSURE
         whole = gone and len(gone) == len(card.pages) and card.state == STATE_MATCHED
         return STATE_MATCHED if whole else None
+
+
+class Opened:
+    """What one pass over many texts reads once: the decisions about each page, and the
+    cards. :meth:`flush` ends the pass."""
+
+    def __init__(self) -> None:
+        self.pages: dict[tuple[str, str | None], tuple[_Page, list[Any]]] = {}
+
+    def page(
+        self, context: AttributionContext, *, uid: str, page_type: str | None
+    ) -> tuple[_Page, list[Any]]:
+        slot = (uid, page_type)
+        if slot not in self.pages:
+            page, patterns = _open_page(
+                context, uid=uid, page_type=page_type, name=None, source_ref=""
+            )
+            page.list_later = True
+            for other, _ in self.pages.values():
+                page._cards = other._cards
+                break
+            self.pages[slot] = page, patterns
+        return self.pages[slot]
+
+    def flush(self) -> None:
+        for page, _ in self.pages.values():
+            for cards in page._cards.values():
+                cards.flush()
+            return  # they share their cards
+
+
+class Standing:
+    """The recorded decisions of a store, read once: for counting and showing, not writing."""
+
+    def __init__(self, context: AttributionContext) -> None:
+        self._key = open_value_key(lambda: context.value_key_secret)
+        self._clears: Clears | None = None
+        self._context = context
+        if context.store is None:
+            return
+        with suppress(ClearsUnreadable):
+            self._clears = read_clears(
+                context.store, location=context.location, key=self._key
+            )
+        self._revs = {rule.name: rule_revision(rule) for rule in active_rules(context.config)}
+
+    @functools.cached_property
+    def _entries(self) -> Sequence[pii.PiiAllowlistEntry]:
+        """The allowlist, read only when it is asked about: a place for pages has none. When it
+        cannot be read, nothing counts as allowed."""
+        if self._context.store is None:
+            return ()
+        try:
+            return stored_allowlist(self._context.store, location=self._context.location)[0]
+        except ClearsUnreadable as exc:
+            log.warning("privacy: %s", exc)
+            return ()
+
+    def clears_of(self, uid: str, items: Sequence[Flagged]) -> dict[str, str]:
+        """The items with a recorded clear. An allowlist row is left out: only
+        :func:`_open_page` checks that the entry it stands for still exists."""
+        out: dict[str, str] = {}
+        if self._key is None or self._clears is None:
+            return out
+        for item in items:
+            row = self._clears.standing(
+                uid, item.rule, self._key.of(item.value), self._revs[item.rule]
+            )
+            if row is not None and row.by != BY_ALLOWLIST:
+                out[item.id] = CLEAR
+        return out
+
+    def of(self, uid: str, items: Sequence[Flagged]) -> dict[str, str]:
+        """The items that may be shown: a recorded clear, or in the allowlist now."""
+        out = self.clears_of(uid, items)
+        for item in items:
+            if pii.allowlist_matches(item.value, self._entries):
+                out[item.id] = CLEAR
+        return out
 
 
 def _could_not_read() -> None:
@@ -1104,27 +1248,8 @@ def _open_page(
 def _standing_clears(
     context: AttributionContext, uid: str, items: Sequence[Flagged]
 ) -> dict[str, str]:
-    """The items with a recorded clear, for a caller outside :func:`deciding`.
-
-    Reads only. An allowlist row is left out: only :func:`_open_page` checks that the
-    entry it stands for still exists.
-    """
-    key = open_value_key(lambda: context.value_key_secret)
-    if key is None or context.store is None:
-        return {}
-    try:
-        clears = read_clears(context.store, location=context.location, key=key)
-    except ClearsUnreadable:
-        return {}
-    revs = {rule.name: rule_revision(rule) for rule in active_rules(context.config)}
-    found = {
-        i.id: clears.standing(uid, i.rule, key.of(i.value), revs[i.rule]) for i in items
-    }
-    return {
-        i: CLEAR
-        for i, row in found.items()
-        if row is not None and row.by != BY_ALLOWLIST
-    }
+    """The items with a recorded clear, for a caller outside :func:`deciding`. Reads only."""
+    return Standing(context).clears_of(uid, items) if context.store is not None else {}
 
 
 def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
@@ -1145,19 +1270,24 @@ def _recorded(page: _Page, items: Sequence[Flagged]) -> dict[str, str]:
             if page.clears.kept_private(*slot):
                 out[item.id] = MATCH
                 continue
-        if standing is not None:
+        if standing is not None and page.may_stay(
+            item.rule, item.value, allowlisted=standing.by == BY_ALLOWLIST
+        ):
             out[item.id] = CLEAR
             continue
-        status = page.held(item)
+        # For a writer who may not read the value, the note itself is judged.
+        status = page.held(item) if page.context.writer.may_read(item.rule) else None
         if status is not None and not status.startswith(WAITING):
             out[item.id] = MATCH if status == STATE_MATCHED else UNSURE
     return out
 
 
-def _listed(page: _Page, value: str, patterns: list[Any]) -> bool:
+def _listed(page: _Page, rule: str, value: str, patterns: list[Any]) -> bool:
     """Whether an entry of the allowlist that names no one value clears *value*. One that
     names it is a row of the ledger (:func:`_open_page`)."""
-    return pii.allowlist_matches(value, patterns)
+    return pii.allowlist_matches(value, patterns) and page.may_stay(
+        rule, value, allowlisted=True
+    )
 
 
 def _may_stay(page: _Page, rule: str, value: str, patterns: list[Any]) -> bool:
@@ -1168,7 +1298,11 @@ def _may_stay(page: _Page, rule: str, value: str, patterns: list[Any]) -> bool:
     if page.clears.kept_private(*slot):
         return False
     standing = page.clears.standing(*slot, rule_revision(page.rules[rule]))
-    return standing is not None or _listed(page, value, patterns)
+    if standing is not None and page.may_stay(
+        rule, value, allowlisted=standing.by == BY_ALLOWLIST
+    ):
+        return True
+    return _listed(page, rule, value, patterns)
 
 
 def _decide(
@@ -1192,7 +1326,7 @@ def _decide(
         slot = (page.uid, item.rule, page.key.of(item.value))
         if decided.get(item.id) == CLEAR or page.clears.kept_private(*slot):
             continue
-        if _listed(page, item.value, patterns):
+        if _listed(page, item.rule, item.value, patterns):
             decided[item.id] = CLEAR  # a pattern has no one value a row could name
     # What one rule matched is off the page, whatever another rule would say of it.
     matched = {i.norm for i in items if decided.get(i.id) == MATCH}
@@ -1293,7 +1427,9 @@ def _file_contact(page: _Page, item: Flagged, name: str) -> HeldIn | None:
                 target_name=page.name,
                 writer=pii_attribution.WRITER_PROSE_COMPILE,
                 source_ref=page.source_ref,
-                shadow=not pii_attribution.should_enforce_verdict(verdict, context),
+                # The owner sees it on the card; a note from elsewhere raises no question.
+                shadow=not context.writer.may_read(item.rule)
+                or not pii_attribution.should_enforce_verdict(verdict, context),
                 cards=page.cards(item),
             )
         return None
@@ -1340,7 +1476,7 @@ def _withhold(page: _Page, item: Flagged, state: str, seems: str) -> str:
         held_in = _file_contact(page, item, name)
     card = cards.put(
         item.value,
-        page=page.uid,
+        page=page.uid if page.on_page else "",
         rule_field=(
             item.detector
             if own_field(item.detector) is not None
@@ -1455,6 +1591,9 @@ def settle_text(
     context: AttributionContext,
     need_answer: bool = False,
     fields: Mapping[tuple[int, int], str] | None = None,
+    on_page: bool = True,
+    keep_cleared: bool = True,
+    opened: Opened | None = None,
     only_private: bool = False,
 ) -> Settled:
     """Settle every value the privacy rules flag in *text*, the body of page *page*.
@@ -1470,6 +1609,10 @@ def settle_text(
     With *need_answer* nothing is withheld for want of one: the text is that of a page that
     is there already. With *only_private* only what is on record as private leaves it.
 
+    For text about the page that does not go on it (:mod:`athenaeum.queue_privacy`):
+    without *on_page* the page does not count as one that carries the pointers, and without
+    *keep_cleared* no value stays. *opened* keeps what was read for the next text.
+
     Raises:
         UndecidedText: a detector failed, or with *need_answer* not one of the values could be
             decided about now. Nothing is on the page yet; the note is retried.
@@ -1479,19 +1622,22 @@ def settle_text(
     decider = _DECIDER.get()
     rules = awake_rules(context.config)
     linked = page_links(context.store, context.config, text, location=context.location)
-    opened: list[tuple[_Page, list[Any]]] = []
+    this: list[tuple[_Page, list[Any]]] = []
 
     def this_page() -> tuple[_Page, list[Any]]:
-        if not opened:
-            opened.append(
-                _open_page(
+        if not this:
+            this.append(
+                opened.page(context, uid=page, page_type=page_type)
+                if opened is not None
+                else _open_page(
                     context, uid=page, page_type=page_type, name=page_name, source_ref=source_ref
                 )
             )
-        return opened[0]
+            this[0][0].on_page = on_page
+        return this[0]
 
     def may_stay(rule: str, value: str) -> bool:
-        if decider is None:
+        if decider is None or not keep_cleared:
             return False
         state, patterns = this_page()
         return _may_stay(state, rule, value, patterns)
@@ -1509,7 +1655,7 @@ def settle_text(
         groups = list(reading.groups(_standing_clears(context, page, items) if items else {}))
         _, aside = _divided((g for g in groups if g.field is not None), withhold=False)
         undecided = _rewritten(reading.text, {}, aside)[1]
-        return Settled(reading.text, (), _cleared(groups), undecided)
+        return Settled(reading.text, (), _cleared(groups), undecided, bool(reading.dropped))
     decided: dict[str, str] = {}
     seems: dict[str, str] = {}
     asked: frozenset[str] = frozenset()
@@ -1527,6 +1673,8 @@ def settle_text(
         )
         if need_answer and decided and all(d.startswith(WAITING) for d in decided.values()):
             raise UndecidedText("no value could be decided about")
+        if not keep_cleared:
+            decided = {i: d for i, d in decided.items() if d != CLEAR}
         if only_private:
             decided = {i.id: MATCH if decided.get(i.id) == MATCH else CLEAR for i in items}
     groups = list(reading.groups(decided))
@@ -1548,7 +1696,25 @@ def settle_text(
     if outcomes:
         counts = {d: sum(o.decision == d for o in outcomes) for d in (MATCH, CLEAR, UNSURE)}
         log.info("privacy: page %s: %s", page, ", ".join(f"{n} {d}" for d, n in counts.items()))
-    return Settled(settled, outcomes, _cleared(groups), undecided)
+    return Settled(settled, outcomes, _cleared(groups), undecided, bool(reading.dropped))
+
+
+def masked_text(
+    text: str, *, page: str, standing: Standing | None, config: dict[str, Any] | None
+) -> tuple[str, int]:
+    """*text* with a fixed marker for each value a rule flags and nobody cleared, and how many.
+
+    Reads only: no model is asked, no card or decision is written. Without *standing*
+    nothing is looked up at all, and every flagged value is masked. A text a detector fails
+    on gives nothing but the marker.
+    """
+    reading = _Reading(awake_rules(config), text, None, config)
+    if reading.failed:
+        return withheld_marker("privacy"), 1
+    decided = standing.of(page, reading.items) if standing and reading.items else {}
+    withheld, _ = _divided(reading.groups(decided))
+    stand_ins = {place: withheld_marker(item.rule) for place, (item, _) in withheld.items()}
+    return _rewritten(reading.text, stand_ins, {})[0], len(withheld) + len(reading.dropped)
 
 
 def _cleared(groups: Iterable[_Group]) -> frozenset[str]:
@@ -1567,6 +1733,7 @@ def settle_parts(
     entity_index: EntityIndex | None = None,
     context: Callable[[], AttributionContext] | None = None,
     fields: Mapping[int, str] | None = None,
+    writer: NoteRights = ALL_RIGHTS,
     only_private: bool = False,
 ) -> list[str]:
     """Settle the texts a writer other than the tier-3 merge puts on page *page*.
@@ -1575,7 +1742,7 @@ def settle_parts(
     most one call. Outside :func:`deciding` the parts come back as they are. *context* gives the
     attribution context when the caller has one for many pages. *fields* names those of
     *parts*, by their number, that are the value of a frontmatter field, as a card does
-    (:func:`~athenaeum.storage.own_field`).
+    (:func:`~athenaeum.storage.own_field`). *writer* is what the writer of the note may read.
 
     Raises:
         UndecidedText: as :func:`settle_text`; nothing may be written.
@@ -1602,7 +1769,7 @@ def settle_parts(
         page_type=page_type,
         page_name=page_name,
         source_ref=source_ref,
-        context=built,
+        context=built if writer is ALL_RIGHTS else replace(built, writer=writer),
         fields=whole,
         only_private=only_private,
     ).text.split(mark)

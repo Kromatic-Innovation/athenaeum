@@ -105,6 +105,7 @@ from athenaeum.calibration import (
 )
 from athenaeum.context import estimate_tokens
 from athenaeum.merge_drop_guard import ACCEPT_LOSS_VERDICT
+from athenaeum.note_rights import OPT_OUT
 
 # ---------------------------------------------------------------------------
 # Reversibility classes
@@ -331,13 +332,34 @@ def privacy_rule_of(source: str) -> str:
 def asks_about_values_of(text: str, uid: str) -> bool:
     """Whether *text*, of a question or a queue, has a question about withheld values that
     names the page *uid*, in its heading or in what it says: the page the values were on, or
-    one they are on by now (:mod:`athenaeum.privacy_questions`)."""
+    one they are on by now (:mod:`athenaeum.privacy_questions`). A question whose a contact
+    value is (:mod:`athenaeum.pii_attribution`) is one too."""
     page = re.compile(rf"(?<![\w-]){re.escape(uid)}(?![\w-])")
     return bool(uid) and any(
         page.search(one) is not None
         for one in re.split(r"(?m)^(?=## )", text)
-        if re.match(r'## [^\n]*Entity: "withheld [a-z]+, ', one)
+        if re.match(r'## [^\n]*(Entity: "withheld [a-z]+, |\(from attribution-suspect:)', one)
     )
+
+
+#: The names in a question about the address of a sender, of the pages its note made
+#: (:func:`athenaeum.tier0_marks.record_correspondent_contact`), and in one about a long note
+#: (:func:`athenaeum.tiers.left_out_escalations`).
+_PAGES_MADE = re.compile(
+    r"\(created: (.*?)\); the address|created \d+ person pages \((.*?)\); cannot|"
+    r"person page this file created \([\'\"](.*?)[\'\"]\)|"
+    r"in more places than a merge is given: (.*?)\. Each got|"
+    r"written to the pages of: (.*?)\. (?:A long note|A note is|The note was|Answering)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def names_asked_about(text: str) -> list[str]:
+    """The names that the questions in *text* are about: the one in each heading, and the lists
+    that a question about a sender or a long note gives. One of these can hold several names."""
+    heads = re.findall(r'(?m)^## \[[^\]\n]*\] (?:Entity|Merge): "(.*)"', text, re.IGNORECASE)
+    lists = [next(filter(None, found), "") for found in _PAGES_MADE.findall(text)]
+    return [name.replace('\\"', '"').strip() for name in (*heads, *lists)]
 
 
 def read_privacy_verdict(conflict_type: str, answer: str) -> str | None:
@@ -1852,8 +1874,26 @@ def template_presentation(
     }
 
 
-#: Stands for a part of a recommendation that was stored cut short. Where the cut is
-#: depends on the length of a value before it.
+def with_fixed_wording(item: dict[str, Any], known: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The stored presentation *known* of *item*, ``None`` without one, in this engine's words.
+
+    The file is synced, so what it says of an option is not taken from it: the context, the
+    options and what each of them does are made from the item again. Only the recommendation
+    is kept, when it names an option the item has.
+    """
+    if known is None:
+        return None
+    framed_by = known.get("framed_by")
+    framed_at = framed_by.get("framed_at") if isinstance(framed_by, dict) else None
+    made = template_presentation(item, framed_at=str(framed_at or item.get("created_at") or ""))
+    recommendation = known.get("recommendation")
+    values = [option["value"] for option in made["options"]]
+    if isinstance(recommendation, dict) and values and recommendation.get("value") not in values:
+        recommendation = None
+    return {**made, "recommendation": recommendation}
+
+
+#: Stands for a part of a recommendation that was stored cut short.
 _CUT_PART = "(cut short; the whole text is on the computer that holds the knowledge folder)"
 
 
@@ -1864,9 +1904,8 @@ def shown_presentation(
 ) -> dict[str, Any] | None:
     """The stored presentation *known* as a remote caller is shown it, ``None`` without one.
 
-    *item* is what that caller is shown of the item. Its framing is made from it anew,
-    because the stored one was cut before a value in it was withheld. Only the
-    recommendation is kept.
+    *item* is what that caller is shown of the item. Its framing is made from it anew. Only
+    the recommendation is kept.
     """
     recommendation = (known or {}).get("recommendation")
     if known is None or not isinstance(recommendation, dict):
@@ -1917,8 +1956,23 @@ def fingerprint_for(item: dict[str, Any], presentation: dict[str, Any], state_di
     )
 
 
-def priority_for(item: dict[str, Any], *, routing: str, today: Any = None) -> dict[str, Any]:
+def is_opt_out(item: dict[str, Any]) -> bool:
+    """Whether the engine asks about a request not to be emailed (:mod:`athenaeum.note_rights`)."""
+    payload = item.get("payload")
+    return (
+        isinstance(payload, dict)
+        and payload.get("conflict_type") == "classification_failed"
+        and str(payload.get("question") or "").startswith(OPT_OUT)
+    )
+
+
+def priority_for(
+    item: dict[str, Any], *, routing: str, today: Any = None, urgent: bool = True
+) -> dict[str, Any]:
     """``{score, reasons}`` -- an input to digest ordering, in ``[0, 1]``.
+
+    A request not to be emailed has the highest score, unless the caller passes *urgent*
+    false: a digest puts one of several first.
 
     Deterministic arithmetic over signals the item already carries: routing
     (authority outranks competence), reversibility, and age.
@@ -1947,6 +2001,9 @@ def priority_for(item: dict[str, Any], *, routing: str, today: Any = None) -> di
     if age is not None and age > 0:
         score += min(age, 30) / 30 * 0.3
         reasons.append(f"waiting {age} day(s)")
+    if urgent and is_opt_out(item):
+        score = 1.0
+        reasons.insert(0, "somebody asks not to be emailed")
     if answerable_as(decision_type) is None:
         reasons.append("no applier yet; cannot be answered through the seam")
     return {"score": round(min(score, 1.0), 3), "reasons": reasons}

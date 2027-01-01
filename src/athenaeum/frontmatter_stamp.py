@@ -22,7 +22,7 @@ from athenaeum.frontmatter_edit import (
     apply_frontmatter_scalars,
     witnessed_source_fields,
 )
-from athenaeum.models import _FM_RE, has_unreadable_frontmatter, parse_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, match_frontmatter, parse_frontmatter
 from athenaeum.storage import RunLock, local
 
 log = logging.getLogger(__name__)
@@ -163,7 +163,7 @@ def persist_witnessed_source(
         return False
 
     def plan(text: str) -> str | None:
-        match = _FM_RE.match(text)
+        match = match_frontmatter(text)
         if match is None or has_unreadable_frontmatter(text):
             return None
         meta, _body = parse_frontmatter(text)

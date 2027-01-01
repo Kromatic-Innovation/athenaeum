@@ -313,7 +313,6 @@ UNREADABLE = {
     "yaml": f"---\nuid: {JOE}\nname: [Joe\n---\n\nKeep this.\n",
     "text": "Keep this.\n",
     "no-end": f"---\nuid: {JOE}\n\nKeep this.\n",
-    "mark": f"\ufeff---\nuid: {JOE}\n---\n\nKeep this.\n",
 }
 
 
@@ -336,6 +335,24 @@ def test_a_record_that_cannot_be_read_as_fields_is_left_alone(root: Path, text: 
         fold_absorbed_contact_records(place, [(JOE, PERSON_UID)])
     assert {named.read_text(encoding="utf-8"), own.read_text(encoding="utf-8")} == {text}
     assert records(root)[PERSON_UID] == [VALUE]
+
+
+@pytest.mark.parametrize("before", ["", "\ufeff", "\n"], ids=["plain", "mark", "blank"])
+def test_a_record_is_read_whatever_invisible_stands_before_its_fields(
+    root: Path, before: str
+) -> None:
+    from athenaeum.contact_record_fold import fold_absorbed_contact_records
+
+    (root / "vault").mkdir(exist_ok=True)
+    named = pii.default_bounce_record_path(root / "vault", VALUE)
+    named.write_text(f"{before}---\nuid: {JOE}\n---\n", encoding="utf-8")
+    with opened(root) as store:
+        place = build_attribution_context(store, load_config(root)).contacts_place
+        mark = {"diagnostic": "550", "observed_at": "2024-01-02", "source": "a note"}
+        pii.mark_bounced(place, SAME_NAME, **mark)
+        assert pii.read_surface_record(root / "vault", JOE)[1]["uid"] == JOE
+        fold_absorbed_contact_records(place, [(JOE, PERSON_UID)])
+    assert not named.exists() and JOE not in records(root)
 
 
 @pytest.mark.parametrize("field", ["phones", "alt_emails"])

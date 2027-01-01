@@ -71,15 +71,14 @@ an earlier release left in the store's ``quarantine`` namespace
 (``wiki/_quarantine/drop-quarantine/...``) is still read by the restore, as a read-only
 fallback: nothing writes there any more, and an upgrade never deletes it.
 
-Layering: L3 (service). Imports :mod:`athenaeum.pii` (L3, the excerpt-masking
-detectors), at this module's own tier; every byte goes through the store facade
+Layering: tier 6 (routines). Imports :mod:`athenaeum.pii` (the excerpt-masking
+detectors) and :mod:`athenaeum.queue_privacy`; every byte goes through the store facade
 the caller passes. Imported by :mod:`athenaeum.librarian` (L4) and
 :mod:`athenaeum._cmd_drops` (L5), both strictly above.
 """
 
 from __future__ import annotations
 
-import functools
 import json
 import logging
 import uuid
@@ -93,13 +92,14 @@ from athenaeum.clock import now_iso
 from athenaeum.contact_patterns import (
     find_inline_emails,
 )
-from athenaeum.page_labels import QUESTION_PREFIX, WITHHELD, labels_of, split_note_card
+from athenaeum.page_labels import QUESTION_PREFIX, STRICTER_NOTE, WITHHELD, split_note_card
 from athenaeum.pii import (
-    allowlist_matches,
     find_inline_phones,
     is_service_address,
     mask_contact_address,
 )
+from athenaeum.queue_privacy import QueuePrivacy, cut_text
+from athenaeum.storage import withheld_marker
 
 log = logging.getLogger(__name__)
 
@@ -220,9 +220,11 @@ def safe_excerpt(
     matching every other consumer of this detector pair. Whitespace-
     stripped before (NOT after) the length cap, so the cap is an honest
     character count of visible content.
+
+    *withhold* is the step for queue text (:class:`athenaeum.queue_privacy.QueuePrivacy`); a
+    value it leaves is masked as above. The text is not cut inside a value or a pointer.
     """
-    text = (content or "").strip()
-    # The privacy rules' step first; a value it leaves is masked as above.
+    text = cut_text((content or "").strip(), 8 * max_chars)
     if withhold is not None:
         text = withhold(text)
     for email in find_inline_emails(text):
@@ -231,53 +233,16 @@ def safe_excerpt(
         text = text.replace(email, mask_contact_address(email))
     for phone in find_inline_phones(text):
         text = text.replace(phone, mask_contact_address(phone))
-    if len(text) > max_chars:
-        text = text[:max_chars]
-    return text
-
-
-def _without_flagged(store: Any, text: str) -> str:
-    """*text* with a fixed marker for each value a privacy rule flags and nobody cleared.
-
-    A row is about no page, so only the allowlist clears a value. Reads only.
-    """
-    from athenaeum import storage
-    from athenaeum.privacy_rules import awake_rules
-
-    config = storage.root_config(store)
-    found = storage.flagged_spans(awake_rules(config), text, None, config)
-    if found.failed:
-        return storage.withheld_marker("privacy")
-    if not found.spans:
-        return text
-    try:
-        entries = storage.stored_allowlist(store)[0]
-    except storage.ClearsUnreadable as exc:
-        log.warning("privacy: %s", exc)
-        entries = []  # nothing counts as allowed, so more is withheld
-    held: list[tuple[int, int, str]] = []
-    for span in sorted(found.spans, key=lambda s: (s.start, -s.end)):
-        value = text[span.start : span.end]
-        if is_service_address(value) or allowlist_matches(value, entries):
-            continue
-        if held and span.start < held[-1][1]:
-            held[-1] = (held[-1][0], max(held[-1][1], span.end), held[-1][2])
-        else:
-            held.append((span.start, span.end, span.rule or "contact-details"))
-    for start, end, rule in reversed(held):
-        text = text[:start] + storage.withheld_marker(rule) + text[end:]
-    return text
+    return cut_text(text, max_chars)
 
 
 def _withheld(store: Any, shorten: Callable[..., str], text: str) -> str:
-    """*text* of a row, shortened. A log row stops no run: when its values cannot be told,
-    the row says so and holds no text."""
+    """*text* of a row, shortened. A log row stops no run: when its values cannot be put
+    away, the row says so and holds no text."""
     try:
-        return shorten(text, withhold=functools.partial(_without_flagged, store))
+        return shorten(text, withhold=QueuePrivacy(store, None).text)
     except Exception as exc:  # noqa: BLE001 -- the text is left out, whatever failed
         log.warning("drops: text was left out (%s)", type(exc).__name__)
-        from athenaeum.storage import withheld_marker
-
         return withheld_marker("privacy")
 
 
@@ -304,6 +269,8 @@ def record_drop(
     writer in this codebase: the resolve_*_enabled check lives at the call
     site, not duplicated into every writer).
     """
+    from athenaeum.storage import note_is_private
+
     if stage not in DROP_STAGES:
         raise ValueError(f"stage={stage!r} not in {DROP_STAGES}")
     record = DropRecord(
@@ -312,7 +279,11 @@ def record_drop(
         raw_ref=raw_ref,
         stage=stage,
         reason=_withheld(store, lambda t, withhold: withhold(t), reason) if reason else reason,
-        excerpt=_withheld(store, safe_excerpt, content),
+        excerpt=(
+            "(withheld: the note's type is kept in a private place)"
+            if note_is_private(store, raw_ref, content)
+            else _withheld(store, safe_excerpt, content)
+        ),
     )
     line = json.dumps(record.to_dict(), sort_keys=True)
     store.ledgers.append(DROP_LEDGER_FILENAME, (line + "\n").encode("utf-8"), whole_lines=True)
@@ -423,11 +394,10 @@ def _card_of(store: Any, listed: str) -> tuple[str, str] | None:
     ``None`` when this caller cannot read it."""
     from athenaeum import storage
 
-    labels = labels_of(storage.root_config(store))
-    if labels is None:
-        return None
     pointer = storage.note_pointer(listed.removeprefix(QUESTION_PREFIX))
-    value = store.vault.note_cards([pointer], labels.store).get(pointer)
+    value = None
+    for location in storage.read_locations(STRICTER_NOTE, storage.root_config(store)):
+        value = value or store.vault.note_cards([pointer], location).get(pointer)
     if value is None:
         return None
     # The store marks a value it reveals with one invisible character, which is not the note's.

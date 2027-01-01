@@ -7,7 +7,8 @@ turn off a rule that keeps something private: a run, every write of a store and 
 commit ask here and stop.
 
 Layering: tier 3, storage group. Imports no storage module but
-:mod:`athenaeum.storage.local`, so :mod:`athenaeum.storage.backends.git` can import it.
+:mod:`athenaeum.storage.local` and :mod:`athenaeum.storage.rule_files`, so
+:mod:`athenaeum.storage.backends.git` can import it.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from athenaeum.config_core import (
 )
 from athenaeum.storage import local
 from athenaeum.storage.backends.gitexec import GitCommandError, run_git
+from athenaeum.storage.rule_files import back_again, lost_rules, recorded_names, rules_stamp
 
 __all__ = [
     "config_file_problem",
@@ -46,13 +48,15 @@ __all__ = [
 _LOG = logging.getLogger(__name__)
 
 #: The last answer of :func:`config_file_problem` for a root whose file could be read, and
-#: the file it was about.
-_PROBLEMS: dict[str, tuple[tuple[int, ...], str | None]] = {}
+#: the state of that file and of the rule files.
+_PROBLEMS: dict[str, tuple[Any, str | None]] = {}
 
 
 
 #: The sections that mark a store as one that had settings of its own.
 _MARKING = ("storage", "privacy", "access")
+#: ``privacy.rules`` with a rule in it, which marks apart from its section.
+_RULES = "privacy.rules"
 #: What athenaeum writes into ``storage:`` by itself.
 _WRITTEN_BY_ATHENAEUM = frozenset({"history", "intake_roots"})
 
@@ -65,7 +69,7 @@ _COMMITTED: dict[str, tuple[tuple[int, int], _History]] = {}
 #: from such a read is kept.
 _UNREAD: set[str] = set()
 #: The settings file of a root that :func:`note_settings` has already dealt with.
-_NOTED: dict[str, tuple[int, ...]] = {}
+_NOTED: dict[str, Any] = {}
 
 _UNRECORDED: ContextVar[bool] = ContextVar("athenaeum_no_settings_record", default=False)
 
@@ -83,6 +87,9 @@ def _marked(settings: dict[str, Any]) -> frozenset[str]:
             if name != "storage" or key not in _WRITTEN_BY_ATHENAEUM
         ):
             names.add(name)
+    privacy = settings.get("privacy")
+    if isinstance(privacy, dict) and privacy.get("rules"):
+        names.add(_RULES)
     return frozenset(names)
 
 
@@ -115,7 +122,7 @@ def _read_history(root: Path | str) -> _History:
             newest = newest or (commit if names else None)
             for name in names:
                 by_section.setdefault(name, commit)
-            if len(by_section) == len(_MARKING):
+            if len(by_section) == len(_MARKING) + 1:  # and the rules
                 break
         if unread:
             _unread_history(root)
@@ -150,6 +157,9 @@ def _lost_settings(root: Path | str, text: str | None) -> str | None:
         if why is not None:
             return None
         bare = [name for name in _MARKING if name in settings and settings[name] is None]
+        privacy = settings.get("privacy")
+        if isinstance(privacy, dict) and privacy.get("rules", ()) is None:
+            bare.append(_RULES)
         # what a run of an older version leaves in an emptied file
         storage = settings.get("storage")
         keys = set(storage) if isinstance(storage, dict) else set()
@@ -177,11 +187,19 @@ def _lost_settings(root: Path | str, text: str | None) -> str | None:
         return None
     # both: a cut file that was committed still has its sections in the record, and a
     # store without a record has them in the older commits
+    recorded = recorded and frozenset(
+        name for name in recorded if not name.startswith(local.SETTINGS_RECORD_RULE)
+    )
+    if commit is None and not recorded:
+        return None  # a record of rule files alone: this file held nothing
     had = set(by_section) | (recorded or set())
     lost = [name for name in bare if name in had]
     if bare and not lost and not left_over and set(settings) - set(bare):
         return None  # an empty section that never had content, beside real settings
-    if lost:
+    if lost == [_RULES]:
+        what = "its `rules:` under `privacy:` is there and empty, as in a file that was cut short"
+        other = "write `rules: []`"
+    elif lost:
         what = f"its `{lost[0]}:` is there and empty, as in a file that was cut short"
         other = f"replace the file with `{HARMLESS_SETTING}`"
     elif left_over:
@@ -198,6 +216,8 @@ def _lost_settings(root: Path | str, text: str | None) -> str | None:
         else f"Restore it with `git -C {shlex.quote(str(root))} checkout "
         f"{commit[:12]} -- athenaeum.yaml`"
     )
+    if lost == [_RULES]:
+        return f"{what}, and it held rules. {restore}, or {other} to go on without them"
     on_purpose = ""
     if lost and set(settings) - set(bare):  # else deleting it would leave an empty file
         on_purpose = f", or delete the line `{lost[0]}:` if you left it empty on purpose"
@@ -213,7 +233,11 @@ def read_settings(root: Path | str) -> tuple[str | None, str | None]:
     :func:`athenaeum.storage.local.read_config_checked`, and a store that had settings
     is not given the defaults for a file that lost them (athenaeum#4552)."""
     text, why = local.read_config_checked(root)
-    return text, why or _lost_settings(root, text)
+    why = why or _lost_settings(root, text)
+    if why is None:
+        settings = {} if text is None else settings_in_text(text)[0]
+        why = lost_rules(root, settings, _unread_history)
+    return text, why
 
 
 @contextmanager
@@ -227,15 +251,17 @@ def no_settings_record() -> Iterator[None]:
 
 
 def note_settings(root: Path | str) -> None:
-    """Record that the store at *root* has settings an empty file would lose. Called on
+    """Record that the store at *root* has settings, or rule files, it could lose. Called on
     the way to a write, so a dry run or a read-only command records nothing."""
     if _UNRECORDED.get():
         return
-    stamp = local.config_stamp(root)
+    files = rules_stamp(root)
+    stamp = None if files is None else (local.config_stamp(root), files)
     if stamp is not None and _NOTED.get(str(root)) == stamp and local.has_settings_record(root):
         return
     text = local.read_config_checked(root)[0]
     names = frozenset() if text is None else _marked(settings_in_text(text)[0])
+    names |= recorded_names(root, files or ())
     if not names:
         return
     try:
@@ -307,6 +333,10 @@ def settings_notes(root: Path | str) -> list[str]:
     ]
     if empty and _lost_settings(root, text) is not None:
         return []
+    empty += [
+        f"{path}: `{name}` is in `privacy.removed_rules` and the rule is there, so it applies"
+        for name in back_again(root, settings)
+    ]
     storage = settings.get("storage") or {}
     return empty + [
         f"{path}: `storage.{key}` is not read; did you mean `storage.{near[0]}`?"
@@ -326,7 +356,8 @@ def config_file_problem(root: Path | str) -> str | None:
     every write, so a file that has not changed is not parsed again. A file that could not
     be read is asked again each time: that can pass without the file changing.
     """
-    stamp = local.config_stamp(root)
+    file, rules = local.config_stamp(root), rules_stamp(root)
+    stamp = None if file is None or rules is None else (file, rules)
     known = _PROBLEMS.get(str(root))
     if stamp is not None and known is not None and known[0] == stamp:
         return known[1]

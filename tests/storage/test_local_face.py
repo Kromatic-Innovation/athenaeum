@@ -1114,7 +1114,7 @@ CATALOG = {
     "run_summary": ("run_summary.jsonl", False, "ledger"),
     "hook_degradation": ("hook_degradation.jsonl", True, "ledger"),
     "witness_hook_errors": ("witness_hook_errors.jsonl", True, "ledger"),
-    "pending_batches": ("pending_batches.json", False, "state"),
+    "pending_batches": ("pending_batches.json", True, "state"),
     "decision_notify_state": ("decision-notify-state.json", False, "state"),
     "push_failure_state": ("push_failure_state.json", True, "state"),
     "zero_yield_state": ("zero_yield_state.json", False, "state"),

@@ -42,7 +42,7 @@ from typing import Any
 
 from athenaeum import schema_migrations, storage
 from athenaeum.ledger_records import count_by_reason
-from athenaeum.models import _FM_RE, has_unreadable_frontmatter, parse_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, match_frontmatter, parse_frontmatter
 
 log = logging.getLogger(__name__)
 
@@ -215,7 +215,7 @@ def build_migrate_report(
             continue
         report.scanned += 1
 
-        match = _FM_RE.match(text)
+        match = match_frontmatter(text)
         if match is None:
             report.record(PageOutcome(path, None, {}, "no-frontmatter"))
             continue
@@ -249,7 +249,7 @@ def insert_schema_fields(text: str, to_version: int, fields: dict[str, Any]) -> 
     same discipline (issue athenaeum#1628 Plan item 4: "byte-level frontmatter
     insertion").
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None or has_unreadable_frontmatter(text):
         return None
     end = match.end(1)

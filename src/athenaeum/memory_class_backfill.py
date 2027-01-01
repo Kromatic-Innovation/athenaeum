@@ -56,7 +56,7 @@ from athenaeum.memory_class import (
     TYPE_TO_MEMORY_CLASS,
     memory_class_for_type,
 )
-from athenaeum.models import _FM_RE, has_unreadable_frontmatter, parse_frontmatter
+from athenaeum.models import has_unreadable_frontmatter, match_frontmatter, parse_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 log = logging.getLogger(__name__)
@@ -226,7 +226,7 @@ def _classify_page(
     final word for this page. ``outcome is None`` means "residual" — the
     caller may send ``meta``/``body_excerpt`` to the classifier.
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None:
         # AC4: counted, never given synthetic frontmatter.
         return PageOutcome(path, None, "no-frontmatter"), None, ""
@@ -529,7 +529,7 @@ def insert_memory_class(text: str, memory_class: str) -> str | None:
     other byte of the file, which is what makes a second run a no-op at the
     byte level rather than merely at the field level.
     """
-    match = _FM_RE.match(text)
+    match = match_frontmatter(text)
     if match is None or has_unreadable_frontmatter(text):
         return None
     end = match.end(1)

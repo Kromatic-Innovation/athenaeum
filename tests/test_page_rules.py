@@ -830,17 +830,22 @@ def test_a_quote_is_found_in_a_question_and_in_a_json_row(
         '## [2026-12-01] Entity: "{}" (from sessions/a.md)\n\n- [ ] Which?\n\n'
         "**Description**: {}\n"
     )
+    # In a heading her name is enough; elsewhere the question has to quote the page.
     text = "\n---\n\n".join(
-        [block.format(who, said), block.format(who, "Is she still there?")]
+        [
+            block.format("Larkspur Press", f"{who}: {said}"),
+            block.format("Larkspur Press", f"Is {who} still there?"),
+            block.format(who, "Which year?"),
+        ]
     )
     with opened(root) as store:
         store.queue.put("_pending_questions.md", f"# Pending Questions\n\n{text}".encode())
     row = json.dumps({"text": f"{who}\n{said}"})  # escapes what is not ASCII
     (root / "wiki" / "_drops.jsonl").write_text(row + "\n", encoding="utf-8")
     report = move(root)
-    assert report.questions == 1 and report.quoted_in == ["_drops.jsonl"]
+    assert report.questions == 2 and report.quoted_in == ["_drops.jsonl"]
     left = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
-    assert "Is she still there?" in left and said not in left
+    assert "still there?" in left and said not in left and "Which year?" not in left
 
 
 # -- what the report says ------------------------------------------------------------------------

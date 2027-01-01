@@ -288,13 +288,13 @@ class TestPageRecompile:
         assert next((wiki.parent / "recipes").glob(f"{sub_uid}*.md"))
         assert not list(wiki.glob(f"{sub_uid}*.md"))
 
-    def test_non_indexed_surface_is_refused_as_a_plan_issue(self, tmp_path: Path) -> None:
+    def test_a_page_whose_type_is_kept_off_the_index_is_not_split(self, tmp_path: Path) -> None:
         cfg = _cfg("reference", "excluded")
         wiki = self._setup(tmp_path, "reference")
         before = sorted(p.name for p in wiki.iterdir())
         outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=cfg)
         assert not outcome.ok
-        assert any(i.code == "surface-not-indexed" for i in outcome.issues)
+        assert [i.code for i in outcome.issues] == ["belongs-in-a-private-place"]
         assert sorted(p.name for p in wiki.iterdir()) == before
         assert not (wiki.parent / "excluded").exists()
 

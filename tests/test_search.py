@@ -1844,9 +1844,9 @@ class TestVectorIncremental:
         added_records = {"n": 0}
         orig_add = VectorBackend._add_records
 
-        def counting_add(self, collection, records):  # type: ignore[no-untyped-def]
+        def counting_add(self, collection, records, *args):  # type: ignore[no-untyped-def]
             added_records["n"] += len(records)
-            return orig_add(self, collection, records)
+            return orig_add(self, collection, records, *args)
 
         monkeypatch.setattr(VectorBackend, "_add_records", counting_add)
 
@@ -1951,9 +1951,9 @@ class TestVectorIncremental:
         added_records = {"n": 0}
         orig_add = VectorBackend._add_records
 
-        def counting_add(self, collection, records):  # type: ignore[no-untyped-def]
+        def counting_add(self, collection, records, *args):  # type: ignore[no-untyped-def]
             added_records["n"] += len(records)
-            return orig_add(self, collection, records)
+            return orig_add(self, collection, records, *args)
 
         monkeypatch.setattr(VectorBackend, "_add_records", counting_add)
 
@@ -2451,7 +2451,7 @@ class TestFullReHashBackstopFTS5:
         orig_row = FTS5Backend._row_for
 
         def counting_row(name, path, text, meta, **kwargs):  # type: ignore[no-untyped-def]
-            rows_built["n"] += 1
+            rows_built["n"] += "view" not in kwargs  # not the row as it is shown
             return orig_row(name, path, text, meta, **kwargs)
 
         monkeypatch.setattr(FTS5Backend, "_row_for", staticmethod(counting_row))
@@ -2571,9 +2571,9 @@ class TestFullReHashBackstopVector:
         added_records = {"n": 0}
         orig_add = VectorBackend._add_records
 
-        def counting_add(self, collection, records):  # type: ignore[no-untyped-def]
+        def counting_add(self, collection, records, *args):  # type: ignore[no-untyped-def]
             added_records["n"] += len(records)
-            return orig_add(self, collection, records)
+            return orig_add(self, collection, records, *args)
 
         monkeypatch.setattr(VectorBackend, "_add_records", counting_add)
 

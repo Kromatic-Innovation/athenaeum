@@ -87,6 +87,7 @@ from athenaeum.config_core import resolve_cache_dir
 from athenaeum.measurement_docs import get_git_sha as _get_git_sha
 from athenaeum.measurement_docs import get_version as _get_version
 from athenaeum.measurement_docs import rewrite_text
+from athenaeum.models import frontmatter_start
 from athenaeum.storage import AccessDenied, BackendKeyError, dir_view, local
 from athenaeum.text_overlap import distinctive_ngram_overlap
 
@@ -1954,6 +1955,7 @@ def _appears_as_whole_token(push_id: str, blob: str) -> bool:
 
 def _strip_frontmatter(text: str) -> str:
     """Drop a leading YAML frontmatter block, so shingles come from prose only."""
+    text = text[frontmatter_start(text) :]
     if not text.startswith("---"):
         return text
     end = text.find("\n---", 3)

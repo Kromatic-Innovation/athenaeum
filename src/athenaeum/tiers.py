@@ -55,6 +55,7 @@ import textwrap
 import time
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -96,6 +97,7 @@ if TYPE_CHECKING:
     from athenaeum.provider import Message
 
 from athenaeum import entity_resolution, storage
+from athenaeum.access.source import LABEL_KEY
 from athenaeum.comparator import _normalize_quote
 from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
     DEFAULT_CLASSIFY_NOTE_CHARS,
@@ -105,6 +107,7 @@ from athenaeum.config import (  # noqa: F401  (re-exported: existing import path
     resolve_type_gate_allowed_types,
     resolve_type_gate_excluded_keys,
 )
+from athenaeum.contact_patterns import find_inline_emails
 from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
     settle_removed_uid_records_after_removal,
@@ -167,6 +170,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
     resolve_page_type,
+    shown_name,
 )
 from athenaeum.name_embeddings import NameVectorCache
 from athenaeum.name_mentions import (
@@ -175,6 +179,13 @@ from athenaeum.name_mentions import (
     PersonNames,
     own_mentions,
     quoted,
+)
+from athenaeum.note_rights import (
+    KEPT_WHERE,
+    NOT_LOOKED_UP,
+    OPT_OUT,
+    OTHER_TEXT,
+    SEEN_AFTERWARDS,
 )
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
@@ -192,6 +203,7 @@ from athenaeum.page_names import (
 )
 from athenaeum.page_settings import resolve_page_size_threshold_chars
 from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
+from athenaeum.pii import detect_do_not_email_fact, mask_contact_address
 from athenaeum.pii_attribution import AttributionContext
 from athenaeum.privacy_decide import UndecidedText, deciding_or_withholding, settle_text
 from athenaeum.privacy_rules import awake_rules
@@ -214,6 +226,7 @@ from athenaeum.provider import (
     text_or_truncated,
     with_retry,
 )
+from athenaeum.queue_privacy import QueuePrivacy, cut_text
 from athenaeum.relevance_policy import (
     CLASS_PREFIX,
     CONFIDENCES,
@@ -1101,6 +1114,101 @@ class AddressResolutionOutcome:
     declined: tuple[tuple[str, str], ...]  # (address_or_name, reason)
 
 
+#: Why an address was declined that the writer of the note may not know the owner of.
+ADDRESS_NOT_LOOKED_UP = "not-looked-up"
+
+
+def without_addresses(name: str) -> str:
+    """*name* for a log line: only the first letter and the domain of an address in it."""
+    for address in find_inline_emails(name):
+        name = name.replace(address, mask_contact_address(address))
+    return name
+
+
+def for_answered_page(raw: RawFile, uid: str, path: Path) -> ClassifiedEntity:
+    """The statement of *raw* for the page a person's answer said it goes to."""
+    meta, _ = parse_frontmatter((storage.read_file(path) or b"").decode("utf-8"))
+    name = str(meta.get("name") or uid)
+    return ClassifiedEntity(
+        name=name,
+        entity_type=str(meta.get("type") or ""),
+        tags=[],
+        access="",
+        is_new=False,
+        existing_uid=uid,
+        observations=note_excerpt(raw.content, name)[0],
+    )
+
+
+def address_questions(
+    declined: Iterable[tuple[str, str]], raw: RawFile, *, look_up: bool
+) -> list[EscalationItem]:
+    """The questions for the statements of *raw* whose subject is an address in *declined*.
+
+    Without *look_up* a request not to be emailed is always asked about, also when the
+    classifier found nothing in the note or somebody else.
+    """
+    fact = None if look_up else detect_do_not_email_fact(parse_frontmatter(raw.content)[1])
+    if fact is None:
+        return [address_question(name, reason, raw.ref, raw.content) for name, reason in declined]
+    return [
+        address_question(
+            fact.identifier.strip().lower(),
+            ADDRESS_NOT_LOOKED_UP,
+            raw.ref,
+            raw.content,
+            opt_out=True,
+        )
+    ]
+
+
+#: Frontmatter of a note that says where it came from and when, not what it is about.
+_ORIGIN_FIELDS = frozenset({"source", "sources", "observed_at", LABEL_KEY})
+
+
+def _says_more_than_not_to_email(content: str) -> bool:
+    """Whether the note *content* has text beside the sentence with the request."""
+    meta, body = parse_frontmatter(content)
+    fact = detect_do_not_email_fact(body)
+    rest = body.replace(fact.reason, "", 1) if fact is not None else ""
+    return bool(set(meta or {}) - _ORIGIN_FIELDS) or re.search(r"\w", rest) is not None
+
+
+def address_question(
+    name: str, reason: str, raw_ref: str, content: str, *, opt_out: bool = False
+) -> EscalationItem:
+    """The question for a statement whose subject *name* is an address no page was found for."""
+    if opt_out:
+        found = (
+            f"address. The writer of the note {NOT_LOOKED_UP} and nothing was written. "
+            "Answer 'keep it' to mark the page of the person who has the address as not to "
+            f"be emailed. {SEEN_AFTERWARDS}If nobody has it, answer with the name of the "
+            "person's page. Answer 'dismiss' to drop it"
+            f"{'. ' + OTHER_TEXT if _says_more_than_not_to_email(content) else ''}"
+        )
+    elif reason == ADDRESS_NOT_LOOKED_UP:
+        found = (
+            f"address. The writer of the note {NOT_LOOKED_UP} and nothing was written. If "
+            f"the statement may be kept, answer 'keep it', and {KEPT_WHERE}. {SEEN_AFTERWARDS}"
+            "If nobody has it, say who it is. Answer 'dismiss' to drop it"
+        )
+    else:
+        found = (
+            f"address that resolves to no known entity (reason: {reason}); no "
+            "address-named page was created (athenaeum#1126)"
+        )
+    return EscalationItem(
+        raw_ref=raw_ref,
+        entity_name=name,
+        conflict_type="classification_failed",
+        description=(
+            f"{OPT_OUT if opt_out else ''}"
+            f"This statement's subject ({name!r}) is an email {found}. The statement text "
+            f"follows so the fact is not lost:\n\n{parked(content, raw_ref)}"
+        ),
+    )
+
+
 def resolve_address_named_classifications(
     classified: list[ClassifiedEntity],
     *,
@@ -1109,6 +1217,7 @@ def resolve_address_named_classifications(
     config: dict[str, Any] | None = None,
     excluded_index: "ExcludedRecordIndex | None" = None,
     entity_index: EntityIndex | None = None,
+    look_up: bool = True,
 ) -> AddressResolutionOutcome:
     """Stop tier-2 from minting a NEW entity named after a bare email address (athenaeum#1126).
 
@@ -1202,6 +1311,9 @@ def resolve_address_named_classifications(
             the write-path analysis this choice rests on. ``None`` (the
             default) keeps the pre-athenaeum#2180 full-scan-per-candidate
             behaviour.
+        look_up: ``False`` for a note whose writer may not read contact details
+            (:mod:`athenaeum.note_rights`): no address is looked up, and each one is
+            declined with :data:`ADDRESS_NOT_LOOKED_UP`.
 
     Returns:
         :class:`AddressResolutionOutcome` — ``kept`` (this file's
@@ -1231,6 +1343,10 @@ def resolve_address_named_classifications(
             # 2+ addresses in one name: never a legitimate page name (AC4),
             # and it names no single address to resolve.
             declined.append((c.name, "ambiguous-subject"))
+            continue
+
+        if not look_up:
+            declined.append((address, ADDRESS_NOT_LOOKED_UP))
             continue
 
         # Lazy import (module-local, matching the convention this repo
@@ -2523,7 +2639,7 @@ def gate_create_name_classifications(
                     "tier3-generic-heading-match-rejected ref=%s name=%r observation=%r "
                     "(issue athenaeum#3538)",
                     raw_ref,
-                    c.name,
+                    shown_name(c.name),
                     c.observations[:500],
                 )
                 rejected.append(c.name)
@@ -2548,7 +2664,7 @@ def gate_create_name_classifications(
             log.warning(
                 "tier3-create-name-ambiguous ref=%s name=%r candidate_uids=%s reason=%s",
                 raw_ref,
-                exc.name,
+                shown_name(exc.name),
                 exc.candidate_uids,
                 exc.reason,
             )
@@ -2573,7 +2689,7 @@ def gate_create_name_classifications(
             log.warning(
                 "tier3-create-name-demoted ref=%s name=%r demoted_to=%s reason=%s",
                 raw_ref,
-                exc.name,
+                shown_name(exc.name),
                 exc.demoted_to,
                 exc.reason,
             )
@@ -2598,7 +2714,7 @@ def gate_create_name_classifications(
                     "tier3-create-name-disambiguated ref=%s name=%r "
                     "existing_uid=%s reason=%s",
                     raw_ref,
-                    exc.name,
+                    shown_name(exc.name),
                     exc.existing_uid,
                     exc.reason,
                 )
@@ -2609,7 +2725,7 @@ def gate_create_name_classifications(
                     "tier3-create-name-collision-escalated ref=%s name=%r "
                     "existing_uid=%s reason=%s",
                     raw_ref,
-                    exc.name,
+                    shown_name(exc.name),
                     exc.existing_uid,
                     exc.reason,
                 )
@@ -2634,7 +2750,7 @@ def gate_create_name_classifications(
             log.warning(
                 "tier3-create-name-rejected ref=%s name=%r reason=%s",
                 raw_ref,
-                exc.name,
+                shown_name(exc.name),
                 exc.reason,
             )
             rejected.append(c.name)
@@ -2643,7 +2759,7 @@ def gate_create_name_classifications(
             log.warning(
                 "tier3-create-name-escalated ref=%s name=%r reason=%s",
                 raw_ref,
-                exc.name,
+                shown_name(exc.name),
                 exc.reason,
             )
             escalations.append(
@@ -2692,7 +2808,7 @@ def gate_create_name_classifications(
                 "tier3-create-name-variant ref=%s name=%r candidate_uids=%s "
                 "decision=unparseable tier=none reason=%s",
                 raw_ref,
-                c.name,
+                shown_name(c.name),
                 [cand.uid for cand in variant_candidates],
                 "no LLM client available to decide fold/mint",
             )
@@ -3604,10 +3720,12 @@ def parse_tier2_entities(
     # drop as degraded, preserving pre-athenaeum#476 behavior.
     _truncated = stop_reason == "max_tokens"
 
-    # athenaeum#4490: a response about a stricter note is not repeated in a log.
-    shown = "(withheld)" if private else text[:200]
-
     def _record_drop(reason: str) -> None:
+        from athenaeum.strict_notes import note_is_private
+
+        # A response about a private note is not repeated in a log (athenaeum#4490,
+        # athenaeum#3174).
+        shown = "(withheld)" if private or note_is_private(store, ref) else text[:200]
         if _truncated:
             log.warning(
                 "%s ref=%s reason=%s stop_reason=max_tokens dropped_all_entities: %s",
@@ -4747,7 +4865,7 @@ def parked(text: str, source_ref: str) -> str:
         return text
     note_discard("question_text_cut")
     return (
-        f"{text[:MAX_PARKED_OBSERVATION_CHARS]}\n\n[cut here; the whole note was "
+        f"{cut_text(text, MAX_PARKED_OBSERVATION_CHARS)}\n\n[cut here; the whole note was "
         f"raw/{source_ref}]"
     )
 
@@ -5405,7 +5523,7 @@ def tier3_entity_from_text(
             log.warning(
                 "tier3-create-preamble-rejected name=%s: response was entirely "
                 "planning preamble with no substantive content underneath",
-                action.name,
+                shown_name(action.name),
             )
             raise PreambleOnlyResponseError(
                 f"tier3 create for {action.name!r} produced only planning "
@@ -5416,7 +5534,7 @@ def tier3_entity_from_text(
         log.warning(
             "tier3-create-preamble-stripped name=%s: leading planning "
             "preamble removed before persisting the page body",
-            action.name,
+            shown_name(action.name),
         )
     today = date.today().isoformat()
 
@@ -5454,7 +5572,11 @@ def unwritten_update_escalation(
     The raw file is removed once its pass returns, so this carries the whole note:
     it is the only copy left.
     """
-    log.warning("No page to update for %s; escalating the note from %s", action.name, source_ref)
+    log.warning(
+        "No page to update for %s; escalating the note from %s",
+        shown_name(action.name),
+        source_ref,
+    )
     return EscalationItem(
         raw_ref=source_ref,
         entity_name=action.name,
@@ -5575,17 +5697,17 @@ def attach_contradiction_writeback_copy(
         # consumed, so the block keeps all of it.
         observation = raw_text
     elif escalation.conflict_type != "principled_unverified":
-        observation = observation[:MAX_CONFLICTING_CLAIMS_CHARS]
+        observation = cut_text(observation, MAX_CONFLICTING_CLAIMS_CHARS)
     if len(observation) > MAX_QUEUED_RAW_CHARS:
         observation = (
-            f"{observation[:MAX_QUEUED_RAW_CHARS]}\n[Cut at {MAX_QUEUED_RAW_CHARS} of "
+            f"{cut_text(observation, MAX_QUEUED_RAW_CHARS)}\n[Cut at {MAX_QUEUED_RAW_CHARS} of "
             f"{len(observation)} characters; the raw file is {escalation.raw_ref}.]"
         )
     escalation.conflicting_claims = (
         f"New claim (raw source {escalation.raw_ref}):\n"
         f"{observation}\n\n"
         f"Existing compiled page body (before this merge attempt):\n"
-        f"{existing_body.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}"
+        f"{cut_text(existing_body.strip(), MAX_CONFLICTING_CLAIMS_CHARS)}"
     )
     if unapplied:
         escalation.conflicting_claims += f"\n\n{unapplied}"
@@ -5745,6 +5867,8 @@ def _not_for_the_wiki(
         dest = destination_for_new_entity(entity, config, context.store)
     except storage.ReadOnlySurfaceError:
         return True  # refused again at the write, and the note kept
+    if dest.vault is not None:
+        return True
     return bool(dest.whole_pages) and vault_page_exists(
         dest, entity.name, reader=context.store.content_reader()
     )
@@ -5790,7 +5914,7 @@ def tier3_entity_from_response(
             "(thinking-only, cut off at max_tokens); escalating instead of "
             "persisting an empty page",
             TIER3_CREATE_TRUNCATED_MARKER,
-            action.name,
+            shown_name(action.name),
             source_ref,
         )
         raise TruncatedCreateResponseError(
@@ -9160,7 +9284,7 @@ def tier3_derive_actions(
                         "tier3-create-preamble-rejected-skipped ref=%s name=%s: "
                         "action skipped, NOT treated as a raw-file failure",
                         raw.ref,
-                        action.name,
+                        shown_name(action.name),
                     )
                     escalations.append(
                         truncated_create_escalation(action, raw.ref, why=PREAMBLE_ONLY_WHY)
@@ -9276,7 +9400,7 @@ def tier3_derive_actions(
                     )
                     updated_uids.append(action.existing_uid)
         except Exception as exc:
-            setattr(exc, "athenaeum_failing_action", f"{action.kind}:{action.name}")
+            setattr(exc, "athenaeum_failing_action", f"{action.kind}:{shown_name(action.name)}")
             raise
 
         # Issue athenaeum#994: the per-file LLM-call / wall-clock bound,
@@ -9380,6 +9504,17 @@ def _disambiguation_question(options: list[str]) -> str | None:
     parts.append(f"({both_letter}) both")
     parts.append(f"({neither_letter}) neither/other")
     return "Which is correct: " + ", ".join(parts) + "?"
+
+
+def _as_queued_before(
+    raised: EscalationItem, item: EscalationItem, withholding: QueuePrivacy
+) -> Iterator[str]:
+    """The other forms the description of *item* can have in a question already queued."""
+    if raised.description != item.description:
+        yield raised.description
+    withheld = withholding.item(raised, keep_cleared=False).description
+    if withheld != item.description:
+        yield withheld
 
 
 def _stored_key(description: str, observation: str) -> tuple[str, ...] | None:
@@ -9598,6 +9733,38 @@ def tier4_escalate(
         )
     if not items:
         return 0
+    from athenaeum.questions_aside import without_names
+
+    # The name of a note's file can be that of a person too.
+    items = [
+        item
+        if (kept_in := storage.location_of_note(store, item.raw_ref, item.description)) is None
+        else without_names(
+            store,
+            storage.store_config(store),
+            kept_in,
+            item,
+            said="The note's type is kept in a private place, so neither its text nor its file is "
+            "named here.",
+        )
+        for item in items
+    ]
+
+    # Before anything else: what the queue file, the settled-pair cache and the log get is
+    # the text with its private values withheld. The text as raised is only compared.
+    try:
+        queue_location: str | None = _pending_wiki(store, pending_path)
+    except TypeError:
+        queue_location = None  # a folder that is no wiki of the store: no page to look at
+    withholding = QueuePrivacy(store, config, location=queue_location)
+    as_raised = items
+    items = []
+    #: Whether a value was cut out of the item for good: its text may equal another's.
+    cut_out: list[bool] = []
+    for raised in as_raised:
+        withholding.discarded = False
+        items.append(withholding.item(raised))
+        cut_out.append(withholding.discarded)
 
     # Issue athenaeum#198/#211: resolved-contradiction suppression. Read through
     # *store*.
@@ -10003,7 +10170,7 @@ def tier4_escalate(
             f"{id_salt_line}"
         )
 
-    for item in items:
+    for raised, item, lost_value in zip(as_raised, items, cut_out, strict=True):
         # Issue athenaeum#1430: an oversized page that keeps attracting merge
         # attempts must get ONE durable open escalation, not one per
         # suppressed merge. If this entity already has an unanswered
@@ -10018,7 +10185,7 @@ def tier4_escalate(
         # answered/archived, open_oversize_entities no longer contains this
         # entity on the next call and a fresh escalation is created again.
         if item.conflict_type in OVERSIZE_ESCALATION_CONFLICT_TYPES:
-            if item.entity_name in open_oversize_entities:
+            if {item.entity_name, raised.entity_name} & open_oversize_entities:
                 suppressed_count += 1
                 oversize_dedup_suppressed += 1
                 log.info(
@@ -10066,7 +10233,7 @@ def tier4_escalate(
         # A settlement is about one pair: a text holding another number of
         # passages is asked, or its third would be hidden by the other two.
         record = None
-        if len(extract_passages(lookup)) == 2:
+        if len(extract_passages(lookup)) == 2 and not lost_value:
             record = find_resolved_record(
                 store,
                 fingerprint=item_fingerprint,
@@ -10075,6 +10242,22 @@ def tier4_escalate(
                 threshold=_similarity_threshold,
                 embedder=_embedder,
             )
+        if record is None and raised.description != item.description and not lost_value:
+            # Settled before its values were withheld: found by the text as raised.
+            old = escape_block_text(raised.description.partition("\n\n")[0])
+            if fingerprint_from_description(old, item.conflict_type) is None:
+                old = escape_block_text(raised.description)
+            old_passages = extract_passages(old)
+            if len(old_passages) == 2:
+                record = find_resolved_record(
+                    store,
+                    fingerprint=fingerprint_from_description(old, item.conflict_type),
+                    member_key=item_member_key,
+                    pair_text=_pair_text_from_passages(*old_passages),
+                    threshold=_similarity_threshold,
+                    embedder=_embedder,
+                )
+                lookup = lookup if record is None else old
         if record is not None:
             # Issue athenaeum#199 refines athenaeum#198's blanket suppression into three
             # outcomes on a cache hit:
@@ -10210,9 +10393,18 @@ def tier4_escalate(
             # through to normal escalation.
 
         key = _stored_key(stored, stored_tail)
+        if key is not None and key not in open_index and open_index:
+            # The open question may hold a value this text has a pointer for, or a pointer
+            # for a value that was cleared since. It is the same question.
+            for other in _as_queued_before(raised, item, withholding):
+                head, _, tail = other.partition("\n\n")
+                before = _stored_key(escape_block_text(head), tail)
+                if before is not None and before in open_index:
+                    key = before
+                    break
         if key is not None and item_fingerprint and key not in key_fingerprints:
             key_fingerprints[key] = item_fingerprint
-            item_passages = extract_passages(lookup)
+            item_passages = _item_passages
             if len(item_passages) >= 2:
                 key_side_norms[key] = (
                     normalize_side(item_passages[0]),

@@ -254,7 +254,7 @@ serve:
   host: 127.0.0.1          # keep it loopback; the proxy is the only thing exposed
   port: 8000
   profile: remote
-  excluded_fields: off
+  sensitive_reads: off
   auth:
     issuer: https://id.example.net
     resource: https://memory.example.net/mcp
@@ -289,7 +289,7 @@ What each block buys you:
 | `serve.transport: http` | The only transport a remote host can reach. Binds a socket; `stdio` does not. |
 | `serve.host`, `serve.port` | Keep the bind on loopback and let the proxy be the only listener on a routable address. Configuring an issuer *permits* a routable bind — it does not make one a good idea. |
 | `--path-prefix` | The URL path the endpoint is mounted at, default `/mcp`. CLI-only: unlike the three above it has no environment variable and no yaml key. |
-| `serve.profile: remote` | Does not serve `resolve_question`, `resolve_merge` or `review_audit_item` — adjudicating your own decision queue is an act, accepted only from a local channel; no process served over HTTP lists one, with or without this profile. `remember`, `raise_decision` and `set_capture_rule` stay on. All three only add to your queue: `set_capture_rule` over HTTP files a relevance-policy proposal into the decision queue for you to approve or reject, and never edits the policy itself. Under an `access:` policy, staying on is not the same as being allowed: `remember` needs `write`, while `raise_decision` and `set_capture_rule` write into the wiki and need `compile`, so a caller without `compile` is refused both. A remote agent contributing memories is the point. |
+| `serve.profile: remote` | Does not serve `resolve_question`, `resolve_merge` or `review_audit_item` — adjudicating your own decision queue is an act, accepted only from a local channel; no process served over HTTP lists one, with or without this profile. `remember`, `raise_decision` and `set_capture_rule` stay on. All three only add to your queue: `set_capture_rule` over HTTP files a relevance-policy proposal into the decision queue for you to approve or reject, and never edits the policy itself. All remote callers together can file 200 such proposals a day (UTC). A proposal is listed only on the computer that holds the store, and for a signed-in caller with the right `manage-policy`. Under an `access:` policy, staying on is not the same as being allowed: `remember` needs `write`, while `raise_decision` and `set_capture_rule` write into the wiki and need `compile`, so a caller without `compile` is refused both. A remote agent contributing memories is the point. |
 | `serve.sensitive_reads: off` | Withholds every off-corpus excluded value. The `remote` profile already pins this; setting it explicitly documents the intent. |
 | `access:` | Required under `--transport http --profile remote` (a config with no `access:` policy is refused at startup). Decides which locations each allowlisted login may read; the caller cannot widen it. See [Moving to an access policy](access-migration.md). |
 | `serve.auth.issuer` | Whose signatures this server trusts. Setting it is also what lifts the non-loopback bind refusal — the same act that makes every request carry a verified token. |
@@ -696,7 +696,10 @@ Details specific to remote mode:
   note is readable by whoever the `access:` policy lets read `raw/remote-session/`,
   and nothing reviews it first. A note marked `internal`, `confidential` or
   `personal`, whether by intake screening or in its own frontmatter, keeps that
-  level.
+  level. Every remote caller sees a fixed text in place of each value a
+  [privacy rule](privacy-rules.md) flags in the note, until it is compiled. A note
+  whose file name or `uid` holds such a value is left out, and so is one that a rule
+  for whole pages may send to a private store, unless the caller may read that store.
 - **A remote `remember` reply names the saved file relative to the corpus root**
   (`raw/remote-session/<file>.md`), never an absolute server path, because every
   value returned to the host is egress. A local stdio server keeps the absolute path.
@@ -797,7 +800,7 @@ What you get from startup lines, and what you do not:
   `recall` reads.
 - **Startup lines name the whole resolved configuration**: the `[auth]` line carries
   the issuer, the audience and the allowed-identity count; `[remote-policy]` carries
-  the profile and the excluded-fields pin; `[transport]` carries the bind and the
+  the profile and the `sensitive_reads` setting; `[transport]` carries the bind and the
   path prefix; `[audit]` carries the resolved audit-log path. These are the lines to
   diff against your intent after a config change, and they are the only place the
   resolved values appear.
@@ -836,8 +839,10 @@ Without the right:
   mark off a record does not take it off the page. Send checks that may read the
   records read them as before.
 
-Page text is not a contact record. An address written in the body of a page the caller
-may read is found as before.
+Page text is not a contact record. An address that stands in the text of a compiled page
+the caller may read is found. In a note that is not compiled yet, a remote caller sees a
+fixed text in place of each value a [privacy rule](privacy-rules.md) flags, and a search
+for the value does not find the note.
 
 The command line, hooks, nightly runs and the librarian on the machine that holds
 the store are unchanged.
@@ -1004,7 +1009,7 @@ yours to rotate. What there is:
   message points at `athenaeum access migrate`. Grant the narrowest set of
   locations that makes the deployment useful; widening a grant later, with a
   reason, is the safer path.
-- **Do not set `excluded_fields: on` without understanding where the values go.**
+- **Do not set `serve.sensitive_reads: on` without understanding where the values go.**
   `on` lets a remote caller resolve excluded, off-corpus fields — the contact data
   deliberately kept off entity pages. Every value it returns goes to the host
   provider, with everything in

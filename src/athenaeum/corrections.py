@@ -286,6 +286,14 @@ def _universal_lines(text: str) -> list[str]:
 #: must update this constant too, or the two silently drift apart.
 ALLOWLIST_REJECTION_REASON = "attribute not on the allowlist"
 
+#: How the reason starts of a record whose page belongs in, or is in, a private place. Its
+#: value and note are withheld like those of an attribute that is not on the allowlist.
+PRIVATE_PAGE_REASON = "kept private: "
+
+
+def _withholds_value(reason: str | None) -> bool:
+    return reason == ALLOWLIST_REJECTION_REASON or str(reason).startswith(PRIVATE_PAGE_REASON)
+
 #: The removed corrections-only routing table (athenaeum#3162).
 REMOVED_SENSITIVE_FIELDS_KEY = "librarian.corrections.sensitive_fields"
 
@@ -2540,17 +2548,22 @@ def _process_correction_record(
             )
 
         try:
-            if storage.place_of_new_page(store, config, created_meta) is not None:
-                return _raised("a privacy rule keeps new pages of this type in a private store")
+            place = storage.place_of_new_page(store, config, created_meta)
+            if place is not None and place.private:
+                return _raised(f"{PRIVATE_PAGE_REASON}new pages of this type go to a private store")
             if _private_page_has_handle(
                 store, config, resolution.handle_key, resolution.handle_value
             ):
-                return _raised("the page with this handle is in a private store")
+                return _raised(
+                    f"{PRIVATE_PAGE_REASON}new pages of this type go to a private store"
+                )
         except storage.ReadOnlySurfaceError as exc:
-            return _raised(str(exc))
+            return _raised(f"{PRIVATE_PAGE_REASON}{exc}")
         uid = str(created_meta["uid"])
         entity_name0 = str(created_meta["name"])
-        entity_path = index.wiki_directory() / f"{uid}-{slugify(entity_name0)}.md"
+        root = index.wiki_directory() if place is None else place.root
+        opaque = place is not None and place.opaque_filenames
+        entity_path = root / (f"{uid}.md" if opaque else f"{uid}-{slugify(entity_name0)}.md")
         if _exists(entity_path) or index.get_by_uid(uid) is not None:
             # A freshly-minted uid colliding with something already on
             # disk/in the index — vanishingly unlikely (uuid4), but never
@@ -2594,7 +2607,9 @@ def _process_correction_record(
                 created=today,
                 updated=today,
                 source=source,
-            )
+                opaque_filename=opaque,
+            ),
+            root=root,
         )
         note_written(registry_entities, created_meta)
         just_created = True
@@ -3640,6 +3655,8 @@ def _handoff_target_desc(r: CorrectionRecordResult) -> str:
     handle value, is withheld."""
     if r.entity_uid:
         return json.dumps({"uid": r.entity_uid})
+    if str(r.reason).startswith(PRIVATE_PAGE_REASON):
+        return TARGET_WITHHELD
     target = r.target
     if isinstance(target, dict) and target:
         uid = target.get("uid")
@@ -3715,7 +3732,7 @@ def write_correction_handoff(
     for r in raised:
         target_desc = _handoff_target_desc(r)
         ref = correction_ref(outcome.batch_id, r.ordinal)
-        if r.reason == ALLOWLIST_REJECTION_REASON:
+        if _withholds_value(r.reason):
             rendered_value = (
                 WITHHELD_NOTE_VAULT.format(ref=ref)
                 if r.withheld_stored == WITHHELD_VAULT
@@ -3728,7 +3745,7 @@ def write_correction_handoff(
             f"field={r.field!r} op={r.op!r} value={rendered_value} — "
             f"reason: {r.reason}"
         )
-        if r.note:
+        if r.note and not str(r.reason).startswith(PRIVATE_PAGE_REASON):
             claim += f" (note: {r.note})"
         lines.append(claim)
         if r.field and r.source is not None:
@@ -3796,7 +3813,7 @@ def build_ledger_record(outcome: BatchOutcome) -> dict[str, Any]:
             non_trivial_refs.append(ref)
         if r.disposition == "raised-tier":
             raised_tier_refs.append(ref)
-            if r.reason == ALLOWLIST_REJECTION_REASON:
+            if _withholds_value(r.reason):
                 # The value is NOT recorded here: only that one was
                 # withheld, and whether a vault holds it.
                 withheld.append(
@@ -3953,7 +3970,7 @@ def store_withheld_corrections(
 
     placed: dict[str, str] = {}
     for r in outcome.results:
-        if r.disposition != "raised-tier" or r.reason != ALLOWLIST_REJECTION_REASON:
+        if r.disposition != "raised-tier" or not _withholds_value(r.reason):
             continue
         if r.withheld_stored:
             placed[r.correction_id] = r.withheld_stored
@@ -4874,6 +4891,21 @@ def pending_vault_targets(
             raise ValueError("no home for a pending value (the route names several locations)")
         return placement.targets
     raise ValueError(f"no home for a pending value ({placement.kind}: {placement.reason})")
+
+
+def withheld_correction_id(description: str) -> str | None:
+    """The ``Correction ID:`` of a block whose target or value holds a marker in place of a
+    withheld value (:mod:`athenaeum.queue_privacy`); ``None`` for any other block."""
+    lines = [line.strip() for line in description.splitlines()]
+    fields = {
+        prefix: next((x.removeprefix(prefix).strip() for x in lines if x.startswith(prefix)), "")
+        for prefix in ("Target:", "Field:", "Op:", "Value:", _CORRECTION_ID_MARKER)
+    }
+    if not all(fields.values()):
+        return None
+    if not storage.placeholder_spans(fields["Target:"] + "\n" + fields["Value:"]):
+        return None
+    return fields[_CORRECTION_ID_MARKER]
 
 
 def _pending_entries(

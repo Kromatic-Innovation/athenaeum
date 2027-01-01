@@ -66,6 +66,7 @@ from athenaeum.storage import (
     available_adapters,
     configured_routes,
     dir_view,
+    fold_type,
     has_repository,
     hold_active,
     hold_requested,
@@ -78,6 +79,7 @@ from athenaeum.storage import (
     repository_root,
     rules_configured,
     set_raw_hold,
+    type_needs_processing,
 )
 from athenaeum.storage_settings import resolve_storage_mapping
 
@@ -142,12 +144,12 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     try:
         for route in configured_routes(config):
             if route.page_type is not None and route.fields is None:
-                types.add(route.page_type)
+                types.add(fold_type(route.page_type))
         adapters = available_adapters(config)
         for page_type, adapter_name in resolve_storage_mapping(config).items():
             adapter = adapters.get(adapter_name)
             if adapter is not None and not adapter.corpus_policy.in_corpus:
-                types.add(page_type)
+                types.add(fold_type(page_type))
     except StorageConfigError:
         # Rules that cannot be read: hold every raw file ("*" is no page type).
         return frozenset({"*"})
@@ -155,7 +157,7 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
 
 
 def _needs_processing(
-    meta: dict[str, Any], whole: frozenset[str], labels: PageRules = PageRules()
+    text: str, name: str, whole: frozenset[str], labels: PageRules = PageRules()
 ) -> bool:
     """A raw that cannot be screened without being processed.
 
@@ -164,14 +166,13 @@ def _needs_processing(
     whose declared type is one of those page types. The same holds for the label where a
     privacy rule picks pages by label (athenaeum#4486).
     """
-    if labels.label_may_select(meta):
+    if labels.label_may_select(parse_frontmatter(text)[0]):
         return True
     if not whole:
         return False
     if "*" in whole:  # rules that cannot be read: every file is held
         return True
-    declared = str(meta.get("type") or "").strip()
-    return not declared or declared in whole
+    return type_needs_processing(text, name, whole)
 
 
 # ---------------------------------------------------------------------------
@@ -412,6 +413,45 @@ def _fingerprint(
     return "" if stamp is None else f"{stamp.size}:{stamp.mtime_ns}"
 
 
+def _about_a_private_page(
+    store: storage.StorageFacade, config: dict[str, Any] | None, meta: dict[str, Any] | None
+) -> bool:
+    """Whether a structured note has the ``uid`` of a page in a private store. No compile can
+    add it there, so it stays in ``raw/``, whatever type it gives (athenaeum#3174)."""
+    uid = str(meta.get("uid") or "").strip() if isinstance(meta, dict) else ""
+    try:
+        return bool(uid) and storage.private_page_with(store, config, uid) is not None
+    except (storage.ReadOnlySurfaceError, StorageConfigError, *raw_hold.STORAGE_ERRORS):
+        return True
+
+
+#: Why a raw file is held that nothing else holds: until it is compiled.
+_COMPILE_FIRST = "compile"
+
+
+def _compile_takes(rel: str, prefixes: list[str], in_memory_folder: Callable[[str], bool]) -> bool:
+    """Whether the raw file *rel* is a note a compile reads: one in the folder of a source or
+    in a folder of that. Any other would wait for ever."""
+    under = next(prefix for prefix in prefixes if rel.startswith(f"{prefix}/"))
+    depth = rel.removeprefix(f"{under}/").count("/")
+    return depth in (1, 2) and rel.endswith((".md", ".jsonl")) and not in_memory_folder(rel)
+
+
+def _private_types_in_wiki(store: storage.StorageFacade, config: dict[str, Any] | None) -> bool:
+    try:
+        return storage.private_type_in_wiki(store, config) is not None
+    except (StorageConfigError, *raw_hold.STORAGE_ERRORS):
+        return True
+
+
+def may_belong_elsewhere(config: dict[str, Any] | None, name: str, text: str) -> bool:
+    """Whether the raw note *name* is, or may be, one whose page a rule sends elsewhere whole.
+    Such a note is copied to no other folder of the wiki while it is not compiled."""
+    return held_back(config, text) or _needs_processing(
+        text, name, whole_page_types(config), label_rules(config)
+    )
+
+
 def screen_raw_intake(
     store: storage.StorageFacade,
     config: dict[str, Any] | None,
@@ -443,7 +483,9 @@ def screen_raw_intake(
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)
     labels = label_rules(config)
-    routed = whole if "*" in whole else whole_page_types({**(config or {}), "privacy": {}})
+    # A note about a page that is public still, though its type is private, is kept: which
+    # one that is shows only in the compile, so every note waits for it (athenaeum#3174).
+    public = _private_types_in_wiki(store, config)
     in_scope_folder = _memory_folders(knowledge_dir, config)
     excluded = raw_hold.out_of_scope_sources(config)
     max_bytes = resolve_raw_file_max_bytes(config)
@@ -469,10 +511,10 @@ def screen_raw_intake(
         entry = ledger.get(rel)
         state = entry.get("state") if entry is not None and entry.get("sha") == digest else None
         # With a rule for whole pages, one the store screened as it wrote it, perhaps before
-        # there was the rule, is looked at again (athenaeum#4486).
+        # there was the rule, is looked at again (athenaeum#4486, athenaeum#3174).
         note = not any(raw_hold.is_engine_file(rel.removeprefix(f"{p}/")) for p in prefixes)
         again = state == raw_hold.STATE_HELD or (
-            state == STATE_SCREENED and bool(labels) and note
+            state == STATE_SCREENED and bool(labels or whole) and note
         )
         if state is not None and not again:
             report.already += 1
@@ -488,15 +530,24 @@ def screen_raw_intake(
             log.warning("raw screening: %s is not UTF-8 text; it stays unscreened", rel)
             return False
         meta, _body = parse_frontmatter(text)
+        meta = meta if isinstance(meta, dict) else {}  # text between two lines is no block
         name = rel.rpartition("/")[2]
         kind = memory_kind(name, meta) if in_scope_folder(rel) else None
-        # athenaeum#4486: no rule moves the page of a memory file, so only its own label or
-        # type counts, and one no rule picks is treated as without page rules.
         picked = kind is not None and memory_is_picked(config, name, meta, text)
-        page_rule_args = (whole, labels) if kind is None else (routed, PageRules())
-        if held_back(config, text) or _needs_processing(meta, *page_rule_args):
+        # What a memory file says goes into a page of its own kind, so one that is not picked
+        # is always screened, also when it names no page type (athenaeum#3174).
+        # A note stricter than text with no label is never committed here (athenaeum#4490).
+        held = held_back(config, text) or (
+            "*" in whole if kind is not None else _needs_processing(text, rel, whole, labels)
+        )
+        waits = public and note and not held and _compile_takes(rel, prefixes, in_scope_folder)
+        if waits:
+            ledger[rel] = marked[rel] = {
+                "sha": digest, "state": raw_hold.STATE_HELD, "for": _COMPILE_FIRST
+            }  # fmt: skip
+        if held or waits or _about_a_private_page(store, config, meta):
             report.needs_processing.append(rel)
-            if again:
+            if again and not waits:
                 ledger[rel] = marked[rel] = {"sha": digest, "state": raw_hold.STATE_HELD}
             return False
         if state == STATE_SCREENED and not picked:
@@ -637,9 +688,12 @@ def mark_processed(
         return False
     meta, _body = parse_frontmatter(text)
     # athenaeum#4490: processing a stricter note does not make its file one to commit.
-    if held_back(config, text) or not _needs_processing(
-        meta, whole_page_types(config), label_rules(config)
-    ):
+    if held_back(config, text):
+        return False
+    needs = _needs_processing(text, rel, whole_page_types(config), label_rules(config))
+    held = _load_ledger(store, cache_dir).get(rel, {})
+    waited = held.get("for") == _COMPILE_FIRST and held.get("sha") == raw_hold.sha(data)
+    if not needs and not waited and not _about_a_private_page(store, config, meta):
         return False
     entry = {"sha": raw_hold.sha(data), "state": STATE_PROCESSED}
 
@@ -773,6 +827,10 @@ def _linked_root(repo: Any, under: str, prefix: str) -> list[tuple[str, list[str
     return []
 
 
+#: Listed for a committed raw file that gives a type kept in a private place (athenaeum#3174).
+PRIVATE_TYPE_CLASS = "a type kept in a private place, or a block that cannot be read"
+
+
 def committed_raw_with_values(
     config: dict[str, Any] | None,
     store: storage.StorageFacade,
@@ -869,6 +927,8 @@ def committed_raw_with_values(
                 classes = (
                     sensitivity_routing.routed_classes_in(text, config=config) if text else []
                 )
+                if text and storage.gives_private_type(config, rel, text):
+                    classes = [*classes, PRIVATE_TYPE_CLASS]
                 if classes:
                     rows.append((rel, classes))
             looked.add(rel)

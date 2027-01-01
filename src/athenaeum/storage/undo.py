@@ -56,6 +56,7 @@ from typing import Any, Protocol
 import yaml
 
 from athenaeum.clock import now_epoch
+from athenaeum.models import frontmatter_start
 from athenaeum.storage import local
 from athenaeum.storage.routing import Discard, Ref
 
@@ -305,6 +306,9 @@ _UID_LINE = re.compile(rb"^uid:[ \t]*([\"']?)([^\s\"'#]+)", re.MULTILINE)
 def page_uid(data: bytes | None) -> str:
     """The ``uid:`` in the frontmatter of the page *data*, or ``""``: the text of the value
     YAML reads, as every index has it (a plain ``01234567`` is the number 342391)."""
+    if data and not data.startswith(b"---"):
+        text = data.decode("utf-8", errors="replace")
+        data = text[frontmatter_start(text) :].encode("utf-8")
     if not data or not data.startswith(b"---"):
         return ""
     found = _UID_LINE.search(data[: max(data.find(b"\n---", 3), 0)])
