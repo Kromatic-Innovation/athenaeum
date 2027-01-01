@@ -135,7 +135,7 @@ def _into(record: _Record) -> str:
 class _Ledger:
     #: The folds that were not taken back, by the name of the retired file, oldest first.
     folded: dict[str, dict[str, Any]]
-    #: ``(uid, into)`` -> the hash of the other record as an undo that began leaves it.
+    #: ``(uid, into)`` -> the keyed hash of the other record as an undo that began leaves it.
     begun: dict[tuple[str, str], str]
 
     def after(self, other: _Record, mine: _Record) -> bool:
@@ -159,7 +159,7 @@ def _ledger(root: Path) -> _Ledger:
         name, op = str(row.get("retired_as") or ""), row.get("op")
         pair = (str(row.get("uid") or ""), str(row.get("folded_into") or ""))
         if op == "undo":
-            out.begun[pair] = str(row.get("sha256") or "")
+            out.begun[pair] = str(row.get("leaves") or "")
             continue
         out.folded.pop(name, None)
         if op == "retire" and pair[1] and pair[0] != pair[1]:
@@ -251,7 +251,8 @@ def _without_text(body: str, text: str) -> str:
     if not text:
         return body
     head, found, tail = body.partition(text)
-    alone = (not head.strip() or head.endswith("\n\n")) and re.match(r"\s*$|\n\s*\n## ", tail)
+    # A paragraph of its own below it is not part of it, and stays.
+    alone = (not head.strip() or head.endswith("\n\n")) and re.match(r"\s*$|\n\s*\n", tail)
     if not found or not alone or text in tail:
         raise _CannotTell("the text below the fields, which the fold added, was changed since")
     return "\n\n".join(part for part in (head.rstrip(), tail.strip()) if part.strip()) + "\n"
@@ -284,7 +285,7 @@ def _plan(
             )
         marks_as_left = sha_of_marks(meta) == note["marks"]
         for name, change in note["fields"].items():
-            if name.startswith(pii.DO_NOT_EMAIL_FIELD) and not (
+            if str(name).startswith(pii.DO_NOT_EMAIL_FIELD) and not (
                 marks_as_left and (unchanged or isinstance(meta.get(name), Mapping))
             ):
                 continue  # not clear whose it is: a bare mark says nothing of its origin
@@ -310,6 +311,11 @@ def _notes(mine: list[_Record], into: str) -> list[tuple[dict[str, Any], _Record
     """The notes of *mine*, oldest first; one second can have several, in scan order then."""
     notes = [(note, record) for record in mine for note in fold_notes(record.meta, into)]
     return sorted(notes, key=lambda pair: str(pair[0]["at"]))
+
+
+def _keyed(mine: list[_Record], into: str, text: str) -> str:
+    """A hash of *text* for the ledger that says nothing without the note, which has the key."""
+    return _sha(str(_notes(mine, into)[-1][0]["key"]) + text)
 
 
 def _mark_for(
@@ -399,7 +405,7 @@ def _undo_one(
             raise _CannotTell("the record they were folded into cannot be read, or is not theirs")
         others = [record for record in retired if record not in of_uid and _into(record) == into]
         mark = _mark_for(mine, others, stays, into)
-        if ledger.begun.get((uid, into)) == _sha(stays.text):
+        if ledger.begun.get((uid, into)) == _keyed(mine, into, stays.text):
             after = stays.text  # an undo that was stopped has done this part
         else:
             after = _rendered(*_plan(mine, others, stays, into, ledger))
@@ -447,7 +453,7 @@ def _write(
             pii.default_record_retirement_log_path(root), line + "\n", view=view
         )
 
-    write_down("undo", sha256=_sha(after))
+    write_down("undo", leaves=_keyed(mine, into, after))
     was = {}
     for record in mine:
         if record.retired:

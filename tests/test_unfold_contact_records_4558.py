@@ -5,9 +5,11 @@ Every person, organisation and address here is invented."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +161,59 @@ def test_a_name_that_is_taken_is_left_alone(root: Path) -> None:
     assert unfold(root, ADA) == 0
     assert vault(root)["ada.md"] == other
     assert fields(root / "vault" / "ada-2.md")["emails"] == [HERS]
+
+
+ODD_KEYS = [
+    {date(2024, 1, 2): {"text": "On that day."}},
+    {date(2024, 1, 2): 1, "b": 2, 3: date(2024, 1, 2), True: [{4: 5, "c": None}]},
+]
+
+
+@pytest.mark.parametrize("keys", ODD_KEYS, ids=["dates", "mixed"])
+@pytest.mark.parametrize("name", ["sections", "do_not_email", "contact_classification"])
+def test_keys_that_are_no_text(root: Path, keys: dict[Any, Any], name: str) -> None:
+    """YAML reads an unquoted date or number as one, also as a key."""
+    value: Any = {**keys, "value": True} if name == "do_not_email" else keys
+    if name == "contact_classification":
+        value = [{"identifier": HERS, "usage_class": "observed", **keys}]
+    more = {"emails": [HERS], "do_not_email": MARK, name: value}
+    record(root, "ada.md", ADA, "By hand.\n", **more)
+    his = record(root, "joe.md", JOE, "His.\n", emails=[HIS], sections={"a": {1: 2, "b": 3}})
+    before = {name: says(text) for name, text in vault(root).items()}
+    merge(root, PAGES[ADA], PAGES[JOE])
+    assert pii.do_not_email_state(fields(his)).marked and HERS in fields(his)["emails"]
+    assert unfold(root, ADA) == 0
+    assert {name: says(text) for name, text in vault(root).items()} == before
+
+
+@pytest.mark.parametrize("error", [TypeError, KeyError, AttributeError, ConflictError])
+def test_a_record_that_cannot_be_folded_does_not_stop_the_next(
+    root: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    from athenaeum import contact_record_fold
+
+    record(root, "ada-1.md", ADA, emails=[HERS])
+    record(root, "ada-2.md", ADA, emails=[SHARED], do_not_email=MARK)
+    his = record(root, "joe.md", JOE, emails=[HIS])
+    real = contact_record_fold.fold_contact_record
+
+    def fold(where: Any, path: Path, **more: Any) -> Any:
+        if path.name == "ada-1.md":
+            raise error("x")
+        return real(where, path, **more)
+
+    monkeypatch.setattr(contact_record_fold, "fold_contact_record", fold)
+    merge(root, PAGES[ADA], PAGES[JOE])
+    assert fields(his)["do_not_email"] == MARK and "ada-1.md" in vault(root)
+
+
+def test_a_paragraph_of_its_own_below_the_folded_text_stays(root: Path) -> None:
+    record(root, "ada.md", ADA, "By hand.\n", emails=[HERS])
+    his = record(root, "joe.md", JOE, "His.\n", emails=[HIS])
+    merge(root, PAGES[ADA], PAGES[JOE])
+    his.write_text(his.read_text(encoding="utf-8") + "\nAbout him.\n", encoding="utf-8")
+    assert unfold(root, ADA) == 0
+    assert says(his.read_text(encoding="utf-8"))[1] == "His.\n\nAbout him."
 
 
 # --- marks and facts from after the fold ---
@@ -730,7 +785,13 @@ def test_no_note_is_shown_or_carried(root: Path) -> None:
     ledger = (root / "vault" / "_contact_record_retirements.jsonl").read_text(encoding="utf-8")
     ledger += (root / "wiki" / "_merge_provenance.jsonl").read_text(encoding="utf-8")
     assert not re.search("home.example.com|ada.md.*unfold", ledger)
-    assert unfold(root, JOE) == 0 and unfold(root, ADA) == 0
+    assert unfold(root, JOE) == 0
+    now = hashlib.sha256(his.read_bytes()).hexdigest()
+    assert unfold(root, ADA) == 0
+    texts = [now, *(hashlib.sha256(t.encode("utf-8")).hexdigest() for t in vault(root).values())]
+    rows = (root / "vault" / "_contact_record_retirements.jsonl").read_text(encoding="utf-8")
+    undone = [row for row in rows.splitlines() if '"op":"undo"' in row]
+    assert undone and not any(sha in row for sha in texts for row in undone)
     assert fields(root / "vault" / "ada.md") == {"uid": ADA, "pii": True, **ALL}
     with opened(root) as store:
         report = check_marks(store, load_config(root))

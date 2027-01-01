@@ -818,7 +818,7 @@ with 1. The pages are restored all the same:
 - the folded record was changed, cannot be read, or is not where it was;
 - the record of the person who stayed says something else now about an address or number of the
   other one, for example a bounce from after the merge, or a field or text from the merge was
-  edited;
+  edited. A paragraph of its own below that text, after an empty line, is no such edit: it stays;
 - a person who was merged into the same one later has the same address, mark or field value. That
   one has to be unfolded first, even if you want to keep that merge; you can merge them again
   afterwards.

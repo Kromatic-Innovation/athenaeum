@@ -78,6 +78,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +103,10 @@ if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
+
+#: What goes wrong with one record and does not stop the next one. A refused write is not
+#: among them.
+_ONE_RECORD = (OSError, ValueError, TypeError, KeyError, AttributeError, ConflictError)
 
 #: Bounded retries for a read-modify-write that loses a compare-and-swap.
 _MAX_RETRIES = 5
@@ -850,16 +855,31 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _plain(value: Any) -> Any:
+    """*value* in a form that JSON can sort: YAML reads an unquoted date or number as one, also
+    as a key, and keys of two kinds have no order."""
+    if isinstance(value, Mapping):
+        pairs = [[f"{type(key).__name__} {key}", _plain(item)] for key, item in value.items()]
+        return {"keys": sorted(pairs, key=lambda pair: str(pair[0]))}
+    if isinstance(value, list | tuple):
+        return [_plain(item) for item in value]
+    return value if isinstance(value, str | int | float | None) else str(value)
+
+
+def _sha_of(value: Any) -> str:
+    """A hash of *value*, whatever YAML made of it."""
+    return _sha(json.dumps(_plain(value)))
+
+
 def sha_of_record(meta: Mapping[str, Any], body: str) -> str:
     """A hash of all a folded record says, without what a fold and its undo write on it."""
     own = {name: value for name, value in meta.items() if name not in FOLD_STAMPS}
-    return _sha(json.dumps([own, body.strip()], sort_keys=True, default=str))
+    return _sha_of([own, body.strip()])
 
 
 def sha_of_marks(meta: Mapping[str, Any]) -> str:
     """A hash of the do-not-email mark of a record, with the fields beside it."""
-    marks = {k: v for k, v in meta.items() if str(k).startswith(pii.DO_NOT_EMAIL_FIELD)}
-    return _sha(json.dumps(marks, sort_keys=True, default=str))
+    return _sha_of({k: v for k, v in meta.items() if str(k).startswith(pii.DO_NOT_EMAIL_FIELD)})
 
 
 def sha_about(meta: Mapping[str, Any], folded: Mapping[str, Any]) -> str:
@@ -880,7 +900,7 @@ def sha_about(meta: Mapping[str, Any], folded: Mapping[str, Any]) -> str:
                 said.append([name, entry])
     for name in _PER_IDENTIFIER_FACT_FIELDS:
         said += [[name, e] for e in _fact_entries(meta, name) if _fact_identifier(e) in keys]
-    return _sha(json.dumps(sorted(json.dumps(s, sort_keys=True, default=str) for s in said)))
+    return _sha_of(sorted(_sha_of(one) for one in said))
 
 
 def _notes_for(
@@ -912,6 +932,7 @@ def _notes_for(
     )
     note = {
         "into": into,
+        "key": secrets.token_hex(16),
         "record": _record_view(view, plan.path)[1],
         "at": now_iso(),
         "before": found,
@@ -1229,7 +1250,7 @@ def fold_absorbed_contact_records(
                         attribution_context=attribution_context,
                     )
                 )
-            except (OSError, UnicodeDecodeError, ValueError) as exc:
+            except _ONE_RECORD as exc:
                 summary.errors.append(f"{type(exc).__name__} folding a record of an absorbed uid")
                 log.warning(
                     "contact-record fold failed for one absorbed record (%s): %s",
@@ -1517,7 +1538,7 @@ def settle_removed_uid_records(
                 summary.records_retired += 1
                 if not dry_run:
                     pii.retire_contact_record(contacts_root, path, folded_into=None, reason=reason)
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
+        except _ONE_RECORD as exc:
             summary.errors.append(f"{type(exc).__name__} settling a removed uid's record")
             log.warning(
                 "contact-record settle failed for one record of a removed uid (%s): %s",
