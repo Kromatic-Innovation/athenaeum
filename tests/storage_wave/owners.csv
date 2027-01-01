@@ -632,6 +632,7 @@ wa1-config,tests/test_live_delta_cadence.py
 wb29-uncovered-modules,tests/test_llm_schemas.py
 wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
+wb27-cli-ledgers,tests/test_lock_makes_no_store_4592.py
 wx-shared,tests/test_locked_installs_ci_wiring.py
 wb15-raw-recovery,tests/test_logconf.py
 wl1-wl3-librarian,tests/test_machine_failures_hold_no_note.py
