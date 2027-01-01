@@ -2886,19 +2886,17 @@ def process_batch_run(
         raw = st.raw
         notes = facade_for(wiki_dir.parent, config)
         settings = cast("dict[str, Any] | None", config)
-        dropped = (
-            nothing_made
-            and not st.handled_no_op
-            and not progress_of(raw, wiki_res.store, wiki_res.location).has_written
-        )
+        done = progress_of(raw, wiki_res.store, wiki_res.location)
+        dropped = nothing_made and not st.handled_no_op and not done.has_written
+        quote = "" if done.private_names else raw.content
         rows = _item_rows(st)
         if dropped:
             # One row for the whole note; the policy's reason when only it left items out.
             if rows and not st.skipped:
-                rows = [(drops_mod.DROP_STAGE_OTHER, st.relevance_drops[-1][0], raw.content)]
+                rows = [(drops_mod.DROP_STAGE_OTHER, st.relevance_drops[-1][0], quote)]
             else:
                 stage = drops_mod.DROP_STAGE_OTHER if st.skipped else drops_mod.DROP_STAGE_CLASSIFY
-                rows.append((stage, st.skipped[-1] if st.skipped else None, raw.content))
+                rows.append((stage, st.skipped[-1] if st.skipped else None, quote))
         if not resolve_drop_log(settings):
             rows = []
         try:

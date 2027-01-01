@@ -21,7 +21,7 @@ from athenaeum import librarian
 from athenaeum.models import TokenUsage
 from athenaeum.note_progress import ALREADY_WRITTEN
 from athenaeum.person_registry import PersonRegistry
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 from tests import test_batch_deadline_4159 as deadline
 from tests.privacy_support import (
     COMPANY_PAGE,
@@ -42,6 +42,7 @@ SAID = {"tags": [], "access": "internal"}
 BO = {"name": "Bo Brackenfold", "entity_type": "person", "observations": "Sails.", **SAID}
 RULE = {"name": "Clock Rule", "entity_type": "principle", "observations": f"The {WORD}.", **SAID}
 WAYS = pytest.mark.parametrize("way", ["live", "batch", "collected"])
+MACHINES = pytest.mark.parametrize("elsewhere", [False, True], ids=["here", "elsewhere"])
 
 
 class Killed(BaseException):
@@ -65,9 +66,13 @@ class _Finds(Model):
         return super().respond(params)
 
 
-def _root(tmp_path: Path, text: str, **pages: str) -> Path:
-    """A store with git that sends each page of the type ``principle`` to the vault."""
-    cfg = config(routes=[{"page_type": "principle", "to": ["vault"]}], history="git")
+ROUTE: dict[str, Any] = {"routes": [{"page_type": "principle", "to": ["vault"]}]}
+
+
+def _root(tmp_path: Path, text: str, *, apart: dict[str, Any] = ROUTE, **pages: str) -> Path:
+    """A store with git that sends each page of the type ``principle`` to the vault, or keeps
+    what *apart* says."""
+    cfg = config(history="git", **apart)
     cfg["librarian"] = {"stuck_file_backoff_base_seconds": 0}
     company = {COMPANY_PAGE: page(COMPANY_UID, "company", "Larkspur Press")}
     root = seed(tmp_path / "k", cfg, pages=company | {f"{k}.md": v for k, v in pages.items()})
@@ -91,9 +96,14 @@ def _stopped(root: Path, way: str, found: list[dict[str, Any]]) -> None:
     assert [p for p in (root / "vault").rglob("*.md") if "Clock Rule" in p.read_text()]
 
 
-def _again(root: Path, way: str, found: list[dict[str, Any]], reader: Any) -> None:
-    """The next run. *way* ``collected``: its batch ends after the run that sent it."""
+def _again(
+    root: Path, way: str, found: list[dict[str, Any]], reader: Any, elsewhere: bool = False
+) -> None:
+    """The next run. *way* ``collected``: its batch ends after the run that sent it.
+    *elsewhere*: with the cache of another machine, which has seen nothing yet."""
     with pytest.MonkeyPatch.context() as patch:
+        if elsewhere:
+            patch.setenv("ATHENAEUM_CACHE_DIR", str(root.parent / "another-cache"))
         if way != "collected":
             assert compile_store(root, _Finds(found), patch, batch=way == "batch") == 0
             return
@@ -105,6 +115,7 @@ def _again(root: Path, way: str, found: list[dict[str, Any]], reader: Any) -> No
 
         for name in ("process_batch_run", "collect_pending_batches"):
             patch.setattr(deadline, name, partial(known, getattr(batch_mod, name)))
+        patch.setattr(deadline, "_store_over", lambda root: facade_for(root, settings))
         client.batches._never_end = True
         past = time.monotonic() - 1
         sent = deadline._apply(root, client, TokenUsage(), reader, deadline=past)
@@ -125,16 +136,17 @@ def _queue(root: Path) -> str:
 
 
 @WAYS
+@MACHINES
 @pytest.mark.parametrize("said", [f"He keeps the {WORD}.", ""], ids=["a statement", "no text"])
 def test_the_row_about_a_statement_names_the_note_and_the_reason_only(
-    tmp_path: Path, cache: Path, way: str, said: str, content_reader: Any,  # noqa: F811
+    tmp_path: Path, cache: Path, way: str, said: str, elsewhere: bool, content_reader: Any,  # noqa: F811
     caplog: pytest.LogCaptureFixture,
 ) -> None:  # fmt: skip
     root = _root(tmp_path, TEXT)
     _stopped(root, way, [BO, RULE])
     caplog.clear()
     with caplog.at_level("INFO"):
-        _again(root, way, [BO | {"observations": said}], content_reader)
+        _again(root, way, [BO | {"observations": said}], content_reader, elsewhere)
 
     rows = [json.loads(line) for line in (root / "wiki" / "_drops.jsonl").open()]
     [row] = [row for row in rows if row["reason"] == ALREADY_WRITTEN]
@@ -146,32 +158,35 @@ def test_the_row_about_a_statement_names_the_note_and_the_reason_only(
 
 
 @WAYS
+@MACHINES
 def test_a_question_of_the_next_run_does_not_quote_the_note(
-    tmp_path: Path, cache: Path, way: str, content_reader: Any  # noqa: F811
+    tmp_path: Path, cache: Path, way: str, elsewhere: bool, content_reader: Any  # noqa: F811
 ) -> None:
     """The next answer of the classifier has nothing about the private page any more."""
     root = _root(tmp_path, f"kim@far.example.com told us.\n{TEXT}")
     _stopped(root, way, [BO, RULE])
-    _again(root, way, [BO | {"name": "kim@far.example.com"}], content_reader)
+    _again(root, way, [BO | {"name": "kim@far.example.com"}], content_reader, elsewhere)
     assert _queue(root).count("- [ ]") == 1
     assert _public(root) == []
 
 
 @WAYS
+@MACHINES
 def test_a_note_that_made_pages_is_not_one_that_nothing_was_made_from(
-    tmp_path: Path, cache: Path, way: str, content_reader: Any  # noqa: F811
+    tmp_path: Path, cache: Path, way: str, elsewhere: bool, content_reader: Any  # noqa: F811
 ) -> None:
     """The next run finds nothing in it. A row for a dropped note would quote it."""
     root = _root(tmp_path, TEXT)
     _stopped(root, way, [BO, RULE])
-    _again(root, way, [], content_reader)
+    _again(root, way, [], content_reader, elsewhere)
     assert not list((root / "raw").rglob("*.md"))
     assert not (root / "wiki" / "_drops.jsonl").exists() and _public(root) == []
 
 
 @WAYS
+@MACHINES
 def test_the_question_about_the_sender_names_nobody(
-    tmp_path: Path, cache: Path, way: str, content_reader: Any  # noqa: F811
+    tmp_path: Path, cache: Path, way: str, elsewhere: bool, content_reader: Any  # noqa: F811
 ) -> None:
     head = "---\ncorrespondent_email: cy@far.example.com\ncorrespondent_name: Cy Otherone\n---\n"
     root = _root(tmp_path, head + TEXT)
@@ -180,7 +195,7 @@ def test_the_question_about_the_sender_names_nobody(
         patch.setattr("athenaeum.tier0_marks.resolve_correspondent_page", _end)
         with pytest.raises(Killed):
             compile_store(root, _Finds([BO, RULE]), patch, batch=way != "live")
-    _again(root, way, [], content_reader)
+    _again(root, way, [], content_reader, elsewhere)
     assert _queue(root).count("- [ ]") == 1
     assert _public(root, "Cy Otherone") == [] and _public(root) == []
 
@@ -201,3 +216,36 @@ def test_a_request_in_a_note_with_the_uid_of_a_private_page(
     with pytest.MonkeyPatch.context() as patch:
         compile_store(root, _Finds([], merge), patch, batch=way == "batch")
     assert _public(root) == []
+
+
+LABELS = {"order": ["open", "internal", "confidential"], "unlabelled": "internal"}
+
+
+@pytest.mark.parametrize("way", ["live", "batch"])
+@MACHINES
+@pytest.mark.parametrize(
+    ("apart", "private"),
+    [(ROUTE, True), ({"labels": LABELS | {"private_part": {"store": "vault"}}}, True), ({}, False)],
+    ids=["route", "label", "nothing private"],
+)
+def test_a_note_another_machine_began_may_have_a_private_page(
+    tmp_path: Path, cache: Path, way: str, elsewhere: bool, apart: dict[str, Any],  # noqa: F811
+    private: bool, content_reader: Any,
+) -> None:  # fmt: skip
+    """The first run asks one question and ends before it writes a page. The file in the store
+    does not say whether there was a private one, so elsewhere nobody can know."""
+    root = _root(tmp_path, f"kim@far.example.com told us.\n{TEXT}", apart=apart)
+    kim = BO | {"name": "kim@far.example.com"}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("athenaeum.note_progress.NoteProgress.writing", _end)
+        with pytest.raises(Killed):
+            compile_store(root, _Finds([kim, BO]), patch, batch=way == "batch")
+    (root / "wiki" / "_pending_questions.md").unlink()
+
+    _again(root, way, [kim], content_reader, elsewhere)
+
+    quiet = private and elsewhere
+    assert _queue(root).count("- [ ]") == 1
+    assert (WORD in _queue(root)) is not quiet
+    [row] = [json.loads(line) for line in (root / "wiki" / "_drops.jsonl").open()]
+    assert (WORD in row["excerpt"]) is not quiet

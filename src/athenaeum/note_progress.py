@@ -19,7 +19,8 @@ with the SHA-256 of the note's bytes, which is not in it. So nobody without the 
 a name or a text from it. Somebody who knows all of a note but one value can test guesses of
 that value. What a note did with a page outside the wiki folder, or asked about a private
 page, and all that a private note did, is kept in the cache of this machine only; another
-machine may do that part again.
+machine may do that part again. Where pages can go to a private place, a note that another
+machine began is taken for one that may have made such a page.
 
 An entry belongs to one version of a note. It goes with the raw file, and that of a note
 which was changed or taken away goes at the start of the next run.
@@ -37,7 +38,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from athenaeum.answers import parse_block, split_question_blocks
 from athenaeum.models import (
@@ -47,6 +48,8 @@ from athenaeum.models import (
     match_frontmatter,
     parse_frontmatter,
 )
+from athenaeum.page_labels import labels_of
+from athenaeum.privacy_rules import page_rules
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     ConflictError,
@@ -54,6 +57,8 @@ from athenaeum.storage import (
     location_of,
     note_is_private,
     raw_hold,
+    store_config,
+    types_off_the_index,
 )
 
 if TYPE_CHECKING:
@@ -81,7 +86,9 @@ _FOOTNOTE = re.compile(r"\[\^[^\]\s]+\]:?")
 _LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
 #: ``{key of the note: {"q <question>": [blocks], "p <page>": [lines], "m <page>": []}}``, all
-#: hashes; "m" is for a page the note made. ``"x": []`` says that it wrote one outside the wiki.
+#: hashes; "m" is for a page the note made. ``"x": []`` says that it wrote one outside the wiki,
+#: or may have; "s" stands for the entry in the store as this machine last left it. Both are in
+#: the cache only.
 _Entries = dict[str, dict[str, list[str]]]
 
 
@@ -180,6 +187,15 @@ class _File:
         )
 
 
+def _keeps_pages_apart(config: dict[str, Any] | None) -> bool:
+    """Whether a page type, a label or a route sends something to a private place."""
+    try:
+        labels = labels_of(config)
+        return bool(page_rules(config).rules or types_off_the_index(config) or labels)
+    except ValueError:  # settings that cannot be read: nobody can say that they do not
+        return True
+
+
 def _mark(secret: str, *parts: str) -> str:
     """The keyed hash that stands for *parts*; *secret* is the SHA-256 of the note."""
     digest = hmac.new(secret.encode("ascii"), "\0".join(parts).encode("utf-8"), hashlib.sha256)
@@ -194,6 +210,10 @@ class NoteProgress:
         self._key = self._mark("note", raw.ref)
         self._files = [_File(store, location, own) for own in (False, True)]
         self._did = [dict(file.load()[0].get(self._key, {})) for file in self._files]
+        self._apart = _keeps_pages_apart(store_config(store))
+        shared, own = self._did
+        if self._apart and shared and own.get("s") != self._seen():
+            own["x"] = []  # begun or gone on with by another machine: it may have made one
         #: What earlier runs did. What this one does is for the next.
         self._before = _joined(*self._did)
         self._had: Counter[str] = Counter()
@@ -209,7 +229,14 @@ class NoteProgress:
             return  # never read from its file: there is nothing to know it by
         own = private or self._is_private()
         self._did[own] = {**self._did[own], **dict.fromkeys(of, sorted(marks))}
+        if self._apart and not own:  # first, so that a stop in between tells too little
+            self._did[True]["s"] = self._seen()
+            self._files[True].change(self._key, self._did[True])
         self._files[own].change(self._key, self._did[own])
+
+    def _seen(self) -> list[str]:
+        """What stands for the entry in the store as this machine knows it."""
+        return [self._mark("seen", json.dumps(self._did[False], sort_keys=True))]
 
     def _is_private(self) -> bool:
         """Whether the note itself is private, or cannot be told not to be."""
@@ -244,8 +271,9 @@ class NoteProgress:
 
     @property
     def private_names(self) -> set[str]:
-        """What stands for the pages outside the wiki that an earlier run wrote. While it is
-        not empty, no public question may quote the note."""
+        """What stands for the pages outside the wiki that an earlier run wrote, or may have
+        written on another machine. While it is not empty, no public question or row may quote
+        the note."""
         return {"a page in a private place"} if "x" in self._before else set()
 
     def made(self, uid: str) -> bool:

@@ -9265,9 +9265,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             )
                             if _is_drop:  # not when an earlier run wrote a page from it
                                 _wres = run_wiki(ctx)
-                                _is_drop = not progress_of(
-                                    raw, _wres.store, _wres.location
-                                ).has_written
+                                _done = progress_of(raw, _wres.store, _wres.location)
+                                _is_drop = not _done.has_written
+                                _may_not_quote = bool(_done.private_names)
                             # Seer review on PR athenaeum#2639, Finding 2:
                             # the on-disk disposition MUST happen BEFORE the
                             # drop-ledger row is recorded, never after.
@@ -9404,10 +9404,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     if _rel_whole:
                                         _drop_stage = drops_mod.DROP_STAGE_OTHER
                                         _drop_reason = result.relevance_drops[-1].reason
+                                    _quote = "" if _may_not_quote else raw.content
                                     drops_mod.record_drop(
                                         _drops_store,
                                         raw_ref=ledger_ref(_ledger_guard, raw.ref),
-                                        content=ledger_text(_ledger_guard, raw.content),
+                                        content=ledger_text(_ledger_guard, _quote),
                                         stage=_drop_stage,
                                         reason=_drop_reason,
                                         run_id=run_id_var.get(),

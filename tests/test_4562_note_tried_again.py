@@ -423,7 +423,7 @@ def test_nobody_is_told_that_nothing_was_written_when_it_was(corpus: Corpus) -> 
     assert page.read_bytes() == made
     assert corpus.questions() == 0 and not corpus.notes()
     [row] = corpus.drops().splitlines()  # it is not asked about, and not left out in silence
-    assert json.loads(row)["reason"] == ALREADY_WRITTEN and "Sails." in row
+    assert json.loads(row)["reason"] == ALREADY_WRITTEN and "Sails." not in row
 
 
 BO = "---\nuid: bbbb9999\ntype: person\nname: Bo Brackenfold\n---\n\n# Bo Brackenfold\n\nText.\n"
