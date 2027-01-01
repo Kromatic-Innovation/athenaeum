@@ -761,8 +761,8 @@ def test_a_session_start_says_that_the_queue_is_closed(
     assert f"wiki/{QUESTIONS}, line 9, cannot be read" in said
     assert "`athenaeum doctor`" in said
     assert "\n" not in said and str(root) not in said
-    for line in data.decode("utf-8", "replace").splitlines():
-        assert len(line) < 8 or line not in said
+    lines = [t for t in data.decode("utf-8", "replace").splitlines() if len(t) >= 8]
+    assert lines and not [line for line in lines if line in said]
 
 
 _ADVICE = {
