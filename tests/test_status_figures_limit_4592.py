@@ -19,6 +19,7 @@ from athenaeum import status as status_mod
 from athenaeum.cli import main
 from athenaeum.request_context import acting_as
 from athenaeum.storage import dir_view, facade_for
+from athenaeum.storage.backends import files
 from athenaeum.storage.backends.files import FilesBackend
 
 PAGES = 30
@@ -69,7 +70,9 @@ def _kept(root: Path) -> dict[str, dict[str, object]]:
 
 
 def _count_reads(monkeypatch: pytest.MonkeyPatch, counted: Counter[str]) -> Counter[str]:
-    """How often the text of each page is read, whichever way."""
+    """How often the text of each page is read, whichever way. A listing also reads a file
+    that changed a moment ago, as every page here did: not counted, so that window is shut."""
+    monkeypatch.setattr(files, "RACY_WINDOW_NS", 0)
     real = FilesBackend._read_state
 
     def read(self: FilesBackend, target: object, **kwargs: object) -> object:
