@@ -709,6 +709,7 @@ wb27-cli-ledgers,tests/test_oversize_merge_2078.py
 wb21-storage-ops,tests/test_own_record_fields.py
 wx-shared,tests/test_owner.py
 wb26-ops-health,tests/test_owner_edit_4593.py
+wx-shared,tests/test_owner_edit_two_pages_4593.py
 wb05-mcp-memory,tests/test_owner_memory_bridge_2690.py
 wb22-subjects-owner,tests/test_owner_page_end_to_end.py
 wb03-pii-attribution,tests/test_owner_person_hint_2653.py
