@@ -100,6 +100,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The answer to such a question no longer marks the wrong one of two pages with the same name, and
   a page whose name begins with a word such as "Skip" can be named. Give the uid, as in
   `Ada Quill (aaaa0001)`, when several pages have the name (athenaeum#4553).
+- An answer that names a page without a `uid`, or one whose frontmatter is not valid, holds that
+  question alone. Before, `athenaeum ingest-answers` ended with exit code 2 and applied no other
+  answer after it (athenaeum#4553).
 - The reason put on a page marked `do_not_email` is the sentence with the request, never the whole
   note (athenaeum#4553).
 
