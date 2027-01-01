@@ -803,7 +803,7 @@ def test_no_note_is_shown_or_carried(root: Path) -> None:
     assert not his.exists() and "fold_undo" not in bobs.read_text(encoding="utf-8")
     ledger = (root / "vault" / "_contact_record_retirements.jsonl").read_text(encoding="utf-8")
     ledger += (root / "wiki" / "_merge_provenance.jsonl").read_text(encoding="utf-8")
-    assert not re.search("home.example.com|ada.md.*unfold", ledger)
+    assert not re.search(r"home\.example\.com|ada\.md.*unfold", ledger)
     assert unfold(root, JOE) == 0
     now = hashlib.sha256(his.read_bytes()).hexdigest()
     assert unfold(root, ADA) == 0
