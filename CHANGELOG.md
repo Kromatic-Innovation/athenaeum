@@ -88,6 +88,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Fixed
+
+- One byte that is not valid UTF-8 in `_attribution_observe_report_acks.jsonl` no longer makes every note fail (athenaeum#4534).
+
 ## [0.40.0] - 2026-12-31
 
 **Summary.** 0.40.0 is about privacy: athenaeum keeps private values off pages, and asks you when
