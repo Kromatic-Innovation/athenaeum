@@ -311,6 +311,7 @@ from athenaeum.run_bookkeeping import (
     record_kept_notes,
     record_machine_failure,
     record_model_wait,
+    record_page_changed,
     record_queue_waits,
     record_refused,
     record_request_errors,
@@ -2517,6 +2518,8 @@ class RunContext:
     collect_in_flight: int = 0
     #: athenaeum#4222: refs waiting because a batch request errored.
     request_error_waiting: set[str] = field(default_factory=set)
+    #: athenaeum#4593: refs waiting because somebody changed their page during this run.
+    page_changed_files: list[str] = field(default_factory=list)
     #: athenaeum#4192: collect pending batches and compile nothing else.
     poll_only: bool = False
     #: athenaeum#4189: batches this run did not poll because they are backing off.
@@ -7509,6 +7512,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     with (
         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
         _batch_knowledge_scope(ctx, _scope, _collect_wiki) as _collect_knowledge,
+        _storage.page_bases.watching(),
     ):
         outcome = collect_pending_batches(
             index,
@@ -7578,10 +7582,10 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             if r not in outcome.unplaced and r.ref not in outcome.kept_notes
         ],
     )
-    record_kept_notes(ctx, outcome.kept_notes)
-    ctx.failed_files.extend(outcome.failed_refs)
+    record_kept_notes(ctx, outcome.kept_notes, outcome.page_changed)
+    ctx.failed_files.extend(_failed_in_batch(outcome))
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
-    ctx.collect_failed = len(outcome.failed_refs)
+    ctx.collect_failed = len(_failed_in_batch(outcome))
     ctx.collect_in_flight = len(outcome.in_flight_refs)
     if outcome.collected_refs or outcome.in_flight_refs or outcome.failed_refs:
         log.info(
@@ -7594,6 +7598,12 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             len(outcome.failed_refs),
             dict(sorted(outcome.reconciliation.items())) or "{}",
         )
+
+
+def _failed_in_batch(outcome: Any) -> list[str]:
+    """The notes that failed, without those whose page somebody changed meanwhile: nothing is
+    wrong with these, as in a live run (athenaeum#4593)."""
+    return [ref for ref in outcome.failed_refs if ref not in outcome.page_changed]
 
 
 def _record_batch_queue_waits(
@@ -8055,6 +8065,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     with (
                         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
                         _batch_knowledge_scope(ctx, _scope, _batch_wiki) as _batch_knowledge,
+                        _storage.page_bases.watching(),
                     ):
                         # athenaeum#4159: the deadline already stopped the collect --
                         # claim (and pay for) nothing new.
@@ -8125,7 +8136,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ctx.total_type_rejected += (
                         outcome.type_rejected
                     )  # issue athenaeum#1196
-                    ctx.failed_files.extend(outcome.failed_refs)
+                    ctx.failed_files.extend(_failed_in_batch(outcome))
                     ctx.deferred_refs = outcome.deferred_refs
                     # Issue athenaeum#1144 AC5.
                     ctx.in_flight_refs.extend(outcome.in_flight_refs)
@@ -8174,7 +8185,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             if r not in outcome.unplaced and r.ref not in _kept_notes
                         ],
                     )
-                    record_kept_notes(ctx, _kept_notes)
+                    record_kept_notes(ctx, _kept_notes, outcome.page_changed)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished.union(_kept_notes, outcome.retained_refs):
                             raw_screening.mark_processed(
@@ -8599,7 +8610,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     else file_start + (names.fill_seconds - filled) + file_limit,
                                 )
 
-                            with _compile_store(ctx) as (compile_store, compile_location):
+                            with (
+                                _compile_store(ctx) as (compile_store, compile_location),
+                                _storage.page_bases.watching(),
+                            ):
                                 result = process_one(
                                     raw,
                                     index,
@@ -8782,6 +8796,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             ctx.deferred_refs.append(raw.ref)
                             ctx.name_cut_refs.append(raw.ref)
                             ctx.note_outcome(raw, "deferred", "name-check-time-limit")
+                            continue
+                        except _storage.PageChanged as exc:
+                            # athenaeum#4593: the page is as its owner left it, and the
+                            # next run merges the note into that.
+                            log_failure(log, raw)
+                            entity_heartbeat.tick(raw.ref)
+                            ctx.note_outcome(raw, "retained", "page-changed")
+                            if not ctx.dry_run:
+                                record_page_changed(ctx, stuck_ledger, raw, str(exc))
                             continue
                         except TransientAPIError as exc:
                             # Issue athenaeum#193: the Anthropic API was overloaded
@@ -9943,6 +9966,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # rendered when non-zero, so a clean run's summary line is
                     # unchanged, but a permanent no-progress loop shows "stuck=N".
                     **({"stuck": len(ctx.stuck_files)} if ctx.stuck_files else {}),
+                    # athenaeum#4593: notes that wait because their page was edited meanwhile.
+                    **(
+                        {"page_changed": len(ctx.page_changed_files)}
+                        if ctx.page_changed_files
+                        else {}
+                    ),
                     # athenaeum#898: files QUARANTINED this run (moved out of the
                     # discovery set after crossing the consecutive bound-violation
                     # threshold). Only rendered when non-zero, mirroring "stuck=N".

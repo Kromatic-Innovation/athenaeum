@@ -537,6 +537,22 @@ which is why the originals stay reachable through that commit — but it
 reverts the page wholesale, so any later edit to the page is reverted with
 it. That is the trade the finer-grained command exists to avoid.
 
+## I edited a page while a run was working on it
+
+Your edit stays. Before a run writes the result of a merge, it compares the page with the text it
+read, and leaves the page alone when somebody changed, removed or renamed it in between. The note
+that was to be merged stays in `raw/` and is merged into your version by a later run, an hour later
+at the earliest. The log names the page, the run's summary has `page_changed=1`, `athenaeum status`
+says how many notes wait for this reason, and the exit code is `0`. A file that was only saved again
+with the same text, or with other line ends, is no change.
+
+Each try asks the model again, so the pause before the next one doubles each time, up to 20 hours.
+When a page changes in three runs in a row while the run works on it, the log says so once, because a
+program may be saving that page all the time. The note is never set aside.
+
+Commands that read a page, change it and write it at once, such as `athenaeum description backfill`, do not
+make this comparison. What they replace is in the undo area for the undo window.
+
 ## I want to stop athenaeum spending money on compilation
 
 ```bash
