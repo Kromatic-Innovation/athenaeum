@@ -1980,8 +1980,8 @@ def _compiled_digests(store: storage.StorageFacade) -> dict[str, str]:
 
     In the cache of this machine and not on the page, where a reader who is refused a value
     could check a guess at it. A page that is not in it may have been edited."""
-    area, name = raw_hold.own_list(store, _COMPILED_LIST)
     try:
+        area, name = raw_hold.own_list(store, _COMPILED_LIST)
         found = json.loads(area.read(name))
     except (OSError, ValueError, local.LocalRefusal):
         return {}
@@ -1993,8 +1993,8 @@ def note_compiled(store: storage.StorageFacade, pages: dict[str, str]) -> None:
     if not pages:
         return
     digests = {name: _text_digest(parse_frontmatter(text)[1]) for name, text in pages.items()}
-    area, name = raw_hold.own_list(store, _COMPILED_LIST)
     try:
+        area, name = raw_hold.own_list(store, _COMPILED_LIST)
         area.put(name, json.dumps({**_compiled_digests(store), **digests}).encode("utf-8"))
     except (OSError, local.LocalRefusal) as exc:
         log.warning("merge: what was compiled is not recorded (%s)", type(exc).__name__)
