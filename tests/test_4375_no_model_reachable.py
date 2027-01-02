@@ -24,7 +24,7 @@ from athenaeum.provider import (
 )
 from athenaeum.run_bookkeeping import stuck_backoff_window_open
 from athenaeum.status import status
-from athenaeum.stuck_ledger import load_stuck_ledger, write_stuck_ledger
+from athenaeum.stuck_ledger import _is_retired_entry, load_stuck_ledger, write_stuck_ledger
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -103,6 +103,13 @@ def _ledger(root: Path) -> dict[str, dict[str, Any]]:
 
 
 @pytest.mark.parametrize("cause", sorted(UNREACHABLE))
+def test_each_cause_is_a_missing_login_or_key(cause: str) -> None:
+    """The one question a run asks of a failure; whole runs of two of them are below."""
+    assert is_model_access_error(UNREACHABLE[cause]())
+
+
+# One the claude CLI raises and one the API answers; the run asks the same of every cause.
+@pytest.mark.parametrize("cause", ["key-lacks-permission", "not-logged-in"])
 def test_no_note_is_held_and_the_next_run_compiles(
     cause: str, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -196,17 +203,27 @@ def test_a_note_one_model_answered_for_is_counted(
     assert {e["failures"] for e in _ledger(root).values()} == {1}
 
 
+EARLIER = [
+    ("ClaudeCliNotLoggedInError", "claude CLI is not logged in."),
+    ("RuntimeError", "claude CLI exited 1: Invalid API key (from stdout)"),
+    ("TypeError", NO_KEY),
+    ("AuthenticationError", "refused status_code=401"),
+    ("BatchRequestError:authentication_error", "invalid x-api-key"),
+]
+
+
+@pytest.mark.parametrize(("error", "detail"), EARLIER)
+def test_each_hold_from_an_earlier_version_is_one_to_release(error: str, detail: str) -> None:
+    """What loading the list asks of an entry. It reads neither the count nor the escalation."""
+    entry = {"last_error": error, "last_error_detail": detail, "failures": 3, "escalated": True}
+    assert _is_retired_entry(entry)
+    assert not _is_retired_entry({**entry, "counted_access_error": True})
+
+
+# A hold that waits and one that was escalated, of a live run and of a batch.
 @pytest.mark.parametrize(
-    ("error", "detail"),
-    [
-        ("ClaudeCliNotLoggedInError", "claude CLI is not logged in."),
-        ("RuntimeError", "claude CLI exited 1: Invalid API key (from stdout)"),
-        ("TypeError", NO_KEY),
-        ("AuthenticationError", "refused status_code=401"),
-        ("BatchRequestError:authentication_error", "invalid x-api-key"),
-    ],
+    ("failures", "error", "detail"), [(1, *EARLIER[0]), (3, *EARLIER[4])], ids=["1", "3"]
 )
-@pytest.mark.parametrize("failures", [1, 3])
 def test_holds_from_an_earlier_version_are_released(
     failures: int, error: str, detail: str, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
