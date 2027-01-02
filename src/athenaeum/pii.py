@@ -1589,6 +1589,34 @@ _US_RE = re.compile(r"\be-?mail(?:ing)? us\b", re.I)
 _WHOEVER_RE = re.compile(r"\bwho(?: have| has| had)?(?: \w+)? opted out\b", re.I)
 #: The address right before "opted out": whatever was left, it is that person who left it.
 _ADDRESS_BEFORE_RE = re.compile(r"@[^\s@]+\W*(?:\s+(?:has|have|had|already|also|just))*\s*$", re.I)
+#: Words that go on after "do not email", or after whom not to email.
+_GOES_ON = (
+    r"(?:about|after|and|any ?more|as|at|because|before|by|directly|during|ever|for|from|if|in"
+    r"|instead|on|or|please|re|regarding|since|to|unless|until|when|while|with|without|again)\b"
+)
+_THINGS = (
+    r"(?i:passwords?|passcodes?|credentials?|secrets?|tokens?|files?|attachments?|documents?"
+    r"|docs?|cop(?:y|ies)|invoices?|receipts?|contracts?|reports?|photos?|pictures?|images?"
+    r"|links?|spreadsheets?|data|information|details|records?|drafts?|statements?)\b"
+)
+#: What is emailed, not who: "do not email signed contracts", "do not email notes to ann@...".
+_A_THING_RE = re.compile(
+    rf"(?:(?!{_GOES_ON})[a-z][\w'\u2019-]*\s+){{0,3}}?{_THINGS}"
+    rf"|(?!(?:me|him|her|them|us)\b)(?:(?!{_GOES_ON})[a-z][\w'\u2019-]*\s+){{1,4}}?to\s+"
+    r"(?:(?:any|some|every)(?:body|one)|others|people|me|him|her|them|us|\S+@\S+)"
+)
+#: A person, by a pronoun or as "this address"; or nobody, where the request ends there.
+_A_PERSON_RE = re.compile(
+    r"(?:(?:me|him|her|them|us)\b)?\s*"
+    r"(?:$|[^\w\s'\u2019-]|(?:again|any ?more|ever|at all|please)\b)"
+    rf"|(?:me|him|her|them)\s+{_GOES_ON}"
+    r"|(?:this|that|these|those|the above|the following)\s+(?:e-?mail )?"
+    r"(?:address(?:es)?|persons?|people|contacts?)\b",
+    re.I,
+)
+#: The same, in front of "must not be emailed".
+_A_PERSON_BEFORE_RE = re.compile(r"(?:\b(?:I|he|she|they)|@\S+)\s*$", re.I)
+_A_THING_BEFORE_RE = re.compile(rf"\b{_THINGS}\s*$")
 _LIST_RE = re.compile(r"\s*(?:[-*+\u2022]|\d+[.)])\s")
 _SENTENCE_BREAK_RE = re.compile(  # not after "Dr.", "Ph.D." or the number of a list
     r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bProf)(?<!\.[A-Z])"
@@ -1617,6 +1645,9 @@ class DoNotEmailRequest:
     names: tuple[str, ...] = ()
     #: Those of ``addresses`` the text only says to write to instead.
     instead: tuple[str, ...] = ()
+    #: Whether it is a person who is not to be emailed: ``False`` for "do not email passwords to
+    #: anybody" and for what is no request, ``None`` when the words do not tell.
+    of_person: bool | None = None
 
     @property
     def about(self) -> tuple[str, ...]:
@@ -1641,7 +1672,8 @@ class DoNotEmailFact:
 def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
     """The request not to be emailed in *text*, when it names an address; else ``None``.
 
-    An address written twice, also in another case, is one.
+    An address written twice, also in another case, is one. Of several requests it is the first
+    that stands near an address and is not about a thing, else the first about a person.
     """
     addresses: dict[str, str] = {}
     for address in find_inline_emails(text or ""):
@@ -1653,6 +1685,8 @@ def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
         return None
     found = tuple(addresses.values())
     instead = _to_write_to(text, found)
+    near = False
+    best: tuple[int, DoNotEmailRequest] | None = None
     for phrase in (_DO_NOT_EMAIL_INSTRUCTION_RE, _DO_NOT_EMAIL_OPTOUT_RE):
         for match in phrase.finditer(text):
             start, end, passage = _around(text, match.start(), match.end())
@@ -1664,19 +1698,55 @@ def find_do_not_email_request(text: str) -> DoNotEmailRequest | None:
                 and _ADDRESS_BEFORE_RE.search(text[start : match.start()]) is None
             ):
                 continue
+            of_person = _of_person(text, start, match, end)
             # Of these only an address in the sentence counts, or for "us" also one before it.
             whoever = _WHOEVER_RE.search(text, start, match.end())
             if whoever is not None and whoever.end() > match.start():
-                passage = text[start:end]
+                passage, of_person = text[start:end], None
             elif (us := _US_RE.search(text, match.start(), end)) and us.start() < match.end():
                 passage = passage[: passage.index(text[start:end]) + end - start]
             speaks = _OF_THE_WRITER_RE.search(text, start, end)
             about_all = speaks and speaks.start() < match.end() and match.start() < speaks.end()
-            if about_all or find_inline_emails(passage):
+            by = bool(about_all or find_inline_emails(passage))
+            near = near or by
+            if by and of_person is not False:
+                rank = 0
+            elif of_person:
+                rank = 1
+            else:
+                rank = 2 if by else 3 if of_person is None else 4
+            if best is None or rank < best[0]:
                 sentence = text[start:end].strip()
                 named = _named_in(passage, passage.index(sentence), sentence)
-                return DoNotEmailRequest(found, sentence, True, passage.strip(), named, instead)
-    return DoNotEmailRequest(found, reason, False, reason, _named_in(reason, 0, reason), instead)
+                best = rank, DoNotEmailRequest(
+                    found, sentence, by, passage.strip(), named, instead, of_person
+                )
+    if best is None:  # each of them is no request
+        named = _named_in(reason, 0, reason)
+        return DoNotEmailRequest(found, reason, False, reason, named, instead, False)
+    return replace(best[1], near=near)
+
+
+def _of_person(text: str, start: int, match: re.Match[str], end: int) -> bool | None:
+    """Whether the request *match*, in the sentence from *start* to *end* of *text*, is not to
+    email a person (:attr:`DoNotEmailRequest.of_person`)."""
+    said = match[0].lower()
+    if said.startswith(("asked", "opted")):
+        return True
+    if re.search(r"\bbe (?:e-?mailed|contacted)", said):
+        before = text[start : match.start()]
+        if _A_PERSON_BEFORE_RE.search(before):
+            return True
+        return False if _A_THING_BEFORE_RE.search(before) else None
+    after = text[match.end() : end]
+    if inside := re.search(r"\bcontact\b(.*)\b(?:by|via|through)\b", match[0], re.I):
+        after = inside[1]
+    after = after.strip(" \t\n:*_<([\"\u201c")
+    if find_inline_emails(after.split(None, 1)[0] if after else ""):
+        return True
+    if _A_THING_RE.match(after):
+        return False
+    return True if _A_PERSON_RE.match(after) else None
 
 
 #: "Write to", "use", "contact": what sends the reader to the address that follows. Not "do
@@ -1727,7 +1797,7 @@ _NO_NAME = frozenset(
     call cc client contact customer do dont don't dr email e-mail everybody everyone for from fyi
     he her him his i if in it its just mail madam member miss mr mrs ms my never no nobody not note
     of on or our owner people per person please prof professor re reader recipient reminder request
-    sir since so somebody someone stop subject subscriber thank thanks that the their them they
+    she sir since so somebody someone stop subject subscriber thank thanks that the their them they
     these this those to today unsubscribe update us user we when who yesterday you your
     monday tuesday wednesday thursday friday saturday sunday january february march april may june
     july august september october november december ph.d phd""".split()
