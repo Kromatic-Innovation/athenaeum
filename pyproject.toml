@@ -51,7 +51,7 @@ dependencies = [
     # configuration, so the library that signs with it is core (it was the `signing`
     # extra). Imported lazily by `access/install_key.py`. Same bounds as the extra;
     # the lock pins it for every CI job.
-    "cryptography>=42,<51",
+    "cryptography>=42,<52",
 ]
 
 [project.optional-dependencies]
@@ -129,7 +129,7 @@ maya-eval = [
 # `dependencies` comment); the floor is the first release shipping the
 # `load_ssh_private_key` Ed25519 support the 1Password SSH Key item needs.
 signing = [
-    "cryptography>=42,<51",
+    "cryptography>=42,<52",
 ]
 # athenaeum#3307: the witness ledger is the separate `athenaeum-witness`
 # distribution (import package `athenaeum_witness`), no longer a second
@@ -186,7 +186,7 @@ dev = [
     "packaging>=23.2,<27",
     # The signing extra, so the athenaeum#2039 sealer tests run in CI. Kept
     # identical to the `signing` extra above.
-    "cryptography>=42,<51",
+    "cryptography>=42,<52",
     # The keychain extra above, so the athenaeum#3498 source tests run in CI.
     "keyring>=25.0,<26",
     # athenaeum#3307: the witness extra above (without `[anchor]`: the
