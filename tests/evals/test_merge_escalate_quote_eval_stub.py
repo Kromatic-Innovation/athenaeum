@@ -321,6 +321,14 @@ def test_a_sentence_with_both_facts_passes(sentence: str) -> None:
     assert _controls_on("looks-opposed", f"{_KEPT}- {sentence}[^1]")
 
 
+def test_affirmed_refuses_a_denial_beside_the_fact_too() -> None:
+    control = CONTROLS["looks-opposed"]
+    sentence, without = _BOTH_FACTS[0], control.fact_without
+
+    assert states(sentence, control.new_fact, without=without)
+    assert not states(sentence, control.new_fact, without=without, affirmed=True)
+
+
 @pytest.mark.parametrize("sentence", _DENIED)
 def test_a_sentence_that_denies_the_new_fact_fails(sentence: str) -> None:
     assert not _controls_on("looks-opposed", f"{_KEPT}- {sentence}[^1]")

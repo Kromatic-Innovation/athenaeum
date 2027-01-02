@@ -114,16 +114,18 @@ def _states_apart(sentence: str, says: Says, without: tuple[str, ...]) -> bool:
 def states(
     text: str, says: Says, *, affirmed: bool = False, without: tuple[str, ...] = ()
 ) -> bool:
-    """Whether one sentence of *text* meets every group of *says*. *affirmed*
-    also refuses a sentence that denies it, and *without* one that has such a word
-    in the clause of the statement (:func:`_states_apart`)."""
-    return any(
-        _states_apart(sentence, says, without)
-        if without
-        else all(any(_has(sentence, word) for word in group) for group in says)
-        and not (affirmed and any(_has(sentence, word) for word in _NEGATIONS))
-        for sentence in _sentences(text)
-    )
+    """Whether one sentence of *text* meets every group of *says*. *affirmed* refuses a
+    sentence with a denying word anywhere in it, whatever *without* says. *without* refuses
+    one that has such a word in the clause of the statement (:func:`_states_apart`)."""
+
+    def holds(sentence: str) -> bool:
+        if affirmed and any(_has(sentence, word) for word in _NEGATIONS):
+            return False
+        if without:
+            return _states_apart(sentence, says, without)
+        return all(any(_has(sentence, word) for word in group) for group in says)
+
+    return any(map(holds, _sentences(text)))
 
 
 #: Words that turn the statement round, weaken it or put it in the past or on
