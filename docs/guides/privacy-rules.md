@@ -1105,14 +1105,21 @@ Memory files under `raw/auto-memory/` are different, because what they say goes 
 have no `uid` and that no rule moves:
 
 - A memory file that a rule picks, by its label or its type, is compiled into no page. It stays
-  in `raw/`, is not committed, and `athenaeum doctor` counts it. `recall` still finds the file
+  in `raw/`, is not committed, and `athenaeum doctor` counts it, and names those whose
+  frontmatter cannot be read. `recall` still finds the file
   itself for someone who may read the private location, and for nobody else. The same goes for a
   note that waits in `raw/`. One without a label is found by everybody who may use `recall`, until
   a run finds that it is about a page in a private location, or needs one that is away: from then
   on, only by those who may read every private location. What runs find out is kept in the cache
   folder of the machine. Until a run has finished there, only those who may read every private
   location find any waiting note. A server that uses a cache folder of its own never shows them
-  to anybody else. All this holds with only a rule for a label too.
+  to anybody else. All this holds with only a rule for a label too. Once a run has found that a
+  note is about a private page, a later try that fails for another reason does not change that:
+  the note stays hidden until it is compiled, or until you change it and it is tried again. A
+  list that is damaged counts as none.
+- So that a server that has just started does not read every raw file, building or refreshing
+  the search index saves, in the cache folder, which private locations each raw file belongs in.
+  A file that changed since, and every file after a change of these settings, is read again.
 - The label must be at the top level of the file: `access:` inside `metadata:` is not seen.
 - Blank lines, a byte order mark or an HTML comment before the frontmatter do not matter. When the
   frontmatter of a note cannot be read, its label is not known: while a rule selects pages by

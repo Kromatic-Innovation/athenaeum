@@ -1917,15 +1917,25 @@ def check_held_notes(store: StorageFacade, config: dict, wiki_folder: Path) -> C
             "make the private location writable that privacy.labels private_part, or the "
             "setting for the note's type, names"
         )
-    memories, unread_memories, broken_memories = memories_left_out(wiki_folder.parent, config)
+    memories, unread_memories, broken_memories, picked_unread = memories_left_out(
+        wiki_folder.parent, config
+    )
     if memories:
         parts.append(
             f"{memories} memory file(s) that a privacy rule picks, or whose type is kept in a "
             "location outside the index, stay in raw/: no page is made of them"
+            + (
+                f". The frontmatter of {len(picked_unread)} of them cannot be read, and a file "
+                "whose label cannot be told is picked by a rule for a label: "
+                + _named(picked_unread)
+                if picked_unread
+                else ""
+            )
         )
         fixes.append(
             "nothing, if that is what you want; otherwise change the label or type of those "
             "files, or the rule"
+            + ("; correct the frontmatter of those named first" if picked_unread else "")
         )
     if unread_memories:
         parts.append(

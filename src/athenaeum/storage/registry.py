@@ -773,6 +773,22 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="raw-labels",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="storage.local kind raw_labels (athenaeum#4526): the name of each raw "
+        "file, its stamp, and the private stores it belongs in; no content",
+        face="local",
+        kind="raw_labels",
+        anchor="cache",
+        path="raw-labels.json",
+        private=True,
+        owners=(
+            "raw_access.py:_SAVED_KIND",
+        ),
+    ),
+    ArtifactDeclaration(
         name="vector-generation-stamp",
         persistence_class="derived",
         operational_scope=None,
