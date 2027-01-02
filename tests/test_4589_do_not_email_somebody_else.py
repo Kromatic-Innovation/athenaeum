@@ -216,3 +216,94 @@ def test_the_drop_log_has_a_note_that_names_nobody(tmp_path: Path) -> None:
     assert _listed(root) == [] and not _is_marked(root, bo)
     rows = [json.loads(r) for r in (root / "wiki" / "_drops.jsonl").read_text().splitlines()]
     assert any("not clearly" in str(row) for row in rows)
+
+
+HEADER = f"From: {V}\n\n"
+NOT_A_PERSON = {
+    "passwords": HEADER + "Reminder: don't email passwords to anybody.",
+    "contracts": HEADER + "Please never email the signed contracts.",
+    "notes to somebody": HEADER + "Do not email meeting notes to others.",
+    "passive": HEADER + "Passwords must not be emailed.",
+    "this on": HEADER + "Please do not email this to anybody.",
+    "whoever": HEADER + "You get this unless you opted out.",
+}
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("text", NOT_A_PERSON.values(), ids=list(NOT_A_PERSON))
+def test_what_is_not_about_a_person_marks_no_page(
+    tmp_path: Path, text: str, batch: bool
+) -> None:
+    """athenaeum#4595: with a ``uid`` in the note the page was marked."""
+    root, _ = _with_bo(tmp_path)
+    _compile(root, f"---\nuid: {PERSON_UID}\n---\n{text}", batch=batch)
+    assert not _is_marked(root, PERSON_PAGE) and _listed(root) == []
+    rows = [json.loads(r) for r in (root / "wiki" / "_drops.jsonl").read_text().splitlines()]
+    assert sum("not clearly" in str(row) for row in rows) == 1
+
+
+@TRANSPORTS
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please do not email me again.",
+        "Please stop emailing her.",
+        "She must not be emailed.",
+        "Never email Ada Quill, she said.",
+        "We say it by phone: do not email passwords. Do not email her again.",
+    ],
+)
+def test_a_request_below_the_header_marks_the_page(
+    tmp_path: Path, text: str, batch: bool
+) -> None:
+    root, _ = _with_bo(tmp_path)
+    _compile(root, f"---\nuid: {PERSON_UID}\n---\n{HEADER}{text}", batch=batch)
+    assert _is_marked(root, PERSON_PAGE) and _listed(root) == []
+
+
+@TRANSPORTS
+@pytest.mark.parametrize(
+    "text",
+    ["Please do not email the new client.", "Do not email customers.", "Never email Bo Lark."],
+)
+def test_who_is_meant_is_asked_when_the_words_do_not_tell(
+    tmp_path: Path, text: str, batch: bool
+) -> None:
+    root, bo = _with_bo(tmp_path)
+    _compile(root, f"---\nuid: {PERSON_UID}\n---\n{HEADER}{text}", batch=batch)
+    assert not _is_marked(root, PERSON_PAGE) and not _is_marked(root, bo)
+    (item,) = _listed(root)
+    assert item["payload"]["question"].startswith("Somebody asks not to be emailed.")
+
+
+def test_a_thing_sent_to_the_address_is_asked_about(tmp_path: Path) -> None:
+    root, bo = _with_bo(tmp_path)
+    _compile(root, f"Do not email passwords to {BO}.")
+    assert not _is_marked(root, bo) and len(_listed(root)) == 1
+
+
+@pytest.mark.parametrize(
+    ("said", "of_person"),
+    [
+        ("Do not email passwords to anybody.", False),
+        ("Do not email her invoices.", False),
+        ("Do not email notes to them.", False),
+        ("The contract must not be emailed.", False),
+        ("Do not email her.", True),
+        ("Do not email her about invoices.", True),
+        ("Do not email.", True),
+        ("Stop emailing.", True),
+        ("Do not email any more.", True),
+        ("Do not email this address.", True),
+        ("He should not be contacted by email.", True),
+        ("Do not contact her by email.", True),
+        ("She asked to unsubscribe.", True),
+        ("Do not email Ada Quill.", None),
+        ("Do not email the client about invoices.", None),
+        ("Do not email him from sales.", True),
+        ("The client must not be emailed.", None),
+    ],
+)
+def test_whether_a_request_is_about_a_person(said: str, of_person: bool | None) -> None:
+    request = find_do_not_email_request(HEADER + said)
+    assert request is not None and request.of_person is of_person

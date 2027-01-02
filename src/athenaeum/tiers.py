@@ -1179,7 +1179,9 @@ def address_questions(
     if request is None or (fact is None and len(request.addresses) == 1 and not of_another):
         return statements
     if fact is None or look_up or of_another:
-        near = request.near or (of_another and (bool(request.names) or not look_up))
+        near = request.near or (
+            of_another and (bool(request.names) or not look_up or raw.unclear_request)
+        )
         raw.not_asked = (
             "asks not to email somebody, and the page of each address is marked already"
             if raw.all_marked

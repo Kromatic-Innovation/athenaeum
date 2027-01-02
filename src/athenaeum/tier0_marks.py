@@ -708,7 +708,9 @@ def tier0_do_not_email_mark(
     to :func:`tier0_bounce_mark` exclusively). A statement that is about
     somebody else than the person of its address, or only gives the address
     to write to instead, marks nobody and is asked about
-    (``raw.names_another``, athenaeum#4589). One that does not
+    (``raw.names_another``, athenaeum#4589). A sentence that is not about a person, such as
+    "don't email passwords to anybody", marks nobody, also with a ``uid`` (athenaeum#4595). One
+    that does not
     conform declines (``None``) and falls through to Tier 1/2/3 with today's
     behaviour intact — nothing here is a new intake schema or a new
     ``type:`` field.
@@ -798,7 +800,15 @@ def tier0_do_not_email_mark(
             )
             return None
 
-    if _is_about_another(request, resolved_uid, existing_path, index):
+    if request.of_person is False:
+        log.info("  T0 do-not-email: the statement is not about a person \u2014 mark not placed")
+        return None
+    raw.unclear_request = (
+        not request.near
+        and request.of_person is None
+        and not (request.names and _names_of(existing_path))
+    )
+    if raw.unclear_request or _is_about_another(request, resolved_uid, existing_path, index):
         raw.names_another = True
         raw.address_page = _shown_pages(address, index, store, config)
         log.info(
@@ -856,10 +866,7 @@ def _is_about_another(
     (address,) = request.addresses
     if request.instead and path in index.pages_called(address):
         return True
-    meta = parse_frontmatter(read_text(path))[0] or {}
-    aliases = meta.get("aliases")
-    called = [str(meta.get("name") or ""), *map(str, aliases if isinstance(aliases, list) else [])]
-    names = [name for name in called if name and not find_inline_emails(name)]
+    names = _names_of(path)
     local = address.partition("@")[0]
     if names and request.names and not any(_same_name(n, names, local) for n in request.names):
         return True
@@ -877,6 +884,14 @@ def _is_about_another(
         if re.search(rf"\b{re.escape(written)}\b", said, re.I if " " in key else 0):
             return True
     return False
+
+
+def _names_of(path: Path) -> list[str]:
+    """The name and aliases of the page at *path*, without those that are addresses."""
+    meta = parse_frontmatter(read_text(path))[0] or {}
+    aliases = meta.get("aliases")
+    called = [str(meta.get("name") or ""), *map(str, aliases if isinstance(aliases, list) else [])]
+    return [name for name in called if name and not find_inline_emails(name)]
 
 
 def _name_parts(name: str) -> set[str]:
