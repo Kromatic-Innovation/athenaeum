@@ -16,7 +16,7 @@ import pytest
 
 from athenaeum.remote_policy import build_remote_policy
 from athenaeum.storage import load_config
-from tests.privacy_support import MAPPED, PERSON_UID, opened, seed
+from tests.privacy_support import MAPPED, PERSON_UID, opened, seed, without_ids
 from tests.test_queue_privacy import _queue_with, _server
 
 ADDRESS = "eva.quill@home.example.com"
@@ -392,7 +392,8 @@ def test_the_records_of_a_run_hold_no_value(tmp_path: Path) -> None:
     for name in names:
         kept = (root / "wiki" / name).read_text()
         assert "The note says" in kept and "sensitive:contact-details" in kept, name
-        assert not [v for v in (ADDRESS, PHONE, street, "7946") if v in kept], name
+        left = without_ids(kept)
+        assert not [v for v in (ADDRESS, PHONE, street, "7946") if v in left], name
 
 
 @pytest.mark.parametrize("name", [*SERVERS, "owner"])

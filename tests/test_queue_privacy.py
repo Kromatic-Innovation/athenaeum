@@ -48,6 +48,7 @@ from tests.privacy_support import (
     opened,
     seed,
     text_of,
+    without_ids,
 )
 
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
@@ -990,7 +991,7 @@ def test_a_row_is_read_before_it_is_searched(tmp_path: Path) -> None:
         assert doctor.check_queue_values(load_config(root), store).status == "ok"
         (wiki / "_drops.jsonl").write_text(json.dumps({"excerpt": "x\n+1 415 555 0137"}) + "\n")
         assert scrub_queue(store, None, apply=True).values == {"_drops.jsonl": 1}
-    assert "0137" not in text_of(root, "_drops.jsonl")
+    assert "0137" not in without_ids(text_of(root, "_drops.jsonl"))
 
 
 def test_every_raiser_goes_through_the_step(tmp_path: Path) -> None:

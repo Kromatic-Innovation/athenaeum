@@ -34,6 +34,7 @@ from tests.privacy_support import (
     opened,
     page,
     seed,
+    without_ids,
 )
 from tests.test_privacy_questions import TRANSPORTS, answer
 
@@ -689,7 +690,8 @@ def test_a_link_brings_no_value_in(root: Path, monkeypatch: pytest.MonkeyPatch) 
     assert compile_store(root, Model({}), monkeypatch) == 0
     (made,) = [p for p in pages(root) if p != old]
     text = made.read_text(encoding="utf-8")
-    assert all(part not in text for part in ("0134", "0142", "0177", "oak-road", "Oak Road"))
+    left = without_ids(text)
+    assert all(part not in left for part in ("0134", "0142", "0177", "oak-road", "Oak Road"))
     assert links[4] in text and links[5] in text and "[[home-of-ann]]" in text
     # What was in a link of another page is not lost.
     assert len(files_holding(root, "303-555-0142")) == 1

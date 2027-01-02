@@ -619,7 +619,9 @@ def test_two_runs_move_once_and_leave_one_copy(
     assert [k["source"] for k in full["links"]] == [COMPANY_PAGE]
     assert MARKER not in kept.read_text(encoding="utf-8") and kept.stat().st_mode & 0o77 == 0
     logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("page move")]
-    assert logged and not any("Ada" in line or "ada" in line for line in logged)
+    # The line names the record, whose random suffix can have these letters (athenaeum#4618).
+    left = [line.replace(kept.name, "") for line in logged]
+    assert left and not any("Ada" in line or "ada" in line for line in left)
     assert PERSON_PAGE in git(git_root, "show", "--stat", "--format=", "HEAD")
     assert "vault/" in git(git_root, "ls-files") and git(git_root, "status", "--porcelain") == ""
     note(git_root, 1, "Larkspur Press closed on Mondays.\n")

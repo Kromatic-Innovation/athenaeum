@@ -62,6 +62,7 @@ from tests.privacy_support import (
     opened,
     seed,
     with_reasons,
+    without_ids,
 )
 from tests.store_support import wiki_index
 
@@ -1039,7 +1040,7 @@ def test_values_that_partly_overlap_leave_together(
     text = "badge 77 1200 Birch Lane"
     client = Client(decisions({"badge 77 1200": CLEAR, "1200 Birch Lane": MATCH}))
     page = store.step(text, client)
-    assert "77" not in re.sub(r"\[sensitive:[^\]]*\]", "", page) and "Birch" not in page
+    assert "77" not in without_ids(page) and "Birch" not in page
     shown = store.facade.vault.resolve(page)
     assert "badge 77 1200" in shown and "1200 Birch Lane" in shown
 
@@ -1061,7 +1062,7 @@ def test_an_undecided_address_around_a_withheld_value_can_be_read_back(
     store = make({**MAPPED, "privacy": {"rules": [_rule("ids", ["id-number"])]}})
     address = "123-45-6789ada@home.example.com"
     page = store.step(f"It is {address}.", Client(decisions({"123-45-6789": MATCH})))
-    assert "ada@" not in page and "6789" not in page
+    assert "ada@" not in page and "6789" not in without_ids(page)
     assert address in store.facade.vault.resolve(page)
 
 
