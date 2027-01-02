@@ -93,6 +93,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum privacy prune` counts the private records of withheld values that nothing points to, and
   `--apply` removes those found unused for 30 days (`librarian.unused_record_days`). When a place that
   can hold a pointer cannot be read, it removes nothing and says so (athenaeum#4516).
+- `athenaeum doctor` and the dry run of `athenaeum storage move-private` count and name the memory
+  pages that have a file a privacy rule picks among their sources, such as those made before the rule.
+  A second list has the pages where this cannot be told (athenaeum#4524).
 
 ## [0.40.1] - 2027-01-01
 
