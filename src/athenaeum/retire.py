@@ -92,11 +92,13 @@ from athenaeum.live_session_guard import is_live, resolve_owning_session_id
 from athenaeum.memory_index import INDEX_FILENAME, rewrite_index
 from athenaeum.merge import (
     MergedWikiEntry,
+    note_compiled,
     render_merged_entry,
     resolve_member_path,
     settle_entry,
 )
 from athenaeum.models import DEFAULT_SOURCE_TYPE, parse_frontmatter
+from athenaeum.page_text import member_sections
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.privacy_decide import UndecidedText
 from athenaeum.queue_file import QueueUnreadable
@@ -548,7 +550,7 @@ def _member_landed(member: Path, body: str) -> bool:
     the deterministic ``## From `<scope>/<filename>` `` form.
     """
     header = f"## From `{member.parent.name}/{member.name}`"
-    return (header + "\n") in body
+    return any(s.startswith(header + "\n") for s in member_sections(body))
 
 
 def _member_claim(am_path: Path, fallback: str) -> str:
@@ -584,7 +586,7 @@ def _attach_inline_markers(
     Members whose section was dropped (empty / all-duplicate paragraphs) are
     skipped silently.
     """
-    body = entry.body
+    sections = member_sections(entry.body)
     for am in entry.resolved_members:
         key = (str(am.origin_session_id or ""), am.origin_turn)
         idx = index_map.get(key)
@@ -593,9 +595,11 @@ def _attach_inline_markers(
         header = f"## From `{am.origin_scope}/{am.path.name}`"
         marked = f"{header} [^src-{idx}]"
         # Replace only the header line (followed by a newline) once.
-        if header + "\n" in body:
-            body = body.replace(header + "\n", marked + "\n", 1)
-    return body
+        for at, section in enumerate(sections):
+            if section.startswith(header + "\n"):
+                sections[at] = marked + section[len(header) :]
+                break
+    return "".join(sections)
 
 
 # Issue athenaeum#262 (slice C of athenaeum#259): the contradiction rationales that represent a
@@ -1173,6 +1177,7 @@ def run_retire_pass(
     # per-fact markers + retired flag) and overwrite it.
     wiki_rel: list[str] = []
     written: list[tuple[MergedWikiEntry, list[Path]]] = []
+    compiled: dict[str, str] = {}
     pages = dir_view(wiki_root).pages
     for entry, members in retiring:
         _enrich_entry(entry, projects_root)
@@ -1197,6 +1202,9 @@ def run_retire_pass(
                 continue
         written.append((entry, members))
         wiki_rel.append(str(local.probe(page).resolved.relative_to(kr)))
+        compiled[entry.filename] = data.decode("utf-8")
+    if isinstance(store, StorageFacade):
+        note_compiled(store, compiled)
     retiring = written
 
     # Retire: remove the moved raw files. Issue athenaeum#682: this happens BEFORE the

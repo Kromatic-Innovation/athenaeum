@@ -58,6 +58,56 @@ def ends_in_open_fence(body: str) -> bool:
     return state is not None
 
 
+#: How the heading of one memory's section on a compiled page starts.
+MEMBER_HEADING = "## From `"
+
+
+def member_sections(body: str) -> list[str]:
+    """*body* cut at the memory headings: what is before the first, then one text per heading.
+
+    A heading in a code block is text. A fence that nothing closes hides no heading.
+    """
+    lines = body.splitlines(keepends=True)
+    longest = {"`": 0, "~": 0}  # the longest closing run behind each line
+    behind: list[dict[str, int]] = []
+    for line in reversed(lines):
+        behind.append(longest)
+        m = FENCE_RE.match(line.rstrip("\r\n"))
+        if m and not m[2].strip() and len(m[1]) > longest[m[1][0]]:
+            longest = {**longest, m[1][0]: len(m[1])}
+    behind.reverse()
+    chunks: list[list[str]] = [[]]
+    fence: tuple[str, int] | None = None
+    for line, closes in zip(lines, behind):
+        if fence is None and line.startswith(MEMBER_HEADING):
+            chunks.append([])
+        state = advance_fence(line, fence)
+        if fence is None and state is not None and closes[state[0]] < state[1]:
+            state = None
+        fence = state
+        chunks[-1].append(line)
+    return ["".join(chunk) for chunk in chunks]
+
+
+def member_refs(body: str) -> list[str]:
+    """What the memory headings of *body* name: ``<scope>/<file>``, or ``<scope>`` alone
+    when a privacy rule cut the file name out."""
+    refs: list[str] = []
+    for section in member_sections(body)[1:]:
+        ref, closed, _ = section.partition("\n")[0][len(MEMBER_HEADING) :].partition("`")
+        if closed and ref:
+            refs.append(ref)
+    return refs
+
+
+def open_fence(body: str) -> str:
+    """The line that closes the code block *body* leaves open, or ``""``."""
+    state: tuple[str, int] | None = None
+    for line in body.splitlines():
+        state = advance_fence(line, state)
+    return "" if state is None else state[0] * state[1]
+
+
 def split_sections(body: str) -> tuple[str, list[Section]]:
     """Split *body* into (preamble, H2 sections), ignoring ``##`` inside fences."""
     preamble: list[str] = []

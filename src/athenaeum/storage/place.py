@@ -58,6 +58,7 @@ from athenaeum.clock import now_iso, parse_ts
 from athenaeum.config_core import StorageConfigError
 from athenaeum.models import has_unreadable_frontmatter, note_blocks, parse_frontmatter
 from athenaeum.page_labels import held_back
+from athenaeum.page_text import member_refs
 from athenaeum.privacy_rules import PageRule, page_rules
 from athenaeum.request_context import AccessDenied
 from athenaeum.storage import local, raw_hold
@@ -839,7 +840,7 @@ def left_by_older_versions(
     texts = {name: _text_or_empty(root, name) for name in aside}
     made = []
     for page in pages:
-        sources = re.findall(r"^## From `([^`]+)`", _text_or_empty(root, page), re.MULTILINE)
+        sources = member_refs(_text_or_empty(root, page))
         files = (f"raw/auto-memory/{source}" for source in sources)
         if any(why_private(config, f, _text_or_empty(root, f)) == "type" for f in files):
             made.append(page)
