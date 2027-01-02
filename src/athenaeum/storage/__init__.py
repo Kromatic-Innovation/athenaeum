@@ -38,6 +38,8 @@ __all__ = [
     "NO_POINTER",
     "NO_VALUE",
     "PointedTo",
+    "UnusedRecords",
+    "clean_unused_records",
     "is_back",
     "put_value_back",
     "Cards",
@@ -753,6 +755,13 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "note_card_text",
         ),
         ("athenaeum.storage.cards", ""),
+    ),
+    **dict.fromkeys(
+        (
+            "UnusedRecords",
+            "clean_unused_records",
+        ),
+        ("athenaeum.storage.unused_records", ""),
     ),
     # athenaeum#4001: a value goes back on its page.
     **dict.fromkeys(

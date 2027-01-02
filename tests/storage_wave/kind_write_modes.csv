@@ -60,6 +60,7 @@ notify_config,umask,baseline
 pending_batches,private,athenaeum#3174
 pii_hazard_shadow,private,baseline
 place_counts,private,born in answer_targets (athenaeum#4304: no pre-storage writer)
+unused_records,private,born in storage.unused_records (athenaeum#4516: no pre-storage writer)
 push_failure_state,private,baseline
 push_records,umask,baseline
 push_references,umask,baseline

@@ -418,7 +418,8 @@ since, the next run starts anew and the value still goes where the pointer is. W
 merged the page into another, or split it, your answer went along and the value goes back there.
 Text you moved to another page yourself gets a question there. If the page or the pointer is gone,
 there is no place to put the value: you are told, and the value stays in its private record.
-It goes back when the page returns. The record of a deleted page stays for now.
+It goes back when the page returns. The record of a deleted page stays until you
+[remove it](#removing-records-nothing-points-to).
 
 In the text of a page nothing but the pointer changes. When the pointer is in the frontmatter,
 the frontmatter is written anew, as when a note is merged into the page: comments go, and a
@@ -439,6 +440,41 @@ pages, that takes up to half a minute.
 Your answer waits when the page or its pointer is away, or the page could not be changed just
 then. Every run tries it again, and `athenaeum privacy holds` lists each such answer by page and
 rule. While it waits, no command takes it back.
+
+### Removing records nothing points to
+
+When the last page with a pointer is deleted, the private record stays. Nothing removes it at
+that moment, and no run does: a page can be moved, restored or synced back. To remove such
+records:
+
+```bash
+athenaeum privacy prune          # counts only, writes nothing
+athenaeum privacy prune --apply  # marks unused records, removes those marked long enough ago
+```
+
+The first `--apply` that finds a record in no place notes the time. A later `--apply` removes it
+when it is still in no place and 30 days have passed. `librarian.unused_record_days` (or
+`ATHENAEUM_UNUSED_RECORD_DAYS`) changes that. The wait is never shorter than the undo window.
+When the pointer is found again, the note is dropped and the wait starts anew. So does it when
+the notes, kept in the cache directory, are lost.
+
+A record counts as used when its id is anywhere in the files of the knowledge directory, of a
+location or of an intake folder, even in a pointer that was cut short or wrapped over lines.
+That takes in pages, private stores, raw notes, waiting questions and merges and their
+archives, quarantine, suspects and logs, and also undo copies and requests of a batch that is
+under way. These are kept too:
+
+- a record that names a person's contact record which has the same value;
+- a record whose value waits to go back on a page, or whose question is open.
+
+If any file or folder cannot be read, or a location or intake folder is not there, nothing is
+removed and nothing is noted, and the command exits `1`. This also holds for a compressed file,
+for one that is not UTF-8 text (pictures and other known binary files aside), and for a private
+folder that held files and is empty or gone. If you emptied such a folder yourself, delete
+`unused-records-*.json` in the cache directory; the wait then starts anew.
+
+The command sees this machine only. Before `--apply`, let a synced store finish syncing. The
+history of the store and the undo copy of a removed record still have the value.
 
 ### If you change your mind
 

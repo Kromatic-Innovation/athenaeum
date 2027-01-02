@@ -4456,6 +4456,25 @@ off switch. The default is deliberately loose: most of the corpus predates
 inline markers, and a guardrail that flags every page on the day it ships
 is one an operator learns to ignore.
 
+### `resolve_unused_record_days`
+
+- **YAML path:** `librarian.unused_record_days`
+- **Environment variable:** `ATHENAEUM_UNUSED_RECORD_DAYS`
+- **CLI flag:** —
+- **Default:** `30`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve how long a private record waits before ``athenaeum privacy prune`` removes it.
+
+The days that must pass, after the record was first found with nothing pointing to it,
+before ``--apply`` removes it. Never less than the undo window
+(`resolve_undo_window_days`), so that a page which can still be undone keeps its
+value.
+
+Precedence: ``ATHENAEUM_UNUSED_RECORD_DAYS`` env > yaml
+``librarian.unused_record_days`` > ``30``, then raised to the undo window. See
+`_resolve_positive_int_knob` for the coercion contract.
+
 ### `resolve_verdict_ledger_enabled`
 
 - **YAML path:** `librarian.verdict_ledger_enabled`

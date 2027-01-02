@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum privacy {settle,scrub,holds}`` (athenaeum#4002, athenaeum#4003).
+"""``athenaeum privacy {settle,scrub,holds,prune}`` (athenaeum#4002, athenaeum#4003,
+athenaeum#4516).
 
-Presentation for :mod:`athenaeum.privacy_settle`. Neither command prints a value.
+Presentation for :mod:`athenaeum.privacy_settle` and
+:func:`athenaeum.storage.clean_unused_records`. No command prints a value.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import logging
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -71,6 +74,27 @@ def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
     _add_common(scrub)
     _add_lock_args(scrub)
 
+    prune = sub.add_parser(
+        "prune",
+        help="Remove the private record of a withheld value that nothing points to any more, "
+        "after a wait. Counts only, unless --apply is given.",
+    )
+    how = prune.add_mutually_exclusive_group()
+    how.add_argument(
+        "--apply",
+        action="store_true",
+        help="Mark the records found unused, and remove those marked long enough ago.",
+    )
+    how.add_argument("--dry-run", action="store_true", help="Count only (the default).")
+    prune.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Cache directory the marks and undo copies are in (default: ~/.cache/athenaeum).",
+    )
+    _add_common(prune)
+    _add_lock_args(prune)
+
     holds = sub.add_parser(
         "holds",
         help="The page writes held on this machine because a value was not decided, by page "
@@ -114,10 +138,12 @@ def _unusable(args: argparse.Namespace) -> int | None:
 
 def _dispatch(args: argparse.Namespace) -> int:
     target = getattr(args, "privacy_target", None)
-    if target in ("holds", "settle", "scrub") and (refused := _unusable(args)) is not None:
+    if target in ("holds", "settle", "scrub", "prune") and (refused := _unusable(args)) is not None:
         return refused
     if target == "holds":
         return _cmd_holds(args)
+    if target == "prune":
+        return _prune(args)
     if target == "settle":
         if bool(args.page) == bool(args.all):
             print("error: name one page, or give --all", file=sys.stderr)
@@ -128,7 +154,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             print("error: name one page, or give --all", file=sys.stderr)
             return 2
         return _apply_scrub(args) if args.apply else _scrub(args)
-    print("usage: athenaeum privacy {settle,scrub,holds} [...]", file=sys.stderr)
+    print("usage: athenaeum privacy {settle,scrub,holds,prune} [...]", file=sys.stderr)
     return 2
 
 
@@ -501,3 +527,65 @@ _KEPT_WHERE = (
 
 #: ``scrub --apply`` writes pages, so it stops where compiling is switched off.
 _apply_scrub = exit_when_compile_disabled("privacy scrub --apply")(_scrub)
+
+
+def _prune(args: argparse.Namespace) -> int:
+    """``prune``. Exit codes: 0 done or counted; 1 something could not be read, so nothing was
+    removed or marked, or a record could not be removed."""
+    from athenaeum.clock import now_epoch
+    from athenaeum.config import resolve_unused_record_days
+    from athenaeum.storage import clean_unused_records, facade_for, load_config
+
+    root = _resolve_knowledge_root(args)
+    config = load_config(root)
+    store = facade_for(root, config)
+    if not _may_read(store):
+        return 1
+    lock = None
+    if args.apply:
+        lock = _acquire_or_exit(store, args, config)
+        if isinstance(lock, int):
+            return lock
+    days = resolve_unused_record_days(config)
+    try:
+        result = clean_unused_records(
+            store,
+            config,
+            apply=args.apply,
+            wait_days=days,
+            now=datetime.fromtimestamp(now_epoch(), tz=timezone.utc),
+            cache_dir=args.cache_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 - said by kind only: a message can name a file
+        print(f"error: stopped ({type(exc).__name__}). Run it again.", file=sys.stderr)
+        return 1
+    finally:
+        if lock is not None and not isinstance(lock, int):
+            lock.release()
+    failed = bool(result.problems or result.not_removed)
+    for problem in result.problems:
+        print(f"error: {problem}", file=sys.stderr)
+    if args.json:
+        report = {"ok": not failed, "applied": args.apply, "wait_days": days}
+        counts = {} if result.problems else result.counts()
+        print(json.dumps({**report, **counts, "problems": result.problems}))
+        return 1 if failed else 0
+    if result.problems:
+        print("error: not every place could be read. Nothing was removed.", file=sys.stderr)
+        return 1
+    print(
+        f"{result.records} private record(s): {result.in_use} pointed to, "
+        f"{result.on_contact} kept for a contact record, "
+        f"{result.waiting_on_owner} waiting for your answer, "
+        f"{result.unused} unused and waiting {days} day(s), {result.ready} ready to remove."
+    )
+    if args.apply:
+        print(f"removed {result.removed}.")
+        if result.not_removed:
+            print(
+                f"{result.not_removed} could not be removed; the next run tries again.",
+                file=sys.stderr,
+            )
+    else:
+        print("Nothing was written. --apply marks the unused ones and removes the ready ones.")
+    return 1 if failed else 0

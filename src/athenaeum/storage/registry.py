@@ -826,7 +826,11 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_pending_questions.md",
         hand_edited=True,
-        owners=("queue_file.py:QUESTIONS_FILE", "queue_tombstones.py:PENDING_FILENAME"),
+        owners=(
+            "queue_file.py:QUESTIONS_FILE",
+            "queue_tombstones.py:PENDING_FILENAME",
+            "storage/unused_records.py:_QUEUE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="pending-questions-archive",
@@ -2313,6 +2317,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
         owners=(
             "storage/cards.py:_INDEX_FILENAME",
+            "storage/unused_records.py:_INDEX_NAME",
         ),
     ),
     ArtifactDeclaration(
@@ -2563,6 +2568,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="place_counts",
         anchor="cache",
         path="place-counts-{key}.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="unused-records",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind unused_records (athenaeum#4516): when `athenaeum "
+        "privacy prune` first found each private record with nothing pointing to it, and the "
+        "private folders that held files; record ids, times and folder paths, no value",
+        face="local",
+        kind="unused_records",
+        anchor="cache",
+        path="unused-records-{key}.json",
         private=True,
     ),
     ArtifactDeclaration(

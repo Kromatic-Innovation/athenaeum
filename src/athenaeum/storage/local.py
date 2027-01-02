@@ -151,6 +151,7 @@ __all__ = [
     "host_file",
     "keychain",
     "kind",
+    "kind_path",
     "kinds",
     "ledger",
     "log",
@@ -774,6 +775,11 @@ register_kind("status_corpus", private=True, relpath="status-corpus-{key}.json",
 # knowledge root: folder paths and counts, and for raw/ and the intake folders a short
 # digest of each file name there or missing, with times (athenaeum#4412). No file name.
 register_kind("place_counts", private=True, relpath="place-counts-{key}.json", apis=("state",))
+# When each private record was first found with nothing pointing to it (athenaeum#4516),
+# one file per knowledge root: record ids, times and folder paths. No value.
+register_kind(
+    "unused_records", private=True, relpath="unused-records-{key}.json", apis=("state",)
+)
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
 # athenaeum#4046: one file per knowledge root; ``{key}`` is a hash of the root's wiki path.
@@ -1355,6 +1361,16 @@ def _locate(
     if k.name not in _STORE_RESIDENT:
         _refuse_in_store(f"kind {k.name!r}", path)
     return path
+
+
+def kind_path(name: str, *, cache_dir: Path | str | None = None) -> tuple[Path, bool]:
+    """Where the cache kind *name* is, and whether it is a folder; nothing is made or read.
+
+    For a caller inside the storage package that reads every byte of a kind, such as the
+    search for a record id (athenaeum#4516).
+    """
+    k = kind(name)
+    return _locate(k, cache_dir), k.shape == "dir"
 
 
 def _host_base(anchor: str, home: Path | str | None) -> Path:
