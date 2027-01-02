@@ -110,7 +110,7 @@ execnet==2.1.2
 fastmcp-slim==4.2.6
 fastmcp==4.2.6
 filelock==4.3.2
-flatbuffers==25.12.19
+flatbuffers==26.12.11
 frozenlist==1.8.0
 fsspec==2026.9.0
 googleapis-common-protos==1.76.0
