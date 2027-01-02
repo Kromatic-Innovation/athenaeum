@@ -176,7 +176,7 @@ def hold_also(place: Path, names: Collection[str]) -> None:
         if _same_place(Path(place), root):
             del _ALSO_HELD[root]
     if names:
-        _ALSO_HELD[Path(place).resolve()] = frozenset(names)
+        _ALSO_HELD[Path(place)] = frozenset(names)
 
 
 _STATUS_ARGV = ("status", "--porcelain=v1", "-z", "--no-renames", "-uall")
