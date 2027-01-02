@@ -36,11 +36,13 @@ __all__ = [
     "HTTP_NOTES",
     "KEPT_WHERE",
     "NOT_LOOKED_UP",
+    "OF_ANOTHER",
     "OPT_OUT",
     "OTHER_TEXT",
     "SEEN_AFTERWARDS",
     "SEVERAL",
     "NoteRights",
+    "answered_by_name",
     "is_about_an_address",
     "question_answered_by",
     "note_body",
@@ -64,11 +66,20 @@ OPT_OUT = "Somebody asks not to be emailed. "
 ANSWER_FOLLOWS = "whether a page should be created or updated for it:"
 #: What such a question says, after their number, when the note names several addresses.
 SEVERAL = "email addresses, and the request may not be about all of them"
+#: What such a question says when the one address in the note may not be that of the person
+#: the request is about (athenaeum#4589).
+OF_ANOTHER = "an email address that may be of somebody else than the person not to be emailed"
 #: What such a question says when the note has more in it than the request.
 OTHER_TEXT = "The note has other text too, and no answer here takes that up"
 #: The folder of what an answered question put back into intake.
 ANSWERED_NOTES = "question-answers"
 _REMOTE_SOURCE = re.compile(r"remote:")
+
+
+def answered_by_name(question: str) -> bool:
+    """Whether *question*, about a request not to be emailed, is answered with the names of the
+    pages to mark, because its addresses do not say whose they are."""
+    return SEVERAL in question or OF_ANOTHER in question
 
 
 @dataclass(frozen=True)

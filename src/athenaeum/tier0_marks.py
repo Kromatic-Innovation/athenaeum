@@ -40,7 +40,7 @@ from athenaeum.compile_routing import (
     correspondent_from_raw,
     resolve_correspondent_page,
 )
-from athenaeum.contact_patterns import HardBounceFact
+from athenaeum.contact_patterns import HardBounceFact, find_hard_bounce_code
 from athenaeum.intake import Tier0Outcome
 from athenaeum.intake_destination import (
     destination_for_new_entity,
@@ -65,10 +65,10 @@ from athenaeum.pii import (
     OBSERVED_CONTACT_RECORD_WITHOUT_UID,
     OBSERVED_CONTACT_UNREADABLE,
     PII_ENTITY_CLASS,
-    DoNotEmailFact,
+    DoNotEmailRequest,
     ExcludedRecordIndex,
-    detect_do_not_email_fact,
     find_do_not_email_request,
+    find_inline_emails,
     mark_bounced,
     mask_contact_address,
     record_observed_contact_value,
@@ -705,7 +705,10 @@ def tier0_do_not_email_mark(
     Recognition is :func:`athenaeum.pii.detect_do_not_email_fact` — exactly
     one email-shaped token plus a recognized do-not-email instruction or
     reported-opt-out phrase, and NOT a hard-bounce report (that shape belongs
-    to :func:`tier0_bounce_mark` exclusively). A statement that does not
+    to :func:`tier0_bounce_mark` exclusively). A statement that is about
+    somebody else than the person of its address, or only gives the address
+    to write to instead, marks nobody and is asked about
+    (``raw.names_another``, athenaeum#4589). One that does not
     conform declines (``None``) and falls through to Tier 1/2/3 with today's
     behaviour intact — nothing here is a new intake schema or a new
     ``type:`` field.
@@ -743,9 +746,10 @@ def tier0_do_not_email_mark(
     and ``(entity, True)`` is returned.
     """
     meta, body_text = parse_frontmatter(raw.content)
-    fact: DoNotEmailFact | None = detect_do_not_email_fact(body_text)
-    if fact is None:
+    request = find_do_not_email_request(body_text)
+    if request is None or len(request.addresses) != 1 or find_hard_bounce_code(body_text):
         return None
+    (address,) = request.addresses
 
     pinned_uid = _pinned(
         meta, lambda wanted: index.get_by_uid(wanted) is not None, store, config, location
@@ -763,7 +767,12 @@ def tier0_do_not_email_mark(
             return None
         resolved_uid = pinned_uid
     else:
-        resolved = index.lookup(fact.identifier)
+        if request.instead:
+            # It is where to write to, so it does not say whose page is meant.
+            raw.names_another = True
+            raw.address_page = _shown_pages(address, index, store, config)
+            return None
+        resolved = index.lookup(address)
         if resolved is None:
             # Names no existing entity — this deterministic path only
             # UPSERTS onto an existing page; a brand-new address is left to
@@ -772,7 +781,7 @@ def tier0_do_not_email_mark(
             log.info(
                 "  T0 do-not-email: statement for %r names no existing "
                 "entity and pins no uid — leaving to LLM tiers",
-                mask_contact_address(fact.identifier),
+                mask_contact_address(address),
             )
             return None
         resolved_uid, existing_path = resolved.uid, resolved.path
@@ -784,15 +793,25 @@ def tier0_do_not_email_mark(
             log.warning(
                 "  T0 do-not-email: statement for %r matched a non-entity "
                 "page %s — mark not placed",
-                mask_contact_address(fact.identifier),
+                mask_contact_address(address),
                 existing_path.name,
             )
             return None
 
+    if _is_about_another(request, resolved_uid, existing_path, index):
+        raw.names_another = True
+        raw.address_page = _shown_pages(address, index, store, config)
+        log.info(
+            "  T0 do-not-email: the statement may be about somebody else than page %s \u2014 mark "
+            "not placed",
+            resolved_uid,
+        )
+        return None
+
     return mark_do_not_email(
         resolved_uid,
         existing_path,
-        reason=fact.reason,
+        reason=request.reason,
         observed_at=meta.get("observed_at"),
         store=store,
         config=config,
@@ -801,6 +820,80 @@ def tier0_do_not_email_mark(
             raw, store, config, root=root_arg(store, "knowledge_root"), location=location
         ),
         index=index,
+    )
+
+
+def _shown_pages(
+    address: str,
+    index: EntityIndex,
+    store: _storage.StorageFacade,
+    config: dict[str, Any] | None,
+) -> str:
+    """The pages with *address* as their name or alias, for a question. Not one in a private
+    place: then the question would go there, and not where the owner looks first."""
+    shown = []
+    for path, uid in index.pages_called(address).items():
+        if page_is_private(store, config, uid, index):
+            continue
+        name = str((parse_frontmatter(read_text(path))[0] or {}).get("name") or "")
+        if not name or find_inline_emails(name):
+            shown.append(uid or path.name)
+        else:
+            shown.append(f"{name} ({uid})" if uid else name)
+    return ", ".join(shown)
+
+
+def _is_about_another(
+    request: DoNotEmailRequest, uid: str, path: Path, index: EntityIndex
+) -> bool:
+    """Whether *request*, which has one address, is about somebody else than the page of *uid*
+    (athenaeum#4589).
+
+    So it is when it sends the reader to an address of this page, when it names another person
+    who has a page, or when none of the names in it is that of this page. A page that is called
+    by an address only has no name to compare.
+    """
+    (address,) = request.addresses
+    if request.instead and path in index.pages_called(address):
+        return True
+    meta = parse_frontmatter(read_text(path))[0] or {}
+    aliases = meta.get("aliases")
+    called = [str(meta.get("name") or ""), *map(str, aliases if isinstance(aliases, list) else [])]
+    names = [name for name in called if name and not find_inline_emails(name)]
+    local = address.partition("@")[0]
+    if names and request.names and not any(_same_name(n, names, local) for n in request.names):
+        return True
+    said = request.reason
+    for name in sorted(names, key=len, reverse=True):
+        said = re.sub(rf"\b{re.escape(name)}\b", " ", said, flags=re.I)
+    for found in find_inline_emails(said):
+        said = said.replace(found, " ")
+    folded = said.lower()
+    for key, entry in index.items():
+        if entry.type != PERSON_TYPE or entry.uid == uid or len(key) < 3 or key not in folded:
+            continue
+        # A name of one word, such as "Will", counts only when it is written as a name.
+        written = key if " " in key else key[:1].upper() + key[1:]
+        if re.search(rf"\b{re.escape(written)}\b", said, re.I if " " in key else 0):
+            return True
+    return False
+
+
+def _name_parts(name: str) -> set[str]:
+    return set(re.findall(r"[^\W\d_]+", name.casefold()))
+
+
+def _same_name(said: str, names: list[str], local: str) -> bool:
+    """Whether *said*, a name in a note, can be the person called *names* whose address has the
+    local part *local*: all its words are theirs, or it has all of one of their names."""
+    words = _name_parts(said)
+    own = set().union(*map(_name_parts, names)) | _name_parts(local)
+    joined = "".join(re.findall(r"[^\W\d_]+", local.casefold()))
+    return any(_name_parts(name) <= words for name in names) or all(
+        word in own
+        or (len(word) > 2 and word in joined)
+        or (len(word) == 1 and any(other.startswith(word) for other in own))
+        for word in words
     )
 
 
@@ -1514,9 +1607,11 @@ def _all_marked(
     from athenaeum.identity_resolution import resolve_handle_query
 
     request = find_do_not_email_request(parse_frontmatter(raw.content)[1])
-    if request is None or not rights_of(raw).may_read():
+    if request is None or raw.names_another or not rights_of(raw).may_read():
         return False
-    for address in request.addresses:
+    if not request.about:
+        return False  # only where to write to instead
+    for address in request.about:
         found = resolve_handle_query(
             store,
             store,

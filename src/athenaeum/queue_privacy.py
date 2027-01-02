@@ -32,7 +32,7 @@ import yaml
 
 from athenaeum import contact_patterns, pii_attribution, queue_ids, storage
 from athenaeum.models import EscalationItem, parse_frontmatter
-from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, SEVERAL, question_answered_by
+from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, answered_by_name, question_answered_by
 from athenaeum.pii import PII_ENTITY_CLASS
 from athenaeum.privacy_decide import Opened, Standing, deciding, masked_text, settle_text
 from athenaeum.privacy_rules import active_rules, awake_rules, default_rule, detect
@@ -539,14 +539,16 @@ def address_owner(
     ``"nobody"``, or ``""`` for any other question, and for a caller of *store* who may not
     read the address.
 
-    For a request not to be emailed that names several addresses, of each in *note*, the text
-    the question keeps.
+    For a request not to be emailed that is answered with names, of each address in *note*, the
+    text the question keeps.
     """
-    if question.startswith(OPT_OUT) and SEVERAL in question:
+    if question.startswith(OPT_OUT) and answered_by_name(question):
         body = revealed(parse_frontmatter(note)[1], store)
         addresses = dict.fromkeys(a.lower() for a in contact_patterns.find_inline_emails(body))
         whose = [_whose(address, store, location) for address in addresses]
-        return f"in the order of the note: {'; '.join(whose)}" if whose else ""
+        if len(whose) < 2:
+            return "".join(whose)
+        return f"in the order of the note: {'; '.join(whose)}"
     if NOT_LOOKED_UP not in question and not question.startswith(OPT_OUT):
         return ""
     return _whose(question.partition(NOT_LOOKED_UP)[0], store, location)

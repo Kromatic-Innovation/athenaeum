@@ -185,6 +185,7 @@ from athenaeum.note_rights import (
     ANSWERED_NOTES,
     KEPT_WHERE,
     NOT_LOOKED_UP,
+    OF_ANOTHER,
     OPT_OUT,
     OTHER_TEXT,
     SEEN_AFTERWARDS,
@@ -1160,7 +1161,8 @@ def address_questions(
     nothing in the note or somebody else. Any other is when an address stands near the request
     (:attr:`~athenaeum.pii.DoNotEmailRequest.near`) and not each of them is marked already;
     ``raw.not_asked`` says why it is not. A note with several addresses is one question: which
-    of them the request is about is for the owner to say (athenaeum#4553).
+    of them the request is about is for the owner to say (athenaeum#4553). So it is for a note
+    whose one address may be that of somebody else (athenaeum#4589).
     """
     body = parse_frontmatter(raw.content)[1]
     statements = [address_question(name, reason, raw.ref, raw.content) for name, reason in declined]
@@ -1169,14 +1171,20 @@ def address_questions(
         body = body.rpartition(ANSWER_FOLLOWS)[2]
     request = find_do_not_email_request(body)
     fact = detect_do_not_email_fact(body)
-    if request is None or (fact is None and len(request.addresses) == 1):
+    of_another = (
+        request is not None
+        and len(request.addresses) == 1
+        and (raw.names_another or bool(request.instead))
+    )
+    if request is None or (fact is None and len(request.addresses) == 1 and not of_another):
         return statements
-    if fact is None or look_up:
+    if fact is None or look_up or of_another:
+        near = request.near or (of_another and (bool(request.names) or not look_up))
         raw.not_asked = (
             "asks not to email somebody, and the page of each address is marked already"
             if raw.all_marked
             else ""
-            if request.near
+            if near
             else "may ask not to email somebody, but not clearly one of the addresses in it"
         )
         if raw.not_asked:
@@ -1184,7 +1192,7 @@ def address_questions(
         # Of a note whose writer's addresses are looked up, the rest is compiled as usual.
         more = re.search(r"\w", body.replace(request.reason, "", 1)) is not None
         rest = statements if look_up and more else []
-        if fact is not None:
+        if fact is not None and not of_another:
             return [_question_about_one(fact.identifier.strip().lower(), raw), *rest]
         return [_question_about_several(len(request.addresses), raw, look_up=look_up), *rest]
     return [
@@ -1238,19 +1246,23 @@ def _question_about_one(address: str, raw: RawFile) -> EscalationItem:
 
 
 def _question_about_several(count: int, raw: RawFile, *, look_up: bool) -> EscalationItem:
-    """The question for a request not to be emailed in a note that names *count* addresses."""
+    """The question for a request not to be emailed in a note that names *count* addresses, or
+    one that may be that of somebody else."""
     unknown = (
         "No page was marked. "
         if look_up
         else f"The writer of the note {NOT_LOOKED_UP} and no page was marked. "
     )
+    if look_up and count == 1 and raw.address_page:
+        unknown += f"The address is a name of the page {raw.address_page}. "
     more = not look_up and _says_more_than_not_to_email(raw.content)
     return EscalationItem(
         raw_ref=raw.ref,
-        entity_name=f"{count} email addresses",
+        entity_name=f"{count} email address{'es' if count > 1 else ''}",
         conflict_type="classification_failed",
         description=(
-            f"{OPT_OUT}This statement names {count} {SEVERAL}. {unknown}"
+            f"{OPT_OUT}This statement names {f'{count} {SEVERAL}' if count > 1 else OF_ANOTHER}. "
+            f"{unknown}"
             "Answer with the name of the page of each person who is not to be emailed, one name "
             "on a line, and those pages are marked. "
             f"{'' if look_up else SEEN_AFTERWARDS}Answer 'dismiss' to drop it"

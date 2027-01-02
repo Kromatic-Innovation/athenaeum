@@ -84,7 +84,7 @@ from athenaeum.note_rights import (
     NOT_LOOKED_UP,
     OPT_OUT,
     OTHER_TEXT,
-    SEVERAL,
+    answered_by_name,
     is_about_an_address,
     note_body,
     note_text,
@@ -1606,14 +1606,14 @@ def asks_the_same(pq: PendingQuestion) -> tuple[str, ...] | None:
     ``None`` for every other question.
 
     Requests not to email one address are one question, which shows every different note.
-    Any other statement is one with an equal note only, and so is a request in a note that
-    names several addresses: the question has their number, not which they are. What its
+    Any other statement is one with an equal note only, and so is a request that is answered
+    with names: its question has the number of the addresses, not which they are. What its
     frontmatter says, such as the session, does not count there.
     """
     same = says_the_same(pq)
     if same is None or not same[0].startswith(OPT_OUT):
         return same
-    return (same[0], note_body(same[1])) if SEVERAL in same[0] else same[:1]
+    return (same[0], note_body(same[1])) if answered_by_name(same[0]) else same[:1]
 
 
 def asked_together(questions: Iterable[PendingQuestion]) -> dict[str, list[PendingQuestion]]:

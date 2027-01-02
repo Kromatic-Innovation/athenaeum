@@ -95,6 +95,7 @@ from athenaeum.note_rights import (
     OPT_OUT,
     OTHER_TEXT,
     SEVERAL,
+    answered_by_name,
     where_the_rest_is,
 )
 from athenaeum.page_labels import QUESTION_PREFIX
@@ -691,7 +692,7 @@ def _apply_opt_out(
     from athenaeum.models import parse_frontmatter
     from athenaeum.pii import find_do_not_email_request, find_inline_emails
 
-    if SEVERAL in pq.question:
+    if answered_by_name(pq.question):
         return _mark_the_named(pq, statement, answer_body, store, index, config)
     uid = _page_of_the_address(pq, answer_body, store, location)
     path = index.get_by_uid(uid) if index is not None and uid else None
@@ -811,7 +812,8 @@ def _mark_the_named(
     index: "EntityIndex | None",
     config: dict[str, Any] | None,
 ) -> tuple[str, str]:
-    """Mark each page the answer names, for a request in a note with several addresses.
+    """Mark each page the answer names, for a request in a note with several addresses, or with
+    one that may be somebody else's.
 
     No page is marked while one of the names is unknown. The reason names the question and
     not the sentence, which can name the others.
@@ -840,7 +842,8 @@ def _mark_the_named(
             "to be emailed, one name on a line"
         )
     meta, _ = parse_frontmatter(statement)
-    reason = f"asked for in a note about several addresses (question {pq.id})"
+    about = "several addresses" if SEVERAL in pq.question else "several people"
+    reason = f"asked for in a note about {about} (question {pq.id})"
     observed = (meta or {}).get("observed_at") or pq.created_at
     return _mark_pages(found, reason, observed, store, config)
 
