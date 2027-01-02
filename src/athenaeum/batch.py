@@ -3278,8 +3278,10 @@ def process_batch_run(
             for action in st.sync_merges:
                 existing_path = index.page_for_update(action.existing_uid or "")
                 page_text = None
+                waiting = False
                 if existing_path is not None:
                     page_text = text_so_far(pending_updates, existing_path)
+                    waiting = page_text is not None
                     if page_text is None:
                         page_text = _read_page_text(existing_path)
                 if existing_path is None or page_text is None:
@@ -3306,7 +3308,8 @@ def process_batch_run(
                     existing_body,
                     st.raw.ref,
                     config,
-                    existing_path=existing_path,
+                    # as in tier3_derive_actions: not while an update waits (athenaeum#4594)
+                    existing_path=None if waiting else existing_path,
                     existing_meta=meta,
                     store=store,
                     location=location,
