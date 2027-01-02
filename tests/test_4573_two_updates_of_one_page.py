@@ -13,7 +13,7 @@ import pytest
 
 from athenaeum import batch, compile_file, librarian
 from athenaeum.librarian import run
-from athenaeum.models import TokenUsage
+from athenaeum.models import TokenUsage, parse_frontmatter
 from athenaeum.tiers import put_update
 from tests import test_batch_deadline_4159 as late
 from tests.test_batch_mode import (  # noqa: F401 - the fixture is used by name
@@ -365,4 +365,60 @@ def test_a_batch_an_earlier_version_sent_with_both_updates(
     client.batches._never_end = False
     late._collect(corpus.root, client, TokenUsage(), content_reader)
     assert [corpus.count(NORTH), corpus.count(BOATS)] == [1, 1]
+    assert not corpus.notes()
+
+
+#: Where ``log_demote`` moves the page (athenaeum#4594).
+LOG = Path("logs") / "oversize-wiki-pages" / "acme1234-acme-corp.md"
+
+
+def _demote_above(corpus: Corpus, more: int) -> None:
+    """The limit is *more* characters above the length of the page's text."""
+    body = parse_frontmatter(corpus.page.read_text())[1]
+    corpus.settings(
+        "  oversize_page_action: log_demote\n  preserved_log_dir: logs\n"
+        f"  page_size_threshold_chars: {len(body) + more}\n"
+    )
+
+
+def _questions(corpus: Corpus) -> str:
+    path = corpus.root / "wiki" / "_pending_questions.md"
+    return path.read_text() if path.exists() else ""
+
+
+def test_the_page_is_in_one_place_with_both_updates(corpus: Corpus) -> None:
+    _demote_above(corpus, 5)
+    corpus.found = TWO_ITEMS
+    assert corpus.run() == 0
+    assert not (corpus.root / LOG).exists()
+    assert [corpus.count(NORTH), corpus.count(BOATS)] == [1, 1]
+    assert corpus.count("needs_split: true") == 1
+    assert "demoted to a log" not in _questions(corpus)
+    assert not corpus.notes()
+
+
+def test_the_next_note_moves_the_page_with_both_updates(corpus: Corpus) -> None:
+    _demote_above(corpus, 5)
+    [note] = corpus.notes()
+    corpus.found = TWO_ITEMS
+    assert corpus.run() == 0
+    note.write_text("The firm sails north again.\n")
+    corpus.found = [("Acme Corp", "Hires a cook.")]
+    assert corpus.run() == 0
+    assert not corpus.page.exists()
+    logged = (corpus.root / LOG).read_text()
+    assert NORTH in logged and BOATS in logged
+    assert "Hires a cook." in _questions(corpus)
+
+
+def test_a_page_over_the_limit_before_the_note_is_moved(corpus: Corpus) -> None:
+    _demote_above(corpus, -1)
+    before = corpus.page.read_bytes()
+    corpus.found = [("Acme Limited", NORTH)]
+    assert corpus.run() == 0
+    assert not corpus.page.exists()
+    assert (corpus.root / LOG).read_bytes() == before
+    queue = _questions(corpus)
+    assert "demoted to a log" in queue and NORTH in queue
+    assert not corpus.merges
     assert not corpus.notes()

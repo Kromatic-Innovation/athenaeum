@@ -9115,9 +9115,11 @@ def check_page_size_gate(
     ``log_demote`` configured but unable to proceed (no
     ``preserved_log_dir``, or the move failed and was rolled back), or a
     caller that omits *existing_path*/*store* -- falls through to the
-    flag-and-allow-merge path above. *existing_meta* is the page's
-    already-parsed frontmatter dict (the caller has it in hand from the
-    same ``parse_frontmatter`` call that produced *existing_body* -- this
+    flag-and-allow-merge path above. A caller whose *existing_body* holds an
+    update of the same note that is not on disk yet omits *existing_path*: the
+    page is moved for the next note, with that update on it (athenaeum#4594).
+    *existing_meta* is the page's already-parsed frontmatter dict (the caller
+    has it in hand from the same ``parse_frontmatter`` call that produced *existing_body* -- this
     function never re-reads the file itself); ``None``/missing keys fall
     back to *action*'s own fields.
 
@@ -9458,8 +9460,10 @@ def tier3_derive_actions(
                 existing_path = index.page_for_update(action.existing_uid)
 
                 text = None
+                waiting = False
                 if existing_path is not None:
                     text = text_so_far(pending_updates, existing_path)
+                    waiting = text is not None
                     if text is None:
                         text = _read_page_text(existing_path)
                 if existing_path is None or text is None:
@@ -9482,7 +9486,9 @@ def tier3_derive_actions(
                     existing_body,
                     raw.ref,
                     config,
-                    existing_path=existing_path,
+                    # What this note gave the page so far is not on disk yet: moving the
+                    # file now would leave the page in two places (athenaeum#4594).
+                    existing_path=None if waiting else existing_path,
                     existing_meta=meta,
                     store=store,
                     location=location,

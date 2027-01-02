@@ -141,6 +141,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A private folder that cannot be written no longer ends a batch run with a traceback while the store has no key yet. In both modes the log names the folder, the notes that need the key stay in `raw/`, the others are compiled and the run exits 1. `athenaeum status` shows the next try of a note that pauses (athenaeum#4596).
 - A batch run goes on as well when that row is of a note that changed on disk while it was compiled
   (athenaeum#4581).
+- With `librarian.oversize_page_action: log_demote`, a page that one note updates twice is no
+  longer moved to the log folder between the two updates and then written again in the wiki. Both
+  updates are written, and the next note about the page moves it (athenaeum#4594).
 - A batch run writes the row about a request not to email that nobody was asked about before it
   removes the raw file. When the row cannot be written, the note stays in `raw/` and is tried again,
   as in a live run (athenaeum#4581).
