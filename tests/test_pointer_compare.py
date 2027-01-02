@@ -133,6 +133,9 @@ def guessed(
         },
     )
     with pytest.MonkeyPatch.context() as patch:
+        # The second store is at the path of the first. With one cache for both, its empty private
+        # location would count as the first one's with its disk away (athenaeum#4580).
+        patch.setenv("ATHENAEUM_CACHE_DIR", str(root.parent / "machine"))
         note(root, 0, f"Ada Quill can be reached at {held}.\n")
         assert compile_store(root, model, patch) == 0
         ask(serve(root), "remember", content=f"Larkspur Press can be reached at {guess}.")
