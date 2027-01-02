@@ -32,6 +32,7 @@ from tests.privacy_support import (
     Model,
     allow,
     compile_store,
+    half_of,
     opened,
     page,
     seed,
@@ -655,9 +656,15 @@ def _say(root: Path, text: str, *, batch: bool = False, remote: bool = True) -> 
         assert compile_store(root, model, patch, batch=batch) == 0
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
-@pytest.mark.parametrize("listed", ["value", "pattern"])
-@pytest.mark.parametrize("withheld", [True, False])
+# Half of the eight: every two of the three settings are together in a case.
+@pytest.mark.parametrize(
+    ("withheld", "listed", "batch"),
+    half_of(
+        {"True": True, "False": False},
+        {"value": "value", "pattern": "pattern"},
+        {"live": False, "batch": True},
+    ),
+)
 def test_the_allowlist_counts_where_nothing_is_withheld(
     tmp_path: Path, withheld: bool, listed: str, batch: bool
 ) -> None:

@@ -427,9 +427,17 @@ def test_a_stamp_that_is_stopped_leaves_no_half_note(
 FAULTS = ("broken", "byte-order-mark", "no-end", "dots", "blank-first")
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
-@pytest.mark.parametrize("by", ["label", "type"])
-@pytest.mark.parametrize("fault", FAULTS)
+# Each fault under each kind of rule, which one function reads. The note is held before it is
+# sent, so each case is sent one way, and each fault and each kind of rule both ways.
+@pytest.mark.parametrize(
+    ("fault", "by", "batch"),
+    [
+        pytest.param(fault, by, sent, id=f"{fault}-{by}-{'batch' if sent else 'live'}")
+        for f, fault in enumerate(FAULTS)
+        for b, by in enumerate(("label", "type"))
+        for sent in [bool((f + b) % 2)]
+    ],
+)
 def test_a_private_note_with_a_fault_reaches_no_page_and_no_commit(
     tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, fault: str, by: str, batch: bool
 ) -> None:

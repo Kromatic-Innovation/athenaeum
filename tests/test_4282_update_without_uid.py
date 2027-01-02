@@ -78,13 +78,22 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(embedding, "_EF_LOADED", True)
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+# Each state of the page in each transport, for a person and a company in turn, so that each
+# state and each transport has both. The page an update goes to is found in one place.
 @pytest.mark.parametrize(
-    ("uid", "aliases"),
-    [("valid", "none"), ("blank", "none"), ("missing", "none"), ("valid", "blank"),
-     ("valid", "odd")],
-)
-@pytest.mark.parametrize("kind", ["person", "company"])
+    ("kind", "uid", "aliases", "batch"),
+    [
+        pytest.param(
+            ("person", "company")[(u + b) % 2], uid, aliases, bool(b),
+            id=f"{('person', 'company')[(u + b) % 2]}-{uid}-{aliases}-{'batch' if b else 'live'}",
+        )
+        for u, (uid, aliases) in enumerate(
+            [("valid", "none"), ("blank", "none"), ("missing", "none"), ("valid", "blank"),
+             ("valid", "odd")]
+        )
+        for b in (0, 1)
+    ],
+)  # fmt: skip
 def test_the_note_is_on_the_page_or_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, uid: str, aliases: str, batch: bool
 ) -> None:

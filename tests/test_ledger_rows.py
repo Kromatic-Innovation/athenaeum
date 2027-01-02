@@ -26,11 +26,13 @@ from athenaeum.quarantine import record_attempt
 from athenaeum.rules import _shape_rule_disposition_row
 from tests.conftest import init_git_repo
 from tests.privacy_support import (
+    LIVE_AND_BATCH,
     PERSON_UID,
     PRIVATE_EMAIL,
     VAULT_ADAPTER,
     Model,
     compile_store,
+    once_each,
     opened,
     page,
     seed,
@@ -39,7 +41,7 @@ from tests.test_fold_keeps_all_4556 import GONE, OTHER, STAYS, approve_merge
 from tests.test_never_ingest import _manifest
 from tests.test_note_rights import _ask, _serve
 from tests.test_page_rules import move
-from tests.test_private_people_in_questions import BATCH, _config
+from tests.test_private_people_in_questions import _config
 
 FILE = "Neo Newcomer visit.md"
 REF = f"sessions/{FILE}"
@@ -57,6 +59,10 @@ NOTES = [
     for said, text in (("picked", PICKED[kind]), ("says nothing", TEXT))
 ]
 RULED = pytest.mark.parametrize(("kind", "text"), NOTES)
+#: For a run: each of those once, a note a rule picks live and one that says nothing through the
+#: batch API. Whether a rule keeps the note is one function, which
+#: test_every_other_record_of_a_note asks for each of them; how the note is sent has no part in it.
+RULED_RUNS = once_each(**{"kind,text": NOTES, "batch": LIVE_AND_BATCH})
 #: A note no rule picks, whatever asks.
 OPEN = "---\ntype: concept\naccess: public\nname: Boats\n---\n\n" + TEXT
 
@@ -95,9 +101,11 @@ def _rows(root: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in text.splitlines()]
 
 
-@BATCH
-@RULED
-@pytest.mark.parametrize("action", ["delete", "quarantine"])
+@once_each(
+    **{"kind,text": NOTES},
+    action=["delete", "quarantine", "quarantine", "delete"],
+    batch=[*LIVE_AND_BATCH[:1] * 2, *LIVE_AND_BATCH[1:] * 2],
+)
 def test_a_note_nothing_is_made_of(
     tmp_path: Path, monkeypatch: Any, kind: str, text: str, action: str, batch: bool
 ) -> None:
@@ -106,10 +114,20 @@ def test_a_note_nothing_is_made_of(
     _nowhere(root, *WORDS)
 
 
-@BATCH
-@pytest.mark.parametrize("action", ["delete", "quarantine"])
-@pytest.mark.parametrize("asked", ["name", "id"])
-@pytest.mark.parametrize("text", [PICKED["label"], TEXT], ids=["picked", "says nothing"])
+#: Half of the sixteen, so that every three values of different arguments are together once.
+_BACK = [
+    pytest.param(
+        text, asked, action, batch,
+        id=f"{said}-{asked}-{action}-{'batch' if batch else 'live'}",
+    )
+    for a, (said, text) in enumerate((("picked", PICKED["label"]), ("says nothing", TEXT)))
+    for b, asked in enumerate(("name", "id"))
+    for c, action in enumerate(("delete", "quarantine"))
+    for batch in [bool((a + b + c) % 2)]
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("text", "asked", "action", "batch"), _BACK)
 def test_the_owner_gets_the_whole_note_back(
     tmp_path: Path, monkeypatch: Any, capsys: Any, text: str, asked: str, action: str, batch: bool
 ) -> None:
@@ -142,8 +160,7 @@ def test_without_a_copy_nothing_is_restored(
     assert not list((root / "raw" / "sessions").glob("*.md"))
 
 
-@BATCH
-@RULED
+@RULED_RUNS
 def test_a_note_the_owner_never_takes_in(
     tmp_path: Path, monkeypatch: Any, kind: str, text: str, batch: bool
 ) -> None:
@@ -157,8 +174,7 @@ def test_a_note_the_owner_never_takes_in(
         _nowhere(root, *WORDS)
 
 
-@BATCH
-@RULED
+@RULED_RUNS
 def test_a_note_that_is_left_for_the_next_run(
     tmp_path: Path, monkeypatch: Any, kind: str, text: str, batch: bool
 ) -> None:
@@ -171,8 +187,7 @@ def test_a_note_that_is_left_for_the_next_run(
     assert FILE not in listed and FILE not in _git(root, "log", "--all", "-p")
 
 
-@BATCH
-@pytest.mark.parametrize("kind", ["label", "type", "route", "nothing"])
+@once_each(kind=["label", "type", "route", "nothing"], batch=LIVE_AND_BATCH)
 def test_a_note_no_rule_picks_is_named_as_before(
     tmp_path: Path, monkeypatch: Any, kind: str, batch: bool
 ) -> None:

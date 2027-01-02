@@ -28,12 +28,14 @@ from athenaeum.stuck_ledger import start_private_list
 from tests import test_page_rules as rules
 from tests.privacy_support import (
     COMPANY_PAGE,
+    LIVE_AND_BATCH,
     PERSON_PAGE,
     PERSON_UID,
     VAULT_ADAPTER,
     Model,
     compile_store,
     note,
+    once_each,
     opened,
     page,
     seed,
@@ -650,9 +652,9 @@ def _damage(listed: Path, damage: str) -> None:
         listed.write_bytes(damage.encode("latin-1"))
 
 
-@pytest.mark.parametrize(
-    "damage",
-    [
+#: Each damage once, live and batch in turn: one reader of the list takes all of them, before
+#: anything is sent.
+DAMAGE = [
         "{",
         "[]",
         '{"places": {"vault": []}, "moved": {}}',
@@ -663,9 +665,10 @@ def _damage(listed: Path, damage: str) -> None:
         "a folder",
         "a broken link",
         "its folder is a file",
-    ],
-)
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+    ]
+
+
+@once_each(damage=DAMAGE, batch=LIVE_AND_BATCH)
 def test_a_damaged_list_makes_the_notes_wait(
     root: Path,
     cache: Path,
