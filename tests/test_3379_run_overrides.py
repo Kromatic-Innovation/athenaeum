@@ -22,7 +22,7 @@ from athenaeum.spend_settings import (
     spend_usd_per_run_limit,
 )
 from athenaeum.storage import facade_for
-from tests.environ_support import changed_names
+from tests.environ_support import changed_names, child_environ
 
 _PROVIDER_ENV = "ATHENAEUM_LLM_PROVIDER"
 _RUN_ENV = "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
@@ -110,7 +110,7 @@ class TestRunHoldsTheOverrides:
             return 0
 
         monkeypatch.setattr(librarian, "_run_pipeline", fake_pipeline)
-        before = dict(os.environ)
+        before = child_environ(os.environ)
         rc = librarian.run(
             facade_for(tmp_path),
             max_runtime=0,

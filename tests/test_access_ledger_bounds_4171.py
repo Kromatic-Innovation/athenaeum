@@ -40,6 +40,7 @@ from athenaeum.request_context import RequestContext, acting_as, internal_listin
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, facade_for, ledger_bounds, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.facade import open_store
+from tests.environ_support import child_environ
 from tests.store_support import unopened_store
 
 MAIN = DEFAULT_ADAPTER_NAME
@@ -360,11 +361,13 @@ def test_counts_are_written_at_exit_and_after_an_interrupt(
     tmp_path: Path, cache: Path, how: str, code: int
 ) -> None:
     repo = Path(__file__).resolve().parents[1]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    env = child_environ(
+        {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    )
     done = subprocess.run(
         [sys.executable, "-c", _CHILD, str(tmp_path), str(cache), how],
         cwd=repo,
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=60,
@@ -754,7 +757,9 @@ def test_an_unwritable_decision_log_goes_back_to_one_attempt_per_read(
 
 def test_a_flush_that_fails_at_exit_does_not_raise(tmp_path: Path, cache: Path) -> None:
     repo = Path(__file__).resolve().parents[1]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    env = child_environ(
+        {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    )
     child = _CHILD + (
         "from athenaeum.storage import local\n"
         "def full(*a, **k):\n    raise OSError('disk full')\n"
@@ -763,7 +768,7 @@ def test_a_flush_that_fails_at_exit_does_not_raise(tmp_path: Path, cache: Path) 
     done = subprocess.run(
         [sys.executable, "-c", child, str(tmp_path), str(cache), "exit"],
         cwd=repo,
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=60,
@@ -1143,11 +1148,13 @@ store._gate(librarian, "put", ["vault"])
 
 def _child(script: str, *args: str) -> subprocess.CompletedProcess[str]:
     repo = Path(__file__).resolve().parents[1]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    env = child_environ(
+        {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    )
     return subprocess.run(
         [sys.executable, "-c", script, *args],
         cwd=repo,
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=60,

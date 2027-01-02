@@ -32,6 +32,7 @@ from athenaeum.witness_attestation import (
     attest,
 )
 from tests import witness_helpers
+from tests.environ_support import child_environ
 from tests.witness_helpers import canon
 
 # ---------------------------------------------------------------------------
@@ -1348,7 +1349,7 @@ def run_without_witness(script: str, tmp_path: Path) -> dict[str, Any]:
     import sys
 
     src = Path(__file__).resolve().parents[1] / "src"
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(src), env.get("PYTHONPATH", "")])
     env["ATHENAEUM_WITNESS_DIR"] = str(tmp_path / "witness")
     env["ATHENAEUM_CACHE_DIR"] = str(tmp_path / "cache")
@@ -1356,7 +1357,7 @@ def run_without_witness(script: str, tmp_path: Path) -> dict[str, Any]:
         [sys.executable, "-c", ATHENAEUM_WITNESS_BLOCKER + script],
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
         cwd=tmp_path,
         timeout=120,
         check=False,

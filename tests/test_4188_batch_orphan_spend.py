@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from athenaeum import batch, batch_state, batch_transport, librarian, spend
+from tests.environ_support import child_environ
 from tests.test_batch_deadline_4159 import (
     _cache,
     _raws,
@@ -381,15 +382,15 @@ def test_a_sigkill_before_the_spend_record_is_booked_by_the_next_run(
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
     dump = tmp_path / "submitted.json"
     repo = Path(__file__).resolve().parent.parent
-    env = {
+    env = child_environ({
         **os.environ,
         "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)]),
-    }
+    })
 
     child = subprocess.run(
         [sys.executable, "-c", _CHILD, str(root), str(dump)],
         cwd=repo,
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=120,

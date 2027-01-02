@@ -22,6 +22,7 @@ from athenaeum.request_context import acting_as
 from athenaeum.storage import dir_view, facade_for
 from athenaeum.storage.backends import files
 from athenaeum.storage.backends.files import FilesBackend
+from tests.environ_support import child_environ
 
 PAGES = 30
 CONFIG = """
@@ -393,7 +394,10 @@ def test_a_run_killed_while_it_keeps_a_figure_leaves_no_lock_and_no_half_file(ro
     assert main(["run", "--path", str(root)]) == 0
     before = _kept(root)
     killed = subprocess.run(
-        [sys.executable, "-c", KILLED, str(root)], env=os.environ.copy(), timeout=120, check=False
+        [sys.executable, "-c", KILLED, str(root)],
+        env=child_environ(os.environ),
+        timeout=120,
+        check=False,
     )
     assert killed.returncode == 9
     assert _kept(root) == before

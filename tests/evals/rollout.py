@@ -159,6 +159,7 @@ from athenaeum.storage import StorageFacade, load_config
 # already imported cross-module by tests/test_tiers.py for the identical
 # "reuse the one splitter" reason.
 from athenaeum.tiers import _split_into_sections
+from tests.environ_support import child_environ
 from tests.evals.containment import GridCell, SpendCeilingExceededError, build_grid
 from tests.evals.corpus import Corpus, Observation, Probe, build_corpus
 from tests.evals.harness import EvalSession, build_live_client
@@ -1032,7 +1033,7 @@ def _hook_extractor_env() -> dict[str, str]:
     regex fallback by default (a key pinned empty), the model with a key file."""
     key_file = os.environ.get(HOOK_KEY_FILE_ENV_VAR)
     key = _read_env_file_key(Path(key_file), "ANTHROPIC_API_KEY") if key_file else ""
-    return {"ANTHROPIC_API_KEY": key, "ATHENAEUM_LLM_PROVIDER": "api"}
+    return child_environ({"ANTHROPIC_API_KEY": key, "ATHENAEUM_LLM_PROVIDER": "api"})
 
 
 def build_breadcrumb_hook_env(
@@ -1050,7 +1051,7 @@ def build_breadcrumb_hook_env(
     reimplementing it" extends to the harness that invokes it).
     """
     src = athenaeum_src or _REPO_ROOT
-    return {
+    return child_environ({
         "HOME": str(hook_home),
         "ATHENAEUM_CACHE_DIR": str(hook_home / ".cache" / "athenaeum"),
         # athenaeum#2193: same sentinel-`op`-first-on-PATH default as
@@ -1119,7 +1120,7 @@ def build_breadcrumb_hook_env(
         # built hook env documents. No interactive host timeout exists
         # here to respect, so a generous budget costs nothing.
         "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
-    }
+    })
 
 
 #: Issue athenaeum#1834: run 35388861368 died at 480/720 cells because the
@@ -1299,7 +1300,7 @@ def build_hook_index(
         try:
             subprocess.run(
                 ["bash", str(SESSION_START_HOOK)],
-                env=env,
+                env=child_environ(env),
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -1313,7 +1314,7 @@ def build_hook_index(
             # this function returns.
             subprocess.run(
                 ["bash", str(SESSION_START_HOOK), "--run-background-build"],
-                env=env,
+                env=child_environ(env),
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -1386,7 +1387,7 @@ def query_hook(
         result = subprocess.run(
             argv,
             input=stdin_payload,
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -2080,7 +2081,7 @@ def run_push_breadcrumb_pull(
             (scratch_cwd / "CLAUDE.md").write_text(host_config.claude_md, encoding="utf-8")
         spawn_env = None
         if host_config is not None and (host_config.tool_search is not None or host_config.env):
-            spawn_env = {**os.environ, **host_config.env}
+            spawn_env = child_environ({**os.environ, **host_config.env})
             if host_config.tool_search is not None:
                 spawn_env["ENABLE_TOOL_SEARCH"] = "true" if host_config.tool_search else "false"
         cleanup = None
@@ -2095,7 +2096,7 @@ def run_push_breadcrumb_pull(
                 timeout=timeout,
                 check=False,
                 cwd=scratch_cwd,
-                env=spawn_env,
+                env=child_environ(spawn_env),
             )
         finally:
             if cleanup is not None:
@@ -2768,14 +2769,14 @@ def _spawn_native(
     mcp_config_path.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
     argv = build_native_argv(claude_binary, settings_path, mcp_config_path, memory_dir, model)
 
-    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir)}
+    env = child_environ({**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir)})
     proc = subprocess.run(
         argv,
         input=prompt,
         capture_output=True,
         text=True,
         timeout=timeout,
-        env=env,
+        env=child_environ(env),
         check=False,
     )
     parsed = parse_stream((proc.stdout or "").splitlines(), tool_names=None)
@@ -4382,7 +4383,7 @@ def run_native_writer(
         model,
         append_system_prompt=None,
     )
-    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir)}
+    env = child_environ({**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir)})
 
     sessions: list[NativeWriterSession] = []
     for i, observation in enumerate(observations):
@@ -4392,7 +4393,7 @@ def run_native_writer(
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=env,
+            env=child_environ(env),
             check=False,
         )
         parsed = parse_stream((proc.stdout or "").splitlines(), tool_names=None)

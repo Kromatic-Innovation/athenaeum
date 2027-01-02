@@ -43,6 +43,7 @@ from athenaeum.doctor import check_access_log
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, local
 from athenaeum.storage.ledger_bounds import Bounds, Segments
+from tests.environ_support import child_environ
 
 FRAGMENT = b'{"act_authorship":null,"channel":"cli","princ'
 
@@ -395,11 +396,11 @@ def test_verify_in_another_process_after_a_repair(cache: Path) -> None:
     _tear(cache)
     command = [sys.executable, "-m", "athenaeum.cli", "access", "log", "verify"]
     command += ["--cache-dir", str(cache)]
-    env = dict(os.environ)
-    refused = subprocess.run(command, env=env, capture_output=True)
+    env = child_environ(os.environ)
+    refused = subprocess.run(command, env=child_environ(env), capture_output=True)
     assert refused.returncode == 3
     assert reseal_chain(cache_dir=cache, apply=True).applied
-    done = subprocess.run(command, env=env, capture_output=True, text=True)
+    done = subprocess.run(command, env=child_environ(env), capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 
 

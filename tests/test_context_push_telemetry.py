@@ -16,6 +16,7 @@ from pathlib import Path
 
 from athenaeum import push_metrics
 from athenaeum.context import record_context_push
+from tests.environ_support import child_environ
 
 SRC = str(Path(__file__).resolve().parent.parent / "src")
 
@@ -61,7 +62,7 @@ def _run_context_cli(
         ],
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"},
+        env=child_environ({"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"}),
         timeout=30,
     )
 

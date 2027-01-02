@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "write_build_sha.py"
 DEPLOY_SYNC = REPO_ROOT / "scripts" / "deploy-sync.sh"
@@ -156,7 +158,7 @@ def test_rejects_non_sha_output(git_checkout: Path, monkeypatch: pytest.MonkeyPa
 def test_cli_stamps_via_env_root(git_checkout: Path) -> None:
     proc = subprocess.run(
         [sys.executable, str(SCRIPT)],
-        env={"ATHENAEUM_BUILD_SHA_ROOT": str(git_checkout), "PATH": _path()},
+        env=child_environ({"ATHENAEUM_BUILD_SHA_ROOT": str(git_checkout), "PATH": _path()}),
         capture_output=True,
         text=True,
     )
@@ -169,7 +171,7 @@ def test_cli_stamps_via_env_root(git_checkout: Path) -> None:
 def test_cli_nonzero_on_non_git_root(tmp_path: Path) -> None:
     proc = subprocess.run(
         [sys.executable, str(SCRIPT)],
-        env={"ATHENAEUM_BUILD_SHA_ROOT": str(tmp_path), "PATH": _path()},
+        env=child_environ({"ATHENAEUM_BUILD_SHA_ROOT": str(tmp_path), "PATH": _path()}),
         capture_output=True,
         text=True,
     )
@@ -232,7 +234,7 @@ def test_main_returns_1_on_bad_sha(
 
 
 def _sync_env(checkout: Path) -> dict[str, str]:
-    return {
+    return child_environ({
         "ATHENAEUM_DEPLOY_DIR": str(checkout),
         "ATHENAEUM_SYNC_FETCH": "0",  # offline: stamp the checkout as-is
         # Fake venvs have no real console scripts; the install check
@@ -240,7 +242,7 @@ def _sync_env(checkout: Path) -> dict[str, str]:
         "ATHENAEUM_SYNC_VERIFY_CMD": "true",
         "ATHENAEUM_PYTHON": sys.executable,
         "PATH": _path(),
-    }
+    })
 
 
 def _require_bash() -> None:
@@ -252,7 +254,7 @@ def test_deploy_sync_stamps_checkout(git_checkout: Path) -> None:
     _require_bash()
     proc = subprocess.run(
         ["bash", str(DEPLOY_SYNC)],
-        env=_sync_env(git_checkout),
+        env=child_environ(_sync_env(git_checkout)),
         capture_output=True,
         text=True,
     )
@@ -300,7 +302,7 @@ def test_deploy_sync_reinstall_adds_constraints_flag_when_lock_present(
     (git_checkout / "requirements-ci.txt").write_text("mcp==1.29.0\n")
     proc = subprocess.run(
         ["bash", str(DEPLOY_SYNC)],
-        env=_sync_env(git_checkout),
+        env=child_environ(_sync_env(git_checkout)),
         capture_output=True,
         text=True,
     )
@@ -324,7 +326,7 @@ def test_deploy_sync_reinstall_omits_constraints_flag_when_lock_absent(
     assert not (git_checkout / "requirements-ci.txt").exists()
     proc = subprocess.run(
         ["bash", str(DEPLOY_SYNC)],
-        env=_sync_env(git_checkout),
+        env=child_environ(_sync_env(git_checkout)),
         capture_output=True,
         text=True,
     )
@@ -345,7 +347,7 @@ def test_deploy_sync_extras_override_replaces_the_default_exactly(
     env["ATHENAEUM_DEPLOY_EXTRAS"] = "mcp"
     proc = subprocess.run(
         ["bash", str(DEPLOY_SYNC)],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
     )
@@ -391,7 +393,7 @@ def test_deploy_sync_check_reports_drift_then_in_sync(git_checkout: Path, tmp_pa
     # stamp=missing -> exit 10 (install-only drift), nothing written.
     drift = subprocess.run(
         ["bash", str(DEPLOY_SYNC), "--check"],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
     )
@@ -402,10 +404,10 @@ def test_deploy_sync_check_reports_drift_then_in_sync(git_checkout: Path, tmp_pa
 
     # Stamp it (mutating path, offline via ATHENAEUM_SYNC_FETCH=0), then
     # --check reports both axes healthy -> exit 0.
-    subprocess.run(["bash", str(DEPLOY_SYNC)], env=env, check=True)
+    subprocess.run(["bash", str(DEPLOY_SYNC)], env=child_environ(env), check=True)
     ok = subprocess.run(
         ["bash", str(DEPLOY_SYNC), "--check"],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
     )
@@ -430,7 +432,7 @@ def test_deploy_sync_check_no_fetch_without_cached_ref_reports_no_fetch_unknown(
     _require_bash()
     proc = subprocess.run(
         ["bash", str(DEPLOY_SYNC), "--check", "--no-fetch"],
-        env=_sync_env(git_checkout),  # no origin remote configured at all
+        env=child_environ(_sync_env(git_checkout)),  # no origin remote configured at all
         capture_output=True,
         text=True,
     )
@@ -454,7 +456,7 @@ def test_deploy_sync_check_frozen_deployment_reports_behind_not_in_sync(
     env = dict(_sync_env(git_checkout), ATHENAEUM_DEPLOY_REF=ref)
 
     # Stamp the checkout at its current (frozen) HEAD.
-    subprocess.run(["bash", str(DEPLOY_SYNC)], env=env, check=True)
+    subprocess.run(["bash", str(DEPLOY_SYNC)], env=child_environ(env), check=True)
     frozen_head = _git(git_checkout, "rev-parse", "HEAD")
     assert (git_checkout / "dist" / ".build-sha").read_text().strip() == frozen_head
 
@@ -469,7 +471,7 @@ def test_deploy_sync_check_frozen_deployment_reports_behind_not_in_sync(
 
     check = subprocess.run(
         ["bash", str(DEPLOY_SYNC), "--check"],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
     )
@@ -493,7 +495,9 @@ def test_deploy_sync_check_diverged_reports_diverged_not_in_sync(
     ref = _git(git_checkout, "rev-parse", "--abbrev-ref", "HEAD")
     remote = _bare_remote(tmp_path, git_checkout, ref)
     env = dict(_sync_env(git_checkout), ATHENAEUM_DEPLOY_REF=ref)
-    subprocess.run(["bash", str(DEPLOY_SYNC)], env=env, check=True)  # stamp the pre-rewrite tip
+    subprocess.run(
+        ["bash", str(DEPLOY_SYNC)], env=child_environ(env), check=True
+    )  # stamp the pre-rewrite tip
     pre_rewrite_head = _git(git_checkout, "rev-parse", "HEAD")
 
     # Rewrite history on the remote: an orphan commit, force-pushed over the
@@ -512,7 +516,7 @@ def test_deploy_sync_check_diverged_reports_diverged_not_in_sync(
 
     check = subprocess.run(
         ["bash", str(DEPLOY_SYNC), "--check"],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
     )
@@ -529,7 +533,7 @@ def test_deploy_sync_check_diverged_reports_diverged_not_in_sync(
         # the offline stamp-only call above): this call needs a real fetch to
         # observe the rewritten origin/<ref> and exercise the AC4 divergence
         # check, which lives on the fetch-enabled branch of the mutating path.
-        env=dict(env, ATHENAEUM_SYNC_REINSTALL="0", ATHENAEUM_SYNC_FETCH="1"),
+        env=child_environ(env, ATHENAEUM_SYNC_REINSTALL="0", ATHENAEUM_SYNC_FETCH="1"),
         capture_output=True,
         text=True,
     )
@@ -562,7 +566,7 @@ def test_deploy_sync_refuses_to_repoint_a_venv_below_requires_python(
     )
     proc = subprocess.run(
         ["bash", str(DEPLOY_SYNC)],
-        env=_sync_env(git_checkout),
+        env=child_environ(_sync_env(git_checkout)),
         capture_output=True,
         text=True,
     )
@@ -581,7 +585,9 @@ def test_deploy_sync_fails_when_the_install_check_fails(
     _install_fake_pip(git_checkout, tmp_path / "pip-argv.txt")
     env = _sync_env(git_checkout)
     env["ATHENAEUM_SYNC_VERIFY_CMD"] = ""  # empty = the real default check
-    proc = subprocess.run(["bash", str(DEPLOY_SYNC)], env=env, capture_output=True, text=True)
+    proc = subprocess.run(
+        ["bash", str(DEPLOY_SYNC)], env=child_environ(env), capture_output=True, text=True
+    )
     assert proc.returncode != 0
     assert "deploy-verify: FAIL" in proc.stderr
     assert "install check failed" in proc.stderr

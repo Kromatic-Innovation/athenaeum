@@ -116,6 +116,7 @@ from athenaeum.transcript_verify import (
 )
 from athenaeum.witness_attestation import AttestationIndex, AttestationOutcome, attest
 from tests import witness_helpers
+from tests.environ_support import child_environ
 
 __all__ = [
     "ATHENAEUM_WITNESS_LIVE_CLAUDE_ENV",
@@ -599,7 +600,7 @@ def spawn_claude_pty(argv: list[str], *, env: Mapping[str, str], cwd: Path) -> P
             stdout=slave_fd,
             stderr=slave_fd,
             cwd=str(cwd),
-            env=dict(env),
+            env=child_environ(env),
             preexec_fn=_become_session_leader_with_ctty,
         )
     finally:
@@ -1290,7 +1291,7 @@ def _drive_headless_claude_p(
     before = _max_seq(paths.witness_dir)
     subprocess.run(
         ["claude", "--settings", str(paths.settings_path), "-p", _HEADLESS_PROMPT],
-        env=paths.child_env,
+        env=child_environ(paths.child_env),
         cwd=str(tmp_path),
         capture_output=True,
         timeout=90,

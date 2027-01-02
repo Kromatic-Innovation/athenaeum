@@ -13,6 +13,7 @@ import yaml
 import athenaeum
 from athenaeum import models, page_recompile, relevance_policy, repair
 from athenaeum.storage import dir_view
+from tests.environ_support import child_environ
 from tests.store_support import open_test_store
 
 _CHILD = """
@@ -33,7 +34,7 @@ def test_a_block_nested_a_hundred_thousand_deep_is_unreadable(form: str) -> None
     """In a child process: a failure here is a crash, which would end the test run."""
     done = subprocess.run(
         [sys.executable, "-c", _CHILD, form],
-        env={"PYTHONPATH": str(Path(athenaeum.__file__).parents[1])},
+        env=child_environ({"PYTHONPATH": str(Path(athenaeum.__file__).parents[1])}),
         capture_output=True,
         text=True,
         timeout=300,

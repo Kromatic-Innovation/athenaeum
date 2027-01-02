@@ -21,6 +21,7 @@ import pytest
 
 from athenaeum import push_metrics
 from athenaeum.context import SKIP_REASON_DECLARED, record_declared_skip
+from tests.environ_support import child_environ
 
 SRC = str(Path(__file__).resolve().parent.parent / "src")
 
@@ -80,7 +81,7 @@ def _run_adapter(cache: Path, session_id: str, extra_env: dict[str, str]):  # ty
         input=json.dumps({"prompt": PROMPT, "session_id": session_id}),
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
         timeout=60,
     )
 
@@ -247,12 +248,14 @@ def test_push_metrics_cli_prints_skipped_figure(cache: Path) -> None:
     }
     base = [sys.executable, "-m", "athenaeum.cli", "push-metrics", "baseline", "--dry-run"]
     base += ["--cache-dir", str(cache)]
-    text = subprocess.run(base, capture_output=True, text=True, env=env, timeout=60)
+    text = subprocess.run(base, capture_output=True, text=True, env=child_environ(env), timeout=60)
     assert text.returncode == 0, text.stderr
     assert "push_records: 1\n" in text.stdout
     assert "skipped_turns: 1 (declared=1)\n" in text.stdout
     assert "skip_only_sessions: 1\n" in text.stdout
-    js = subprocess.run(base + ["--json"], capture_output=True, text=True, env=env, timeout=60)
+    js = subprocess.run(
+        base + ["--json"], capture_output=True, text=True, env=child_environ(env), timeout=60
+    )
     payload = json.loads(js.stdout)
     assert payload["skipped_turns"] == 1
     assert payload["skip_only_sessions"] == 1

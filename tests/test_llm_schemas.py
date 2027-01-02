@@ -28,6 +28,7 @@ from athenaeum.models import CLAIM_KINDS
 from athenaeum.resolutions import _VALID_ACTIONS
 from athenaeum.tiers import parse_tier2_entities
 from tests.conftest import FakeLLMClient
+from tests.environ_support import child_environ
 
 _SCHEMA_LOGGER = "athenaeum.llm_schemas"
 
@@ -778,7 +779,7 @@ class TestObservationsPathIsolation:
         )
         child_test_path.write_text(child_body, encoding="utf-8")
 
-        child_env = dict(os.environ)
+        child_env = child_environ(os.environ)
         child_env.pop("ATHENAEUM_CACHE_DIR", None)
         child_env.pop("ATHENAEUM_SPEND_LEDGER", None)
         child_env.pop("ATHENAEUM_SCHEMA_OBSERVATIONS_ENABLED", None)
@@ -795,7 +796,7 @@ class TestObservationsPathIsolation:
                     str(child_test_path),
                 ],
                 cwd=repo_root,
-                env=child_env,
+                env=child_environ(child_env),
                 capture_output=True,
                 text=True,
                 timeout=120,

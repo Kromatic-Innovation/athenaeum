@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
 from tests.storage_wave.test_storage_boundary import (
     Hit,
     _load_script,
@@ -239,7 +240,9 @@ def _git(repo: Path, *args: str) -> None:
         cwd=repo,
         check=True,
         capture_output=True,
-        env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"},
+        env=child_environ(
+            {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"}
+        ),
     )
 
 

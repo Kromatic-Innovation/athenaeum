@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 from tests import env_contract
+from tests.environ_support import child_environ
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -186,8 +187,10 @@ _GREEN_ENV = {
 
 def _gate(workflow: dict[str, Any], **overrides: str) -> int:
     (step,) = workflow["jobs"]["ci-required"]["steps"]
-    env = {**os.environ, **_GREEN_ENV, **overrides}
-    return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True).returncode
+    env = child_environ({**os.environ, **_GREEN_ENV, **overrides})
+    return subprocess.run(
+        ["bash", "-c", step["run"]], env=child_environ(env), capture_output=True
+    ).returncode
 
 
 @pytest.mark.parametrize(
@@ -250,25 +253,29 @@ def _decide(
         ["bash", "-ec", f"git update-ref refs/remotes/origin/main HEAD && {setup}"],
         cwd=tmp_path,
         check=True,
-        env={
+        env=child_environ({
             **os.environ,
             "GIT_AUTHOR_EMAIL": "t@t",
             "GIT_AUTHOR_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@t",
             "GIT_COMMITTER_NAME": "t",
-        },
+        }),
     )
     out = tmp_path / "out"
     out.write_text("")
-    env = {
+    env = child_environ({
         **os.environ,
         "EVENT": event,
         "BASE_REF": "main",
         "PUSH_BEFORE": before,
         "GITHUB_OUTPUT": str(out),
-    }
+    })
     subprocess.run(
-        ["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True, capture_output=True
+        ["bash", "-c", step["run"]],
+        cwd=tmp_path,
+        env=child_environ(env),
+        check=True,
+        capture_output=True,
     )
     (line,) = [ln for ln in out.read_text().splitlines() if ln.startswith("run=")]
     return line.removeprefix("run=")
@@ -333,15 +340,19 @@ def test_the_changes_job_fails_open_on_a_diff_error(
     )
     out = tmp_path / "out"
     out.write_text("")
-    env = {
+    env = child_environ({
         **os.environ,
         "EVENT": "pull_request",
         "BASE_REF": "nope",
         "PUSH_BEFORE": "",
         "GITHUB_OUTPUT": str(out),
-    }
+    })
     subprocess.run(
-        ["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True, capture_output=True
+        ["bash", "-c", step["run"]],
+        cwd=tmp_path,
+        env=child_environ(env),
+        check=True,
+        capture_output=True,
     )
     assert "run=true" in out.read_text()
 

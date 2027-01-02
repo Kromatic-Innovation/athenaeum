@@ -24,6 +24,7 @@ import pytest
 import athenaeum.librarian as lib
 from athenaeum.init import init_knowledge_dir
 from athenaeum.storage import facade_for
+from tests.environ_support import child_environ
 
 NOTE = "The launch code for Project Zephyr is ZX-9942."
 
@@ -68,11 +69,11 @@ _DRIVER = textwrap.dedent(
 
 
 def _run(mode: str, knowledge: Path, cache: Path, arg: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    env = child_environ({k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"})
     env["ATHENAEUM_CACHE_DIR"] = str(cache)
     proc = subprocess.run(
         [sys.executable, "-c", _DRIVER, mode, str(knowledge), arg],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         check=True,

@@ -24,6 +24,8 @@ from urllib.request import Request, urlopen
 import pytest
 import yaml
 
+from tests.environ_support import child_environ
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "anthropic_keyless.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "evals.yml"
@@ -203,14 +205,14 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeServer]:
 
 
 def _env(fake: FakeServer) -> dict[str, str]:
-    return {
+    return child_environ({
         "ANTHROPIC_FEDERATION_RULE_ID": "rule-under-test",
         "ANTHROPIC_ORGANIZATION_ID": "org-under-test",
         "ANTHROPIC_SERVICE_ACCOUNT_ID": "account-under-test",
         "ANTHROPIC_WORKSPACE_ID": "workspace-under-test",
         "ACTIONS_ID_TOKEN_REQUEST_URL": f"{fake.url}/gh?api-version=1",
         "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "fake-runner-token",
-    }
+    })
 
 
 @pytest.fixture
@@ -359,7 +361,7 @@ def test_upstream_defaults_to_the_anthropic_api() -> None:
 
 def _check(env: dict[str, str], tmp_path: Path) -> str:
     output = tmp_path / "github_output"
-    code = keyless.check({**env, "GITHUB_OUTPUT": str(output)})
+    code = keyless.check(child_environ({**env, "GITHUB_OUTPUT": str(output)}))
     assert code == 0
     return output.read_text(encoding="utf-8")
 
@@ -418,10 +420,12 @@ def _run_wrapper(fake: FakeServer, *command: str) -> subprocess.CompletedProcess
         f"k.UPSTREAM = {fake.url!r}\n"
         "sys.exit(k.main(sys.argv[1:]))\n"
     )
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "ATHENAEUM_"))}
+    base = child_environ(
+        {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "ATHENAEUM_"))}
+    )
     return subprocess.run(
         [sys.executable, "-c", launcher, "run", "--", *command],
-        env={**base, **_env(fake)},
+        env=child_environ({**base, **_env(fake)}),
         capture_output=True,
         text=True,
         timeout=60,
