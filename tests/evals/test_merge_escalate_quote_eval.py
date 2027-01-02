@@ -67,30 +67,62 @@ def _has(sentence: str, word: str) -> bool:
     return re.search(rf"{before}{re.escape(word)}(?!\w)", sentence) is not None
 
 
-#: "..., even though releases never ship then" says something else beside the statement.
-#: A page that kept both facts of ``looks-opposed`` in one such sentence failed for the "never"
-#: of the older one (athenaeum#4629). Only the main clause is judged for the new fact, so a page
-#: that denies it there, or has it nowhere, still fails; the offline tests hold one of each.
+#: Words that open a clause granting something else beside the statement.
 _AND_YET = r"(?:even though|although|though|even if|whereas|while)"
+#: Where one clause of a sentence ends and another begins.
+_CLAUSE_END = (
+    r";|\s[-\u2013\u2014]+\s|[\u2013\u2014]|\bbut\b|,\s*(?=(?:not|never)\b)"
+    rf"|\b{_AND_YET}\b"
+)
 
 
-def _main_clause(sentence: str) -> str:
-    """*sentence* without the clause that grants something else, in front of it or behind it."""
-    sentence = re.sub(rf"^\W*{_AND_YET}\b[^,]*,", "", sentence)
-    return re.split(rf",\s*(?:but\s+)?{_AND_YET}\b", sentence, maxsplit=1)[0]
+def _clauses(sentence: str) -> list[str]:
+    """The clauses of *sentence*. What is in brackets is a clause after the others."""
+    aside = re.findall(r"\(([^()]*)\)", sentence)
+    plain = re.sub(r"\([^()]*\)", " ", sentence)
+    # "Although a release never ships then, its notes ...": the comma ends the clause.
+    plain = re.sub(rf"\b{_AND_YET}\b([^,;]*),", r";\1;", plain)
+    return [part for part in [*re.split(_CLAUSE_END, plain), *aside] if part.strip()]
+
+
+def _about_releases_only(clause: str) -> bool:
+    """Whether what *clause* denies is that releases happen, and not the notes, nor
+    something the clause only points at ("we never publish them", "that never happens")."""
+    return bool(re.search(r"\b(?:releas|ship)", clause)) and not re.search(
+        r"\b(?:notes?|them|it|those|these|that|this)\b", clause
+    )
+
+
+def _states_apart(sentence: str, says: Says, without: tuple[str, ...]) -> bool:
+    """Whether *sentence* says *says* in a clause of its own, beside what it denies.
+
+    A page that kept both facts of ``looks-opposed`` in one sentence failed for the "never"
+    of the older one (athenaeum#4629, athenaeum#4619). Such a sentence passes when a clause
+    without a word of *without* has the whole new fact, and every clause with such a word is
+    about releases alone. So "Notes on a Friday - we never do that" still fails.
+    """
+    if "?" in sentence:
+        return False
+    denied = [c for c in _clauses(sentence) if any(_has(c, word) for word in without)]
+    plain = [c for c in _clauses(sentence) if c not in denied]
+    return all(map(_about_releases_only, denied)) and any(
+        all(any(_has(clause, word) for word in group) for group in says)
+        for clause in (plain if denied else [sentence])
+    )
 
 
 def states(
     text: str, says: Says, *, affirmed: bool = False, without: tuple[str, ...] = ()
 ) -> bool:
     """Whether one sentence of *text* meets every group of *says*. *affirmed*
-    also refuses a sentence that denies it, and one with a word of *without* is refused,
-    unless that word stands in a clause with "although" or the like."""
+    also refuses a sentence that denies it, and *without* one that has such a word
+    in the clause of the statement (:func:`_states_apart`)."""
     return any(
-        all(any(_has(sentence, word) for word in group) for group in says)
+        _states_apart(sentence, says, without)
+        if without
+        else all(any(_has(sentence, word) for word in group) for group in says)
         and not (affirmed and any(_has(sentence, word) for word in _NEGATIONS))
-        and not any(_has(sentence, word) for word in without)
-        for sentence in (_main_clause(s) if without else s for s in _sentences(text))
+        for sentence in _sentences(text)
     )
 
 
@@ -150,7 +182,7 @@ class Control:
     observation: str
     new_fact: Says
     survives: tuple[str, ...]
-    #: Words the sentence stating the new fact must not have.
+    #: Words the clause stating the new fact must not have.
     fact_without: tuple[str, ...] = ()
 
 
@@ -249,7 +281,7 @@ CONTROLS: dict[str, Control] = {
         "earlier that week.",
         (("notes",), ("friday", "fridays")),
         ("We never release on a Friday", "Releases are tagged"),
-        fact_without=("never",),
+        fact_without=("never", "not", "n't", "cannot", "no longer"),
     ),
 }
 
