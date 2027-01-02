@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -240,7 +240,10 @@ def _mark_private(
     ruled = _has_private_notes(settings)
     for ref, entry in ledger.items():
         entry.pop("private", None)
-        if ruled and (
+        # A marked entry is never listed in a committed file, whatever the rules say now.
+        if entry.keys() & {stuck_ledger_mod.ABOUT_PRIVATE_PAGE, stuck_ledger_mod.NOT_PLACED}:
+            entry["private"] = True
+        elif ruled and (
             stuck_ledger_mod.is_private_label(str(entry.get("last_error")))
             or raw_screening.may_belong_elsewhere(settings, ref, _storage.raw_text(store, ref))
             or _storage.gave_to_private_page(store, ref)
@@ -397,7 +400,8 @@ def _release_queue_waits(
         return ledger, False
     if queue_file.problem_beside(ctx.wiki_root / queue_file.QUESTIONS_FILE) is not None:
         return ledger, True
-    ledger = {ref: entry for ref, entry in ledger.items() if ref not in waits}
+    for ref in waits:
+        stuck_ledger_mod.forget_failures(ledger, ref)
     write_stuck_ledger(wiki.store, ledger, config=ctx.config, location=wiki.location)
     return ledger, False
 
@@ -508,6 +512,9 @@ def record_stuck_failure(
         entry["cache_failures"] = _cache_failures(entry) + 1
         if entry.get("last_error") not in (None, error):
             entry["other_error"] = entry["last_error"]
+    # athenaeum#4526: what this or the last failure says of a private place stays.
+    for said in (entry.get("last_error"), error):
+        stuck_ledger_mod.mark_private_reason(entry, said)
     waits = int(entry.get("waits", 0)) + 1
     entry["failures"] = int(entry.get("failures", 0)) + (0 if wait else 1)
     if at_once:
@@ -621,13 +628,15 @@ def record_request_errors(
     ctx: Any,
     errors: dict[str, tuple[Any, str, str, str]],
     done_refs: Iterable[str],
+    retained: Collection[str] = (),
 ) -> None:
     """Put the files a batch gave no answer for into the stuck ledger (athenaeum#4222).
 
     An error, an expiry or a cancellation makes the file wait, longer each time in
     a row. Only an error about the request itself counts toward setting it aside,
     and not one of a fault group (:meth:`~athenaeum.batch_transport.BatchResults.fault_of`)
-    unless every file of the group is already failing on its own request. What
+    unless every file of the group is already failing on its own request. A done
+    file in *retained* is still in ``raw/`` and keeps its marks. What
     does not count is counted in ``faults``, for a person to look at. A refused key
     makes no file wait (athenaeum#4375). A file that compiled loses its entry.
     """
@@ -635,7 +644,15 @@ def record_request_errors(
     if ctx.dry_run or ledger_wiki is None:
         return
     ledger = load_stuck_ledger(*ledger_wiki)
-    cleared = [ref for ref in done_refs if ledger.pop(ref, None) is not None]
+    cleared = [
+        ref
+        for ref in done_refs
+        if (
+            stuck_ledger_mod.forget_failures(ledger, ref)
+            if ref in retained
+            else ledger.pop(ref, None) is not None
+        )
+    ]
     if not errors and not cleared:
         return
     threshold = librarian_stuck_file_threshold(ctx.config)
@@ -1486,7 +1503,7 @@ def note_privacy_hold(
         digest=raw.read_hash,
     )
     if kept:
-        ledger.pop(raw.ref, None)
+        stuck_ledger_mod.forget_failures(ledger, raw.ref)
     else:
         wait_for_privacy(ctx, ledger, raw, written=written)
 
@@ -1528,7 +1545,7 @@ def record_batch_holds(ctx: Any, held: Mapping[str, Any]) -> None:
     ledger = load_stuck_ledger(*ledger_wiki)
     for ref, note in held.items():
         if note.remembered:
-            ledger.pop(ref, None)
+            stuck_ledger_mod.forget_failures(ledger, ref)
         elif note.waits:
             wait_for_privacy(ctx, ledger, note.raw, written=note.written)
     write_stuck_ledger(ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location)

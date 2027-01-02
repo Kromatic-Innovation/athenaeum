@@ -767,6 +767,9 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
 )
 # Private: the requests of a batch that is under way hold the text of its notes (athenaeum#3174).
 register_kind("pending_batches", private=True, relpath="pending_batches.json", apis=("state",))
+# Private: what a privacy decision needs of each raw file, by file name, beside the search
+# index (athenaeum#4526).
+register_kind("raw_labels", private=True, relpath="raw-labels.json", apis=("state",))
 # Counts from the last walk of the wiki pages, one small file per knowledge root
 # (athenaeum#4255): no page name, so nothing to erase with a page.
 register_kind("status_corpus", private=True, relpath="status-corpus-{key}.json", apis=("state",))

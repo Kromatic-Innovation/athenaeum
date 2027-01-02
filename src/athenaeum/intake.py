@@ -661,12 +661,14 @@ def memory_is_picked(
 
 def memories_left_out(
     knowledge_dir: Path, config: dict[str, Any] | None
-) -> tuple[int, list[str], list[str]]:
+) -> tuple[int, list[str], list[str], list[str]]:
     """For ``athenaeum doctor``: how many memory files stay in ``raw/`` because of
     :func:`memory_is_picked`, the names of those left out of the compile because their
     frontmatter cannot be read, and of the others whose frontmatter cannot be read. Of the
-    second, the first counts those a rule picks by what it could read."""
+    second, the first counts those a rule picks by what it could read. Last, the names of the
+    counted ones whose frontmatter cannot be read (athenaeum#4526)."""
     picked = 0
+    picked_unread: list[str] = []
     unread: list[str] = []
     compiled: list[str] = []
     try:
@@ -695,7 +697,9 @@ def memories_left_out(
                 elif broken:
                     compiled.append(each.key.name)
                 picked += out
-    return picked, sorted(unread), sorted(compiled)
+                if out and broken:
+                    picked_unread.append(each.key.name)
+    return picked, sorted(unread), sorted(compiled), sorted(picked_unread)
 
 
 def discover_auto_memory_files(
