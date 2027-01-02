@@ -21,8 +21,6 @@ Layering: the storage seam (tier 3).
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import os
 import re
@@ -34,12 +32,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import local
+from athenaeum.storage import local, paths, undo
 from athenaeum.storage.backend import BackendError, ConflictError, Key
 from athenaeum.storage.cards import remove_records
 from athenaeum.storage.intake_roots import intake_roots_status
 from athenaeum.storage.markers import SENSITIVITY_ROUTED_FLAG
-from athenaeum.storage.place import location_destination, private_names_away
+from athenaeum.storage.place import location_destination, private_names_away, store_key
 from athenaeum.storage.routing import available_adapters
 from athenaeum.storage.screen import RECORD_ID_RE, VAULT_RECORD_DIR
 from athenaeum.storage.txn import TXN_LEASE
@@ -58,7 +56,6 @@ _INDEX_NAME = "_index.jsonl"
 _QUEUE_NAME = "_pending_questions.md"
 #: Local places that can hold the text of a page or the id of a record.
 _LOCAL_KINDS = (
-    "undo_area",
     "pending_batches",
     "note_cards",
     "raw_screened",
@@ -71,7 +68,7 @@ _BINARY_SUFFIXES = frozenset(
     ".png .jpg .jpeg .gif .webp .heic .tif .tiff .bmp .ico .pdf .mp3 .mp4 .m4a .wav .mov "
     ".woff .woff2 .ttf .db .sqlite .sqlite3 .pyc .ots .tsr".split()
 )
-_BINARY_NAMES = frozenset({".DS_Store", "Thumbs.db"})
+_BINARY_NAMES = frozenset({".DS_Store"})
 #: The first bytes of a compressed file: what is in it cannot be searched.
 _PACKED = (b"\x1f\x8b", b"PK\x03\x04", b"\x28\xb5\x2f\xfd", b"\xfd7zXZ\x00", b"BZh9")
 #: What may break up an id that still says which record it is.
@@ -89,8 +86,8 @@ class UnusedRecords:
 
     records: int = 0
     in_use: int = 0
-    #: Kept because a contact record that has the value is named by the record.
-    on_contact: int = 0
+    #: Kept because the card names a record that has the value.
+    held_elsewhere: int = 0
     #: Kept because an answer or an open question waits on it.
     waiting_on_owner: int = 0
     #: In no place, and marked for less than the wait, or not marked yet.
@@ -132,18 +129,26 @@ class _Reading:
         self.unread[place] = self.unread.get(place, 0) + 1
 
 
-def _files(root: Path, reading: _Reading, place: str, skip: set[str]) -> Iterator[Path]:
+def _same(path: str | Path) -> tuple[int, int]:
+    """What says that two spellings are one folder or file. Raises ``OSError``."""
+    found = os.stat(path)
+    return found.st_dev, found.st_ino
+
+
+def _files(
+    root: Path, reading: _Reading, place: str, skip: set[tuple[int, int]]
+) -> Iterator[Path]:
     """Every regular file below *root*, following links; what cannot be listed or followed is
     counted under *place*."""
-    seen: set[tuple[int, int]] = set()
+    seen = set(skip)
     todo = [root]
     while todo:
         folder = todo.pop()
         try:
-            found = os.stat(folder)
-            if (found.st_dev, found.st_ino) in seen or os.path.realpath(folder) in skip:
+            found = _same(folder)
+            if found in seen:
                 continue
-            seen.add((found.st_dev, found.st_ino))
+            seen.add(found)
             with os.scandir(folder) as entries:
                 listed = sorted(entries, key=lambda e: e.name)
         except OSError:
@@ -218,15 +223,16 @@ def _is_index(parts: tuple[str, ...]) -> bool:
 
 def _private_roots(
     store: StorageFacade, config: dict[str, Any] | None, reading: _Reading
-) -> dict[str, str]:
-    """``{real path of its folder: name}`` of each location outside the corpus."""
-    found: dict[str, str] = {}
+) -> dict[tuple[int, int], tuple[Path, str]]:
+    """``{folder: (its path, name)}`` of each location outside the corpus that is there."""
+    found: dict[tuple[int, int], tuple[Path, str]] = {}
     for name, adapter in available_adapters(config).items():
         if adapter.corpus_policy.in_corpus or name not in store.locations():
             continue
         try:
             root = location_destination(store, config, location=name).root
-            found.setdefault(os.path.realpath(root), name)
+            if os.path.isdir(root):
+                found.setdefault(_same(root), (Path(root), name))
         except (OSError, ValueError, BackendError):
             reading.failed(f"location {name!r}")
     return found
@@ -259,22 +265,17 @@ def _declared_places(
     for extra in resolve_extra_intake_roots(home, config, include_missing=True):
         if extra.is_dir():
             places.append(("an intake folder", extra))
-        elif not extra.is_relative_to(home):  # one below the store may just be empty
+        elif not _below(extra, home):  # one below the store may just be empty
             reading.problems.append("an extra intake folder is not there")
     places.append(("the knowledge folder", home))
     return places
 
 
-def _undo_header(data: bytes) -> tuple[tuple[str, ...], bytes] | None:
-    """The path parts an undo copy was made from, and its bytes; ``None`` when damaged."""
-    head, split, body = data.partition(b"\n")
+def _below(path: Path, root: Path) -> bool:
     try:
-        header = json.loads(head)
-        ref = header["ref"]
-        name = str(ref["name"] if ref else header["path"])
-    except (ValueError, KeyError, TypeError):
-        return None
-    return (Path(name).parts, body) if split else None
+        return paths.is_within_path(path, root)
+    except (OSError, paths.PathRefused):
+        return False
 
 
 def _read_places(
@@ -285,8 +286,9 @@ def _read_places(
     if private_names_away(store, config):
         reading.problems.append("a private store of whole pages is not there")
     private = _private_roots(store, config, reading)
-    cache = os.path.realpath(local.cache_root(cache_dir))
-    for root, location in private.items():
+    cache_root = local.cache_root(cache_dir)
+    cache = {_same(cache_root)} if os.path.isdir(cache_root) else set()
+    for root, location in private.values():
         folder = os.path.join(root, VAULT_RECORD_DIR)
         if not os.path.isdir(folder):
             continue
@@ -355,39 +357,44 @@ def _read_places(
         return True
 
     for place, folder_path in _declared_places(store, config, reading):
-        real = os.path.realpath(folder_path)
-        owner = private.get(real)
-        for path in _files(folder_path, reading, place, {cache}):
+        try:
+            there = private.get(_same(folder_path))
+        except OSError:
+            reading.failed(place)
+            continue
+        owner = None if there is None else there[1]
+        for path in _files(folder_path, reading, place, cache):
             if not new(path) or (data := read(path, place)) is None:
                 continue
             if owner is not None:
-                reading.folders.add(real)
+                reading.folders.add(owner)
                 if (inner := path.relative_to(folder_path).parts)[1:]:
-                    reading.folders.add(os.path.join(real, inner[0]))
+                    reading.folders.add(f"{owner}/{inner[0]}")
             if not _readable(data, path.name):
                 reading.failed(place)
                 continue
             take(data, path.relative_to(folder_path).parts, owner)
+    try:
+        for copy in undo.every_copy(cache_dir=cache_dir):
+            if copy is None or not _readable(copy[1], Path(copy[0]).name):
+                reading.failed("undo copies")
+                continue
+            take(copy[1], Path(copy[0]).parts, None)
+    except (OSError, local.LocalRefusal):
+        reading.failed("undo copies")
     for kind_name in _LOCAL_KINDS:
         kept_at, is_folder = local.kind_path(kind_name, cache_dir=cache_dir)
-        where = "undo copies" if kind_name == "undo_area" else "the local cache"
+        where = "the local cache"
         if not os.path.lexists(kept_at):
             continue
         held = _files(kept_at, reading, where, set()) if is_folder else iter([kept_at])
         for path in held:
             if (data := read(path, where)) is None:
                 continue
-            parts: tuple[str, ...] = (path.name,)
-            if kind_name == "undo_area":
-                copy = _undo_header(data)
-                if copy is None:
-                    reading.failed(where)
-                    continue
-                parts, data = copy
-            if not _readable(data, parts[-1] if parts else path.name):
+            if not _readable(data, path.name):
                 reading.failed(where)
                 continue
-            take(data, parts, None)
+            take(data, (path.name,), None)
     reading.problems += [
         f"{count} file(s) or folder(s) of {place} could not be read"
         for place, count in sorted(reading.unread.items())
@@ -395,10 +402,10 @@ def _read_places(
     return reading
 
 
-def _on_contact(
+def _held_elsewhere(
     store: StorageFacade, config: dict[str, Any] | None, record: _Record
 ) -> bool:
-    """Whether the card names a contact record that still has its value, or may."""
+    """Whether the card names a record that still has its value, or may."""
     if record.card is None or record.card.held_in is None:
         return False
     front, _ = parse_frontmatter(record.data.decode("utf-8"))
@@ -417,7 +424,7 @@ def _sort(
     store: StorageFacade, config: dict[str, Any] | None, reading: _Reading, result: UnusedRecords
 ) -> list[_At]:
     """Count the records of *reading* and give those nothing keeps."""
-    on_contact = {at for at, r in reading.records.items() if _on_contact(store, config, r)}
+    elsewhere = {at for at, r in reading.records.items() if _held_elsewhere(store, config, r)}
     waiting = {
         at
         for at, r in reading.records.items()
@@ -432,15 +439,15 @@ def _sort(
         )
     }
     in_use = set(reading.named & reading.records.keys())
-    more = in_use | on_contact | waiting
+    more = in_use | elsewhere | waiting
     kept: set[_At] = set()
     while more:
         kept |= more
         more = {other for at in more for other in reading.refs.get(at, ())} - kept
     result.records = len(reading.records)
-    result.on_contact = len(on_contact - in_use)
-    result.waiting_on_owner = len(waiting - in_use - on_contact)
-    result.in_use = len(kept) - result.on_contact - result.waiting_on_owner
+    result.held_elsewhere = len(elsewhere - in_use)
+    result.waiting_on_owner = len(waiting - in_use - elsewhere)
+    result.in_use = len(kept) - result.held_elsewhere - result.waiting_on_owner
     return sorted(reading.records.keys() - kept)
 
 
@@ -448,9 +455,7 @@ def _state_of(
     store: StorageFacade, cache_dir: Path | str | None
 ) -> tuple[Any, dict[str, str], set[str]]:
     """The state file, the marks and the folders that held files. A damaged file is nothing."""
-    home = os.path.realpath(store.directory())
-    key = hashlib.sha256(home.encode("utf-8")).hexdigest()[:16]
-    state = local.state(_STATE_KIND, key=key, cache_dir=cache_dir)
+    state = local.state(_STATE_KIND, key=store_key(store), cache_dir=cache_dir)
     try:
         stored = state.get()
         value = stored.value if stored is not None else {}

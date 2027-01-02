@@ -575,7 +575,7 @@ def _prune(args: argparse.Namespace) -> int:
         return 1
     print(
         f"{result.records} private record(s): {result.in_use} pointed to, "
-        f"{result.on_contact} kept for a contact record, "
+        f"{result.held_elsewhere} kept for a contact record, "
         f"{result.waiting_on_owner} waiting for your answer, "
         f"{result.unused} unused and waiting {days} day(s), {result.ready} ready to remove."
     )
