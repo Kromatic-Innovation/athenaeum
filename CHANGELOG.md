@@ -88,6 +88,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Changed
+
+- Eval harness: the escalation quote eval accepts a merge that says in one sentence that releases never
+  ship on a Friday and that the release notes do go out then, in any of the usual wordings. It now
+  refuses "not published" and "no longer published" as it refused "never published" (athenaeum#4619).
+
 ### Fixed
 
 - An edit you save while a run merges a note into that page is no longer written over. The page stays
