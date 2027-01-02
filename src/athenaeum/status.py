@@ -103,6 +103,8 @@ from athenaeum.page_settings import (
     resolve_unmarked_sentence_max_ratio,
 )
 from athenaeum.request_context import current_caller
+from athenaeum.run_bookkeeping import stuck_backoff_ends
+from athenaeum.run_settings import librarian_stuck_file_backoff_base_seconds
 from athenaeum.run_summary_log import read_latest_embedder_counts, read_refusal_streak
 from athenaeum.storage import (
     AccessDenied,
@@ -277,7 +279,8 @@ class StatusInfo(TypedDict):
     stuck_backlog_warning: dict[str, object] | None
     # Issue athenaeum#2763: the most recent compile failure still unresolved
     # (``stuck_ledger.latest_failure``: ref/failed_at/error/detail/
-    # files_failing), or ``None`` when no pending raw file is failing.
+    # files_failing, and next_try_after while that file is held for a pause), or ``None``
+    # when no pending raw file is failing.
     last_compile_failure: dict[str, Any] | None
     # athenaeum#4593: notes whose page somebody changed while the last run worked on it.
     notes_held_by_an_edit: int
@@ -1215,6 +1218,23 @@ def _held_drop_count(
         return 0
 
 
+def _add_next_try(
+    failure: dict[str, Any], ledger: dict[str, dict[str, Any]], config: dict[str, Any]
+) -> None:
+    """Add ``next_try_after`` to *failure* while its note is held for a pause, as a note is
+    that the machine refused (athenaeum#4596): a run before that time leaves it alone."""
+    entry = ledger[failure["ref"]]
+    if "waits" not in entry:
+        return
+    ends = stuck_backoff_ends(
+        entry,
+        base_seconds=librarian_stuck_file_backoff_base_seconds(config),
+        now=datetime.now(timezone.utc),
+    )
+    if ends is not None:
+        failure["next_try_after"] = now_iso(ends)
+
+
 def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     """Gather status information about a knowledge base.
 
@@ -1246,6 +1266,8 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         ledger = load_stuck_ledger(store)
         held_by_an_edit = notes_waiting(ledger, raw_files, PAGE_CHANGED)
         last_compile_failure = latest_failure(ledger, raw_files)
+        if last_compile_failure:
+            _add_next_try(last_compile_failure, ledger, config)
         if ledger and raw_files:
             summary = held_stuck_summary(ledger, raw_files)
             considered = summary["considered"]
@@ -1879,6 +1901,8 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
         lines.append(
             f"  why: {last_failure.get('detail') or last_failure.get('error') or 'unknown'}"
         )
+        if after := last_failure.get("next_try_after"):
+            lines.append(f"  next try: the first run after {after}")
 
     count = info["entity_count"]
     lines.append(f"Wiki entities:        {unknown if count is None else count}")

@@ -49,7 +49,7 @@ from athenaeum import contact_patterns, pii, pii_attribution, spend_settings
 from athenaeum.clock import now_iso
 from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.note_rights import ALL_RIGHTS, NoteRights
-from athenaeum.pii_attribution import AttributionContext
+from athenaeum.pii_attribution import AttributionContext, raise_key_refusal
 from athenaeum.privacy_rules import (
     CLEAR,
     MATCH,
@@ -1207,6 +1207,8 @@ def _open_page(
     source_ref: str,
 ) -> tuple[_Page, list[Any]]:
     """The :class:`_Page` of *uid*, with the allowlist brought into the clears ledger."""
+    # athenaeum#4596: a key that could not be written makes the note wait; no card is made.
+    raise_key_refusal(context)
     rules = {rule.name: rule for rule in active_rules(context.config)}
     key = open_value_key(lambda: context.value_key_secret)
     clears: Clears | None = None

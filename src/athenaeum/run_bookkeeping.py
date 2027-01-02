@@ -157,12 +157,12 @@ def _stuck_backoff_seconds(failures: int, *, base_seconds: int) -> int:
 def stuck_backoff_window_open(entry: dict[str, Any], *, base_seconds: int, now: datetime) -> bool:
     """True when a stuck-ledger *entry* must NOT be retried yet (issue athenaeum#1185).
 
-    See :func:`_stuck_backoff_ends`.
+    See :func:`stuck_backoff_ends`.
     """
-    return _stuck_backoff_ends(entry, base_seconds=base_seconds, now=now) is not None
+    return stuck_backoff_ends(entry, base_seconds=base_seconds, now=now) is not None
 
 
-def _stuck_backoff_ends(
+def stuck_backoff_ends(
     entry: dict[str, Any], *, base_seconds: int, now: datetime
 ) -> datetime | None:
     """When a stuck-ledger *entry*'s exponential backoff window ends (issue
@@ -1445,7 +1445,7 @@ def hold_out_unworkable_raw(ctx: Any) -> tuple[int, int, int]:
                 n_stuck += 1
                 held = True
             elif (
-                ends := _stuck_backoff_ends(entry, base_seconds=backoff_base, now=now)
+                ends := stuck_backoff_ends(entry, base_seconds=backoff_base, now=now)
             ) is not None:
                 ctx.backoff_skipped_files.append(raw.ref)
                 ctx.held_until.append(now_iso(ends))
