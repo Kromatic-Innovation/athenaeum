@@ -671,6 +671,18 @@ def _now() -> float:
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 
+def _save_raw_labels(
+    config: dict[str, Any] | None,
+    indexed_roots: Iterable[IndexedRoot] | None,
+    cache_dir: Path,
+    only_files: Sequence[Path] | None,
+) -> None:
+    """Keep the labels of the raw files with the index (athenaeum#4526)."""
+    from athenaeum.raw_access import save_raw_labels
+
+    save_raw_labels(config, indexed_roots, cache_dir, only_update=only_files is not None)
+
+
 def _passes_globs(
     indexed_name: str,
     include_globs: Iterable[str] | None,
@@ -2227,7 +2239,7 @@ class FTS5Backend:
             return 0
         _require_caller_for_intake(indexed_roots)
         with _fts5_build_lock(cache_dir, lock_wait):
-            return self._build_index_locked(
+            total = self._build_index_locked(
                 store,
                 cache_dir,
                 location=location,
@@ -2240,6 +2252,8 @@ class FTS5Backend:
                 config=config,
                 only_files=only_files,
             )
+            _save_raw_labels(config, indexed_roots, cache_dir, only_files)
+            return total
 
     def _build_index_locked(
         self,
@@ -3979,7 +3993,7 @@ class VectorBackend:
         try:
             self._get_chromadb()
             with _vector_write_lock(cache_dir, lock_wait):
-                return self._build_index_locked(
+                total = self._build_index_locked(
                     store,
                     cache_dir,
                     location=location,
@@ -3993,6 +4007,8 @@ class VectorBackend:
                     only_files=only_files,
                     only_update=only_update,
                 )
+                _save_raw_labels(config, indexed_roots, cache_dir, only_files)
+                return total
         except (IndexBusy, FullRebuildNeeded):
             raise  # not a failure of the index: nothing in it was touched
         except Exception as exc:

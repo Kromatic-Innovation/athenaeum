@@ -37,6 +37,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
+from athenaeum.page_labels import PAGE_NOT_WRITTEN, POINTER_REFUSED
 from athenaeum.provider import names_model_access_error
 
 if TYPE_CHECKING:
@@ -293,27 +294,45 @@ def private_entries(
         found = json.loads(area.read(file).decode("utf-8"))
     except (OSError, ValueError, TypeError, AttributeError, local.LocalRefusal):
         return {}
-    return {ref: e for ref, e in found.items() if isinstance(e, dict)} if found else {}
+    if not isinstance(found, dict):
+        return {}
+    return {r: e for r, e in found.items() if r != _PARTIAL_LIST and isinstance(e, dict)}
+
+
+#: A key of the private list that no raw file has: the list was made again by a write in the
+#: middle of a run, so it may lack notes an earlier one named (athenaeum#4526).
+_PARTIAL_LIST = ""
+
+
+def _is_entry(entry: Any) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("failures"), int)
 
 
 def has_private_list(store: StorageFacade, location: str | None = None) -> bool:
     """Whether this machine has its list of what runs found out about notes, also an empty one.
-    A new machine, a cleared cache or a server with another cache folder has none."""
+    A new machine, a cleared cache or a server with another cache folder has none. One that is
+    damaged, in part or whole, or not yet made again by a finished run, does not count."""
     from athenaeum.storage import local, raw_hold
 
     try:
         area, file = raw_hold.own_list(store, STUCK_MANIFEST_NAME, location)
-        return isinstance(json.loads(area.read(file).decode("utf-8")), dict)
+        found = json.loads(area.read(file).decode("utf-8"))
     except (OSError, ValueError, TypeError, AttributeError, local.LocalRefusal):
         return False
+    return (
+        isinstance(found, dict)
+        and _PARTIAL_LIST not in found
+        and all(map(_is_entry, found.values()))
+    )
 
 
 def start_private_list(store: StorageFacade, location: str | None = None) -> None:
-    """Give this machine an empty list for :func:`has_private_list`."""
+    """Give this machine its list for :func:`has_private_list`, with the entries it can read."""
     from athenaeum.storage import raw_hold
 
+    found = private_entries(store, STUCK_MANIFEST_NAME, location)
     area, file = raw_hold.own_list(store, STUCK_MANIFEST_NAME, location)
-    area.put(file, b"{}")
+    area.put(file, json.dumps({r: e for r, e in found.items() if _is_entry(e)}).encode("utf-8"))
 
 
 def without_private_entries(
@@ -329,7 +348,9 @@ def without_private_entries(
     private = {ref: entry for ref, entry in entries.items() if entry.get("private")}
     if private != private_entries(store, name, location):
         area, file = raw_hold.own_list(store, name, location)
-        area.put(file, json.dumps(private, indent=2, sort_keys=True).encode("utf-8"))
+        partial = name == STUCK_MANIFEST_NAME and not has_private_list(store, location)
+        written = {**private, _PARTIAL_LIST: {}} if partial else private
+        area.put(file, json.dumps(written, indent=2, sort_keys=True).encode("utf-8"))
     return {ref: entry for ref, entry in entries.items() if ref not in private}
 
 
@@ -481,13 +502,15 @@ def load_stuck_ledger(
     files = {**files, **own} if isinstance(files, dict) else own
     # Keep only well-shaped entries; drop anything a future/older schema wrote,
     # and drop any entry escalated against a now-retired error class.
-    return {
-        ref: _with_counts(entry)
-        for ref, entry in files.items()
-        if isinstance(entry, dict)
-        and isinstance(entry.get("failures"), int)
-        and not _is_retired_entry(entry)
-    }
+    kept: dict[str, dict[str, Any]] = {}
+    for ref, entry in files.items():
+        if not _is_entry(entry):
+            continue
+        if not _is_retired_entry(entry):
+            kept[ref] = _with_counts(entry)
+        elif any(mark in entry for mark in _MARKS):
+            kept[ref] = _marks_only(entry)
+    return kept
 
 
 def write_stuck_ledger(
@@ -656,13 +679,57 @@ def machine_failures(
     return sorted(found, key=lambda entry: str(entry.get("last_failed", "")), reverse=True)
 
 
+#: Marks of an entry that a later failure for another reason does not take away
+#: (athenaeum#4526). They go when the note is compiled, or with its entry when its text
+#: changes and it fails again. An entry that has one is kept on this machine only.
+ABOUT_PRIVATE_PAGE = "about_private_page"
+#: The private location, or a page, did not take the note or its line (athenaeum#4490).
+NOT_PLACED = "not_placed"
+_MARKS = (ABOUT_PRIVATE_PAGE, NOT_PLACED)
+_NOT_PLACED_ERRORS = ("NotPlacedError", POINTER_REFUSED, PAGE_NOT_WRITTEN)
+
+
+def mark_private_reason(entry: dict[str, Any], error: object) -> None:
+    """Put on *entry* the mark that the ``last_error`` *error* asks for, if any."""
+    if is_private_label(str(error)):
+        entry[ABOUT_PRIVATE_PAGE] = True
+    if error in _NOT_PLACED_ERRORS:
+        entry[NOT_PLACED] = True
+
+
+def _marks_only(entry: dict[str, Any]) -> dict[str, Any]:
+    kept = {key: entry[key] for key in (*_MARKS, "private") if key in entry}
+    return {"hash": entry.get("hash"), "failures": 0, "escalated": False, **kept}
+
+
+def forget_failures(ledger: dict[str, dict[str, Any]], ref: str) -> bool:
+    """Drop what the ledger says of *ref*, a note that stays in ``raw/``, but not its marks.
+    Whether it had an entry."""
+    entry = ledger.pop(ref, None)
+    if entry is None:
+        return False
+    mark_private_reason(entry, entry.get("last_error"))
+    if any(mark in entry for mark in _MARKS):
+        ledger[ref] = _marks_only(entry)
+    return True
+
+
+def notes_not_placed(ledger: dict[str, dict[str, Any]]) -> frozenset[str]:
+    """The refs of the notes that a private location or a page did not take at a try."""
+    return frozenset(
+        ref
+        for ref, entry in ledger.items()
+        if entry.get(NOT_PLACED) or entry.get("last_error") in _NOT_PLACED_ERRORS
+    )
+
+
 def notes_about_private_pages(ledger: dict[str, dict[str, Any]]) -> frozenset[str]:
     """The refs of the notes a run kept because they are about a page in a private store or
     of a private type, or need a private store that was not there (athenaeum#4486)."""
     return frozenset(
         ref
         for ref, entry in ledger.items()
-        if is_private_label(str(entry.get("last_error")))
+        if entry.get(ABOUT_PRIVATE_PAGE) or is_private_label(str(entry.get("last_error")))
     )
 
 

@@ -770,15 +770,20 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
         return unusable
     store = facade_for(knowledge_root, config)
     if not args.apply:
+        from athenaeum.memory_passes import memory_pages_with_picked_files
+
         plan = storage_move.plan_ruled_pages(config, store)
         otherwise = storage_move.pages_kept_elsewhere(config, store).otherwise
+        memory = memory_pages_with_picked_files(store, config)
         if args.json:
             payload = {"dry_run": True, **asdict(plan), "written_otherwise": otherwise}
+            payload["memory_pages"] = asdict(memory)
             sys.stdout.write(json.dumps(payload) + "\n")
             return 0
         print(f"dry run: {len(plan.pages)} page(s) would move to a private store")
         _print_ruled(plan.pages, plan.left, plan.links, plan.unused)
         _print_written_otherwise(otherwise)
+        _print_memory_pages(memory)
         if plan.pages:
             print("re-run with --apply to move them. `athenaeum run` moves them too.")
         return 0
@@ -829,6 +834,23 @@ def _cmd_storage_move_private(args: argparse.Namespace) -> int:
     for line in report.unfinished:
         print(f"not finished: {line}", file=sys.stderr)
     return 1 if report.unfinished else 0
+
+
+def _print_memory_pages(memory: "Any") -> None:
+    if memory.listed:
+        print(
+            f"{len(memory.listed)} memory page(s) have a file that a privacy rule picks among "
+            "their sources. They are not moved; look at each:"
+        )
+        for path in memory.listed:
+            print(f"  {path}")
+    if memory.unknown:
+        print(
+            f"{len(memory.unknown)} memory page(s) have a source that is gone or was changed, so "
+            "it cannot be told whether a rule picks it:"
+        )
+        for path in memory.unknown:
+            print(f"  {path}")
 
 
 def _print_written_otherwise(otherwise: "Any") -> None:
