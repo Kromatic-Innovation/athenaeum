@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum privacy {settle,scrub,holds,prune}`` (athenaeum#4002, athenaeum#4003,
-athenaeum#4516).
+"""``athenaeum privacy {settle,scrub,withhold,holds,prune}`` (athenaeum#4002, athenaeum#4003,
+athenaeum#4516, athenaeum#4584).
 
-Presentation for :mod:`athenaeum.privacy_settle` and
-:func:`athenaeum.storage.clean_unused_records`. No command prints a value.
+Presentation for :mod:`athenaeum.privacy_settle`, :mod:`athenaeum.privacy_withhold` and
+:func:`athenaeum.storage.clean_unused_records`. No command prints a value, but ``withhold
+--include-sensitive``, which shows the owner the ones to choose from.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from athenaeum.config_core import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
     from athenaeum.pii_attribution import AttributionContext
+    from athenaeum.privacy_withhold import Entry
     from athenaeum.storage import StorageFacade
 
 
@@ -38,8 +40,9 @@ def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum privacy`` and its modes."""
     parser = subparsers.add_parser(
         "privacy",
-        help="Values the privacy rules flag: decide about those pages already have, and see "
-        "which page writes were held. No value is ever printed.",
+        help="Values the privacy rules flag: decide about those pages already have, take an "
+        "answer back, and see which page writes were held. No value is printed unless you ask "
+        "`withhold` for it.",
     )
     parser.set_defaults(func=cmd_privacy)
     sub = parser.add_subparsers(dest="privacy_target")
@@ -73,6 +76,27 @@ def add_privacy_subparser(subparsers: argparse._SubParsersAction) -> None:
     how.add_argument("--dry-run", action="store_true", help="Count only (the default).")
     _add_common(scrub)
     _add_lock_args(scrub)
+
+    withhold = sub.add_parser(
+        "withhold",
+        help="Take a value off a page again after you answered `not private`. Lists what is "
+        "cleared on the page; you pick by number and type yes. Needs a terminal. Asks no "
+        "model.",
+    )
+    withhold.add_argument("page", help="The uid or file name of the page.")
+    withhold.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge directory (default: ~/knowledge)",
+    )
+    withhold.add_argument(
+        "--include-sensitive",
+        action="store_true",
+        help="Show the values to choose from (default: left out).",
+    )
+    withhold.set_defaults(json=False)
+    _add_lock_args(withhold)
 
     prune = sub.add_parser(
         "prune",
@@ -138,8 +162,11 @@ def _unusable(args: argparse.Namespace) -> int | None:
 
 def _dispatch(args: argparse.Namespace) -> int:
     target = getattr(args, "privacy_target", None)
-    if target in ("holds", "settle", "scrub", "prune") and (refused := _unusable(args)) is not None:
+    modes = ("holds", "settle", "scrub", "prune", "withhold")
+    if target in modes and (refused := _unusable(args)) is not None:
         return refused
+    if target == "withhold":
+        return _withhold(args)
     if target == "holds":
         return _cmd_holds(args)
     if target == "prune":
@@ -154,7 +181,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             print("error: name one page, or give --all", file=sys.stderr)
             return 2
         return _apply_scrub(args) if args.apply else _scrub(args)
-    print("usage: athenaeum privacy {settle,scrub,holds,prune} [...]", file=sys.stderr)
+    print("usage: athenaeum privacy {settle,scrub,withhold,holds,prune} [...]", file=sys.stderr)
     return 2
 
 
@@ -589,3 +616,180 @@ def _prune(args: argparse.Namespace) -> int:
     else:
         print("Nothing was written. --apply marks the unused ones and removes the ready ones.")
     return 1 if failed else 0
+
+
+#: What taking a value off a page does not reach.
+_NOT_UNDONE = (
+    "This cannot take the value back from the history of the store, from undo copies, from "
+    "other computers it was synced to, or from whoever has read the page."
+)
+
+
+def _typed(prompt: str) -> str:
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return ""
+
+
+def _entry_line(entry: Entry, with_value: bool) -> str:
+    state = entry.state
+    if entry.unfinished:
+        state += " (taken back before, not off it yet)"
+    line = f"{entry.kind}, rule {', '.join(entry.rules)}: {state}"
+    if entry.listed:
+        line += "; on the allowlist too, which your answer here outranks"
+    if with_value:
+        value = "not kept, only its hash is" if entry.value is None else entry.value
+        line += f"\n       value: {value}"
+    return line
+
+
+def _picked(said: str, count: int) -> list[int] | None:
+    """The places of the numbers *said*, of *count*; ``None`` when one is not in the list."""
+    places = set()
+    for part in said.replace(",", " ").split():
+        if not (part.isascii() and part.isdigit() and 0 < int(part) <= count):
+            return None
+        places.add(int(part) - 1)
+    return sorted(places)
+
+
+@exit_when_compile_disabled("privacy withhold")
+def _withhold(args: argparse.Namespace) -> int:
+    """``withhold``. Exit codes: 0 done, or nothing chosen; 1 refused or failed (no
+    terminal, no right, no such page, the page could not be changed); 2 usage."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        print(
+            "error: this takes the owner's word, so it needs a terminal on stdin. It does "
+            "not run unattended.",
+            file=sys.stderr,
+        )
+        return 1
+    from athenaeum import access
+    from athenaeum.config_core import ConfigFileError
+    from athenaeum.privacy_withhold import AmbiguousPage, why_not_allowed
+    from athenaeum.storage import AccessDenied, ClearsUnreadable, facade_for, load_config
+
+    root = _resolve_knowledge_root(args)
+    config = load_config(root)
+    store = facade_for(root, config)
+    try:
+        # The command line is the owner, and is checked as `decisions answer` is.
+        if why := why_not_allowed(store, config, access.context.cli()):
+            print(f"error: {why}. Nothing was looked at.", file=sys.stderr)
+            return 1
+        if not _may_read(store):
+            return 1
+        return _choose_and_withhold(args, store, config)
+    except ConfigFileError:
+        raise
+    except AmbiguousPage:
+        print("error: more than one page has that uid or file name", file=sys.stderr)
+    except ClearsUnreadable as exc:
+        print(f"error: {exc}. Nothing was changed.", file=sys.stderr)
+    except AccessDenied:
+        print("error: this caller may not use the private records", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - said by kind only: a message can hold a value
+        print(
+            f"error: stopped ({type(exc).__name__}). Run the command again: it finishes "
+            "what is left.",
+            file=sys.stderr,
+        )
+    return 1
+
+
+def _choose_and_withhold(
+    args: argparse.Namespace, store: StorageFacade, config: dict[str, Any]
+) -> int:
+    from athenaeum.privacy_settle import called
+    from athenaeum.privacy_withhold import Withholding
+
+    found = Withholding(store, config)
+    ref = found.find(args.page)
+    if ref is None:
+        return _no_such_page()
+    labels = _nameless(store)
+    entries = found.standing(ref)
+    with_values = args.include_sensitive
+    if listed := found.only_listed(ref, entries):
+        print(
+            f"{len(listed)} value(s) on this page stay because wiki/_pii-allowlist.yml, or a "
+            "`not PII` verdict, lists them. That is not an answer to take back: remove the "
+            "entry there."
+        )
+        if with_values:
+            for value in listed:
+                print(f"  {value}")
+    if not entries:
+        print("No answer lets a value onto this page. Nothing to take back.")
+        return 0
+    print(f"Let onto {called(ref, labels)}:")
+    for number, entry in enumerate(entries, start=1):
+        print(f"  {number}. {_entry_line(entry, with_values)}")
+    places = _picked(_typed("Numbers to take back (empty for none): "), len(entries))
+    if places is None:
+        print("error: that is not a number in the list. Nothing was changed.", file=sys.stderr)
+        return 1
+    if not places:
+        print("Nothing was chosen. Nothing was changed.")
+        return 0
+    chosen = [entries[place] for place in places]
+    asked: set[tuple[str, str]] = {(e.ref, e.hashed) for e in chosen}
+    for place in places:
+        for other in found.carried(entries[place]):
+            if (other.ref, other.hashed) in asked:
+                continue
+            asked.add((other.ref, other.hashed))
+            print(
+                f"The answer for number {place + 1} was carried to or from "
+                f"{called(other.ref, labels)}: {_entry_line(other, with_values)}"
+            )
+            if _typed("Take it back there too? [y/N] ").lower() in ("y", "yes"):
+                chosen.append(other)
+    print(_NOT_UNDONE)
+    if _typed(f"Type yes to take {len(chosen)} back: ") != "yes":
+        print("Nothing was changed.")
+        return 0
+
+    lock = _acquire_or_exit(store, args, config)
+    if isinstance(lock, int):
+        return lock
+    try:
+        # Read again under the lock: a run may have changed things while you chose.
+        now = Withholding(store, config)
+        there = {
+            (entry.ref, entry.hashed): entry
+            for page in sorted({e.ref for e in chosen})
+            for entry in now.standing(page)
+        }
+        if not all((e.ref, e.hashed) in there for e in chosen):
+            print(
+                "error: what is cleared changed while you chose. Nothing was changed; run "
+                "the command again.",
+                file=sys.stderr,
+            )
+            return 1
+        done = now.withhold([there[e.ref, e.hashed] for e in chosen])
+    finally:
+        if lock is not None:
+            lock.release()
+    print("Written down as private: a later note with it leaves a pointer and asks nobody.")
+    if done.taken:
+        print(f"{done.taken} value(s) taken off; a pointer stands in each place.")
+    if done.stuck:
+        print(
+            f"{done.stuck} value(s) are still in the name of a page or in a field that "
+            "athenaeum does not change: take them out there yourself."
+        )
+    if done.left:
+        print(
+            f"error: {done.left} page(s) could not be changed now, so the value is still "
+            "there. Run the command again.",
+            file=sys.stderr,
+        )
+        return 1
+    if not done.taken and not done.stuck:
+        print("It was not on the page, so there was nothing to take off.")
+    return 0

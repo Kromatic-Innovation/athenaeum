@@ -75,6 +75,7 @@ from athenaeum.privacy_decide import (
     Withheld,
     decide_again,
     deciding,
+    field_values,
     settle_note,
     waiting_since_now,
 )
@@ -85,6 +86,7 @@ from athenaeum.privacy_rules import (
     active_rules,
     detect,
     holds_adapter_ids,
+    may_be_private,
     page_rules,
 )
 from athenaeum.storage import (
@@ -140,13 +142,17 @@ __all__ = [
     "WHAT_HAPPENED",
     "asked_count",
     "awaiting_put_back",
+    "name_tells",
     "open_counts",
+    "page_pointers",
     "put_back",
     "review",
     "settled_before",
     "unasked_count",
     "settle_question",
+    "take_back",
     "values_asked_about",
+    "values_on_page",
     "withdrawn_rightly",
 ]
 
@@ -1309,10 +1315,27 @@ def _private_again(
     The rows of that answer say which values on which pages. They are taken back first, so a
     run that finds the question open finishes what is left (:func:`_close_carried_out`).
     """
-    clears = read_clears(store, key=key)
-    said = _said_to(question, clears)
+    said = _said_to(question, read_clears(store, key=key))
+    return take_back(store, config, said, key, pointers)
+
+
+def take_back(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    said: Sequence[Clear],
+    key: ValueKey,
+    pointers: _Pointers | None = None,
+) -> _Taken:
+    """Make private the values of the operator's rows *said*, each on its page.
+
+    A row that clears gets a ``revoked`` row after it; it keeps ``from``, so that the pages
+    an answer was carried between stay known. Then a value that was to go back waits no
+    longer, and last it leaves its page. A stop in between leaves the value on the page or
+    in its record, and calling this again with the same rows finishes it.
+    """
+    pointers = pointers or _Pointers(store, config)
     revoked = [
-        replace(row, outcome=OUTCOME_REVOKED, origin=None)
+        replace(row, outcome=OUTCOME_REVOKED, at="")
         for row in said
         if row.outcome == OUTCOME_CLEAR
     ]
@@ -1350,6 +1373,36 @@ def _private_again(
     return taken
 
 
+def page_pointers(store: StorageFacade, config: dict[str, Any] | None) -> _Pointers:
+    """The pages and the pointers on them, read when asked for (``.page(ref)``)."""
+    return _Pointers(store, config)
+
+
+def name_tells(name: str, value: str, config: dict[str, Any] | None) -> bool:
+    """Whether the *name* of a field or file may not be shown beside *value*."""
+    return _tells(name, value, config)
+
+
+def values_on_page(
+    config: dict[str, Any] | None, text: str, key: ValueKey
+) -> dict[str, tuple[str, str]]:
+    """What the privacy rules can find in the page *text*: ``{hash: (value, detector)}``.
+
+    A value that was a whole frontmatter field is decided about as a whole, so each field
+    and item is looked at as it is too; its detector is then ``""`` and the name of the
+    field stands in front of it: ``field:<name>``.
+    """
+    found: dict[str, tuple[str, str]] = {}
+    for hit in detect(active_rules(config), text):
+        if hit.span is not None:
+            value = text[slice(*hit.span)]
+            found.setdefault(key.of(value), (value, hit.detector))
+    meta = parse_frontmatter(text)[0]
+    for name, value in field_values(meta if isinstance(meta, dict) else {}):
+        found.setdefault(key.of(value), (value, f"field:{name}"))
+    return found
+
+
 #: How often a page is read again because another process changed it meanwhile.
 _PAGE_TRIES = 5
 
@@ -1365,13 +1418,10 @@ def _take_off(
     pointer stands for each, as when a note brings one. How many are off, and how many are in
     a place where none can stand; ``None`` when it failed."""
 
+    wanted = set(keys)
+
     def there(text: str) -> set[str]:
-        flagged = (
-            text[slice(*hit.span)]
-            for hit in detect(active_rules(config), text)
-            if hit.span is not None
-        )
-        return {hashed for value in flagged if (hashed := key.of(value)) in keys}
+        return values_on_page(config, text, key).keys() & wanted
 
     try:
         for _ in range(_PAGE_TRIES):
@@ -1379,6 +1429,7 @@ def _take_off(
             if found is None:
                 return 0, 0
             text = store.pages.read(page.name, location=page.location).decode("utf-8")
+            wanted |= _keep_fields_private(store, config, page.ref, text, wanted, key)
             before = there(text)
             if not before:
                 return 0, 0
@@ -1412,6 +1463,38 @@ def _take_off(
     except (*READ_ERRORS, UndecidedText) as exc:
         log.warning("privacy: a value is not off its page yet (%s)", type(exc).__name__)
     return None
+
+
+def _keep_fields_private(
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    ref: str,
+    text: str,
+    keys: Collection[str],
+    key: ValueKey,
+) -> set[str]:
+    """Put on record as private every whole field of the page *ref* that has one of the values
+    *keys* among other words, and return their hashes: what a rule flags in a field leaves
+    with the whole field, and is looked up as the whole."""
+    rules = {rule.name: rule for rule in active_rules(config)}
+    meta = parse_frontmatter(text)[0]
+    clears = read_clears(store, key=key)
+    rows, wholes = [], set()
+    for name, value in field_values(meta if isinstance(meta, dict) else {}):
+        hashed = key.of(value)
+        if hashed in keys or not may_be_private(name.partition(".")[0]):
+            continue
+        for hit in detect(tuple(rules.values()), value):
+            if hit.span is None or key.of(value[slice(*hit.span)]) not in keys:
+                continue
+            wholes.add(hashed)
+            if not clears.kept_private(ref, hit.rule, hashed):
+                rev = rule_revision(rules[hit.rule])
+                rows.append(
+                    Clear(ref, hit.rule, rev, hashed, by=BY_OPERATOR, outcome=OUTCOME_REVOKED)
+                )
+    append_clears(store, {row.slot: row for row in rows}.values(), key=key)
+    return wholes
 
 
 def _what_happened(
