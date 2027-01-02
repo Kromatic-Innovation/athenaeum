@@ -965,6 +965,7 @@ class _Disk:
                 if not (stat_mod.S_ISREG(st.st_mode) or stat_mod.S_ISLNK(st.st_mode)):
                     return False  # a directory (or a device) is never removed
                 page_changes.note(leaf)
+                FilesBackend.note_removal(parent_fd, leaf)
                 os.unlink(leaf, dir_fd=parent_fd)
             except (FileNotFoundError, NotADirectoryError):
                 return False

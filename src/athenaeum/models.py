@@ -2033,6 +2033,9 @@ class RawFile:
     #: What this note may join (athenaeum#4490,
     #: :class:`athenaeum.stricter_note.NoteGuard`), set when the note is read.
     note_guard: Any = field(default=None, repr=False, compare=False)
+    #: What earlier runs did with this note (athenaeum#4562,
+    #: :class:`athenaeum.note_progress.NoteProgress`), set when its work is applied.
+    progress: Any = field(default=None, repr=False, compare=False)
     #: Whether the page of every address this note names is marked ``do_not_email``, set when
     #: the note asks not to email somebody and its writer may know whose they are.
     all_marked: bool = field(default=False, repr=False, compare=False)

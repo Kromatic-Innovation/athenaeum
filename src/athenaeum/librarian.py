@@ -252,6 +252,7 @@ from athenaeum.name_embeddings import (
 from athenaeum.never_ingest import (
     filter_never_ingest,
 )
+from athenaeum.note_progress import forget_absent_notes, note_finished, progress_of
 from athenaeum.page_names import reset_shortened_names, shortened_names
 from athenaeum.page_settings import resolve_page_recompile_mode
 from athenaeum.person_registry import PersonRegistry
@@ -311,6 +312,7 @@ from athenaeum.run_bookkeeping import (
     record_kept_notes,
     record_machine_failure,
     record_model_wait,
+    record_page_changed,
     record_queue_waits,
     record_refused,
     record_request_errors,
@@ -520,6 +522,37 @@ def _path_is_file(path: Path) -> bool:
 def _path_is_dir(path: Path) -> bool:
     """Whether *path* is a directory (symlinks followed)."""
     return _storage_local.probe(path).is_dir
+
+
+def _note_not_removed(
+    ctx: RunContext,
+    raw: RawFile,
+    exc: Exception,
+    stuck_ledger: dict[str, dict[str, Any]],
+    threshold: int,
+) -> None:
+    """The raw file of *raw* could not be removed: that note failed, and the run goes on
+    (athenaeum#4562). What it did is in its progress, so the next run does not do it again."""
+    log.error("  Not removed: %s (%s); the note stays in raw/", raw.path, type(exc).__name__)
+    log_failure(log, raw)
+    ctx.failed_files.append(raw.ref)
+    ctx.note_outcome(raw, "failed", type(exc).__name__)
+    if stuck_ledger_mod.is_machine_failure(exc):
+        crossed = record_machine_failure(
+            stuck_ledger, raw, exc, threshold=threshold, now=ctx.now
+        )
+    else:
+        crossed = record_stuck_failure(
+            stuck_ledger,
+            raw,
+            error=type(exc).__name__,
+            action=None,
+            threshold=threshold,
+            now=ctx.now,
+            error_detail=stuck_ledger_mod.error_detail(exc),
+        )
+    if crossed is not None:
+        surface_newly_stuck(ctx, raw, crossed)
 
 
 # One undo copy per object: the explicit copy below (filed in the caller's cache
@@ -1602,6 +1635,49 @@ def _stop_for_machine(ctx: "RunContext", refused: OSError, left: Sequence[Any]) 
         ctx.note_outcome(raw, "deferred", "machine-failure")
 
 
+def _row_not_written(
+    ctx: RunContext,
+    raw: RawFile,
+    exc: Exception,
+    stuck_ledger: dict[str, dict[str, Any]],
+    threshold: int,
+) -> OSError | None:
+    """A drop row of *raw* could not be written: that note failed, and the run goes on
+    (athenaeum#4581). It stays in ``raw/``, unless it was moved aside before its row.
+
+    Returns what the machine answers when the wiki folder takes no write either: then no
+    other note could be finished, and the caller ends the pass.
+    """
+    kind = type(exc).__name__
+    log_failure(log, raw)
+    ctx.failed_files.append(raw.ref)
+    ctx.note_outcome(raw, "failed", kind)
+    if not path_exists(raw.path):
+        log.error("  No drop row for %s (%s); the note was already moved aside", raw.ref, kind)
+        stuck_ledger.pop(raw.ref, None)
+    elif isinstance(exc, NotPlacedError):
+        record_unplaced(ctx, [raw], ledger=stuck_ledger)
+    else:
+        log.error("  No drop row for %s (%s); the note stays in raw/", raw.ref, kind)
+        if stuck_ledger_mod.is_machine_failure(exc):
+            crossed = record_machine_failure(
+                stuck_ledger, raw, exc, threshold=threshold, now=ctx.now
+            )
+        else:
+            crossed = record_stuck_failure(
+                stuck_ledger,
+                raw,
+                error=kind,
+                action=None,
+                threshold=threshold,
+                now=ctx.now,
+                error_detail=stuck_ledger_mod.error_detail(exc),
+            )
+        if crossed is not None:
+            surface_newly_stuck(ctx, raw, crossed)
+    return _wiki_refuses_write(ctx) if stuck_ledger_mod.is_machine_failure(exc) else None
+
+
 @contextlib.contextmanager
 def _writes_after_machine_stop(ctx: "RunContext", what: str) -> Iterator[None]:
     """Once the machine has stopped the pass, only log that *what* could not be written.
@@ -2530,6 +2606,8 @@ class RunContext:
     collect_in_flight: int = 0
     #: athenaeum#4222: refs waiting because a batch request errored.
     request_error_waiting: set[str] = field(default_factory=set)
+    #: athenaeum#4593: refs waiting because somebody changed their page during this run.
+    page_changed_files: list[str] = field(default_factory=list)
     #: athenaeum#4192: collect pending batches and compile nothing else.
     poll_only: bool = False
     #: athenaeum#4189: batches this run did not poll because they are backing off.
@@ -3020,7 +3098,11 @@ class RunContext:
             self.total_updated += updated
             self.total_escalated += escalated
             if not path_exists(raw.path):  # done with, and not kept for the next run
-                self.log_not_asked(raw)
+                try:
+                    self.log_not_asked(raw)
+                except Exception as exc:  # noqa: BLE001 -- logged (athenaeum#4581)
+                    log.error("  No drop row for %s (%s)", raw.ref, type(exc).__name__)
+                    self.failed_files.append(raw.ref)
 
         return _done
 
@@ -3036,6 +3118,7 @@ class RunContext:
                 store,
                 raw_ref=ledger_ref(guard, raw.ref),
                 content=ledger_text(guard, raw.content),
+                note=raw.content,
                 stage=drops_mod.DROP_STAGE_OTHER,
                 reason=raw.not_asked,
                 run_id=run_id_var.get(),
@@ -7522,6 +7605,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     with (
         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
         _batch_knowledge_scope(ctx, _scope, _collect_wiki) as _collect_knowledge,
+        _storage.page_bases.watching(),
     ):
         outcome = collect_pending_batches(
             index,
@@ -7591,10 +7675,10 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             if r not in outcome.unplaced and r.ref not in outcome.kept_notes
         ],
     )
-    record_kept_notes(ctx, outcome.kept_notes)
-    ctx.failed_files.extend(outcome.failed_refs)
+    record_kept_notes(ctx, outcome.kept_notes, outcome.page_changed)
+    ctx.failed_files.extend(_failed_in_batch(outcome))
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
-    ctx.collect_failed = len(outcome.failed_refs)
+    ctx.collect_failed = len(_failed_in_batch(outcome))
     ctx.collect_in_flight = len(outcome.in_flight_refs)
     if outcome.collected_refs or outcome.in_flight_refs or outcome.failed_refs:
         log.info(
@@ -7607,6 +7691,12 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             len(outcome.failed_refs),
             dict(sorted(outcome.reconciliation.items())) or "{}",
         )
+
+
+def _failed_in_batch(outcome: Any) -> list[str]:
+    """The notes that failed, without those whose page somebody changed meanwhile: nothing is
+    wrong with these, as in a live run (athenaeum#4593)."""
+    return [ref for ref in outcome.failed_refs if ref not in outcome.page_changed]
 
 
 def _record_batch_queue_waits(
@@ -7728,6 +7818,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
+        _progress_wiki = None if ctx.dry_run or run_subdir(ctx) else wiki_res_or_none(ctx)
+        if _progress_wiki is not None:
+            forget_absent_notes(_discovered_raw, *_progress_wiki)
         if ctx.poll_only:
             # A batch retired just now leaves no handle to fire a later tick.
             ctx.raw_files = [r for r in ctx.raw_files if r.ref in _leased_before]
@@ -8068,6 +8161,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     with (
                         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
                         _batch_knowledge_scope(ctx, _scope, _batch_wiki) as _batch_knowledge,
+                        _storage.page_bases.watching(),
                     ):
                         # athenaeum#4159: the deadline already stopped the collect --
                         # claim (and pay for) nothing new.
@@ -8138,7 +8232,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ctx.total_type_rejected += (
                         outcome.type_rejected
                     )  # issue athenaeum#1196
-                    ctx.failed_files.extend(outcome.failed_refs)
+                    ctx.failed_files.extend(_failed_in_batch(outcome))
                     ctx.deferred_refs = outcome.deferred_refs
                     # Issue athenaeum#1144 AC5.
                     ctx.in_flight_refs.extend(outcome.in_flight_refs)
@@ -8187,7 +8281,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             if r not in outcome.unplaced and r.ref not in _kept_notes
                         ],
                     )
-                    record_kept_notes(ctx, _kept_notes)
+                    record_kept_notes(ctx, _kept_notes, outcome.page_changed)
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished.union(_kept_notes, outcome.retained_refs):
                             raw_screening.mark_processed(
@@ -8612,7 +8706,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     else file_start + (names.fill_seconds - filled) + file_limit,
                                 )
 
-                            with _compile_store(ctx) as (compile_store, compile_location):
+                            with (
+                                _compile_store(ctx) as (compile_store, compile_location),
+                                _storage.page_bases.watching(),
+                            ):
                                 result = process_one(
                                     raw,
                                     index,
@@ -8795,6 +8892,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             ctx.deferred_refs.append(raw.ref)
                             ctx.name_cut_refs.append(raw.ref)
                             ctx.note_outcome(raw, "deferred", "name-check-time-limit")
+                            continue
+                        except _storage.PageChanged as exc:
+                            # athenaeum#4593: the page is as its owner left it, and the
+                            # next run merges the note into that.
+                            log_failure(log, raw)
+                            entity_heartbeat.tick(raw.ref)
+                            ctx.note_outcome(raw, "retained", "page-changed")
+                            if not ctx.dry_run:
+                                record_page_changed(ctx, stuck_ledger, raw, str(exc))
                             continue
                         except TransientAPIError as exc:
                             # Issue athenaeum#193: the Anthropic API was overloaded
@@ -9150,17 +9256,28 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     except NotPlacedError as exc:
                                         log.warning("  %s; no ledger row", exc)
                                 if _ni_text is not None:
-                                    drops_mod.record_drop(
-                                        _drops_store,
-                                        raw_ref=_ni_ref,
-                                        content=_ni_text,
-                                        stage=drops_mod.DROP_STAGE_NEVER_INGEST,
-                                        reason=result.skipped[-1]
-                                        if result.skipped
-                                        else None,
-                                        run_id=run_id_var.get(),
-                                        now=ctx.now,
-                                    )
+                                    try:
+                                        drops_mod.record_drop(
+                                            _drops_store,
+                                            raw_ref=_ni_ref,
+                                            content=_ni_text,
+                                            note=raw.content,
+                                            stage=drops_mod.DROP_STAGE_NEVER_INGEST,
+                                            reason=result.skipped[-1]
+                                            if result.skipped
+                                            else None,
+                                            run_id=run_id_var.get(),
+                                            now=ctx.now,
+                                        )
+                                    except Exception as exc:  # noqa: BLE001 -- logged
+                                        ni_holdout_ledger.pop(raw.ref, None)
+                                        _refused = _row_not_written(
+                                            ctx, raw, exc, stuck_ledger, stuck_threshold
+                                        )
+                                        if _refused is not None:
+                                            _stop_for_machine(ctx, _refused, ctx.raw_files[i + 1 :])
+                                            break
+                                        continue
                                     ctx.total_drops += 1
                         elif not ctx.dry_run:
                             # Issue athenaeum#2609: this file created/updated
@@ -9184,6 +9301,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             _is_drop = not _entity_made_change and not getattr(
                                 result, "handled_no_op", False
                             )
+                            if _is_drop:  # not when an earlier run wrote a page from it
+                                _wres = run_wiki(ctx)
+                                _done = progress_of(raw, _wres.store, _wres.location)
+                                _is_drop = not _done.has_written
+                                _may_not_quote = bool(_done.private_names)
                             # Seer review on PR athenaeum#2639, Finding 2:
                             # the on-disk disposition MUST happen BEFORE the
                             # drop-ledger row is recorded, never after.
@@ -9241,7 +9363,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 ctx.note_outcome(raw, "failed", "NotPlacedError")
                                 record_unplaced(ctx, [raw], ledger=stuck_ledger)
                                 continue
-                            _delete_after_rows = _is_drop and ctx.drop_log_enabled
+                            # So is a note with a row for an item left out, or about a
+                            # request nobody was asked about (athenaeum#4581).
+                            _delete_after_rows = ctx.drop_log_enabled and bool(
+                                _is_drop or getattr(result, "relevance_drops", []) or raw.not_asked
+                            )
                             _edited = raw.changed_on_disk()
                             if _edited:
                                 log.warning(
@@ -9251,17 +9377,31 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 )
                                 _delete_after_rows = False
                             elif _is_drop and ctx.drop_action == "quarantine":
-                                drops_mod.quarantine_raw_file(
-                                    _drops_store, raw, cache_dir=ctx.cache_dir
-                                )
+                                try:
+                                    drops_mod.quarantine_raw_file(
+                                        _drops_store, raw, cache_dir=ctx.cache_dir
+                                    )
+                                except Exception as exc:  # noqa: BLE001 -- logged
+                                    _note_not_removed(
+                                        ctx, raw, exc, stuck_ledger, stuck_threshold
+                                    )
+                                    continue
                                 log.info("  Quarantined (dropped): %s", raw.path)
+                                note_finished(raw)
                                 _delete_after_rows = False
                             elif not _delete_after_rows:
-                                _remove_raw_with_undo(
-                                    _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
-                                )
+                                try:
+                                    _remove_raw_with_undo(
+                                        _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
+                                    )
+                                except Exception as exc:  # noqa: BLE001 -- logged
+                                    _note_not_removed(
+                                        ctx, raw, exc, stuck_ledger, stuck_threshold
+                                    )
+                                    continue
                                 log.info("  Deleted: %s", raw.path)
                                 note_done(raw)
+                                note_finished(raw)
                             # Issue athenaeum#2644: the covered items of a MIXED
                             # raw (the rest compiled, so ``_is_drop`` is False
                             # for the file) get one ledger row each, through
@@ -9279,47 +9419,65 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 and getattr(result, "relevance_drops", [])
                             )
                             _ledger_content = ctx.drop_log_enabled
-                            if _ledger_content and not _rel_whole:
-                                for _rd in getattr(result, "relevance_drops", []):
+                            try:
+                                if _ledger_content and not _rel_whole:
+                                    for _rd in getattr(result, "relevance_drops", []):
+                                        drops_mod.record_drop(
+                                            _drops_store,
+                                            raw_ref=ledger_ref(_ledger_guard, raw.ref),
+                                            content=ledger_text(_ledger_guard, _rd.excerpt),
+                                            note=raw.content,
+                                            stage=drops_mod.DROP_STAGE_OTHER,
+                                            reason=_rd.reason,
+                                            run_id=run_id_var.get(),
+                                            now=ctx.now,
+                                        )
+                                        ctx.total_drops += 1
+                                if _is_drop and _ledger_content and not _edited:
+                                    _drop_stage = (
+                                        drops_mod.DROP_STAGE_OTHER
+                                        if result.skipped
+                                        else drops_mod.DROP_STAGE_CLASSIFY
+                                    )
+                                    _drop_reason = result.skipped[-1] if result.skipped else None
+                                    if _rel_whole:
+                                        _drop_stage = drops_mod.DROP_STAGE_OTHER
+                                        _drop_reason = result.relevance_drops[-1].reason
+                                    _quote = "" if _may_not_quote else raw.content
                                     drops_mod.record_drop(
                                         _drops_store,
                                         raw_ref=ledger_ref(_ledger_guard, raw.ref),
-                                        content=ledger_text(_ledger_guard, _rd.excerpt),
+                                        content=ledger_text(_ledger_guard, _quote),
                                         note=raw.content,
-                                        stage=drops_mod.DROP_STAGE_OTHER,
-                                        reason=_rd.reason,
+                                        stage=_drop_stage,
+                                        reason=_drop_reason,
                                         run_id=run_id_var.get(),
                                         now=ctx.now,
                                     )
                                     ctx.total_drops += 1
-                            if _is_drop and _ledger_content and not _edited:
-                                _drop_stage = (
-                                    drops_mod.DROP_STAGE_OTHER
-                                    if result.skipped
-                                    else drops_mod.DROP_STAGE_CLASSIFY
+                                if not _edited:
+                                    ctx.log_not_asked(raw)
+                            except Exception as exc:  # noqa: BLE001 -- logged
+                                _refused = _row_not_written(
+                                    ctx, raw, exc, stuck_ledger, stuck_threshold
                                 )
-                                _drop_reason = result.skipped[-1] if result.skipped else None
-                                if _rel_whole:
-                                    _drop_stage = drops_mod.DROP_STAGE_OTHER
-                                    _drop_reason = result.relevance_drops[-1].reason
-                                drops_mod.record_drop(
-                                    _drops_store,
-                                    raw_ref=ledger_ref(_ledger_guard, raw.ref),
-                                    content=ledger_text(_ledger_guard, raw.content),
-                                    stage=_drop_stage,
-                                    reason=_drop_reason,
-                                    run_id=run_id_var.get(),
-                                    now=ctx.now,
-                                )
-                                ctx.total_drops += 1
-                            if not _edited:
-                                ctx.log_not_asked(raw)
+                                if _refused is not None:
+                                    _stop_for_machine(ctx, _refused, ctx.raw_files[i + 1 :])
+                                    break
+                                continue
                             if _delete_after_rows:
-                                _remove_raw_with_undo(
-                                    _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
-                                )
+                                try:
+                                    _remove_raw_with_undo(
+                                        _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
+                                    )
+                                except Exception as exc:  # noqa: BLE001 -- logged
+                                    _note_not_removed(
+                                        ctx, raw, exc, stuck_ledger, stuck_threshold
+                                    )
+                                    continue
                                 log.info("  Deleted: %s", raw.path)
                                 note_done(raw)
+                                note_finished(raw)
                             ctx.processed_count += 1
                             # athenaeum#3178: a raw that could not be screened
                             # without being processed is released by it.
@@ -9957,6 +10115,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # rendered when non-zero, so a clean run's summary line is
                     # unchanged, but a permanent no-progress loop shows "stuck=N".
                     **({"stuck": len(ctx.stuck_files)} if ctx.stuck_files else {}),
+                    # athenaeum#4593: notes that wait because their page was edited meanwhile.
+                    **(
+                        {"page_changed": len(ctx.page_changed_files)}
+                        if ctx.page_changed_files
+                        else {}
+                    ),
                     # athenaeum#898: files QUARANTINED this run (moved out of the
                     # discovery set after crossing the consecutive bound-violation
                     # threshold). Only rendered when non-zero, mirroring "stuck=N".

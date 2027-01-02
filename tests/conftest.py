@@ -401,6 +401,25 @@ def _reset_unlogged_access_decisions() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _run_counters_at_zero() -> None:
+    """The counters that a run resets when it starts (athenaeum#4618).
+
+    They live for the whole process. A test that asks for a run summary without a run
+    would count what an earlier test in the same worker left. Only loaded modules are
+    touched, so no test imports more than it did.
+    """
+    for module, reset, args in (
+        ("athenaeum.page_names", "reset_shortened_names", {}),
+        ("athenaeum.storage.routing", "reset_discard_counts", {}),
+        ("athenaeum.storage.hold_net", "hold_counts", {"reset": True}),
+        ("athenaeum.t1_census", "reset_t1_census", {}),
+    ):
+        loaded = sys.modules.get(module)
+        if loaded is not None:
+            getattr(loaded, reset)(**args)
+
+
+@pytest.fixture(autouse=True)
 def _reset_preloaded_principals() -> Iterator[None]:
     """A principals registry a server read at start-up belongs to that server's test."""
     yield

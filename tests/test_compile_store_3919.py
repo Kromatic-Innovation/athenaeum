@@ -244,6 +244,8 @@ def test_a_write_the_call_config_denies_is_refused(
     with _held(root, held) as store:
         if minted:
             _compile_note(root, store, held)
+            # The same note again is done already (athenaeum#4562): forget that it is.
+            (root / "wiki" / "_note_progress.json").unlink()
         before = _pages(root)
         with pytest.raises(AccessDenied):
             _compile_note(root, store, ["read"])
