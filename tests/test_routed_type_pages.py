@@ -1235,7 +1235,7 @@ def test_doctor_names_a_waiting_note_and_what_to_do(
 ) -> None:
     """Its entry is not in wiki/, so the advice does not send anybody there."""
     _quick(root)
-    said = text("crm:42")
+    said = text("crm:42").replace("name: Neo Newcomer\n", "")
     note(root, 0, said)
     (kept,) = (root / "raw" / "sessions").iterdir()
     compile_store(root, Counting({}), monkeypatch, batch=batch)
@@ -1256,6 +1256,68 @@ def test_doctor_names_a_waiting_note_and_what_to_do(
     assert "look for the page of the note in the private store" in found.fix
     assert "_stuck_files.json" not in found.fix
     assert "crm" not in found.detail and "Newcomer" not in found.detail
+
+
+#: Uids the writer puts in a file name as they are, beside a plain one (athenaeum#4590).
+UIDS = ["n1", "joe@example.com", "crm:42", "a.b", "a*", "n?", "[n]1", "crm/42"]
+
+
+@both
+@pytest.mark.parametrize("uid", UIDS)
+def test_a_later_note_finds_its_page_by_any_uid(
+    root: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any, uid: str, batch: bool
+) -> None:
+    """One that says the same is used up, and one that says more waits and is named."""
+    _quick(root)
+    said = text(json.dumps(uid))
+    note(root, 0, said)
+    (kept,) = (root / "raw" / "sessions").iterdir()
+    compile_store(root, Counting({}), monkeypatch, batch=batch)
+    made = root / "vault" / f"{uid}-neo-newcomer.md"
+    before = made.read_bytes()
+    assert not kept.exists()
+
+    kept.write_text(said, encoding="utf-8")
+    compile_store(root, Counting({}), monkeypatch, batch=batch)
+    assert not kept.exists()
+
+    kept.write_text(said + "More.\n", encoding="utf-8")
+    for _ in range(4):
+        compile_store(root, Counting({}), monkeypatch, batch=batch)
+    assert kept.is_file() and made.read_bytes() == before
+    assert "the page is in a private store" in caplog.text
+    assert "without a name and a type" not in caplog.text
+    with opened(root) as store:
+        found = check_held_notes(store, load_config(root), root / "wiki")
+    assert "1 note(s) name a page that is in a private store" in found.detail
+    assert f"sessions/{kept.name}" in found.detail
+    assert "_stuck_files.json" not in found.fix
+    _never_public(root)
+
+
+@pytest.mark.parametrize(
+    "uid",
+    ["*", "n*", "n?", "[n]1", "[!x]1", "n", "n1-neo", "n1/", "n1/x", "/n1", "../vault/n1", "..",
+     ".", ".git/n1", "https://n1.example.com/x", "a\\b", "n\0", "x" * 300, "x" * 300 + "/n1"],
+)  # fmt: skip
+def test_a_uid_finds_no_page_of_another(root: Path, uid: str) -> None:
+    vault = root / "vault"
+    (vault / "n1").mkdir(parents=True)
+    for name in (NEW, "n1.md", "n1/n1-neo-newcomer.md", "n1/x-neo-newcomer.md"):
+        (vault / name).write_text(text(), encoding="utf-8")
+    with opened(root) as store:
+        settings = load_config(root)
+        assert storage.private_page_with(store, settings, uid) is None
+        assert storage.private_page_with(store, settings, "n1") == vault / NEW
+
+
+@pytest.mark.parametrize("uid", UIDS)
+def test_a_page_there_is_read_by_any_uid(root: Path, uid: str) -> None:
+    made = root / "vault" / f"{uid}-neo-newcomer.md"
+    made.parent.mkdir(parents=True)
+    made.write_text(text(json.dumps(uid)), encoding="utf-8")
+    assert BODY in read(root, uid, include_excluded=True)["body"]
+    assert read(root, uid)["withheld"] is True
 
 
 @pytest.mark.parametrize(
