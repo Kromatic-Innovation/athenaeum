@@ -9896,27 +9896,39 @@ def tier4_escalate(
         return 0
     from athenaeum.questions_aside import without_names
 
-    # The name of a note's file can be that of a person too.
-    items = [
-        item
-        if (kept_in := storage.location_of_note(store, item.raw_ref, item.description)) is None
-        else without_names(
-            store,
-            storage.store_config(store),
-            kept_in,
-            item,
-            said="The note's type is kept in a private place, so neither its text nor its file is "
-            "named here.",
-        )
-        for item in items
-    ]
-
-    # Before anything else: what the queue file, the settled-pair cache and the log get is
-    # the text with its private values withheld. The text as raised is only compared.
     try:
         queue_location: str | None = _pending_wiki(store, pending_path)
     except TypeError:
         queue_location = None  # a folder that is no wiki of the store: no page to look at
+
+    # The name of a note's file can be that of a person too.
+    shown: list[EscalationItem] = []
+    private: dict[tuple[str, str], list[EscalationItem]] = {}
+    for item in items:
+        kept_in = storage.location_of_note(store, item.raw_ref, item.description)
+        if kept_in is None:
+            shown.append(item)
+        else:
+            private.setdefault((kept_in, item.raw_ref), []).append(item)
+    for (kept_in, _ref), of_note in private.items():
+        one = without_names(
+            store,
+            storage.store_config(store),
+            kept_in,
+            of_note,
+            said="The type of a note is kept in a private place, so neither its text nor its file "
+            "is named here.",
+            queue_at=queue_location,
+            beside={item.raw_ref for item in shown},
+        )
+        if one is not None:
+            shown.append(one)
+    items = shown
+    if not items:
+        return 0
+
+    # Before anything else: what the queue file, the settled-pair cache and the log get is
+    # the text with its private values withheld. The text as raised is only compared.
     withholding = QueuePrivacy(store, config, location=queue_location)
     as_raised = items
     items = []

@@ -109,6 +109,7 @@ from athenaeum.intake_destination import (
     destination_for_new_entity,
     store_away_for,
     vault_page_exists,
+    without_public_companies,
 )
 from athenaeum.intake_settings import resolve_drop_action, resolve_drop_log
 from athenaeum.logconf import run_id_var
@@ -2253,7 +2254,9 @@ def process_batch_run(
         # Same rule as ``compile_file.process_one`` (athenaeum#320 §5).
         keep_note_access(classified, st.note_access)
         private_names = private_pages(classified, config)
-        st.private_names = set(private_names)
+        st.private_names = hiding = without_public_companies(
+            private_names, parent_store, config, index, location=location
+        )
         do_not_log(private_names)
         # Issue athenaeum#680: never mint a wiki entity from a filename/path (a code
         # artifact) — the repo is the source of truth for its own code, so a
@@ -2487,7 +2490,7 @@ def process_batch_run(
             st.raw,
             st.actions,
             asked_openly(_guard(st.raw), st.address_escalations),
-            private_names,
+            hiding,
             index,
             config,
             apart=kept_apart(_guard(st.raw)),
@@ -3121,7 +3124,13 @@ def process_batch_run(
                 st.raw,
                 _actions,
                 asked_openly(guard, escalations),
-                private_pages(_actions, resolved_config),
+                without_public_companies(
+                    private_pages(_actions, resolved_config),
+                    parent_store,
+                    resolved_config,
+                    index,
+                    location=location,
+                ),
                 index,
                 resolved_config,
                 apart=kept_apart(guard),
@@ -3395,7 +3404,15 @@ def process_batch_run(
                 )
                 result.retained_refs.append(st.raw.ref)
                 continue
-            _private_names = private_pages(_actions, resolved_config)
+            _private_names = without_public_companies(
+                private_pages(_actions, resolved_config),
+                parent_store,
+                resolved_config,
+                index,
+                location=location,
+            )
+            # Asked before the check below says so of this run.
+            _gave = storage.gave_to_private_page(parent_store, st.raw.ref)
             # And once more, with the questions the merges raised.
             _open = asked_openly(guard, escalations)
             hold = hold_after_model(
@@ -3497,7 +3514,8 @@ def process_batch_run(
                 progress: NoteProgress = progress,
                 made: list[WikiEntity] = new_entities,
                 changed: list[str] = updated_uids,
-                private: set[str] = st.private_names | set(_private_names),
+                private: set[str] = st.private_names | _private_names,
+                gave: bool = _gave,
             ) -> int:
                 """Ask those of *items* that no earlier run asked. Returns how many. The
                 pages of *to_come* are not written yet."""
@@ -3518,6 +3536,7 @@ def process_batch_run(
                         private_names=private | progress.private_names,
                         index=index,
                         location=location,
+                        gave=gave,
                     )
                     tier4_escalate(
                         items,

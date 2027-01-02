@@ -339,6 +339,30 @@ def private_place_of_page(
         return ""
 
 
+def without_public_companies(
+    names: Iterable[str],
+    store: StorageFacade | None,
+    config: dict[str, Any] | None,
+    index: EntityIndex | None,
+    *,
+    location: str | None = None,
+) -> set[str]:
+    """*names* without those that *index* has as the title or an alias of a company whose page
+    is public (athenaeum#4583). The model may take such a company for a person, whose page would
+    be private; the name alone is then no reason to hide the questions of the note."""
+    return {
+        name
+        for name in names
+        if index is None
+        or not any(
+            index.type_of(uid).strip().casefold() == "company"
+            and private_place_of_page(store, config, uid, index, location=location) is None
+            for uid in index.pages_called(name.strip()).values()
+            if uid
+        )
+    }
+
+
 def page_is_private(
     store: StorageFacade | None,
     config: dict[str, Any] | None,
