@@ -245,7 +245,7 @@ types = [
     # pinned like ruff so results are deterministic run-to-run. mypy IS now a
     # required check — see the ci.yml `types` job (wired into `CI Required`)
     # and [tool.mypy]. The backlog athenaeum#550 sized has been cleared.
-    "mypy==2.4.1",
+    "mypy==2.5.0",
 ]
 bench = [
     # Optional: pytest-benchmark is only needed to run tests/benchmarks/
