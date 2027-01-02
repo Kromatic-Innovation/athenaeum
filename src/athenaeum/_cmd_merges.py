@@ -1309,6 +1309,15 @@ def _cmd_provenance(args: argparse.Namespace) -> int:
     return 0
 
 
+def _folded_into_a_private_page(page: str, target: str) -> str:
+    return (
+        f"{page} was folded into {target!r}, which a privacy rule keeps in a private store, or "
+        "which may be in one that cannot be read now. This command does not put such a page "
+        "back. Nothing was changed, and no question was asked, because the list of questions is "
+        "in the wiki"
+    )
+
+
 def _cmd_unfold(args: argparse.Namespace) -> int:
     """``athenaeum decisions unfold PAGE`` -- reverse a fold or a supersession.
 
@@ -1390,6 +1399,10 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             record = unfold.find_fold_record(store, path, canonical) if canonical else None
             canonical_path = unfold._path_for_slug(store, canonical) if canonical else None
             direct, reason = unfold.can_unfold_directly(record, canonical_path)
+            if not direct and canonical and canonical_path is None:
+                if unfold.target_is_private(store, record, canonical):
+                    msg = _folded_into_a_private_page(path.name, canonical)
+                    return _emit({"ok": False, "kind": kind, "error": msg}, f"error: {msg}", 1)
             plan = "restore directly" if direct else f"queue a proposal ({reason})"
             if direct and is_body_stripped(meta, _body):
                 plan += " (the body comes back from the undo area, within the undo window)"
@@ -1410,6 +1423,9 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
         finally:
             lock.release()
+        if result.action == unfold.UNFOLD_PRIVATE:
+            msg = _folded_into_a_private_page(path.name, str(result.canonical_slug))
+            return _emit({"ok": False, "kind": kind, "error": msg}, f"error: {msg}", 1)
         contacts = result.details.pop("contact_records", {})
         said = f"{result.action}: {path.name} ({result.details})" + _contacts_said(contacts)
         left = ""

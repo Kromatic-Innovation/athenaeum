@@ -726,12 +726,14 @@ def purge_undo(
     window_days: int | None = None,
     cache_dir: Path | str | None = None,
     now: float | None = None,
+    before: Callable[[int], object] | None = None,
 ) -> list[str]:
     """Remove entries older than the window and nothing newer; return the purged ids.
 
     The window is *window_days* when given, else the one shared setting
     (:func:`athenaeum.config.resolve_undo_window_days`). Idempotent: a second call finds
     nothing left to remove. A name in the area that is not an entry name is left alone.
+    *before* is told how many go, before the first does, when there is one.
     """
     if window_days is None:
         from athenaeum.config import resolve_undo_window_days
@@ -748,6 +750,8 @@ def purge_undo(
         match = _ID.match(name[: -len(_SUFFIX)])
         if match is None or int(match.group("ms")) >= cutoff_ms:
             continue
-        area.delete(name)
         purged.append(name[: -len(_SUFFIX)])
+    if purged and before is not None:
+        before(len(purged))
+    area.delete_all(undo_id + _SUFFIX for undo_id in purged)
     return purged

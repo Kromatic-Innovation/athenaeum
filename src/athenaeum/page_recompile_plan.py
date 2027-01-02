@@ -86,11 +86,13 @@ from athenaeum.clock import now_iso
 from athenaeum.footnote_markers import INLINE_MARKER_RE, parse_footnote_definitions
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
+from athenaeum.page_names import public_name
 from athenaeum.page_recompile import SegmentResult, Unit, check_conservation, decode_page_text
 from athenaeum.page_settings import (
     resolve_oversize_hard_ceiling_chars,
     resolve_page_size_threshold_chars,
 )
+from athenaeum.privacy_decide import UndecidedText
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text, with_retry
 from athenaeum.spend_settings import (
@@ -105,6 +107,7 @@ from athenaeum.storage import (
     load_entity_index,
     local,
     read_file,
+    withheld_marker,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -2405,6 +2408,39 @@ def plan_page(
     )
 
 
+def _without_flagged_values(
+    plan: RecompilePlan,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    location: str | None,
+) -> RecompilePlan:
+    """*plan* without the flagged values in what the model wrote about the page: the names and
+    descriptions of its groups, and the summary. Cut before the plan gets its id and is
+    recorded, so that what is approved is what is applied. The text of a merged section is the
+    page's own and stays as it is."""
+
+    def cut(text: str, about: str) -> str:
+        if not text.strip():
+            return text
+        try:
+            return public_name(
+                text, page_id=f"{plan.uid}-{about}", store=store, config=config,
+                page_type=None, location=location,
+            ).name  # fmt: skip
+        except UndecidedText:
+            return withheld_marker("privacy")
+
+    groups = tuple(
+        replace(
+            group,
+            name=cut(group.name, group.key),
+            description=cut(group.description, f"{group.key}-about"),
+        )
+        for group in plan.groups
+    )
+    return replace(plan, groups=groups, summary=cut(plan.summary, "summary"))
+
+
 def _verify_and_record(
     plan: RecompilePlan,
     segment: SegmentResult,
@@ -2433,6 +2469,7 @@ def _verify_and_record(
     if plan.issues and all(issue.code == VERIFY_UNUSABLE_CODE for issue in plan.issues):
         attempt = ATTEMPT_TRANSPORT if ATTEMPT_TRANSPORT in problems else ATTEMPT_UNUSABLE
 
+    plan = _without_flagged_values(plan, store, config, location)
     plan_id = ""
     if record:
         plan_id = append_plan_record(

@@ -234,7 +234,8 @@ def _has_private_notes(config: dict[str, Any] | None) -> bool:
 def _mark_private(
     store: _storage.StorageFacade, config: dict[str, Any] | None, ledger: dict[str, dict[str, Any]]
 ) -> None:
-    """Mark the entries about notes that belong, or may belong, in a private place."""
+    """Mark the entries about notes that belong, or may belong, in a private place, or that
+    gave text to a page there."""
     settings = config or _storage.store_config(store)
     ruled = _has_private_notes(settings)
     for ref, entry in ledger.items():
@@ -242,6 +243,7 @@ def _mark_private(
         if ruled and (
             stuck_ledger_mod.is_private_label(str(entry.get("last_error")))
             or raw_screening.may_belong_elsewhere(settings, ref, _storage.raw_text(store, ref))
+            or _storage.gave_to_private_page(store, ref)
         ):
             entry["private"] = True
 
@@ -587,15 +589,57 @@ def set_aside_at_once(label: str | None, wrote: bool) -> bool:
     return wrote and label == stuck_ledger_mod.PRIVATE_PAGE_EXISTS
 
 
-def record_kept_notes(ctx: Any, kept: dict[str, tuple[Any, str, bool]]) -> None:
+def record_page_changed(
+    ctx: Any, ledger: dict[str, dict[str, Any]], raw: Any, message: str
+) -> None:
+    """Note that *raw* waits because somebody else changed a page while the run worked on it
+    (athenaeum#4593). That is no fault of the note, so its count of failures stays and it is
+    never set aside: it waits longer each time, up to 20 hours, because each try asks the model
+    again. After a few runs in a row the owner is told, once."""
+    ctx.page_changed_files.append(raw.ref)
+    before = ledger.get(raw.ref)
+    earlier = (
+        before if isinstance(before, dict) and before.get("hash") == stuck_content_hash(raw) else {}
+    )
+    failures, tries = int(earlier.get("failures", 0)), int(earlier.get("page_changed", 0)) + 1
+    record_stuck_failure(
+        ledger,
+        raw,
+        error=stuck_ledger_mod.PAGE_CHANGED,
+        action="page update",
+        threshold=sys.maxsize,
+        now=ctx.now,
+    )
+    entry = ledger[raw.ref]
+    entry |= {"failures": failures, "page_changed": tries, "waits": tries}
+    if tries != stuck_ledger_mod.PAGE_CHANGED_TRIES:
+        return
+    log.warning(
+        "%s: %s waits in raw/: its page changed in %d runs in a row while the run worked on it "
+        "(%s). Is a program saving that page all the time? The note is tried again by itself, "
+        "after longer pauses, up to 20 hours",
+        STUCK_FILE_PREFIX,
+        raw.ref,
+        tries,
+        "a page it is about" if _is_private(raw) else message,
+    )
+
+
+def record_kept_notes(
+    ctx: Any, kept: dict[str, tuple[Any, str, bool]], page_changed: Mapping[str, str]
+) -> None:
     """Put the notes a batch run kept for a private store, ``ref -> (raw, label, whether a
-    page was written)``, into the stuck ledger, as a live run does (athenaeum#4486)."""
+    page was written)``, into the stuck ledger, as a live run does (athenaeum#4486).
+    *page_changed* says of some what somebody did to their page (athenaeum#4593)."""
     ledger_wiki = wiki_res_or_none(ctx)
     if not kept or ctx.dry_run or ledger_wiki is None:
         return
     ledger = load_stuck_ledger(*ledger_wiki)
     threshold = librarian_stuck_file_threshold(ctx.config)
     for raw, label, wrote in kept.values():
+        if raw.ref in page_changed:
+            record_page_changed(ctx, ledger, raw, page_changed[raw.ref])
+            continue
         crossed = record_stuck_failure(
             ledger,
             raw,
@@ -1010,17 +1054,20 @@ def _quarantine_and_surface(
     candidate entry) or ``False`` on failure (the caller leaves it in place,
     retry-eligible).
 
-    A note that belongs in a private place, or may, is not moved: the folder of quarantined
-    notes is in ``wiki/`` and is committed. It stays in ``raw/`` and is tried again after
-    :data:`_PRIVATE_RETRY_DAYS` days (athenaeum#3174).
+    A note that belongs in a private place, or may, or that gave text to a page in one, is not
+    moved: the folder of quarantined notes is in ``wiki/`` and is committed. It stays in
+    ``raw/`` and is tried again after :data:`_PRIVATE_RETRY_DAYS` days (athenaeum#3174).
     """
     try:
         said = raw.content
     except (OSError, ValueError, RawFileTooLargeError):
         said = ""  # too large to read: its type is not known
     # athenaeum#4490: a label is read from the frontmatter of a note that is too large, too.
-    if must_stay_in_raw(ctx.config, raw) or raw_screening.may_belong_elsewhere(
-        ctx.config, raw.ref, said
+    wiki = wiki_res_or_none(ctx)
+    if (
+        must_stay_in_raw(ctx.config, raw)
+        or raw_screening.may_belong_elsewhere(ctx.config, raw.ref, said)
+        or (wiki is not None and _storage.gave_to_private_page(wiki.store, raw.ref))
     ):
         base = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
         later = base + timedelta(days=_PRIVATE_RETRY_DAYS)
@@ -1028,8 +1075,8 @@ def _quarantine_and_surface(
             escalated=False, kept_private=True, retry_after=later.strftime("%Y-%m-%dT%H:%M:%SZ")
         )
         log.warning(
-            "%s exceeded its %s bound and stays in raw/: its page may belong in a private "
-            "place, or its label is stricter than text with none, so the note is not moved "
+            "%s exceeded its %s bound and stays in raw/: a page of it is, or may belong, in a "
+            "private place, or its label is stricter than text with none, so it is not moved "
             "into wiki/. It is tried again in %d days",
             raw.ref,
             bound,

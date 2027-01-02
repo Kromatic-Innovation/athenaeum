@@ -113,7 +113,7 @@ def cmd_drops(args: argparse.Namespace) -> int:
 def _cmd_drops_list(args: argparse.Namespace) -> int:
     """``athenaeum drops list``. Exit codes: 0 always (read-only; an empty
     ledger is not an error)."""
-    from athenaeum.drops import iter_drops
+    from athenaeum.drops import iter_drops, with_notes
     from athenaeum.queue_privacy import cut_text, resolve_pointers
     from athenaeum.storage import facade_for
 
@@ -124,6 +124,8 @@ def _cmd_drops_list(args: argparse.Namespace) -> int:
         records = records[:limit]
 
     sensitive = bool(getattr(args, "include_sensitive", False))
+    if sensitive:
+        records = with_notes(store, records)
     rows = [resolve_pointers(r.to_dict(), store, include_sensitive=sensitive) for r in records]
 
     if getattr(args, "json", False):

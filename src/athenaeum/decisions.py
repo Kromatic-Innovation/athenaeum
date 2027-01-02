@@ -161,6 +161,7 @@ from athenaeum.dimension_proposals import list_pending_dimension_proposals
 from athenaeum.gone_merges import SHORT, GoneMerges
 from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
+from athenaeum.note_names import public_ref
 from athenaeum.note_rights import is_about_an_address
 from athenaeum.page_labels import QUESTION_PREFIX
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
@@ -2087,7 +2088,9 @@ def collect_unframed_decisions(
     # Issue athenaeum#905: librarian-drafted rule proposals awaiting an
     # operator's approve/reject decision.
     decisions += [
-        proposed_rule_to_decision(rec)
+        proposed_rule_to_decision(
+            {**rec, "exemplar_refs": [public_ref(store, r) for r in rec.get("exemplar_refs", [])]}
+        )
         for rec in list_pending_rule_proposals(store, location=location)
     ]
     # Issue athenaeum#2015 (athenaeum#719 Plan step 3): drafted
