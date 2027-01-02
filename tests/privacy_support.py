@@ -261,6 +261,15 @@ def suspect_value(root: Path, suspect: Path) -> str | None:
     return card.value
 
 
+def without_ids(text: str) -> str:
+    """*text* without the random ids of its pointers (athenaeum#4618).
+
+    An id is 32 hex characters, so it can hold any short run of digits by chance.
+    Look for a value of fewer than six digits, or of a few letters, in this.
+    """
+    return re.sub(r"(\[sensitive:[^:\]\s]+):[0-9a-f]+", r"\1", text)
+
+
 def files_holding(root: Path, value: str) -> set[str]:
     """Every file under *root* that holds *value*, by path."""
     return {

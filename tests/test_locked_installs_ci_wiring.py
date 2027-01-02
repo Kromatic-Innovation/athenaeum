@@ -249,6 +249,22 @@ def _step(job: dict[str, Any], name: str) -> list[str]:
     return step["run"].strip().splitlines()
 
 
+def test_the_tools_of_jobs_without_a_sign_in_are_hash_locked() -> None:
+    # athenaeum#4512. The editable installs in these jobs keep the constraints
+    # file: pip accepts no hash for a folder in the checkout.
+    locked = "python -m pip install --require-hashes --only-binary :all: -r "
+    jobs = _load("ci.yml")["jobs"]
+    test_install = _step(jobs["test"], "Install dependencies (with vector extras)")
+    assert test_install[-1] == locked + "requirements-uv.txt"
+    # The pip that setup-python brings is enough, so nothing upgrades it unpinned.
+    floors = _commands("\n".join(_step(jobs["floors"], "Install at the declared floors")))
+    assert [c for c in floors if _PIP.search(c)] == [
+        "pip install -e .[dev,mcp] -c /tmp/floor-constraints.txt"
+    ]
+    hygiene = _load("oss-readiness.yml")["jobs"]["pypi-hygiene"]
+    assert _step(hygiene, "Install the checkers") == [locked + "requirements-checkers.txt"]
+
+
 def test_every_evals_job_and_the_required_ci_job_run_the_same_locked_install() -> None:
     evals, ci = _load("evals.yml")["jobs"], _load("ci.yml")["jobs"]
     assert set(evals) == EVALS_JOBS

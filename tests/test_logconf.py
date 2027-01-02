@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from athenaeum import logconf
 
@@ -92,7 +93,9 @@ def test_a_log_line_holds_no_whole_address_or_number() -> None:
         root.handlers[:] = saved
         root.setLevel(saved_level)
     text = out.getvalue()
-    assert address not in text and "7946" not in text
+    # The random id of the run can have these digits (athenaeum#4618).
+    left = re.sub(r"\[run:[0-9a-f]{8}\]", "", text)
+    assert address not in left and "7946" not in left
     assert "page 'Bo (c***@fernhill.example.org)' of ***58, batch 20261231T044311Z-9b634a87" in text
     assert "ValueError: no page for c***@fernhill.example.org" in text
 

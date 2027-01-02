@@ -197,7 +197,7 @@ jobs:
           pip install -e ".[dev,vector,witness]" -c requirements-ci.txt
           # The plugin launcher tests run it against a real uv (athenaeum#4372);
           # they skip where there is none.
-          pip install uv==0.11.21
+          python -m pip install --require-hashes --only-binary :all: -r requirements-uv.txt
 
       - name: Lint with ruff
         run: ruff check src/ tests/
@@ -522,7 +522,6 @@ jobs:
 
       - name: Install at the declared floors
         run: |
-          python -m pip install --upgrade pip
           # The lock, minus the packages whose floors are under test
           # (`mcp-types` moves in lockstep with `mcp`), and minus
           # `py-key-value-aio`, which moves in lockstep with `fastmcp`:

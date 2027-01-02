@@ -2909,6 +2909,8 @@ def process_batch_run(
             else:
                 stage = drops_mod.DROP_STAGE_OTHER if st.skipped else drops_mod.DROP_STAGE_CLASSIFY
                 rows.append((stage, st.skipped[-1] if st.skipped else None, quote))
+        if raw.not_asked:  # before the file is removed, so that it stays when refused
+            rows.append((drops_mod.DROP_STAGE_OTHER, raw.not_asked, raw.content))
         if not resolve_drop_log(settings):
             rows = []
         try:
@@ -2922,6 +2924,7 @@ def process_batch_run(
                 drops_mod.quarantine_raw_file(notes, raw, cache_dir=effective_cache_dir)
                 log.info("  Quarantined (dropped): %s", raw.path)
             _record(st, rows, guard)
+            raw.not_asked = ""  # its row is written: the caller writes none
             if not moved:
                 remove_file(raw.path)
                 note_done(raw)

@@ -99,6 +99,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   place a class route can now be removed; the guide says
   [how](docs/guides/privacy-rules.md#routing-by-sensitivity-class-is-deprecated). Other stores
   behave as before.
+- Eval harness: the escalation quote eval accepts a merge that says in one sentence that releases never
+  ship on a Friday and that the release notes do go out then, in any of the usual wordings. It now
+  refuses "not published" and "no longer published" as it refused "never published" (athenaeum#4619).
 
 ### Added
 
@@ -137,6 +140,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   removed after its rows are written (athenaeum#4581).
 - A batch run goes on as well when that row is of a note that changed on disk while it was compiled
   (athenaeum#4581).
+- A batch run writes the row about a request not to email that nobody was asked about before it
+  removes the raw file. When the row cannot be written, the note stays in `raw/` and is tried again,
+  as in a live run (athenaeum#4581).
 - A note once found to belong to a private page stays hidden from callers who may not read that page,
   also when a later try fails for another reason or the list of such notes is damaged
   (athenaeum#4526).
@@ -144,6 +150,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   of each is kept with the search index (athenaeum#4526).
 - `athenaeum doctor` names the memory files that a privacy rule picks because their frontmatter
   cannot be read (athenaeum#4526).
+
+### Security
+
+- Internal: the CI test job and the packaging check install uv, twine and pyroma by version and sha256 hash. What `pip install athenaeum` resolves is unchanged (athenaeum#4512).
 
 ## [0.40.1] - 2027-01-01
 

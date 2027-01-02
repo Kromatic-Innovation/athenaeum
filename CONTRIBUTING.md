@@ -176,9 +176,13 @@ and the sha256 of every file PyPI has for it:
 - `requirements-evals.txt`, for the jobs in `evals.yml`;
 - `requirements-release.txt`, for the release build.
 
+Two more hold tools that jobs without a sign-in install beside athenaeum
+(athenaeum#4512): `requirements-uv.txt` for the `test` job in `ci.yml`, and
+`requirements-checkers.txt` (twine and pyroma) for `oss-readiness.yml`.
+
 Their versions come from `requirements-ci.txt`, or from `pyproject.toml` for a
 package it pins with `==`. After changing a version in either place, rebuild
-both files and commit them with the change:
+all four files and commit them with the change:
 
 ```bash
 python scripts/lock_hashed_requirements.py          # needs network, no packages

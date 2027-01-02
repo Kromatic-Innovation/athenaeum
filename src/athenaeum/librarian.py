@@ -3102,12 +3102,6 @@ class RunContext:
             self.total_created += created
             self.total_updated += updated
             self.total_escalated += escalated
-            if not path_exists(raw.path):  # done with, and not kept for the next run
-                try:
-                    self.log_not_asked(raw)
-                except Exception as exc:  # noqa: BLE001 -- logged (athenaeum#4581)
-                    log.error("  No drop row for %s (%s)", raw.ref, type(exc).__name__)
-                    self.failed_files.append(raw.ref)
 
         return _done
 

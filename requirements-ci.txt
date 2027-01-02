@@ -57,6 +57,12 @@
 # sha256 hashes; after changing a version here, run
 # `python scripts/lock_hashed_requirements.py`.
 #
+# CI TOOLS ARE KEPT BY HAND (athenaeum#4512): `uv`, `twine`, `pyroma` and what
+# only the last two need (`docutils`, `id`, `nh3`, `readme_renderer`,
+# `requests-toolbelt`, `rfc3986`, `setuptools`). No extra installs them, so a
+# `pip freeze` regen drops them: add them back. requirements-uv.txt and
+# requirements-checkers.txt are written from these lines by the same script.
+#
 # `editables` IS KEPT BY HAND (athenaeum#4404): hatchling needs it to build an
 # editable install, but pip normally puts it in a temporary build environment,
 # so `pip freeze` never lists it. Add it back after a regen.
@@ -102,6 +108,7 @@ cyclopts==4.22.3
 distro==1.9.0
 dnspython==2.9.2
 docstring_parser==0.18.0
+docutils==0.23.2
 durationpy==0.12
 editables==0.6
 email-validator==2.4.0
@@ -126,6 +133,7 @@ httpx-sse==0.4.3
 httpx==0.29.0
 httpx2==2.18.2
 huggingface_hub==2.5.0
+id==1.6.1
 idna==3.20
 importlib_metadata==10.2.0
 importlib_resources==7.1.0
@@ -149,6 +157,7 @@ mdurl==0.1.2
 mmh3==5.3.1
 more-itertools==11.2.1
 multidict==7.2.1
+nh3==0.3.8
 numpy==2.5.5
 oauthlib==4.0.1
 onnxruntime==1.32.0
@@ -182,6 +191,7 @@ PyJWT==2.15.1
 pyperclip==1.11.0
 PyPika==0.51.1
 pyproject_hooks==1.3.3
+pyroma==5.0.1
 pytest-cov==7.1.0
 pytest==9.2.0
 pytest-github-actions-annotate-failures==0.4.3
@@ -191,13 +201,17 @@ python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 python-multipart==0.0.34
 PyYAML==6.0.4
+readme_renderer==46.0
 referencing==0.37.0
 requests-oauthlib==2.0.0
 requests==2.34.2
+requests-toolbelt==1.0.0
+rfc3986==2.0.0
 rich-rst==2.2.0
 rich==15.0.0
 rpds-py==2026.9.1
 SecretStorage==3.5.0
+setuptools==84.2.1
 shellingham==1.5.4
 six==1.17.0
 sniffio==1.3.1
@@ -209,11 +223,13 @@ tomlkit==0.15.3
 tqdm==4.70.1
 trove-classifiers==2026.9.21.13
 truststore==0.10.5
+twine==7.0.0
 typer==0.29.3
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 uncalled-for==0.6.3
 urllib3==2.8.0
+uv==0.11.21
 uvicorn==0.55.0
 uvloop==0.23.0
 watchfiles==1.3.0
