@@ -135,6 +135,7 @@ __all__ = [
     "decide_again",
     "decide_values",
     "deciding",
+    "field_values",
     "masked_text",
     "held_memory",
     "parse_decision",
@@ -1863,6 +1864,13 @@ def _leaves(
             yield from _leaves(inner, (*path, number))
     elif isinstance(value, str | int | float) and not isinstance(value, bool):
         yield path, value
+
+
+def field_values(meta: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
+    """Each text and number in the frontmatter *meta*, with the name of its field."""
+    for name, value in meta.items():
+        for path, leaf in _leaves(value, (name,)):
+            yield ".".join(str(part) for part in path if not isinstance(part, int)), str(leaf)
 
 
 def _with_leaf(within: Any, path: tuple[Any, ...], value: str) -> Any:
