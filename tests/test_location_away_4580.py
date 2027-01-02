@@ -17,7 +17,7 @@ import yaml
 
 from athenaeum import doctor, storage
 from athenaeum.cli import main
-from athenaeum.storage import place, presence
+from athenaeum.storage import local, place, presence
 from athenaeum.storage.backends import files as files_backend
 from athenaeum.storage.loading import load_config
 from tests import test_page_rules as rules
@@ -277,6 +277,25 @@ def test_the_git_history_tells_after_the_cache_was_cleared(
     shutil.rmtree(cache, ignore_errors=True)
     (each,) = _away(root)
     assert each.sign == "the git history has files in it"
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["never-used", "in-the-history"])
+def test_with_a_cache_inside_a_store_only_the_signs_in_the_store_count(
+    root: Path, cache: Path, held: bool
+) -> None:
+    """No machine-local list may be made there. A command goes on without one."""
+    if held:
+        (root / "vault").mkdir()
+        (root / "vault" / "n1-joe-brown.md").write_text(joe(), encoding="utf-8")
+    git(root, "init", "-q")
+    git(root, "add", "-Af")
+    git(root, "commit", "-qm", "start")
+    shutil.rmtree(root / "vault", ignore_errors=True)
+    local.register_store_location(cache)
+    with pytest.raises(local.LocalRefusal):
+        local.area(presence.MEMORY_AREA, cache_dir=cache)
+    found = presence.locations_away(root, load_config(root), cache_dir=cache)
+    assert [each.sign for each in found] == (["the git history has files in it"] if held else [])
 
 
 def test_recorded_decisions_tell_that_a_key_was_made(tmp_path: Path, cache: Path) -> None:

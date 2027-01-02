@@ -160,7 +160,12 @@ def _number(root: Path) -> int:
 
 
 def _read(home: Path, cache_dir: Path | str | None) -> _Memory:
-    area = local_area(MEMORY_AREA, cache_dir=cache_dir)
+    try:
+        area = local_area(MEMORY_AREA, cache_dir=cache_dir)
+    except LocalRefusal:
+        # The cache lies inside a store, where no such list may be: nothing was ever noted, as
+        # with a cleared cache. Signs in the store still count.
+        return _Memory({}, {}, {})
     name = f"held-locations-{home_key(home)}.json"
     try:
         if not area.present(name) and not probe(area.locate(name)).exists:
@@ -373,6 +378,14 @@ def key_left_behind(
     return None
 
 
+def _has_undo_copies(root: Path, cache_dir: Path | str | None) -> bool:
+    """No when the cache cannot be used: the signs in the store are asked for after this."""
+    try:
+        return any(True for _ in undo_copies_below(root, cache_dir=cache_dir))
+    except _UNREADABLE:
+        return False
+
+
 def _trace(
     home: Path, config: dict[str, Any] | None, name: str, root: Path, cache_dir: Path | str | None
 ) -> str:
@@ -388,7 +401,7 @@ def _trace(
         )
         if chosen is not None and same_folder(chosen, root) and decided.exists and not elsewhere:
             return "decisions were recorded with the store's key, which is kept in it"
-        if any(True for _ in undo_copies_below(root, cache_dir=cache_dir)):
+        if _has_undo_copies(root, cache_dir):
             return "the cache has undo copies of files in it"
         if is_within_path(root, home):
             repo = repository(home)
