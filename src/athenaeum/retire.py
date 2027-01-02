@@ -92,6 +92,7 @@ from athenaeum.live_session_guard import is_live, resolve_owning_session_id
 from athenaeum.memory_index import INDEX_FILENAME, rewrite_index
 from athenaeum.merge import (
     MergedWikiEntry,
+    note_compiled,
     render_merged_entry,
     resolve_member_path,
     settle_entry,
@@ -1176,6 +1177,7 @@ def run_retire_pass(
     # per-fact markers + retired flag) and overwrite it.
     wiki_rel: list[str] = []
     written: list[tuple[MergedWikiEntry, list[Path]]] = []
+    compiled: dict[str, str] = {}
     pages = dir_view(wiki_root).pages
     for entry, members in retiring:
         _enrich_entry(entry, projects_root)
@@ -1200,6 +1202,9 @@ def run_retire_pass(
                 continue
         written.append((entry, members))
         wiki_rel.append(str(local.probe(page).resolved.relative_to(kr)))
+        compiled[entry.filename] = data.decode("utf-8")
+    if isinstance(store, StorageFacade):
+        note_compiled(store, compiled)
     retiring = written
 
     # Retire: remove the moved raw files. Issue athenaeum#682: this happens BEFORE the

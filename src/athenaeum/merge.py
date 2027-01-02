@@ -165,6 +165,7 @@ from athenaeum.storage import (
     load_config,
     local,
     placeholder_spans,
+    raw_hold,
     read_file,
     require_writable_paths,
 )
@@ -1140,9 +1141,8 @@ def _edited_sections(old: str, new: str) -> set[str]:
 
 #: Heads the text of a page that no memory says, kept when the page takes more memories.
 _KEPT_HEADING = "## Kept from the earlier page"
-#: Frontmatter: the digest of the text a compile wrote, to tell whether somebody edited it.
-TEXT_DIGEST_KEY = "text_digest"
-_LETTERS = str.maketrans("0123456789", "ghijklmnop")
+#: What :func:`note_compiled` keeps in the cache of this machine.
+_COMPILED_LIST = "_memory_pages.json"
 _NUMBERED_NOTE_RE = re.compile(r"(?m)^\[\^src-\d+\]: .*$")
 
 
@@ -1968,20 +1968,36 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
     if footnotes:
         sep = "" if body.endswith("\n") or not body else "\n"
         body = f"{body}{sep}\n{footnotes}"
-    meta[TEXT_DIGEST_KEY] = _text_digest(body)
     return render_frontmatter(meta) + "\n" + body
 
 
 def _text_digest(body: str) -> str:
-    """A digest of the text of a page. In letters only: digits could read as a number."""
-    digest = hashlib.sha256(body.replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()
-    return digest[:16].translate(_LETTERS)
+    return raw_hold.sha(body.replace("\r\n", "\n").strip().encode("utf-8"))
 
 
-def _with_text_digest(rendered: str, text: str) -> str:
-    """*text*, made from the page *rendered*, with the digest of the body it has now."""
-    was, now = (_text_digest(parse_frontmatter(page)[1]) for page in (rendered, text))
-    return text.replace(f"{TEXT_DIGEST_KEY}: {was}\n", f"{TEXT_DIGEST_KEY}: {now}\n", 1)
+def _compiled_digests(store: storage.StorageFacade) -> dict[str, str]:
+    """The digest of the text a compile last wrote for each memory page, by file name.
+
+    In the cache of this machine and not on the page, where a reader who is refused a value
+    could check a guess at it. A page that is not in it may have been edited."""
+    area, name = raw_hold.own_list(store, _COMPILED_LIST)
+    try:
+        found = json.loads(area.read(name))
+    except (OSError, ValueError, local.LocalRefusal):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def note_compiled(store: storage.StorageFacade, pages: dict[str, str]) -> None:
+    """Record the text of *pages*, file name to whole page, as what a compile wrote."""
+    if not pages:
+        return
+    digests = {name: _text_digest(parse_frontmatter(text)[1]) for name, text in pages.items()}
+    area, name = raw_hold.own_list(store, _COMPILED_LIST)
+    try:
+        area.put(name, json.dumps({**_compiled_digests(store), **digests}).encode("utf-8"))
+    except (OSError, local.LocalRefusal) as exc:
+        log.warning("merge: what was compiled is not recorded (%s)", type(exc).__name__)
 
 
 #: The texts of a source that its footnote shows on the page.
@@ -2360,6 +2376,7 @@ def merge_clusters_to_wiki(
             slug_counts[base] = 1
 
     # athenaeum#4582: what the page being replaced holds and no memory says.
+    compiled = _compiled_digests(store) if out_wiki_root is None else {}
     for entry in entries:
         page = pages.read(entry.filename)
         if page is None:
@@ -2371,7 +2388,7 @@ def merge_clusters_to_wiki(
             found, other = pages.recorded(_page_sections(body), mine)
             # A page nobody edited holds only what memories said, and one that was changed
             # since may say less now on purpose.
-            if meta.get(TEXT_DIGEST_KEY) != _text_digest(body):
+            if compiled.get(entry.filename) != _text_digest(body):
                 said = set().union(*map(pages.said, mine | found | (other & pages.refs)))
         if carried := _kept_text(entry, meta, body, said, pages.refs):
             entry.body = f"{_KEPT_HEADING}\n\n{carried}\n\n{entry.body}"
@@ -2402,6 +2419,7 @@ def merge_clusters_to_wiki(
         # not in the wiki, and the retire pass moves a cluster's raw into the entry it is
         # handed, so handing it one that was not written would put that page into ``wiki/``.
         written: list[MergedWikiEntry] = []
+        texts_written: dict[str, str] = {}
         held = 0
         kept_raw = 0
         held_members: list[Path] = []
@@ -2463,10 +2481,8 @@ def merge_clusters_to_wiki(
                 if as_of is None:  # a rewound compile derives its own dates
                     _settle_expiry(entry, existing_pages, resolved_config)
                 # athenaeum#4490: a rewrite keeps the page's label and its pointers.
-                rendered = render_merged_entry(entry)
-                text = _with_text_digest(
-                    rendered,
-                    keep_label_and_pointers(existing, rendered, label_rule(resolved_config)),
+                text = keep_label_and_pointers(
+                    existing, render_merged_entry(entry), label_rule(resolved_config)
                 )
                 page_path = _route_merged_entry_write(
                     entry,
@@ -2496,6 +2512,7 @@ def merge_clusters_to_wiki(
                 continue
             if page_path is not None:
                 written.append(entry)
+                texts_written[entry.filename] = text
             log.info(
                 "merge: wrote %s (cluster %s, %d source(s)) "
                 "[write-before-detect retired, athenaeum#1256]",
@@ -2505,6 +2522,8 @@ def merge_clusters_to_wiki(
             )
             write_heartbeat.tick(entry.cluster_id or entry.topic_slug, compiled=1)
         write_heartbeat.done()
+        if out_wiki_root is None:
+            note_compiled(store, texts_written)
         if out_stats is not None:
             out_stats["erasure_refused"] = refused
             out_stats["erasure_routed_off_corpus"] = (
