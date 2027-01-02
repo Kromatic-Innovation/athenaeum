@@ -211,8 +211,9 @@ def test_a_name_lookup_that_cannot_be_ordered_finds_nothing(every_page: Store) -
     assert search._exact_name_candidates("Tide Table", every_page.cache, lambda _: True) == []
 
 
-@pytest.mark.parametrize("hybrid", [True, False])
-@pytest.mark.parametrize("hidden", [0, 3, 45])
+# The search that answers here is the one the tests above ask with 0, 1, 3 and 45 hidden
+# pages: this one is about passing it the pages the reader may read, for each setting.
+@pytest.mark.parametrize(("hidden", "hybrid"), [(45, True), (3, False)])
 def test_a_vector_search_without_chromadb_is_answered_the_same_way(
     tmp_path: Path,
     issuer: _FakeIssuer,  # noqa: F811

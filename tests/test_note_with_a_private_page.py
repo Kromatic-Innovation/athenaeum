@@ -145,10 +145,29 @@ def _queue(root: Path) -> str:
     return path.read_text() if path.exists() else ""
 
 
-@WAYS
-@MACHINES
-@pytest.mark.parametrize("said", [f"He keeps the {WORD}.", ""], ids=["a statement", "no text"])
-@pytest.mark.parametrize("typed", [False, True], ids=["no type", "an open type"])
+#: Each way on each machine for a note with and without a type. What the classifier says of
+#: the page has no part in the row: it is a statement wherever the row could show it (an open
+#: type, on another machine), and a statement or nothing in turn in the other cases.
+_ROWS = [
+    pytest.param(
+        way, elsewhere, f"He keeps the {WORD}." if stated else "", typed,
+        id="-".join(
+            (
+                "an open type" if typed else "no type",
+                "a statement" if stated else "no text",
+                "elsewhere" if elsewhere else "here",
+                way,
+            )
+        ),
+    )
+    for w, way in enumerate(("live", "batch", "collected"))
+    for elsewhere in (False, True)
+    for typed in (False, True)
+    for stated in [(typed and elsewhere) or (w + elsewhere + typed) % 2 == 0]
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("way", "elsewhere", "said", "typed"), _ROWS)
 def test_the_row_about_a_statement_names_the_note_and_the_reason_only(
     tmp_path: Path, cache: Path, way: str, said: str, typed: bool,  # noqa: F811
     elsewhere: bool, content_reader: Any,
