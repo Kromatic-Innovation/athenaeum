@@ -298,6 +298,17 @@ def test_with_a_cache_inside_a_store_only_the_signs_in_the_store_count(
     assert [each.sign for each in found] == (["the git history has files in it"] if held else [])
 
 
+def test_a_list_that_cannot_be_reached_makes_nothing_anew(root: Path, cache: Path) -> None:
+    """Its folder is a link to itself: a list may have been there."""
+    cache.mkdir(exist_ok=True)
+    (cache / presence.MEMORY_AREA).symlink_to(cache / presence.MEMORY_AREA)
+    local.register_store_location(root)
+    with pytest.raises(local.LocalRefusal):
+        local.area(presence.MEMORY_AREA, cache_dir=cache)
+    (each,) = presence.locations_away(root, load_config(root), cache_dir=cache)
+    assert each.sign == "the list of what was in it was damaged"
+
+
 def test_recorded_decisions_tell_that_a_key_was_made(tmp_path: Path, cache: Path) -> None:
     root = store_with(tmp_path, mapping={"pii": "vault"})
     assert _away(root) == []

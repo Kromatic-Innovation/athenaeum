@@ -36,7 +36,7 @@ from athenaeum.storage import keep_local
 from athenaeum.storage.attribution_key import KEY_NAME
 from athenaeum.storage.backend import BackendError
 from athenaeum.storage.backends.git import HistoryError, repository
-from athenaeum.storage.local import LocalRefusal, probe
+from athenaeum.storage.local import LocalRefusal, cache_root, probe
 from athenaeum.storage.local import area as local_area
 from athenaeum.storage.markers import pointers_in
 from athenaeum.storage.paths import PathRefused, is_within_path
@@ -164,8 +164,10 @@ def _read(home: Path, cache_dir: Path | str | None) -> _Memory:
         area = local_area(MEMORY_AREA, cache_dir=cache_dir)
     except LocalRefusal:
         # The cache lies inside a store, where no such list may be: nothing was ever noted, as
-        # with a cleared cache. Signs in the store still count.
-        return _Memory({}, {}, {})
+        # with a cleared cache. Signs in the store still count. Something in its place that
+        # cannot be used, such as a link to itself, may be a list: damaged.
+        there = probe(cache_root(cache_dir) / MEMORY_AREA)
+        return _Memory({}, {}, {}, there.exists or there.is_symlink)
     name = f"held-locations-{home_key(home)}.json"
     try:
         if not area.present(name) and not probe(area.locate(name)).exists:
