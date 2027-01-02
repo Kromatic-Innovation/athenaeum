@@ -2517,6 +2517,9 @@ class RunContext:
     #: a drop count of 0 is itself the healthy signal this issue's AC asks
     #: the run summary to keep reporting, never silently omitted.
     total_drops: int = 0
+    #: Auto-memory files left out this run whose drop row could not be written
+    #: (athenaeum#4597). The run then ends with exit code 1.
+    memory_rows_missing: int = 0
     #: Issue athenaeum#2609: resolved once per run from
     #: ``athenaeum.intake_settings.resolve_drop_log`` (env > ``librarian.drop_log``
     #: yaml > True). ``None`` until the entity phase resolves it.
@@ -10194,6 +10197,17 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         )
 
 
+def _memory_rows_missing(ctx: RunContext) -> bool:
+    """Whether a drop row about an auto-memory file is missing, with a line in the log
+    (athenaeum#4597)."""
+    if ctx.memory_rows_missing:
+        log.warning(
+            "%d drop row(s) about auto-memory files are missing; the next run writes them",
+            ctx.memory_rows_missing,
+        )
+    return ctx.memory_rows_missing > 0
+
+
 def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     """The auto-memory block: C1 discover + C2 cluster / C3 merge / C4
     detect, the post-compile deadline check, retire, and athenaeum#188 reresolve.
@@ -10285,17 +10299,29 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
                         _am.path, label_rule(ctx.config, ctx.knowledge_root)
                     )
                     _am_name = _am.path.name if _am_open else WITHHELD
-                    drops_mod.record_drop(
-                        _storage.facade_for(ctx.knowledge_root, ctx.config),
-                        raw_ref=f"auto-memory/{_am.origin_scope}/{_am_name}",
-                        content="\n".join(d.excerpt for d in _gate.drops)
-                        if _am_open
-                        else WITHHELD,
-                        stage=drops_mod.DROP_STAGE_OTHER,
-                        reason=_gate.reason,
-                        run_id=run_id_var.get(),
-                        now=ctx.now,
-                    )
+                    _am_ref = f"auto-memory/{_am.origin_scope}/{_am_name}"
+                    try:
+                        drops_mod.record_drop(
+                            _storage.facade_for(ctx.knowledge_root, ctx.config),
+                            raw_ref=_am_ref,
+                            content="\n".join(d.excerpt for d in _gate.drops)
+                            if _am_open
+                            else WITHHELD,
+                            stage=drops_mod.DROP_STAGE_OTHER,
+                            reason=_gate.reason,
+                            run_id=run_id_var.get(),
+                            now=ctx.now,
+                        )
+                    except Exception as exc:  # noqa: BLE001 -- logged
+                        # The file is never deleted, so the next run writes its row
+                        # (athenaeum#4597).
+                        log.error(
+                            "  No drop row for %s (%s); the next run writes it",
+                            _am_ref,
+                            type(exc).__name__,
+                        )
+                        ctx.memory_rows_missing += 1
+                        continue
                     ctx.total_drops += 1
     ctx.never_ingest_summary = {
         "refused": len(never_ingest_refusals),
@@ -11568,6 +11594,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if ctx.machine_stop is not None:  # stopped before any file was tried
         return 1
 
+    if _memory_rows_missing(ctx):
+        return 1
+
     # athenaeum#4190: a cut name check left files for a later run, with progress.
     if ctx.name_fill_progress is not None:
         log.warning(
@@ -12518,7 +12547,7 @@ def _run_pipeline(
             surface_sync=ctx.surface_sync,
         )
         ctx.emit_run_summary()  # issue athenaeum#464
-        return _with_queue_checked(ctx, 0)
+        return _with_queue_checked(ctx, 1 if _memory_rows_missing(ctx) else 0)
 
     # Phase: rule-proposal detector wiring (issue athenaeum#1063) — config-gated
     # OFF by default, so a no-op for every run until an operator opts in. Runs

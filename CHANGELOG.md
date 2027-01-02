@@ -138,6 +138,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A live run goes on when a row of the drop ledger cannot be written: only that note fails, stays in
   `raw/` and is tried again, as in batch. The raw file of a note of which a part was left out is now
   removed after its rows are written (athenaeum#4581).
+- A row of the drop ledger about an auto-memory file that cannot be written no longer ends the run.
+  The log names it, the other files are compiled, the run ends with exit code 1, and the next run
+  writes the row (athenaeum#4597).
 - A private folder that cannot be written no longer ends a batch run with a traceback while the store has no key yet. In both modes the log names the folder, the notes that need the key stay in `raw/`, the others are compiled and the run exits 1. `athenaeum status` shows the next try of a note that pauses (athenaeum#4596).
 - A batch run goes on as well when that row is of a note that changed on disk while it was compiled
   (athenaeum#4581).
