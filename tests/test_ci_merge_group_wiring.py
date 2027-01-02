@@ -28,6 +28,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.environ_support import child_environ
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SCRIPTS = REPO_ROOT / "scripts"
@@ -140,7 +142,9 @@ def test_the_changes_job_reads_the_merge_group_base(workflow: dict[str, Any]) ->
 
 
 def _merge_group_env(**extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GIT_"))}
+    env = child_environ(
+        {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GIT_"))}
+    )
     env.update(extra)
     return env
 
@@ -157,7 +161,9 @@ def _decide(workflow: dict[str, Any], tmp_path: Path, change: str | None, base: 
     if change:
         script += f" && mkdir -p $(dirname {change}) && echo x > {change} && git add -A"
     script += f" && {git} commit -q --allow-empty -m queued"
-    subprocess.run(["bash", "-ec", script], cwd=tmp_path, check=True, env=_merge_group_env())
+    subprocess.run(
+        ["bash", "-ec", script], cwd=tmp_path, check=True, env=child_environ(_merge_group_env())
+    )
     sha = subprocess.run(
         ["git", "rev-parse", "HEAD~1"], cwd=tmp_path, capture_output=True, text=True, check=True
     ).stdout.strip()
@@ -170,7 +176,7 @@ def _decide(workflow: dict[str, Any], tmp_path: Path, change: str | None, base: 
         MERGE_GROUP_BASE_SHA=sha if base == "given" else "",
         GITHUB_OUTPUT=str(out),
     )
-    subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True)
+    subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=child_environ(env), check=True)
     (line,) = [ln for ln in out.read_text().splitlines() if ln.startswith("run=")]
     return line.removeprefix("run=")
 
@@ -198,7 +204,7 @@ def test_the_wave_scope_lint_finds_no_lane_on_a_queue_branch() -> None:
         done = subprocess.run(
             [sys.executable, str(SCRIPTS / "storage_wave_check.py"), "--resolve-lane", branch],
             cwd=REPO_ROOT,
-            env=_merge_group_env(PATH="/nonexistent"),
+            env=child_environ(_merge_group_env(PATH="/nonexistent")),
             capture_output=True,
             text=True,
         )
@@ -221,7 +227,7 @@ def test_the_duplicate_detector_runs_in_full_on_a_merge_group(tmp_path: Path) ->
             "--output",
             str(out),
         ],
-        env=_merge_group_env(),
+        env=child_environ(_merge_group_env()),
         capture_output=True,
         text=True,
     )
@@ -260,5 +266,5 @@ def test_the_aggregate_accepts_the_skipped_scope_lint(
 ) -> None:
     (step,) = workflow["jobs"]["ci-required"]["steps"]
     env = _merge_group_env(**{**_GREEN, **overrides})
-    result = subprocess.run(["bash", "-c", step["run"]], env=env)
+    result = subprocess.run(["bash", "-c", step["run"]], env=child_environ(env))
     assert (result.returncode == 0) is green

@@ -22,6 +22,7 @@ import pytest
 
 from athenaeum import claude_code_lifecycle as lc
 from athenaeum.storage import LockHeld, local, repository
+from tests.environ_support import child_environ
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -88,13 +89,13 @@ def _git(root: Path, *args: str) -> None:
         cwd=str(root),
         check=True,
         capture_output=True,
-        env={
+        env=child_environ({
             **os.environ,
             "GIT_AUTHOR_NAME": "t",
             "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@example.invalid",
-        },
+        }),
     )
 
 

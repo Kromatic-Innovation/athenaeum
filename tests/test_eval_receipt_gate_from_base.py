@@ -27,6 +27,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.environ_support import child_environ
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "eval-receipt-check.yml"
 GATE_SCRIPT = REPO_ROOT / "scripts" / "check_llm_surface_receipt.py"
@@ -223,13 +225,13 @@ def _materialise(pr_repo: dict[str, object], base_sha: str) -> dict[str, str]:
     result = subprocess.run(
         ["bash", "-c", _run_body(_MATERIALISE_STEP)],
         cwd=cwd,
-        env={
+        env=child_environ({
             **os.environ,
             "BASE_SHA": base_sha,
             "HEAD_SHA": str(pr_repo["head"]),
             "RUNNER_TEMP": str(runner_temp),
             "GITHUB_OUTPUT": str(github_output),
-        },
+        }),
         capture_output=True,
         text=True,
     )

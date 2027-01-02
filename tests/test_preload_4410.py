@@ -18,6 +18,7 @@ import pytest
 
 from athenaeum import _cmd_index, _cmd_run, librarian, preload
 from athenaeum.cli import main
+from tests.environ_support import child_environ
 from tests.test_4242_answers_get_applied import _root
 from tests.test_ingest_answers_pass_4184 import _block, _pending
 from tests.test_uid_lookup_reparse import _command_root
@@ -29,11 +30,11 @@ def _python(
     script: str, src: Path, tmp_path: Path, *args: str, bytecode: bool = False
 ) -> subprocess.CompletedProcess[str]:
     """Run *script* in a new process that takes athenaeum from *src*."""
-    env = {
+    env = child_environ({
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("ATHENAEUM_", "PYTHON", "HF_", "TRANSFORMERS_"))
-    }
+    })
     env |= {"PYTHONPATH": str(src), "HOME": str(tmp_path / "home")}
     env["ATHENAEUM_CACHE_DIR"] = str(tmp_path / "cache")
     if not bytecode:
@@ -44,7 +45,7 @@ def _python(
         capture_output=True,
         text=True,
         check=False,
-        env=env,
+        env=child_environ(env),
         cwd=tmp_path,
         timeout=300,
     )

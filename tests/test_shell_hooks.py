@@ -65,6 +65,7 @@ from athenaeum.push_metrics import (
     record_push,
 )
 from tests.env_contract import require
+from tests.environ_support import child_environ
 from tests.op_isolation import install_sentinel_op, sentinel_op_invocations
 
 HOOKS_DIR = Path(__file__).parent.parent / "examples" / "claude-code"
@@ -261,7 +262,7 @@ def _require_hook_python(hook_env: dict[str, str], module: str) -> None:
     code = f"import sys; sys.path.insert(0, {str(src)!r}); import {module}"
     proc = subprocess.run(
         [hook_env["ATHENAEUM_PYTHON"], "-c", code],
-        env=hook_env,
+        env=child_environ(hook_env),
         capture_output=True,
         text=True,
         timeout=30,
@@ -468,7 +469,7 @@ class TestSessionStartRecall:
         _require_hook_python(hook_env, "athenaeum.search")
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -520,7 +521,7 @@ class TestSessionStartRecall:
 
         precondition = subprocess.run(
             [shadow_env["ATHENAEUM_PYTHON"], "-c", "import athenaeum"],
-            env=shadow_env,
+            env=child_environ(shadow_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -532,7 +533,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=shadow_env,
+            env=child_environ(shadow_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -559,7 +560,7 @@ class TestSessionStartRecall:
         _require_hook_python(hook_env, "athenaeum.search")
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -599,7 +600,7 @@ class TestSessionStartRecall:
         _require_hook_python(hook_env, "athenaeum.search")
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -686,7 +687,7 @@ class TestSessionStartRecall:
         _require_hook_python(hook_env, "athenaeum.search")
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=60,
@@ -728,7 +729,7 @@ class TestSessionStartRecall:
 
         precondition = subprocess.run(
             [broken_env["ATHENAEUM_PYTHON"], "-c", "import athenaeum"],
-            env=broken_env,
+            env=child_environ(broken_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -740,7 +741,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=broken_env,
+            env=child_environ(broken_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -768,7 +769,7 @@ class TestSessionStartRecall:
         _require_hook_python(hook_env, "athenaeum.search")
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -802,7 +803,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -823,7 +824,7 @@ class TestSessionStartRecall:
         }
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -858,7 +859,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -906,7 +907,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -919,7 +920,7 @@ class TestSessionStartRecall:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -948,7 +949,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -987,7 +988,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -996,7 +997,7 @@ class TestSessionStartRecall:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1015,7 +1016,7 @@ class TestSessionStartRecall:
         # test's concern; see `TestHookDegradationNotice` for that behavior).
         result2 = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1049,7 +1050,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1090,7 +1091,7 @@ class TestSessionStartRecall:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1099,7 +1100,7 @@ class TestSessionStartRecall:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1118,7 +1119,7 @@ class TestSessionStartRecall:
         # background fetch completes -- not this test's concern).
         result2 = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1164,7 +1165,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
         start = time.monotonic()
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=15,
@@ -1214,7 +1215,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
             start = time.monotonic()
             result = subprocess.run(
                 ["bash", str(SESSION_START)],
-                env=env,
+                env=child_environ(env),
                 capture_output=True,
                 text=True,
                 timeout=90,
@@ -1251,7 +1252,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1281,7 +1282,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1319,7 +1320,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
         def _spawn() -> subprocess.Popen:
             return subprocess.Popen(
                 ["bash", str(SESSION_START), "--run-background-build"],
-                env=env,
+                env=child_environ(env),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -1372,7 +1373,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
         slow_env["ATHENAEUM_TEST_SLOW_BUILD_SECONDS"] = "12"
         holder = subprocess.Popen(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=slow_env,
+            env=child_environ(slow_env),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -1382,7 +1383,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
             start = time.monotonic()
             result = subprocess.run(
                 ["bash", str(SESSION_START)],
-                env=env,
+                env=child_environ(env),
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -1413,7 +1414,7 @@ class TestSessionStartBudgetAndBackgroundBuild:
             turn_result = subprocess.run(
                 ["bash", str(USER_PROMPT)],
                 input=stdin_payload,
-                env=turn_env,
+                env=child_environ(turn_env),
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -1459,7 +1460,7 @@ class TestHookDegradationNotice:
 
         seed = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1478,7 +1479,7 @@ class TestHookDegradationNotice:
         first = subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=stdin_payload,
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -1493,7 +1494,7 @@ class TestHookDegradationNotice:
         second = subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=stdin_payload,
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -1544,7 +1545,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=dict(hook_env),
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1575,7 +1576,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1610,7 +1611,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1644,7 +1645,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1653,7 +1654,7 @@ class TestOpOptionalGate2193:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1682,7 +1683,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1691,7 +1692,7 @@ class TestOpOptionalGate2193:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1739,7 +1740,7 @@ class TestOpOptionalGate2193:
 
         foreground = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1750,7 +1751,7 @@ class TestOpOptionalGate2193:
         started = time.monotonic()
         result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=op_budget + margin_seconds + 30,
@@ -1848,7 +1849,7 @@ class TestOpOptionalGate2193:
 
         foreground = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1865,7 +1866,7 @@ class TestOpOptionalGate2193:
         started = time.monotonic()
         result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=(2 * op_budget) + margin_seconds + 30,
@@ -1959,7 +1960,7 @@ class TestOpOptionalGate2193:
 
         foreground = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -1968,7 +1969,7 @@ class TestOpOptionalGate2193:
 
         proc = subprocess.Popen(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -2069,7 +2070,7 @@ class TestOpOptionalGate2193:
 
         foreground = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2085,7 +2086,7 @@ class TestOpOptionalGate2193:
         started = time.monotonic()
         result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=(2 * injected_default) + margin_seconds + 30,
@@ -2136,7 +2137,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2171,7 +2172,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2219,7 +2220,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2259,7 +2260,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2300,7 +2301,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2309,7 +2310,7 @@ class TestOpOptionalGate2193:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2354,7 +2355,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2363,7 +2364,7 @@ class TestOpOptionalGate2193:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2411,7 +2412,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2420,7 +2421,7 @@ class TestOpOptionalGate2193:
 
         bg_result = subprocess.run(
             ["bash", str(SESSION_START), "--run-background-build"],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2458,7 +2459,7 @@ class TestOpOptionalGate2193:
 
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2482,7 +2483,7 @@ class TestUserPromptRecall:
         env.setdefault("ANTHROPIC_API_KEY", "sk-test-synthetic-not-a-real-key")
         subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -2505,7 +2506,7 @@ class TestUserPromptRecall:
         result = subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=stdin_payload,
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -2536,7 +2537,7 @@ class TestUserPromptRecall:
         result = subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=stdin_payload,
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -2555,7 +2556,7 @@ class TestUserPromptRecall:
         result = subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=stdin_payload,
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -2615,7 +2616,7 @@ class TestUserPromptRecall:
         result = subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=stdin_payload,
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -2972,7 +2973,7 @@ conn.close()
         result = subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=stdin_payload,
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -3107,7 +3108,7 @@ conn.close()
         return subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=payload,
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -3607,7 +3608,7 @@ conn.close()
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env=hook_env,
+                env=child_environ(hook_env),
                 text=True,
             )
             for _ in range(n)
@@ -4404,7 +4405,7 @@ class TestRetiredShellParityGaps:
     def _seed(self, hook_env: dict[str, str]) -> None:
         subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -4415,7 +4416,7 @@ class TestRetiredShellParityGaps:
         return subprocess.run(
             ["bash", str(USER_PROMPT)],
             input=json.dumps({"prompt": prompt, "session_id": f"test-{uuid.uuid4().hex}"}),
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -4571,7 +4572,7 @@ class TestPreCompactSave:
         }
         result = subprocess.run(
             ["bash", str(PRE_COMPACT)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=5,
@@ -4602,7 +4603,7 @@ class TestWikiContextInject:
         }
         result = subprocess.run(
             ["bash", str(WIKI_INJECT)],
-            env=env,
+            env=child_environ(env),
             cwd=str(tmp_path),
             capture_output=True,
             text=True,
@@ -4631,7 +4632,7 @@ class TestWikiContextInject:
 
         result = subprocess.run(
             ["bash", str(WIKI_INJECT)],
-            env=hook_env,
+            env=child_environ(hook_env),
             cwd=str(project_dir),
             capture_output=True,
             text=True,
@@ -4650,7 +4651,7 @@ class TestWikiContextInject:
         project_dir.mkdir(parents=True)
         result = subprocess.run(
             ["bash", str(WIKI_INJECT)],
-            env=hook_env,
+            env=child_environ(hook_env),
             cwd=str(project_dir),
             capture_output=True,
             text=True,
@@ -4671,7 +4672,7 @@ class TestWikiContextInject:
         project_dir.mkdir(parents=True)
         result = subprocess.run(
             ["bash", str(WIKI_INJECT)],
-            env=hook_env,
+            env=child_environ(hook_env),
             cwd=str(project_dir),
             capture_output=True,
             text=True,
@@ -4716,7 +4717,7 @@ class TestEmbeddedPython3919:
         env = {**hook_env, "ATHENAEUM_TEST_NO_AUTOFORK": "1"}
         result = subprocess.run(
             ["bash", str(HOOKS_DIR / "session-start-recall.sh")],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=60,
@@ -4730,7 +4731,7 @@ class TestEmbeddedPython3919:
         self._invalid_storage(hook_env)
         result = subprocess.run(
             ["bash", str(REBUILD_INDEX)],
-            env={**hook_env, "SEARCH_BACKEND": "fts5"},
+            env=child_environ({**hook_env, "SEARCH_BACKEND": "fts5"}),
             capture_output=True,
             text=True,
             timeout=60,
@@ -4757,7 +4758,7 @@ class TestRebuildIndex:
         require("vector_backend")
         result = subprocess.run(
             ["bash", str(REBUILD_INDEX)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -4785,7 +4786,7 @@ class TestRebuildIndex:
 
         result = subprocess.run(
             ["bash", str(REBUILD_INDEX)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -4808,7 +4809,7 @@ class TestRebuildIndex:
         }
         result = subprocess.run(
             ["bash", str(REBUILD_INDEX)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -4837,7 +4838,7 @@ class TestKillSwitchHooks:
         self._write_disabled(tmp_path, '{"scope": "all"}')
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=15,
@@ -4855,7 +4856,7 @@ class TestKillSwitchHooks:
         self._write_disabled(tmp_path, '{"scope": "compile"}')
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=30,
@@ -4873,7 +4874,7 @@ class TestKillSwitchHooks:
         env["ATHENAEUM_DISABLED"] = "1"
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=15,
@@ -4889,7 +4890,7 @@ class TestKillSwitchHooks:
         self._write_disabled(tmp_path, "")
         result = subprocess.run(
             ["bash", str(SESSION_START)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=15,
@@ -4907,7 +4908,7 @@ class TestKillSwitchHooks:
         )
         result = subprocess.run(
             ["bash", str(USER_PROMPT)],
-            env=hook_env,
+            env=child_environ(hook_env),
             input=stdin_payload,
             capture_output=True,
             text=True,
@@ -4923,7 +4924,7 @@ class TestKillSwitchHooks:
         self._write_disabled(tmp_path, '{"scope": "all"}')
         result = subprocess.run(
             ["bash", str(REBUILD_INDEX)],
-            env=hook_env,
+            env=child_environ(hook_env),
             capture_output=True,
             text=True,
             timeout=15,
@@ -4954,7 +4955,7 @@ class TestKillSwitchHooks:
         }
         return subprocess.run(
             ["bash", str(PRE_COMPACT)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=5,
@@ -5116,7 +5117,7 @@ class TestCredentialSources2205:
         for argv in ([str(SESSION_START)], [str(SESSION_START), "--run-background-build"]):
             result = subprocess.run(
                 ["bash", *argv],
-                env=env,
+                env=child_environ(env),
                 capture_output=True,
                 text=True,
                 timeout=60,

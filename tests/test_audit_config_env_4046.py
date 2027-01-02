@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.environ_support import child_environ
+
 _REPO = Path(__file__).resolve().parent.parent
 
 # A subprocess, because the config.env loader writes into ``os.environ``.
@@ -35,7 +37,7 @@ def _model_used(tmp_path: Path, *extra: str) -> str:
     wiki = tmp_path / "knowledge" / "wiki"
     wiki.mkdir(parents=True)
     (wiki / "a-page.md").write_text("---\nuid: aaaa0001\nname: A\ntype: person\n---\n\nA.\n")
-    env = {k: v for k, v in os.environ.items() if k != "ATHENAEUM_CLASSIFY_MODEL"}
+    env = child_environ({k: v for k, v in os.environ.items() if k != "ATHENAEUM_CLASSIFY_MODEL"})
     env.update(
         HOME=str(tmp_path / "home"),
         ATHENAEUM_CACHE_DIR=str(cache),
@@ -52,7 +54,7 @@ def _model_used(tmp_path: Path, *extra: str) -> str:
             "--mechanical-dry-run",
             *extra,
         ],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=120,

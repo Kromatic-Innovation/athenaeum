@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.environ_support import changed_names
+from tests.environ_support import changed_names, child_environ
 
 _REPO = Path(__file__).resolve().parent.parent
 SRC = str(_REPO / "src")
@@ -110,7 +110,7 @@ def _run_adapter(
         input=stdin_json,
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
         timeout=timeout,
     )
 
@@ -150,7 +150,7 @@ def _run_cli_context(
         input=stdin_json,
         capture_output=True,
         text=True,
-        env=dict(_BASE_ENV),
+        env=child_environ(_BASE_ENV),
         timeout=timeout,
     )
 
@@ -533,7 +533,7 @@ class TestConfigEnvLoading:
     ) -> None:
         """No ``config.env`` file at all must not raise or touch the env."""
         adapter, _context_mod = imported_adapter
-        before = dict(os.environ)
+        before = child_environ(os.environ)
         adapter._load_config_env(tmp_path)
         changed = changed_names(before, os.environ)
         assert changed == []

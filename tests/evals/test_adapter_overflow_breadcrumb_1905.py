@@ -109,6 +109,7 @@ import pytest
 
 from athenaeum.context import EXCERPT_HEADER, NEIGHBOUR_HEADER
 from athenaeum.recall_overflow import render_overflow_line
+from tests.environ_support import child_environ
 from tests.evals.corpus import build_corpus
 from tests.evals.rollout import (
     SESSION_START_HOOK,
@@ -175,7 +176,7 @@ def _hook_env(knowledge_root: Path, home: Path) -> dict[str, str]:
     ``tests.evals.rollout.build_breadcrumb_hook_env`` — the adapter side goes
     through that helper, so a bug in it must not be able to move both sides of
     the comparison in the same direction."""
-    return {
+    return child_environ({
         "HOME": str(home),
         "ATHENAEUM_CACHE_DIR": str(home / ".cache" / "athenaeum"),
         "PATH": os.environ.get("PATH", ""),
@@ -185,7 +186,7 @@ def _hook_env(knowledge_root: Path, home: Path) -> dict[str, str]:
         "PYTHON": sys.executable,
         "PYTHONPATH": str((_REPO_ROOT / "src").resolve()),
         "ATHENAEUM_CLI": str(home / "no-such-athenaeum-binary"),
-    }
+    })
 
 
 def _run_shell_hook(knowledge_root: Path, home: Path, query: str, session_id: str) -> str:
@@ -193,7 +194,7 @@ def _run_shell_hook(knowledge_root: Path, home: Path, query: str, session_id: st
     if not (home / ".cache" / "athenaeum" / "wiki-index.db").is_file():
         start = subprocess.run(
             ["bash", str(SESSION_START_HOOK)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=300,
@@ -203,7 +204,7 @@ def _run_shell_hook(knowledge_root: Path, home: Path, query: str, session_id: st
     result = subprocess.run(
         ["bash", str(SHELL_USER_PROMPT_HOOK)],
         input=json.dumps({"prompt": query, "session_id": session_id}),
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=60,

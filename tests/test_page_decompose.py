@@ -54,6 +54,7 @@ from athenaeum.page_decompose import (
 )
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import runlock
+from tests.environ_support import child_environ
 from tests.store_support import wiki_index
 
 if TYPE_CHECKING:
@@ -773,7 +774,7 @@ class TestNoLLM:
             capture_output=True,
             text=True,
             check=False,
-            env={
+            env=child_environ({
                 "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
                 "PATH": "/usr/bin:/bin",
                 "HOME": str(workspace.parent),
@@ -781,7 +782,7 @@ class TestNoLLM:
                 # pin ATHENAEUM_CACHE_DIR too, so nothing can fall through to
                 # the operator's real ~/.cache/athenaeum.
                 "ATHENAEUM_CACHE_DIR": str(workspace.parent / "cache"),
-            },
+            }),
         )
         assert proc.returncode == 0, proc.stderr
         result = json.loads(proc.stdout.strip().splitlines()[-1])

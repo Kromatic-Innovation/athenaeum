@@ -29,6 +29,7 @@ from athenaeum import trust_policy as tp
 from athenaeum.cli import main as athenaeum_main
 from athenaeum.corrections import correction_ref, process_batch_file
 from athenaeum.trust_policy_conformance import TrustPolicyConformanceTests
+from tests.environ_support import child_environ
 from tests.reader_support import reader_over
 from tests.store_support import wiki_index
 from tests.test_corrections_trust_policy import (
@@ -409,9 +410,12 @@ Lines that could not be read, not counted: 2
 
 
 def _summary(*args: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONPATH": str(EXAMPLE), "PYTHONDONTWRITEBYTECODE": "1"}
+    env = child_environ({**os.environ, "PYTHONPATH": str(EXAMPLE), "PYTHONDONTWRITEBYTECODE": "1"})
     return subprocess.run(
-        [sys.executable, "-m", "field_stewards", *args], capture_output=True, text=True, env=env
+        [sys.executable, "-m", "field_stewards", *args],
+        capture_output=True,
+        text=True,
+        env=child_environ(env),
     )
 
 
@@ -631,10 +635,14 @@ def test_the_wheel_installs_and_declares_the_policy(tmp_path: Path) -> None:
     pytest.importorskip("build", reason="`build` not installed; `pip install athenaeum[dev]`")
     source = tmp_path / "source"
     shutil.copytree(EXAMPLE, source, ignore=shutil.ignore_patterns("__pycache__"))
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "PIP_"))}
+    env = child_environ(
+        {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "PIP_"))}
+    )
 
     def run(*command: str) -> str:
-        done = subprocess.run(command, capture_output=True, text=True, env=env, cwd=tmp_path)
+        done = subprocess.run(
+            command, capture_output=True, text=True, env=child_environ(env), cwd=tmp_path
+        )
         assert done.returncode == 0, f"{command}\n{done.stdout}\n{done.stderr}"
         return done.stdout
 

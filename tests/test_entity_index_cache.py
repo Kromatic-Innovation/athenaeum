@@ -38,6 +38,7 @@ from athenaeum import entity_index_cache as eic
 from athenaeum import identity_resolution, pii, recall_service
 from athenaeum.models import EntityIndex
 from athenaeum.storage import content_reader_for, loading
+from tests.environ_support import child_environ
 from tests.store_support import wiki_index
 
 if TYPE_CHECKING:
@@ -309,13 +310,13 @@ class TestCacheRobustness:
             "    ix = eic.load_entity_index(store, Path(sys.argv[2]), reader=reader)\n"
             "print(json.dumps(sorted((k, str(v)) for k, v in ix._by_uid.items())))\n"
         )
-        env = dict(os.environ, PYTHONPATH=src)
+        env = child_environ(os.environ, PYTHONPATH=src)
         procs = [
             subprocess.Popen(
                 [sys.executable, "-c", script, str(wiki), str(cache_dir)],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env=env,
+                env=child_environ(env),
                 text=True,
             )
             for _ in range(4)

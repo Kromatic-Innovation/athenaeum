@@ -15,6 +15,7 @@ import pytest
 
 from athenaeum._cli_shared import NO_STORE_NEEDED, REFUSES_ITSELF
 from athenaeum.cli import build_parser, main
+from tests.environ_support import child_environ
 
 
 def _value(action: argparse.Action) -> list[str]:
@@ -146,11 +147,11 @@ def test_a_missing_default_store_is_refused_too(
 ) -> None:
     run = subprocess.run(
         [sys.executable, "-m", "athenaeum", *name.split()],
-        env={
+        env=child_environ({
             **os.environ,
             "HOME": str(tmp_path),
             "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
-        },
+        }),
         capture_output=True,
         text=True,
     )

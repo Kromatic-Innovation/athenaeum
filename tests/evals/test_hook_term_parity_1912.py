@@ -52,6 +52,7 @@ import pytest
 
 from athenaeum.context import _FALLBACK_STOPWORDS, _extract_terms, _resolve_stopwords
 from athenaeum.search import STOPWORDS
+from tests.environ_support import child_environ
 from tests.evals.corpus import build_corpus
 from tests.evals.rollout import build_breadcrumb_hook_env
 
@@ -295,7 +296,7 @@ def _run_adapter_with_spy(
         "ANTHROPIC_API_KEY=placeholder-value-for-the-athenaeum-1912-guard\n",
         encoding="utf-8",
     )
-    spawn_env = dict(env)
+    spawn_env = child_environ(env)
     spawn_env["PYTHONPATH"] = os.pathsep.join(
         [str(_spy_dir(tmp_path)), spawn_env.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
@@ -305,7 +306,7 @@ def _run_adapter_with_spy(
         input=json.dumps(
             {"prompt": "what is the firm's PTO allowance?", "session_id": "spy-session"}
         ),
-        env=spawn_env,
+        env=child_environ(spawn_env),
         capture_output=True,
         text=True,
         timeout=120,

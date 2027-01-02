@@ -28,7 +28,7 @@ from athenaeum.spend_settings import (
 )
 from athenaeum.status import format_status, status
 from athenaeum.storage import load_config
-from tests.environ_support import changed_names
+from tests.environ_support import changed_names, child_environ
 
 _ENV = ("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "ATHENAEUM_SPEND_MAX_USD_PER_DAY")
 
@@ -533,7 +533,7 @@ class TestHintFollowsTheSource:
         from athenaeum import drain
 
         monkeypatch.delenv(_RUN_ENV, raising=False)
-        before = dict(os.environ)
+        before = child_environ(os.environ)
         seen: list[tuple[object, object]] = []
         backlog = iter([5, 5, 0, 0])
 

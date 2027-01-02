@@ -55,6 +55,7 @@ from athenaeum._cmd_serve import (
     _normalized_bind_host,
 )
 from athenaeum.cli import main
+from tests.environ_support import child_environ
 
 #: Loopback bind addresses the guard must ACCEPT. Four shapes, each for its
 #: own reason: the canonical IPv4 loopback; a second IPv4 loopback address
@@ -606,7 +607,7 @@ class TestHttpTransportServesMcp:
         from fastmcp import Client
 
         port = _free_port()
-        env = dict(os.environ)
+        env = child_environ(os.environ)
         env.pop("KNOWLEDGE_RAW_PATH", None)
         env.pop("KNOWLEDGE_WIKI_PATH", None)
         env["ATHENAEUM_CACHE_DIR"] = str(tmp_path / "cache")
@@ -627,7 +628,7 @@ class TestHttpTransportServesMcp:
                 "--port",
                 str(port),
             ],
-            env=env,
+            env=child_environ(env),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
