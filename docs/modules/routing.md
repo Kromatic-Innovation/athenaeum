@@ -154,10 +154,32 @@ storage:
   `wiki/` instead. A note that waits for the vault is tried again by itself; one that is itself
   at fault is tried three times and then left until you change it. `athenaeum doctor` counts
   both.
-- **Connect the disk of a vault before a run.** When the folder of a vault outside the
-  knowledge folder is missing and can be made, it is made, and new pages are written into it.
-  Pages on the disk are not seen meanwhile, so a note with the `uid` of one and another type
-  can start a page in `wiki/`.
+- **A vault on a disk that is not connected is not made anew.** athenaeum remembers, in its cache
+  on this computer, that a location named in the settings held something. While its folder is then
+  missing, or empty as an unmounted disk leaves it, nothing is written there, by no command: no page,
+  contact record, withheld value or key. The notes that need it stay in `raw/`, the others are
+  compiled, and the log and `athenaeum doctor` (`private_locations`) name the location. Without that
+  memory, as after the cache was cleared, the git history of the folder, recorded decisions, undo
+  copies, folded contact records or a pointer on a page tell the same. A location that never held
+  anything is made with its first file.
+  On a second computer, where git or your sync tool leaves the private folder out, the pages have
+  such pointers and this computer does not have the private folder. Nothing is written there then
+  either, because a second key would be worse than a note that waits. Copy the folder here, compile on the computer that has it, or start with an empty one
+  (`forget-location`, below).
+- **A note about a page on the missing disk waits**, whatever type it gives. Each run notes which
+  pages a rule in `storage.routes` or a privacy rule keeps in a location, in the cache of this
+  computer and as hashes of their `uid`s. Without that list, as after the cache was cleared or on
+  another computer, each note with a `uid` that no page here has waits while the location is known to
+  have held something. A note without a `uid` is placed by the type the model reads in it, as when the
+  disk is there.
+- **After you emptied or moved a location on purpose** run
+  `athenaeum storage forget-location <name>`, which says what it found, and again with `--apply`. It
+  removes no file; the location counts as new, and a new key is made if the store's key was in it. It
+  is not needed when you deleted the files and left the folder.
+- **When you choose another location or folder in the settings, move the files yourself.** As long as
+  the store's key, or the files of the location, are still in the old folder, nothing is written to
+  the new one and no second key is made. The log and `athenaeum doctor` say where the files are and
+  give the command that moves them.
 - **The type a note gives counts, for all of the note.** The model reads a note without a
   `uid` and chooses the type of each page. When the note's frontmatter has a `type:` that is
   kept in the vault, only a new page of that type is made of the note, and it goes to the vault.

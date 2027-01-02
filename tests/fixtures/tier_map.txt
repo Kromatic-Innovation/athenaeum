@@ -462,6 +462,7 @@ storage.off_corpus_route 3 storage
 storage.paths 0 foundation
 storage.place 3 storage
 storage.placement 3 storage
+storage.presence 3 storage
 storage.raw_hold 3 storage
 storage.registry 3 storage
 storage.restore_value 3 storage

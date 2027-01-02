@@ -658,6 +658,8 @@ def _view_write(
             access.facade._note_page_write(
                 *_privacy_object(access.rel, access.layout, _intake_of(access))
             )
+        if access.facade is not None and access.location is not None:
+            access.facade._note_location_used(access.location)
 
     if op == "put":
         if not erasure:

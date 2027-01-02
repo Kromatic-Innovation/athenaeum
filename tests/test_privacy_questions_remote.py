@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,9 @@ def told(
     """
     upsert = {"company": {"sections": ["Notes"], "union_keys": ["door_line", "side_line"]}}
     config = {**MAPPED, "librarian": {"structured_upsert": upsert}} if where == "field" else MAPPED
+    # Both stores have the same path: what is known of the first is not about the second.
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    shutil.rmtree(tmp_path / "cache", ignore_errors=True)
     root = seed(tmp_path / "home" / "store", config)
     uid, name = (UID, "Moss") if where == "field" else (COMPANY_UID, "Larkspur Press")
     held_on = root / "wiki" / (f"{UID}-moss.md" if where == "field" else COMPANY_PAGE)

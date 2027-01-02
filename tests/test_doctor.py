@@ -241,6 +241,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "index_rebuild",
         "last_compile",
         "ingest_set_aside",
+        "private_locations",
         "held_notes",
         "batch_request_errors",
         "queue_files",

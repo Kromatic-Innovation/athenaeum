@@ -100,11 +100,15 @@ from athenaeum.storage.backends.files import (
 from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.config_file import note_settings, require_usable_config_file
+from athenaeum.storage.presence import remember_locations, why_away
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
+    EXCLUDED,
     Discard,
+    PrivateStoreAway,
     Ref,
     StorageAdapter,
+    StorageConfigError,
     available_adapters,
     configured_routes,
     corpus_policy_for_class,
@@ -754,6 +758,8 @@ _SERIAL = itertools.count()
 
 #: Every live facade, so :func:`place_file` can find the one that owns a path.
 #: Weak: a facade the caller dropped stops owning anything.
+#: The operations that can make a folder that is not there.
+_MAKES_FILES = frozenset({"put", "append", "move", "answer"})
 _OPEN_FACADES: weakref.WeakSet[StorageFacade] = weakref.WeakSet()
 
 
@@ -2706,6 +2712,7 @@ class StorageFacade:
         #: and whether it has tried yet: on its first write (athenaeum#3646).
         self._created_marker: Path | None = None
         self._marker_tried = False
+        self._locations_noted: set[str] = set()
         self._tokens = sorted(
             (
                 (root, loc.name)
@@ -2981,6 +2988,13 @@ class StorageFacade:
             for name, decision in decisions:
                 if not decision.allowed:
                     raise AccessDenied(op, name, decision.reason)
+        if op in _MAKES_FILES:
+            for name in allowed:
+                away = why_away(
+                    self._knowledge_root, self._config, name, cache_dir=self._cache_dir
+                )
+                if away is not None:
+                    raise PrivateStoreAway(str(away))
         if allowed and op in WRITE_OPERATIONS and not self._marker_tried:
             # Opened for writing: the store marks its root on its first allowed write
             # (operator ruling on athenaeum#3646), so a read-only use writes nothing. The
@@ -2999,6 +3013,19 @@ class StorageFacade:
             return
         if namespace == "pages" or not self.has_history(DEFAULT_ADAPTER_NAME):
             note_settings(self._knowledge_root)
+
+    def _note_location_used(self, location: str) -> None:
+        """After something was written to *location*: a private one that goes away is then
+        known to have held something, also when no run has seen it (athenaeum#4580)."""
+        if location in self._locations_noted:
+            return
+        self._locations_noted.add(location)
+        if location in (DEFAULT_ADAPTER_NAME, EXCLUDED.name):
+            return
+        try:
+            remember_locations(self._knowledge_root, self._config, cache_dir=self._cache_dir)
+        except (OSError, ValueError, local.LocalRefusal, StorageConfigError) as exc:
+            _log.warning("that %r was used is not noted: %s", location, type(exc).__name__)
 
     def _require_usable_settings(self) -> None:
         """Refuse a write while the store's ``athenaeum.yaml`` cannot be used, and in a
@@ -3245,6 +3272,8 @@ class StorageFacade:
                 for location, key in targets
             }
         self._note_page_write(ref.namespace, ref.name)
+        for location in written:
+            self._note_location_used(location)
         if ref.namespace == "raw" and op == "put":
             for location, _ in targets:  # each location is recorded with its own bytes
                 self._mark_adopted(ref, [location], stamped.get(location, data))
@@ -4608,6 +4637,7 @@ class StorageFacade:
         for step in steps:
             if step.kind == "put" and step.label() not in skipped:
                 self._note_page_write(step.key.namespace, step.key.name)
+                self._note_location_used(step.location)
 
     def _screen_staged(self, caller: RequestContext, location: str, key: Key, data: bytes) -> bytes:
         """Screen (and, for raw, stamp) a transaction ``put`` as it is staged.
