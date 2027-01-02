@@ -145,6 +145,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A note once found to belong to a private page stays hidden from callers who may not read that page,
   also when a later try fails for another reason or the list of such notes is damaged
   (athenaeum#4526).
+- The row `raw_values_in_history` of `athenaeum doctor` said `ok` for a raw folder that is a git
+  submodule, or a link that leads into one, though nobody had looked at the files. It now warns and
+  names each. A link that leaves the repository and comes back is followed as the system follows it,
+  also where it has `..` after another link (athenaeum#4600).
 - The first `recall` after a server start no longer reads every raw file: what the privacy rules need
   of each is kept with the search index (athenaeum#4526).
 - `athenaeum doctor` names the memory files that a privacy rule picks because their frontmatter

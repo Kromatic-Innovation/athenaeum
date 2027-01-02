@@ -3737,6 +3737,7 @@ def check_raw_values_in_history(
     from athenaeum.raw_screening import (
         FILTERED_CLASS,
         LOOP_CLASS,
+        MODULE_CLASS,
         PARENT_GIT_CLASS,
         PRIVATE_TYPE_CLASS,
         REFUSED_CLASS,
@@ -3775,6 +3776,7 @@ def check_raw_values_in_history(
     filtered: list[str] = []
     typed: list[str] = []
     loops: list[str] = []
+    modules: list[str] = []
     blocks: list[str] = []
     for shown, classes in found:
         refused = refused or REFUSED_CLASS in classes
@@ -3784,6 +3786,8 @@ def check_raw_values_in_history(
             filtered.append(shown)
         elif classes == [LOOP_CLASS]:
             loops.append(shown)
+        elif classes == [MODULE_CLASS]:
+            modules.append(shown)
         elif classes == [REFUSED_CLASS, UNLISTED_CLASS]:
             closed.append(shown)
         elif classes == [UNLISTED_CLASS]:
@@ -3824,6 +3828,15 @@ def check_raw_values_in_history(
     if loops:
         problems.append(f"{len(loops)} committed link(s) lead back to themselves: {_some(loops)}")
         fixes.append("replace a link that leads back to itself with the folder it was for")
+    if modules:
+        problems.append(
+            f"{len(modules)} raw folder(s) or link(s) are a submodule or lead into one, and what "
+            f"it holds was not read: {_some(modules)}"
+        )
+        fixes.append(
+            "a submodule is a repository of its own, which doctor does not read: look at its "
+            "history there, or keep the notes in the knowledge folder itself"
+        )
     if unlisted:
         problems.append(
             f"git could not list what is committed under: {', '.join(unlisted)} "
