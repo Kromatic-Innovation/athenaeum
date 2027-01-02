@@ -2142,10 +2142,17 @@ class Repository:
         raw = _git_out(self.root, *args)
         return sorted(p.decode(errors="replace") for p in raw.split(b"\0") if p)
 
-    def committed_files(self, prefix: str = "", *, links: set[str] | None = None) -> list[str]:
+    def committed_files(
+        self,
+        prefix: str = "",
+        *,
+        links: set[str] | None = None,
+        modules: set[str] | None = None,
+    ) -> list[str]:
         """Sorted paths of the files ``HEAD`` holds, under *prefix* when given; empty when
         there is no commit yet. Authorized as :meth:`tracked_paths` is. Those that are
-        symbolic links are put in *links* as well.
+        symbolic links are put in *links* as well. A submodule is no file: of its content
+        ``HEAD`` holds a commit id alone. Its path is put in *modules*.
 
         Read from ``HEAD``, not from the index, so an empty answer means nothing is
         committed: a commit, a folder or a branch git cannot read is a
@@ -2172,6 +2179,8 @@ class Repository:
         entries = [entry.partition(b"\t") for entry in raw.split(b"\0") if entry]
         if links is not None:
             links.update(os.fsdecode(name) for meta, _, name in entries if meta[:6] == b"120000")
+        if modules is not None:
+            modules.update(os.fsdecode(name) for meta, _, name in entries if meta[:6] == b"160000")
         return sorted(os.fsdecode(name) for meta, _, name in entries if meta.split()[1] == b"blob")
 
     def committed_link_targets(self) -> dict[str, str]:
