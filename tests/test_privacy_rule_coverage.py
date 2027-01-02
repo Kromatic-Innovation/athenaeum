@@ -26,7 +26,7 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.pii_attribution import build_attribution_context, recorded_value_key
 from athenaeum.privacy_decide import deciding
-from athenaeum.privacy_rules import active_rules, deprecation_notices
+from athenaeum.privacy_rules import active_rules, deprecation_notices, own_rules
 from athenaeum.privacy_settle import settle_fields
 from athenaeum.queue_scrub import withhold_in_lists
 from athenaeum.storage.clears import BY_OPERATOR, OUTCOME_CLEAR, Clear, append_clears, rule_revision
@@ -377,6 +377,60 @@ def test_a_run_withholds_what_the_lists_hold_before_it_commits(
     settled = text_of(root, MERGES)
     compile_store(root, two_page_model(), monkeypatch)
     assert text_of(root, MERGES) == settled
+
+
+def test_lists_whose_values_cannot_be_withheld_stay_out_of_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum import queue_privacy
+
+    def away(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("the disk is away")
+
+    root = _store(tmp_path, RULE)
+    (root / "wiki" / QUESTIONS).write_text(QUESTION, encoding="utf-8")
+    with opened(root) as store:
+        _propose(root, store, DRAFT, f"Both say {PRIVATE_EMAIL}.")
+    note(root, 0, "Larkspur Press moved.\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(queue_privacy, "settle_text", away)
+        compile_store(root, two_page_model(), patch)
+    assert "could not be withheld" in caplog.text
+    assert PRIVATE_EMAIL in text_of(root, QUESTIONS)
+    assert _git(root, "rev-list", "--count", "HEAD").strip() != "1"
+    assert PRIVATE_EMAIL not in _history(root) and PHONE not in _history(root)
+    compile_store(root, two_page_model(), monkeypatch)
+    assert QUESTIONS in _git(root, "ls-files", "wiki") and MERGES in _git(root, "ls-files", "wiki")
+    assert PRIVATE_EMAIL not in _history(root) and PHONE not in _history(root)
+
+
+@pytest.mark.parametrize("unread", [False, True], ids=["other lines", "not readable"])
+def test_every_line_of_a_proposal_goes_through_the_rules(tmp_path: Path, unread: bool) -> None:
+    root = _store(tmp_path, RULE)
+    with opened(root) as store:
+        _propose(root, store, "The draft.\n", "The same person.")
+        path = root / "wiki" / MERGES
+        text = path.read_text(encoding="utf-8").rstrip("\n") + "\n"
+        text += f"**Decision**: ask {PRIVATE_EMAIL}\n**Retired**: 2026-12-01T10:00:00Z ({PHONE})\n"
+        path.write_text(text.replace("- [ ]", "-", 1) if unread else text, encoding="utf-8")
+        assert withhold_in_lists(store, load_config(root)) == {MERGES: 1}
+    now = text_of(root, MERGES)
+    assert PRIVATE_EMAIL not in now and PHONE not in now
+    assert "**Retired**: 2026-12-01T10:00:00Z (" in now
+
+
+def test_a_rule_in_a_file_of_its_own_counts(tmp_path: Path) -> None:
+    config = {key: value for key, value in RULE.items() if key != "privacy"}
+    root = _store(tmp_path, config)
+    assert not own_rules(load_config(root))
+    (rule,) = RULE["privacy"]["rules"]
+    (root / "privacy-rules").mkdir()
+    (root / "privacy-rules" / "contact-details.yaml").write_text(yaml.safe_dump(rule), "utf-8")
+    assert own_rules(load_config(root))
+    note(root, 0, f"Ada Quill can be reached at {PRIVATE_EMAIL} today.\n")
+    with opened(root) as store:
+        _commit_everything(store)
+    assert _git(root, "ls-files", "raw") == "" and PRIVATE_EMAIL not in _history(root)
 
 
 def test_a_question_can_still_be_answered(tmp_path: Path) -> None:

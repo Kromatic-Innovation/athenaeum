@@ -740,7 +740,8 @@ the pointer. The draft keeps the fields that [belong on every page](#frontmatter
 and the contact fields. When the private place cannot be written, the merge is not proposed in
 that run. At the start of each run, before its first commit, athenaeum also withholds what it
 finds in the questions, the proposals and their archives from before. It leaves an answer you
-typed. In any other store the list of merges keeps the values.
+typed. When it cannot do that, because the private place cannot be written for example, these
+files stay out of the commits of that run, and the log says so. In any other store the list of merges keeps the values.
 
 `athenaeum decisions list --include-sensitive`, `athenaeum drops list --include-sensitive`
 and the `include_sensitive` option of `list_pending_decisions` show the values on the

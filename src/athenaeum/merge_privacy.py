@@ -40,7 +40,7 @@ from athenaeum.pending_merges import (
 )
 from athenaeum.privacy_decide import Standing, UndecidedText, flagged_fields, with_field
 from athenaeum.privacy_rules import own_rules
-from athenaeum.queue_privacy import QueuePrivacy, flagged
+from athenaeum.queue_privacy import NO_PAGE, QueuePrivacy, flagged
 
 __all__ = ["MERGE_FILES", "merge_texts", "withhold_in_merges"]
 
@@ -53,8 +53,12 @@ MERGE_FILES = ("_pending_merges.md", "_pending_merges_archive.md")
 _NOT_NOW = (*storage.READ_ERRORS, storage.ConflictError, UndecidedText)
 
 
-#: The engine's own lines of a proposal. Every other one is text, but for the draft.
-_OWN_LINE = re.compile(r"\*\*(?!(?:Rationale|Display name|Note)\*\*)[^*]+\*\*:")
+#: The engine's own lines of a proposal: fixed words, times, digests and numbers. Every other
+#: one is text, but for the draft.
+_OWN_LINE = re.compile(
+    r"\*\*(?:Write kind|Embedder|Undone before|Sources|Confidence|Draft|Auto-applied"
+    r"|Answered at|Source digest)\*\*:"
+)
 _FENCE = re.compile(r"(`{3,})\w*$")
 
 
@@ -147,10 +151,14 @@ class _MergeStep:
         )
 
     def block(self, block: str) -> str:
-        """A proposal of the list with its values withheld. Its id stays."""
-        before = parse_merge_block(block)
-        if before is None or not flagged(block, self.config):
+        """A proposal of the list with its values withheld. Its id stays.
+
+        One that cannot be read as a proposal is text as a whole."""
+        if not flagged(block, self.config):
             return block
+        before = parse_merge_block(block)
+        if before is None:
+            return self.text(block, NO_PAGE, None, [])
         page, page_type = self.of_pages(before.draft_merged_body, before.sources)
         pages = [page, *_uids(before.sources)]
         draft_now = self.draft(before.draft_merged_body, before.sources)

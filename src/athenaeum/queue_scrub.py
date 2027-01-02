@@ -49,7 +49,7 @@ from athenaeum.queue_privacy import (
 )
 from athenaeum.sidecar_blocks import GENERIC_FENCE_OPEN_RE, scan_fence_state
 
-__all__ = ["QueueScrub", "queue_path", "scrub_queue", "withhold_in_lists"]
+__all__ = ["QUESTION_FILES", "QueueScrub", "queue_path", "scrub_queue", "withhold_in_lists"]
 
 QUESTION_FILES = ("_pending_questions.md", "_pending_questions_archive.md")
 #: Files with a JSON object on each line.

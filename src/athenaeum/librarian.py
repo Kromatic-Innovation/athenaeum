@@ -231,6 +231,7 @@ from athenaeum.merge import (
     RunDeadlineExceeded,
     merge_clusters_to_wiki,
 )
+from athenaeum.merge_privacy import MERGE_FILES
 from athenaeum.models import (
     ACCESS_LEVELS,
     AutoMemoryFile,
@@ -278,7 +279,7 @@ from athenaeum.provider import (
     resolve_provider,
 )
 from athenaeum.provider_gate import store_allowed_providers
-from athenaeum.queue_scrub import withhold_in_lists
+from athenaeum.queue_scrub import QUESTION_FILES, withhold_in_lists
 from athenaeum.recall_settings import (
     resolve_person_registry_root,
     resolve_search_backend,
@@ -4302,13 +4303,17 @@ def _keep_values_out_of_commits(ctx: RunContext) -> None:
     (athenaeum#4561): withhold what is in the lists of questions and merges, and say which
     raw notes stay out. Nothing for any other store.
 
-    Values that cannot be put away now stay where they are, and the next run tries again.
+    Values that cannot be put away now stay where they are, the lists stay out of the commits
+    of this run, and the next run tries again.
     """
     if not own_rules(ctx.config):
         return
     from athenaeum.store_decisions import open_store_scope
 
     store = run_knowledge_store(ctx)
+    wiki = _storage.side_view(store, "wiki").root
+    for place in (ctx.knowledge_root, wiki):
+        _storage.hold_also(place, ())  # what an earlier run in this process held
     try:
         with open_store_scope(ctx.knowledge_root, ctx.config):
             changed = withhold_in_lists(store, ctx.config)
@@ -4318,9 +4323,13 @@ def _keep_values_out_of_commits(ctx: RunContext) -> None:
         raise
     except (*_storage.READ_ERRORS, privacy_decide.UndecidedText) as exc:
         log.warning(
-            "privacy: values in the lists of questions and merges could not be withheld (%s)",
+            "privacy: values in the lists of questions and merges could not be withheld (%s). "
+            "The lists stay out of the commits of this run, and the next run tries again",
             type(exc).__name__,
         )
+        lists = (*QUESTION_FILES, *MERGE_FILES)
+        _storage.hold_also(ctx.knowledge_root, [f"wiki/{name}" for name in lists])
+        _storage.hold_also(wiki, lists)  # a wiki that is a repository of its own
     raw_screening.note_rule_holds(ctx.config, store)
 
 
