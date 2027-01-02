@@ -2593,7 +2593,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="storage.local kind unused_records (athenaeum#4516): when `athenaeum "
         "privacy prune` first found each private record with nothing pointing to it, and the "
-        "private folders that held files; record ids, times and folder paths, no value",
+        "private folders that held files; record ids, times and folder names, no value",
         face="local",
         kind="unused_records",
         anchor="cache",

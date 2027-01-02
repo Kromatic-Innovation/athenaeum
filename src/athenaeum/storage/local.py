@@ -779,7 +779,7 @@ register_kind("status_corpus", private=True, relpath="status-corpus-{key}.json",
 # digest of each file name there or missing, with times (athenaeum#4412). No file name.
 register_kind("place_counts", private=True, relpath="place-counts-{key}.json", apis=("state",))
 # When each private record was first found with nothing pointing to it (athenaeum#4516),
-# one file per knowledge root: record ids, times and folder paths. No value.
+# one file per knowledge root: record ids, times and folder names. No value.
 register_kind(
     "unused_records", private=True, relpath="unused-records-{key}.json", apis=("state",)
 )
