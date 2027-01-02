@@ -3119,6 +3119,50 @@ def check_pages_kept_elsewhere(config: dict, wiki: Path) -> CheckResult:
     )
 
 
+def check_memory_pages_of_picked_files(
+    store: StorageFacade, config: dict
+) -> CheckResult:
+    """WARN about memory pages with text of a file a page rule picks, such as those compiled
+    before the rule, and about those of which that cannot be told (athenaeum#4524)."""
+    from athenaeum.config_core import UnusableConfig
+    from athenaeum.memory_passes import memory_pages_with_picked_files
+    from athenaeum.privacy_rules import page_rules
+    from athenaeum.storage import StorageConfigError
+
+    name = "memory_pages_of_picked_files"
+    if isinstance(config, UnusableConfig):  # the defaults have no rules
+        return CheckResult(
+            name, "skip", "the settings cannot be used, so nothing is known about such pages"
+        )
+    try:
+        page_rules(config)
+        found = memory_pages_with_picked_files(store, config)
+    except StorageConfigError as exc:
+        return CheckResult(name, "skip", f"storage config invalid: {exc}")
+    except (OSError, local.LocalRefusal, BackendKeyError) as exc:
+        return CheckResult(name, "skip", f"could not be measured: {type(exc).__name__}")
+    parts = []
+    if found.listed:
+        parts.append(
+            f"{len(found.listed)} memory page(s) have a file that a privacy rule picks among "
+            f"their sources: {_named(found.listed)}"
+        )
+    if found.unknown:
+        parts.append(
+            f"{len(found.unknown)} memory page(s) have a source that is gone or was changed, so "
+            f"it cannot be told whether a rule picks it: {_named(found.unknown)}"
+        )
+    if not parts:
+        return CheckResult(name, "ok", "no memory page has a file that a page rule picks")
+    return CheckResult(
+        name,
+        "warn",
+        "; ".join(parts),
+        fix="they are not moved or deleted by themselves; see "
+        f"{docs_url('guides/privacy-rules.md#memory-files')}",
+    )
+
+
 def check_drop_rows(store: StorageFacade, config: dict) -> CheckResult:
     """WARN about rows of the drop ledger that name or quote a note a rule keeps, or may keep,
     in a private place. Counts only."""
@@ -4743,6 +4787,10 @@ def run_checks(
         _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         check_pages_kept_elsewhere(config, knowledge_dir / "wiki"),
+        _refusable(
+            "memory_pages_of_picked_files",
+            lambda: check_memory_pages_of_picked_files(store, config),
+        ),
         _refusable("drop_ledger_private_notes", lambda: check_drop_rows(store, config)),
         long("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         long(

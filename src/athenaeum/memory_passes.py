@@ -18,7 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,10 +37,15 @@ from athenaeum.config_core import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.delta import _relpath_for, compute_affected_clusters, splice_cluster_report
 from athenaeum.intake import memory_is_picked
 from athenaeum.merge import (
+    AUTO_WIKI_PREFIX,
+    _is_filled,
+    _page_sections,
+    _split_at_stand_ins,
     derive_topic_slug,
     merge_clusters_to_wiki,
     read_cluster_rows,
     resolve_member_path,
+    synthesize_body,
 )
 from athenaeum.models import AutoMemoryFile, TokenUsage, parse_frontmatter
 from athenaeum.owner_memory_bridge import bridge_owner_memories
@@ -56,6 +61,7 @@ from athenaeum.run_settings import (
 from athenaeum.storage import load_config, load_entity_index, resolve_locator_surfaces, root_arg
 from athenaeum.storage import local as _storage_local
 from athenaeum.stricter_note import label_rule, note_fits_unlabelled
+from athenaeum.transcript_verify import default_projects_root
 
 log = logging.getLogger(__name__)
 
@@ -197,6 +203,161 @@ def forget_picked_memories(
         _write_cluster_report_and_prune(
             splice_cluster_report(kept, set(), []), output_path, store, config
         )
+
+
+@dataclass
+class PickedPages:
+    """The memory pages in ``wiki/`` with text of a file a page rule picks (``listed``), and
+    those of which nobody can tell (``unknown``), as paths below the knowledge folder."""
+
+    listed: list[str] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _MemoryText:
+    """One text of a memory file: as it is in ``raw/``, or a copy kept for undo."""
+
+    name: str  # the name a page keeps as an alias
+    paragraphs: frozenset[str]  # as a page's section has them
+    sources: frozenset[tuple[str, str]]  # (session, turn) as a page cites them
+    picked: bool
+
+
+def _source_key(entry: Any) -> tuple[str, str]:
+    if not isinstance(entry, dict):
+        return str(entry), ""
+    turn = entry.get("turn")
+    return str(entry.get("session", "")), "" if turn is None else str(turn)
+
+
+def _memory_text(ref: str, data: bytes, rules: Any) -> _MemoryText:
+    scope, _, filename = ref.partition("/")
+    text = data.decode("utf-8", "replace")
+    meta, body = parse_frontmatter(text)
+    meta = meta if isinstance(meta, dict) else {}
+    said = _page_sections(synthesize_body([(scope, filename, body)]))
+    cited = meta.get("sources")
+    if not (isinstance(cited, list) and cited):
+        cited = [{"session": meta.get("originSessionId"), "turn": meta.get("originTurn")}]
+    return _MemoryText(
+        name=str(meta.get("name") or Path(filename).stem).strip(),
+        paragraphs=frozenset(p for paragraphs in said.values() for p in paragraphs),
+        sources=frozenset(_source_key(c) for c in cited),
+        picked=bool(_storage.raw_file_rules(rules, filename, text)),
+    )
+
+
+def _says(paragraphs: list[str], text: _MemoryText) -> bool:
+    """Whether every paragraph of a page's section is in *text*. One that a privacy rule took
+    a value out of is, when a paragraph of *text* is the same with a value in that place."""
+    for paragraph in paragraphs:
+        if paragraph in text.paragraphs:
+            continue
+        pieces = _split_at_stand_ins(paragraph)
+        if len(pieces) < 2 or not any(_is_filled(pieces, own) for own in text.paragraphs):
+            return False
+    return True
+
+
+def memory_pages_with_picked_files(
+    store: _storage.StorageFacade, config: dict[str, Any] | None
+) -> PickedPages:
+    """The ``wiki/auto-*.md`` pages with a file a page rule picks among their sources
+    (athenaeum#4524), such as those compiled before the rule. Writes nothing, and reads no
+    file without a page rule.
+
+    A page names its sources in its ``## From`` headings. A source is judged by the file in
+    ``raw/`` and by the copies kept for undo: picked when any of them is. It is not picked
+    only when one of them also says all the page has from it. Otherwise, as for a file that
+    is gone or was changed, nobody can tell."""
+    rules = _storage.label_rules(config)
+    found = PickedPages()
+    if not rules:
+        return found
+    knowledge_root = root_arg(store, "knowledge_root")
+    pages = _storage.dir_view(knowledge_root / "wiki").files
+    names = [
+        each.key.name
+        for each in pages.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
+    ]
+    if not names:
+        return found
+
+    files: dict[str, list[_MemoryText]] = {}  # by "<scope>/<file>"
+    unread: set[str] = set()
+    copies: dict[str, list[_MemoryText]] = {}
+    for root in resolve_extra_intake_roots(knowledge_root, config=config):
+        view = _storage.dir_view(root, external_roots=[default_projects_root()])
+        for scope in view.files.dirs() if view.present() else ():
+            for each in view.files.list(f"{scope}/", recursive=False, pattern="*.md"):
+                ref = f"{scope}/{each.key.name.rpartition('/')[2]}"
+                try:
+                    data = view.files.read(each.key.name)
+                except (OSError, _storage_local.LocalRefusal, _storage.BackendKeyError):
+                    data = None
+                if data is None:
+                    unread.add(ref)
+                else:
+                    files.setdefault(ref, []).append(_memory_text(ref, data, rules))
+        for path, _when, data in _storage.undo_copies_below(root):
+            ref = f"{path.parent.name}/{path.name}"
+            copies.setdefault(ref, []).append(_memory_text(ref, data, rules))
+
+    for name in sorted(names):
+        shown = f"wiki/{name}"
+        try:
+            data = pages.read(name)
+            text = None if data is None else data.decode("utf-8")
+        except (
+            OSError,
+            UnicodeDecodeError,
+            _storage_local.LocalRefusal,
+            _storage.BackendKeyError,
+        ):
+            found.unknown.append(shown)
+            continue
+        if text is None:
+            continue
+        said, body = parse_frontmatter(text)
+        meta: dict[str, Any] = said if isinstance(said, dict) else {}
+        sections = _page_sections(body)
+        if meta and meta.get("type") != "auto-memory" and not sections:
+            continue
+        picked = unknown = False
+        explained = {str(meta.get("name", ""))}  # the names the page's aliases may be
+        for header, paragraphs in sections.items():
+            ref = header.split("`")[1] if header.count("`") > 1 else ""  # a marker may follow
+            filename = ref.rpartition("/")[2]
+            kept = [*files.get(ref, ()), *copies.get(ref, ())]
+            explained.update([Path(filename).stem, *(each.name for each in kept)])
+            # The name alone can say the kind of a file that is gone.
+            if any(each.picked for each in kept) or _storage.raw_file_rules(rules, filename, ""):
+                picked = True
+            elif ref in unread or not any(_says(paragraphs, each) for each in kept):
+                unknown = True
+        # A file whose paragraphs an earlier one has too gets no heading of its own.
+        scopes = {str(s) for s in meta.get("origin_scopes") or ()}
+        aliases = {str(a) for a in meta.get("aliases") or ()}
+        cited = {_source_key(s) for s in meta.get("sources") or ()}
+        on_page = {p for paragraphs in sections.values() for p in paragraphs}
+        for ref, texts in files.items():
+            if ref.partition("/")[0] not in scopes:
+                continue
+            explained.update(each.name for each in texts)
+            picked |= any(
+                each.picked
+                and (each.name in aliases or each.name == meta.get("name") or each.sources & cited)
+                and each.paragraphs <= on_page
+                for each in texts
+            )
+        # No heading at all, or a name of a file that is nowhere: what was there is not known.
+        unknown |= bool(aliases - explained) or (not sections and bool(meta or body.strip()))
+        if picked:
+            found.listed.append(shown)
+        elif unknown:
+            found.unknown.append(shown)
+    return found
 
 
 def _run_cluster_pass(

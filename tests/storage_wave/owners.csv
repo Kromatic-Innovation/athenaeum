@@ -662,6 +662,7 @@ wb05-mcp-memory,tests/test_memory_class_backfill.py
 wb05-mcp-memory,tests/test_memory_discovery.py
 wb10-merge-dedupe,tests/test_memory_expiry_days.py
 wx-shared,tests/test_memory_index.py
+wb26-ops-health,tests/test_memory_pages_picked.py
 wa2-models,tests/test_memory_taxonomy.py
 wb10-merge-dedupe,tests/test_merge_drop_guard_4152.py
 wb10-merge-dedupe,tests/test_merge_engine_type_integration.py
