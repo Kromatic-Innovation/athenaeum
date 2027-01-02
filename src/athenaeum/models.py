@@ -2039,6 +2039,11 @@ class RawFile:
     #: Whether the page of every address this note names is marked ``do_not_email``, set when
     #: the note asks not to email somebody and its writer may know whose they are.
     all_marked: bool = field(default=False, repr=False, compare=False)
+    #: Whether such a request names somebody else than the person of the one address in the
+    #: note (athenaeum#4589), set by the step that would mark a page.
+    names_another: bool = field(default=False, repr=False, compare=False)
+    #: The page with that address as its name or alias, as a question says it, or ``""``.
+    address_page: str = field(default="", repr=False, compare=False)
     #: Why nobody is asked about such a request, for the drop ledger; ``""``: no such case.
     not_asked: str = field(default="", repr=False, compare=False)
 

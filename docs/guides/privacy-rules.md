@@ -722,13 +722,24 @@ on that page, and so whose the address is.**
   `keep it` marks nobody: answer with the name of the page of each person who is not to be
   emailed, one name on a line. When one of the names is not a page, no page is marked and the
   question stays.
+- A note with one address can be about somebody else: "Do not email Ada Quill, write to
+  bo.lark@example.com instead". No page is marked when the address is only where to write to,
+  or when the request names somebody other than the person of the page. You get one question
+  with the note, whose the address is, and the same answers as for several addresses.
 - When several pages have the name you answer with, none is marked. Answer with the uid, or with
   both as the listing writes them: `Ada Quill (aaaa0001)`.
 - You are not asked when the page of each address is marked already, or when the note does not say
   clearly that the request is about one of them: an address stands in the sentence with the
   request, next to it or in a list under it, or the writer speaks of himself ("do not email me")
   or of "this address". `athenaeum drops list` has a note you are not asked about, with the reason. This does not hold for a note about one address from a caller who may
-  not read contact details: you are asked about each. Only requests in English are recognised.
+  not read contact details: you are asked about each.
+- Only these requests are recognised, in English: "do not", "don't", "must not", "should not" or
+  "never" before "email", "be emailed", "contact ... by email" or "be contacted by email"; "stop
+  emailing"; "opted out"; and "asked" before "not to be emailed", "not to be contacted", "to
+  stop receiving email", "to opt out" or "to unsubscribe". The note needs an address too. Any
+  other wording or language, and a request with a name alone, marks no page and is not asked
+  about: the note is compiled as text. For these, set `do_not_email: true` on the person's page
+  yourself, or save the request again in one of the wordings above, with the address.
 - Such an answer takes up the request alone. When the note has other text, the question says
   so, and the reply to your answer names the file that keeps the note,
   `wiki/_pending_questions_archive.md`. To file the rest, save it as a new note of your own,
