@@ -102,9 +102,10 @@ def holding(folder: Path, value: str = MARKER) -> set[str]:
 
 
 def records(cache: Path) -> list[Path]:
-    """The reports and the open records, without the list of what is in a private store."""
+    """The reports and the open records, without the lists of what is in a private store."""
     found = (cache / "storage_moves").iterdir()
-    return [path for path in found if not path.name.startswith("places-")]
+    lists = ("places-", "held-locations-", "routed-pages-", "pages-with-pointers-")
+    return [path for path in found if not path.name.startswith(lists)]
 
 
 def git(root: Path, *args: str) -> str:

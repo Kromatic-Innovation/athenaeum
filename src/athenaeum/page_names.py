@@ -32,6 +32,7 @@ from athenaeum.storage import (
     PrivateStoreAway,
     StorageFacade,
     ValueKey,
+    key_is_away,
     key_store_is_away,
     open_value_key,
     private_page_with,
@@ -242,6 +243,11 @@ def page_uid(
             raise undecided("the key cannot be read, so the note's page was not looked for")
         return uid
     if secret is None:  # no key was ever made, so no uid was
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", uid) is None and key_is_away(store, config):
+            raise PrivateStoreAway(
+                "the store's key is in a private location that is not there, so whether the "
+                "note's page has another uid is not known"
+            )
         return uid
     made = ValueKey(secret).page_id("uid", uid)
     if kept(made):

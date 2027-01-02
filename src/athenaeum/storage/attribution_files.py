@@ -52,6 +52,7 @@ from athenaeum.storage.filestore import atomic_write_bytes
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.paths import is_within_path
 from athenaeum.storage.place import Destination, location_destination, record_destination
+from athenaeum.storage.presence import why_away
 from athenaeum.storage.routing import EXCLUDED, available_adapters, chosen_private_root
 from athenaeum.storage.wiki_dir import (
     append_file,
@@ -261,6 +262,9 @@ def attribution_place(
     if given is not None and not _same(_root(given), wiki):
         if not _same(_root(given), place.root):
             return given
+    home = store.directory()
+    if why_away(home, config or own_config(store), place.location, cache_dir=store._cache_dir):
+        return place  # nothing is written or moved there now (athenaeum#4580)
     try:
         if fallback:
             mark(place.root)  # before anything private is written there

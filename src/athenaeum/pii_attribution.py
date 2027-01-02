@@ -637,6 +637,20 @@ def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
     return kept
 
 
+def _secret_in(
+    store: storage.StorageFacade, config: dict[str, Any] | None, root: Path
+) -> bytes:
+    """The key in *root*, made when there is none; ``b""`` while its location is away, or the
+    key has to be moved there first: a second key must never be made beside that one
+    (athenaeum#4580). What needs it then waits."""
+    try:
+        if storage.read_attribution_key(root) is None:
+            storage.require_no_key_elsewhere(store, config)
+        return _load_or_mint_value_key_secret(root)
+    except storage.PrivateStoreAway:
+        return b""
+
+
 def recorded_value_key(
     store: storage.StorageFacade, config: dict[str, Any] | None
 ) -> storage.ValueKey | None:
@@ -680,7 +694,7 @@ def value_key_secret_of(store: storage.StorageFacade, config: dict[str, Any] | N
         config = storage.own_config(store)
     place = storage.attribution_place(store, config, surface_class=pii.PII_ENTITY_CLASS)
     root = place.root if isinstance(place, storage.Destination) else place
-    return _load_or_mint_value_key_secret(root)
+    return _secret_in(store, config, root)
 
 
 def value_key_for(context: AttributionContext, value: str) -> str:
@@ -691,7 +705,15 @@ def value_key_for(context: AttributionContext, value: str) -> str:
     dictionary attack could reverse for a common email/phone shape. Stable
     for the lifetime of one deployment's key; never derivable from the
     attribution log alone.
+
+    Raises :class:`~athenaeum.storage.PrivateStoreAway` when the key is on a disk that is not
+    connected.
     """
+    if not context.value_key_secret:
+        raise storage.PrivateStoreAway(
+            "the store's key is in a private location that is not there, so nothing can be "
+            "decided about a value"
+        )
     normalized = contact_patterns.normalize_identifier(value)
     digest = hmac.new(context.value_key_secret, normalized.encode("utf-8"), hashlib.sha256)
     return digest.hexdigest()
@@ -776,7 +798,7 @@ def build_attribution_context(
         given=contacts_destination or resolved_contacts_root,
     )
     attribution_root = place.root if isinstance(place, storage.Destination) else place
-    value_key_secret = _load_or_mint_value_key_secret(attribution_root)
+    value_key_secret = _secret_in(store, config, attribution_root)
     inline_elsewhere_index, person_name_index = _cached_child_c_indexes(ent_idx, value_key_secret)
     return AttributionContext(
         contacts_root=resolved_contacts_root,
@@ -837,7 +859,7 @@ def value_context(
             store, config, surface_class=pii.PII_ENTITY_CLASS, given=dest
         )
         root = place.root if isinstance(place, storage.Destination) else place
-        secret = _load_or_mint_value_key_secret(root)
+        secret = _secret_in(store, config, root)
     else:
         found = stored_key(store, config)
         if found is None:

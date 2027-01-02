@@ -411,6 +411,28 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
     private_p.add_argument("--json", action="store_true", help="Emit the plan or report as JSON.")
     _add_lock_args(private_p)
 
+    forget_p = s_sub.add_parser(
+        "forget-location",
+        help=(
+            "Take a private location for a new one, after you emptied or moved it on purpose. "
+            "Until then nothing is written there while its folder is missing or empty. Dry-run "
+            "by default."
+        ),
+    )
+    forget_p.add_argument("location", help="Name of the location, as in storage.adapters.")
+    forget_p.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge root (default: ~/knowledge).",
+    )
+    forget_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Forget what was there. Without this flag nothing is written.",
+    )
+    _add_lock_args(forget_p)
+
     lint_mapping_p = s_sub.add_parser(
         "lint-mapping",
         help=(
@@ -584,15 +606,66 @@ def cmd_storage(args: argparse.Namespace) -> int:
         return _cmd_storage_move_type(args)
     if sub == "move-private":
         return _cmd_storage_move_private(args)
+    if sub == "forget-location":
+        return _cmd_storage_forget_location(args)
     if sub == "migrate":
         return _cmd_storage_migrate(args)
     print(
         "usage: athenaeum storage "
         "{migrate,migrate-pii,lint-pii,lint-mapping,move-type,move-private,"
+        "forget-location,"
         "privacy-audit,status} [...]",
         file=sys.stderr,
     )
     return 2
+
+
+def _cmd_storage_forget_location(args: argparse.Namespace) -> int:
+    """``storage forget-location`` (athenaeum#4580). Removes no file, only what this machine
+    remembers of the location."""
+    from athenaeum.contact_records_left import contact_location_signs
+
+    knowledge_root = _resolve_knowledge_root(args)
+    config = load_config(knowledge_root)
+    unusable = _refuse_unusable_config(config, as_json=False)
+    if unusable is not None:
+        return unusable
+    store = facade_for(knowledge_root, config)
+    signs = contact_location_signs(
+        store, config, knowledge_root / "wiki", cache_dir=storage.store_cache_dir(store)
+    )
+    found = storage.private_locations_away(store, config, also=signs, unused=True)
+    away = {each.name: each for each in found}
+    if args.location not in away:
+        known = args.location in storage.available_adapters(config)
+        if not known:
+            print(f"error: the settings name no location {args.location!r}", file=sys.stderr)
+            return 1
+        print(f"nothing to do: location {args.location!r} is not missing")
+        return 0
+    each = away[args.location]
+    print(each.found)
+    print(
+        "Counted as new, the next run makes its folder when it is missing, and a new key if the "
+        "store's key was in it. What was decided with the old key is then asked about again."
+    )
+    if each.left_in is not None:
+        print(f"Instead, {each.advice}. Otherwise pages and key would be there twice.")
+    else:
+        print(
+            "If its disk is only not connected, or the folder is on another computer, connect "
+            "or copy it before the next run. Otherwise pages and key would be there twice."
+        )
+    if not args.apply:
+        print("dry run: with --apply it counts as new")
+        return 0
+    lock = _acquire_or_exit(store, args, config)
+    if isinstance(lock, int):
+        return lock
+    with lock:
+        storage.forget_private_location(store, config, each.name)
+    print("it counts as new now")
+    return 0
 
 
 def _cmd_storage_migrate(args: argparse.Namespace) -> int:
@@ -1213,9 +1286,21 @@ def _cmd_storage_migrate_pii(args: argparse.Namespace) -> int:
             print("error: --rename-to requires --page.", file=sys.stderr)
             return 2
         args.rename_name_email = True
-    if args.all or args.glob is not None:
-        return _cmd_storage_migrate_pii_bulk(args)
-    return _cmd_storage_migrate_pii_single(args)
+    try:
+        if args.all or args.glob is not None:
+            return _cmd_storage_migrate_pii_bulk(args)
+        return _cmd_storage_migrate_pii_single(args)
+    except storage.PrivateStoreAway as exc:  # athenaeum#4580
+        knowledge_root = _resolve_knowledge_root(args)
+        config = load_config(knowledge_root)
+        away = storage.private_locations_away(storage.facade_for(knowledge_root, config), config)
+        for why in away or [exc]:
+            print(f"error: {why}", file=sys.stderr)
+        print(
+            "Pages named as migrated before this are done. Run the command again afterwards.",
+            file=sys.stderr,
+        )
+        return 1
 
 
 def _load_migrate_pii_allowlist(store: StorageFacade) -> list[PiiAllowlistEntry] | None:

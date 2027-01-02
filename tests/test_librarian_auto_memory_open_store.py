@@ -324,6 +324,7 @@ def _raw_screen_scenario(
         knowledge_root=kb,
         raw_root=kb / "raw",
         wiki_root=kb / "wiki",
+        cache_dir=None,
         raw_screen=None,
     )
     # athenaeum#3919: run()'s caller hands it a store; a detached one, so the phase

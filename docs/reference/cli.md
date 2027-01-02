@@ -175,6 +175,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum status`](#athenaeum-status) (command) — Show knowledge base status
 - [`athenaeum stopwords`](#athenaeum-stopwords) (command) — Print the stopword list (one word per line). Used by the example UserPromptSubmit hook's regex fallback to stay in sync with the FTS5 query filter.
 - [`athenaeum storage`](#athenaeum-storage) (group) — Storage-surface operator tasks (migrate a page's PII off-corpus).
+- [`athenaeum storage forget-location`](#athenaeum-storage-forget-location) (command) — Take a private location for a new one, after you emptied or moved it on purpose. Until then nothing is written there while its folder is missing or empty. Dry-run by default.
 - [`athenaeum storage lint-mapping`](#athenaeum-storage-lint-mapping) (command) — storage.mapping completeness lint + the deferred (read_policy, adapter) pair check: every sensitivity class the scanned corpus carries must have a live storage.mapping entry naming a real adapter; exit non-zero on a gap. Advisory-only D4 policy-mismatch findings are also reported but never fail the gate on their own.
 - [`athenaeum storage lint-pii`](#athenaeum-storage-lint-pii) (command) — Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/archive/_-prefixed and.bak files included) for an inline email/phone; exit non-zero on any finding. Also reports raw/ retention as a separate, non-gating count.
 - [`athenaeum storage migrate`](#athenaeum-storage-migrate) (command) — Move data an older release kept in a legacy form to its home in the store, and record the store's layout version. Dry-run by default: lists each pending step and what it would move, and writes nothing. --apply moves each location in its own transaction, then stamps the layout version; an interrupted apply resumes where it stopped. Both modes first print the knowledge root and the machine-wide cache dir the data is taken from. [`athenaeum run`](#athenaeum-run) refuses to start while a move is pending.
@@ -2336,6 +2337,7 @@ Storage-surface operator tasks (migrate a page's PII off-corpus).
 
 Subcommands:
 
+- `athenaeum storage forget-location` — Take a private location for a new one, after you emptied or moved it on purpose. Until then nothing is written there while its folder is missing or empty. Dry-run by default.
 - `athenaeum storage lint-mapping` — storage.mapping completeness lint + the deferred (read_policy, adapter) pair check: every sensitivity class the scanned corpus carries must have a live storage.mapping entry naming a real adapter; exit non-zero on a gap. Advisory-only D4 policy-mismatch findings are also reported but never fail the gate on their own.
 - `athenaeum storage lint-pii` — Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/archive/_-prefixed and.bak files included) for an inline email/phone; exit non-zero on any finding. Also reports raw/ retention as a separate, non-gating count.
 - `athenaeum storage migrate` — Move data an older release kept in a legacy form to its home in the store, and record the store's layout version. Dry-run by default: lists each pending step and what it would move, and writes nothing. --apply moves each location in its own transaction, then stamps the layout version; an interrupted apply resumes where it stopped. Both modes first print the knowledge root and the machine-wide cache dir the data is taken from. `athenaeum run` refuses to start while a move is pending.
@@ -2344,6 +2346,21 @@ Subcommands:
 - `athenaeum storage move-type` — Move every wiki page of one entity type into a configured, indexed surface that lives in its own git repository. Dry-run by default (lists the pages and any link that would break the store-link rule); --apply snapshots both repositories, moves the pages and commits each; --undo restores both repositories.
 - `athenaeum storage privacy-audit` — Print what screening would have changed in directory-view writes, grouped by object and outcome (would_refuse, would_rewrite, unchanged), from the machine-local view privacy audit ledger. Names and classes only, never a value. Read-only; exit status is zero.
 - `athenaeum storage status` — Report each location, each route, what is discarded, the history setting, who may read each vault, and how raw intake is kept out of history. Warnings go to stderr. Read-only; exit status is zero.
+
+## `athenaeum storage forget-location`
+
+Take a private location for a new one, after you emptied or moved it on purpose. Until then nothing is written there while its folder is missing or empty. Dry-run by default.
+
+**Positional arguments:**
+
+- `location` — Name of the location, as in storage.adapters.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Forget what was there. Without this flag nothing is written. |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum storage lint-mapping`
 
