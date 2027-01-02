@@ -303,6 +303,16 @@ def _fail(root: Path, client: Any, monkeypatch: pytest.MonkeyPatch, status: int)
 
 
 @pytest.mark.parametrize("status", [401, 402, 403, 408, 429, 500, 503, 529])
+def test_each_such_status_says_nothing_about_the_batch(status: int) -> None:
+    """The one question that can retire a batch; whole rounds of three statuses are below."""
+    from athenaeum.batch import _is_about_the_batch
+
+    assert not _is_about_the_batch(_Status(status))
+    assert _is_about_the_batch(_Status(404))
+
+
+# The two statuses that are reported as refused credentials, and an outage.
+@pytest.mark.parametrize("status", [401, 403, 503])
 def test_an_unreachable_api_never_retires_and_the_batch_is_collected_later(
     status: int,
     tmp_path: Path,
