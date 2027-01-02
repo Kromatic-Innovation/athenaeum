@@ -14,7 +14,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar, cast
@@ -28,6 +28,7 @@ from athenaeum.compile_io import path_exists, read_text, require_given, write_pa
 from athenaeum.compile_routing import (
     PERSON_ENTITY_TYPE,
     classify_route,
+    correspondent_from_raw,
     resolved_correspondent_uid,
     route_question,
 )
@@ -55,6 +56,7 @@ from athenaeum.models import (
 )
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
+from athenaeum.note_progress import ALREADY_WRITTEN, progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_names import page_uid
@@ -62,12 +64,16 @@ from athenaeum.person_hints import build_hint_action, build_person_hints, cap_hi
 from athenaeum.person_registry import PersonRegistry
 from athenaeum.pii import ExcludedRecordIndex
 from athenaeum.provider import LLMBackend
-from athenaeum.questions_aside import for_the_public_queue
+from athenaeum.questions_aside import about_pages_to_come, for_the_public_queue
 from athenaeum.queue_privacy import answered_page
 from athenaeum.registry import assert_handles_placed, collect_handles
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
-from athenaeum.relevance_classify import gate_classified_entities, gate_update_actions
+from athenaeum.relevance_classify import (
+    CategoryDrop,
+    gate_classified_entities,
+    gate_update_actions,
+)
 from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
@@ -456,12 +462,52 @@ def _apply_tier3_results(
             )
         )
 
-    # athenaeum#4490: the card gets the questions before any page is written, so that
-    # a card that cannot be written leaves every page as it was.
-    if guard is not None:
-        escalations = guard.redact(escalations)
+    progress = None if raw is None else progress_of(raw, _wres.store, _wres.location)
+
+    def _ask(
+        items: list[EscalationItem], to_come: Sequence[WikiEntity] = ()
+    ) -> list[EscalationItem]:
+        """Tier 4: put those of *items* in the queue that no earlier run asked. The pages of
+        *to_come* are not written yet."""
+        fresh = items if progress is None else progress.unasked(items)
+        asked = about_pages_to_come(fresh, to_come)
+        if guard is not None:  # their text goes on the card (athenaeum#4490)
+            asked = guard.redact(asked)
+            if progress is not None:  # the one question that stands for them
+                asked = progress.unasked(asked)
+        items = asked
+        if items and raw is not None:
+            items = for_the_public_queue(
+                store,
+                settings,
+                items,
+                note=raw.ref,
+                made=new_entities,
+                changed=[*updated_uids],
+                private_names=private_names if progress is None
+                else {*private_names, *progress.private_names},
+                index=index,
+                location=_wres.location,
+            )
+        if items:
+            # The caller's resolved config, or the one of the knowledge root, so that the
+            # auto-apply lane (issue athenaeum#156) sees the operator's settings.
+            tier4_escalate(
+                items,
+                wiki_root / "_pending_questions.md",
+                config=config if config is not None else load_config(knowledge_root),
+                store=store,
+            )
+        if progress is not None:
+            progress.asked([*fresh, *asked], items, private=items != asked)
+        return asked
+
+    # athenaeum#4490, athenaeum#4562: before any page is written, so that a card or a
+    # question that cannot be saved leaves every page as it was.
+    escalations = _ask(escalations, new_entities)
 
     _admitted_updated_uids: list[str] = []
+    _uids_from_before: list[str] = []
     _prevented_uids: list[str] = []
     for _update_idx in _field_admitted:
         _update_path, _update_content = pending_updates[_update_idx]
@@ -473,6 +519,12 @@ def _apply_tier3_results(
             result.misrouted_updates_prevented += 1
             if _update_idx < len(updated_uids):
                 _prevented_uids.append(str(updated_uids[_update_idx]).strip())
+            continue
+        if progress is not None and progress.has_text(_update_path):
+            log.info("  An earlier run wrote this note to its page: %s", _update_path.name)
+            result.handled_no_op = True  # so the note is not taken for a dropped one
+            if _update_idx < len(updated_uids):
+                _uids_from_before.append(updated_uids[_update_idx])
             continue
         # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
         _ro_refusal = refuse_read_only_write(
@@ -500,7 +552,11 @@ def _apply_tier3_results(
                 None if _on_page is None else _on_page.decode("utf-8", "replace"),
                 _update_content,
             )
+        if progress is not None:
+            progress.writing(_update_path, _update_content)
         write_page_text(_update_path, _update_content)
+        if progress is not None:
+            progress.wrote(_update_path)
         result.pages_written += 1
         if _update_idx < len(updated_uids):
             _admitted_updated_uids.append(updated_uids[_update_idx])
@@ -509,7 +565,7 @@ def _apply_tier3_results(
     # type-rejected create, nor a field-constraint-rejected merge — see the
     # ``continue``s above/below), for the adapter-provenance ledger call at
     # the end of this function.
-    _written_uids: list[str] = list(_admitted_updated_uids)
+    _written_uids: list[str] = [*_uids_from_before, *_admitted_updated_uids]
 
     # Issue athenaeum#1948: the person pages this call actually created, for
     # the correspondent-contact recording after the create loop. Person-typed
@@ -671,7 +727,11 @@ def _apply_tier3_results(
             result.retain_raw = True  # a refused page must not consume its raw
             result.refused_otherwise |= hold_counts() == _held
             continue
+        if progress is not None:
+            progress.writing(page_path, rendered)
         write_page_text(page_path, rendered)
+        if progress is not None:
+            progress.wrote(page_path)
         result.pages_written += 1
         if _create_vault is None:
             index.register(entity, root=_create_root)
@@ -694,13 +754,13 @@ def _apply_tier3_results(
     # say whether exactly one of them is the correspondent, and a page
     # refused by the type/field-constraint guards above must never get a
     # contact record (it is not in `_created_people`, so it cannot). Any
-    # escalation it appends is picked up by the `escalations` handling below,
-    # which has not run yet.
+    # question it raises is asked right after it.
+    _late: list[EscalationItem] = []
     record_correspondent_contact(
         result,
         raw=raw,
         created_people=_created_people,
-        escalations=escalations,
+        escalations=_late,
         store=_wres.store,
         location=_wres.location,
         knowledge_store=store,
@@ -708,6 +768,7 @@ def _apply_tier3_results(
         config=config,
         excluded_index=excluded_index,
     )
+    escalations = [*escalations, *_ask(_late)]
 
     # Issue athenaeum#1462: ledger the source-object <-> page join for every
     # uid this call just wrote, from the raw record's own frontmatter. A
@@ -750,33 +811,6 @@ def _apply_tier3_results(
     result.oversize_log_demoted += sum(
         1 for _e in escalations if _e.conflict_type == "oversize_log_demote"
     )
-
-    # --- Tier 4: Escalation ---
-    if guard is not None:
-        escalations = guard.redact(escalations)
-    if escalations and raw is not None:
-        escalations = for_the_public_queue(
-            store,
-            settings,
-            escalations,
-            note=raw.ref,
-            made=new_entities,
-            changed=[*updated_uids],
-            private_names=private_names,
-            index=index,
-            location=_wres.location,
-        )
-    if escalations:
-        # wiki_root is <knowledge_root>/wiki; the config sits at the
-        # knowledge_root level. Reuse the caller's resolved config when
-        # provided; otherwise resolve it here so the auto-apply lane
-        # (issue athenaeum#156) sees the operator's yaml settings.
-        tier4_escalate(
-            escalations,
-            wiki_root / "_pending_questions.md",
-            config=config if config is not None else load_config(knowledge_root),
-            store=store,
-        )
 
 
 @_under_call_config
@@ -1203,6 +1237,9 @@ def process_one(
     if uid_bound_action is not None:
         actions = [uid_bound_action]
         address_escalations = left_out_escalations(actions, uid_left_out, raw.ref)
+        # The uid says whose page the note is for, not whom a request not to be emailed is
+        # about (athenaeum#4589).
+        address_escalations += address_questions([], raw, look_up=rights_of(raw).may_read())
         hint_decisions = {}
     else:
         # --- Tier 0 (person-registry consult): resolve a mention of an
@@ -1544,10 +1581,15 @@ def process_one(
             classified, hint_set.owner_uid, raw.ref, cap=hint_claim_cap(raw.content)
         )
         address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
-        address_escalations.extend(
-            unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
-            for name, text, why in t2_stats.unwritten
-        )
+        for name, text, why in t2_stats.unwritten:
+            if progress_of(raw, _wres.store, _wres.location).has_text_about(name, index):
+                log.info("  Not asked about: %s (%s)", ALREADY_WRITTEN, raw.ref)
+                result.relevance_drops.append(CategoryDrop(ALREADY_WRITTEN, ""))
+                result.handled_no_op = True
+                continue
+            address_escalations.append(
+                unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
+            )
         for _capped_uid in _capped_uids:
             hint_decisions[_capped_uid] = ("classify", "dropped")
         for c in classified:
@@ -1659,7 +1701,11 @@ def process_one(
             result.person_hint_decisions = sorted(
                 (uid, tier, verdict) for uid, (tier, verdict) in hint_decisions.items()
             )
-            if address_escalations or incoming_handles:
+            if (
+                address_escalations
+                or incoming_handles
+                or correspondent_from_raw(raw).address
+            ):
                 # Issue athenaeum#1126: the raw file is unlinked after this run
                 # regardless of outcome (below, on the write path) — if the ONLY
                 # classification for this file was a declined address, the

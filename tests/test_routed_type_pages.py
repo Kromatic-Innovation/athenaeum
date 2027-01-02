@@ -1600,3 +1600,36 @@ def test_doctor_says_that_this_machine_has_no_list(root: Path) -> None:
     with opened(root) as store:
         start_private_list(store)
     assert "this machine has no list" not in _held(root)
+
+
+@both
+def test_a_note_tried_again_leaves_its_private_page_alone(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """athenaeum#4562: its raw file could not be removed after the page was made."""
+    from athenaeum import batch as batch_module
+    from athenaeum import librarian
+    from athenaeum.note_progress import NOTE_PROGRESS_NAME
+
+    root = store_with(tmp_path, WHOLE)
+    cfg = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    cfg["librarian"] = {"stuck_file_backoff_base_seconds": 0}
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    note(root, 0, f"Neo Newcomer: {BODY}.\n")
+
+    def refused(*args: Any, **kwargs: Any) -> None:
+        raise OSError("injected")
+
+    where, name = (batch_module, "remove_file") if batch else (librarian, "_remove_raw_with_undo")
+    pages = []
+    for _ in range(2):
+        with monkeypatch.context() as patch:
+            patch.setattr(where, name, refused)
+            compile_store(root, Reads("person"), patch, batch=batch)
+        pages.append([path.read_bytes() for path in sorted((root / "vault").rglob("*.md"))])
+        # Nothing in the store says that a private page was made.
+        assert not (root / "wiki" / NOTE_PROGRESS_NAME).exists()
+        _never_public(root)
+    assert pages[0] == pages[1] and len(pages[0]) == 1
+    # A page of that name is all that can be told, so the note is kept, as before.
+    assert {found.split("/")[0] for found in holding(root, "zzkettle")} == {"raw", "vault"}

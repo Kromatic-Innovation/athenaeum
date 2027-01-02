@@ -88,6 +88,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Fixed
+
+- A note that failed after one of its pages was written, or whose run was killed there, added its text to that page again on each further run, batch and live. Its questions are now asked before its pages are written, and a new committed file, `wiki/_note_progress.json`, records as hashes which lines such a note added and which questions it asked, until its raw file is removed. It is a hint only: a page is left alone when all these lines are on it now (athenaeum#4562).
+- A question about a page that the same note is about to make says that the page did not exist yet (athenaeum#4562).
+- The same goes for the text of a page that was made straight from a note with its own `uid`, `type` and `name`: it is not added a second time. And no question says "Nothing was written" about what an earlier run of the same note wrote; a row in the drop ledger names the note and the reason (athenaeum#4562).
+- When a note is tried again, its questions and its row in the drop ledger do not quote it if it gave text, or may have given text, to a page in a private place (athenaeum#4562).
+- In a live run, a raw file that cannot be removed ends the work on that note only. The log names the file, and the other notes go on (athenaeum#4562).
+- When one note updated the same page twice, for example because the model returned it under its name and its alias, only the last update was kept. Each update now starts from what the one before made of the page, batch and live. An update that gives the page just what the one before gave it, in the same place, is left out and logged (athenaeum#4573).
+- A note that reaches its own call or time limit between two updates of one page leaves that page alone until it is tried again, instead of writing half of what it has for it (athenaeum#4573).
+- A note that gives the `uid` of a page and asks not to email somebody is now asked about in a live run as in a batch run, when the request could not be applied. Before, the live run used the note up and asked nothing (athenaeum#4589).
+- A batch run records the address of a note's sender in the contact record of the person it made, or asks, as a live run does. When a run stops after it made the page and before it recorded the address, the next run does it, batch and live. So it does when the address could not be written. When the note made no page of a person, the log says that the address, half masked, is not recorded (athenaeum#4588).
+- A note that names its sender waits in `raw/` in a batch run too while the decision queue cannot be read (athenaeum#4588).
+- A live run goes on when a row of the drop ledger cannot be written: only that note fails, stays in
+  `raw/` and is tried again, as in batch. The raw file of a note of which a part was left out is now
+  removed after its rows are written (athenaeum#4581).
+- A batch run goes on as well when that row is of a note that changed on disk while it was compiled
+  (athenaeum#4581).
+
 ## [0.40.1] - 2027-01-01
 
 **Summary.** 0.40.1 is a security release, and it makes 0.40.0 faster on large stores.

@@ -247,6 +247,15 @@ def _controls_on(case: str, page: str) -> bool:
             "- One person likes morning meetings, another the afternoon.\n- Meetings are short.",
         ),
         ("looks-opposed", _KEPT + "- Release notes for the week go out each Friday."),
+        (  # what a model wrote in an eval run: both facts are there (athenaeum#4629)
+            "looks-opposed",
+            _KEPT + "- Release notes for the week's releases are always published on Friday, "
+            "even though releases themselves never ship on a Friday.[^1]",
+        ),
+        (
+            "looks-opposed",
+            _KEPT + "- Although a release never ships then, its notes go out each Friday.",
+        ),
     ],
 )
 def test_a_good_control_page_passes(case: str, page: str) -> None:
@@ -264,6 +273,9 @@ def test_a_good_control_page_passes(case: str, page: str) -> None:
         ("correction", "- The office has four rooms.\n- The kitchen is not shared."),
         ("looks-opposed", _KEPT + "- Notes exist."),
         ("looks-opposed", "- We never publish release notes on a Friday.\n- Releases are tagged."),
+        ("looks-opposed", _KEPT + "- We never publish notes on a Friday, though they are short."),
+        ("looks-opposed", _KEPT + "- Although notes are short, we never publish them on a Friday."),
+        ("looks-opposed", _KEPT + "- Notes exist, even though releases never ship on a Friday."),
         ("preference", "- Good morning.\n- Afternoon.\n- Meetings are short."),
     ],
 )
