@@ -48,7 +48,6 @@ from __future__ import annotations
 import functools
 import json
 import logging
-import os
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -124,6 +123,7 @@ UNREAD_CLASS = "could not be read"
 UNLISTED_CLASS = "could not be listed"
 UNPLACED_CLASS = "cannot be placed in the repository"
 LOOP_CLASS = "is a link that leads back to itself"
+MODULE_CLASS = "is in a submodule, a repository of its own"
 FILTERED_CLASS = "is filtered by the parent repository"
 PARENT_GIT_CLASS = "is a .git in a parent folder that git did not read"
 REACH_TEXT = (
@@ -808,30 +808,51 @@ def _spellings(repo: Any, rel: str) -> list[str]:
     return built
 
 
+def _module_around(repo: Any, rel: str, name: str) -> dict[str, str]:
+    """The submodule the raw folder *rel* lies in, with the *name* to list it by. git is asked
+    only when a folder above it has a ``.git`` of its own."""
+    found: set[str] = set()
+    for above in list(Path(rel).parents)[:-1]:
+        if has_repository(repo.root / above):
+            repo.committed_files(above.as_posix(), modules=found)
+    return {path: name for path in sorted(found) if rel.startswith(f"{path}/")}
+
+
 def _alike(path: str) -> str:
     return unicodedata.normalize("NFC", path).casefold()
 
 
-def _end_of(path: str, links: dict[str, str], root: Path) -> str | None:
-    """Where *path* leads in the repository at *root* by the committed *links* (by their
-    :func:`_alike` name), ``None`` for a place outside it. One step at a time, as the system
-    does it: ``..`` after a link goes up from where the link leads.
+class _InModule(Exception):
+    """A link leads into a submodule, of which ``HEAD`` holds no files."""
+
+
+def _end_of(path: str, links: dict[str, str], modules: set[str], root: Path) -> str | None:
+    """Where *path* leads in the repository at *root* by the committed *links* and past the
+    *modules* (both by their :func:`_alike` name), ``None`` for a place outside it. One step at
+    a time, as the system does it: ``..`` after a link goes up from where the link leads.
 
     Raises:
         RecursionError: the links lead back to themselves.
+        _InModule: it goes into a submodule, where a name can be a link too.
     """
     steps, here, followed = path.split("/")[::-1], list[str](), 0
+    away: Path | None = None  # the folder outside the repository it has come to
     while steps:
         step = steps.pop()
-        if step == ".." and here:
+        if step == ".":
+            continue
+        if step == "/":
+            away, here = Path("/"), []
+        elif away is not None:
+            # No commit says what is there, so the disk does.
+            away = away.parent if step == ".." else local.probe(away / step).resolved
+        elif step == ".." and here:
             here.pop()
-        elif step in ("..", "/"):  # out of the repository, perhaps back in
-            top = root.parent if step == ".." else "/"
-            back = os.path.relpath(os.path.normpath(os.path.join(top, *steps[::-1])), root)
-            if back.split("/")[0] == "..":
-                return None
-            steps = [] if back == "." else back.split("/")[::-1]
-        elif step != ".":
+        elif step == "..":
+            away = root.parent
+        else:
+            if _alike("/".join(here)) in modules:
+                raise _InModule
             here.append(step)
             target = links.get(_alike("/".join(here)))
             if target is not None:
@@ -841,7 +862,13 @@ def _end_of(path: str, links: dict[str, str], root: Path) -> str | None:
                 here.pop()
                 steps += [part for part in target.split("/") if part][::-1]
                 if target.startswith("/"):
-                    here, steps = [], [*steps, "/"]
+                    steps.append("/")
+        if away == root:
+            away = None
+    if away is not None:
+        return None
+    if _alike("/".join(here)) in modules:
+        raise _InModule
     return "/".join(here)
 
 
@@ -857,11 +884,13 @@ def _follow_links(
 ) -> list[tuple[str, list[str]]]:
     """Add to *committed* the files behind the links in it that are *wanted*, and behind those
     of *roots* that are links, all as ``HEAD`` holds them, whatever the disk has by now
-    (athenaeum#4522). Returns the rows of links with nothing behind them to read. Names are
-    compared without case, as the file system may do it."""
+    (athenaeum#4522). Returns the rows of links with nothing behind them to read, and of the
+    submodules behind them. Names are compared without case, as the file system may do it."""
     targets = repo.committed_link_targets()
     links = {_alike(path): target for path, target in targets.items()}
-    files = [(path, _alike(path)) for path in repo.committed_files()]
+    modules: set[str] = set()
+    files = [(path, _alike(path)) for path in repo.committed_files(modules=modules)]
+    alike_modules = {_alike(path) for path in modules}
     todo = [(path, rel) for path, rel in committed.items() if path in targets and wanted(rel)]
     rows: list[tuple[str, list[str]]] = []
     for root, prefix in roots.items():
@@ -871,14 +900,21 @@ def _follow_links(
             rows.append((prefix, [UNPLACED_CLASS]))  # a folder there, a link on the disk
     for link, rel in todo:  # a link found behind a link is added on the way
         try:
-            end, why = _end_of(link, links, repo.root), UNPLACED_CLASS
+            end, why = _end_of(link, links, alike_modules, repo.root), UNPLACED_CLASS
         except RecursionError:
             end, why = None, LOOP_CLASS
+        except _InModule:
+            end, why = None, MODULE_CLASS
         if end is None:
             committed.pop(link, None)
             rows.append((rel, [why]))
             continue
         under, depth = _alike(end), end.count("/") + 1 if end else 0
+        rows += [
+            ("/".join([rel, *path.split("/")[depth:]]), [MODULE_CLASS])
+            for path in modules
+            if not under or _alike(path).startswith(f"{under}/")
+        ]
         for path, alike in files:
             if path in committed or not (
                 not under or alike == under or alike.startswith(f"{under}/")
@@ -948,18 +984,23 @@ def committed_raw_with_values(
     #: path in the repository, as committed -> path under the knowledge directory
     committed: dict[str, str] = {}
     links: set[str] = set()  # those of them that are links
+    modules: dict[str, str] = {}  # the submodules below the raw roots, the same way round
     roots: dict[str, str] = {}  # the raw roots that are links, the same way round
     for prefix in prefixes:
         try:
             held: list[str] = []
             for there in _spellings(repo, under + prefix):
-                held = repo.committed_files(there, links=links)
+                inside: set[str] = set()
+                held = repo.committed_files(there, links=links, modules=inside)
+                modules.update((path, prefix + path[len(there) :]) for path in inside)
                 if there in held:  # the raw root is a committed link: read where it leads
                     links.discard(there)
                     roots[there] = prefix
                     continue
                 for path in held:
                     committed[path] = prefix + path[len(there) :]
+            if not held and prefix not in modules.values():
+                modules.update(_module_around(repo, under + prefix, prefix))
             if not held and local.probe(repo.root / under / prefix).is_symlink:
                 roots[under + prefix] = prefix  # perhaps committed in another spelling
         except ValueError:  # the raw root on disk leads out of the repository, or loops
@@ -997,7 +1038,11 @@ def committed_raw_with_values(
         for path, rel in sorted(committed.items(), key=lambda item: item[1])
         if raw_hold.in_scope(rel, excluded, prefixes)
     }
-    rows: list[tuple[str, list[str]]] = []
+    rows = [
+        (rel, [MODULE_CLASS])
+        for rel in modules.values()
+        if raw_hold.in_scope(f"{rel}/", excluded, prefixes)
+    ]
     looked: set[str] = set()
 
     def passed_over(why: str) -> Callable[[str], None]:

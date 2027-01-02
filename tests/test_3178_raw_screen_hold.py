@@ -964,8 +964,13 @@ def _one_file_at_a_time(cfg: dict, store: storage.StorageFacade) -> list[tuple[s
     repo = storage.repository(root)
     assert repo is not None
     found: list[tuple[str, list[str]]] = []
-    for rel in sorted(path for prefix in prefixes for path in repo.committed_files(prefix)):
+    modules: set[str] = set()
+    files = [p for prefix in prefixes for p in repo.committed_files(prefix, modules=modules)]
+    for rel in sorted([*files, *modules]):
         if not raw_hold.in_scope(rel, excluded, prefixes):
+            continue
+        if rel in modules:
+            found.append((rel, [raw_screening.MODULE_CLASS]))
             continue
         try:
             raw = repo.read_path_at(rel, "HEAD")
@@ -1070,6 +1075,7 @@ def test_the_row_reports_what_reading_one_file_at_a_time_reported(
         "j-link.md",
         "k-broken.fail",  # its filter fails: not read, and said so (athenaeum#4508)
         "l-grows.up",
+        "n-module",  # a submodule: its files are not in this history (athenaeum#4600)
         "o-\udce9.md",  # a name that is not UTF-8 is read too
         "z-last.md",
     }
@@ -1758,6 +1764,135 @@ def test_doctor_follows_a_committed_link_to_the_value(
     cfg, kb = _linked_history(tmp_path, links)
     result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
     assert "hold a routed or discarded value: raw/src/a.md (" in result.detail
+
+
+@pytest.mark.parametrize("target", ["../../kb/mid/../src", "{kb}/mid/../src"], ids=["out", "full"])
+def test_doctor_goes_up_from_where_a_link_leads_after_it_came_back(
+    open_test_store, tmp_path: Path, target: str
+) -> None:
+    """athenaeum#4600: ``mid/..`` was shortened as text, to a folder that does not exist."""
+    from athenaeum import doctor
+
+    links = {"raw/src": target.format(kb=tmp_path / "kb"), "mid": "intake/below"}
+    cfg, kb = _linked_history(tmp_path, links)
+    assert (kb / "raw" / "src" / "a.md").is_file()
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert "hold a routed or discarded value: raw/src/a.md (" in result.detail
+
+
+def test_doctor_follows_a_link_through_a_folder_that_is_not_committed(
+    open_test_store, tmp_path: Path
+) -> None:
+    from athenaeum import doctor
+
+    (tmp_path / "way").symlink_to("kb")
+    cfg, kb = _linked_history(tmp_path, {"raw/src": "../../way/intake/src"})
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert "hold a routed or discarded value: raw/src/a.md (" in result.detail
+
+
+def _module_history(tmp_path: Path, at: str, links: dict[str, str]) -> tuple[dict, Path]:
+    """A history with a submodule *at*, which has a value in ``inbox/a.md``, and *links*."""
+    origin = tmp_path / "notes"
+    (origin / "inbox").mkdir(parents=True)
+    (origin / "inbox" / "a.md").write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
+    (origin / "elsewhere").symlink_to("../intake")
+    _git(origin, "init", "-q")
+    _git(origin, "config", "user.email", "t@example.invalid")
+    _git(origin, "config", "user.name", "t")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "notes")
+    cfg, kb = _linked_history(tmp_path, {})
+    (kb / "intake" / "src" / "a.md").write_text("nothing\n", encoding="utf-8")
+    add = ("-c", "protocol.file.allow=always", "submodule", "add", "-q", "--force")
+    _git(kb, *add, str(origin), at)
+    for name, target in links.items():
+        (kb / name).parent.mkdir(parents=True, exist_ok=True)
+        (kb / name).symlink_to(target)
+    _git(kb, "add", "-f", "-A")
+    _git(kb, "commit", "-qm", "module")
+    return cfg, kb
+
+
+@pytest.mark.parametrize(
+    ("at", "links", "named"),
+    [
+        ("raw/notes", {}, "raw/notes"),
+        ("raw", {}, "raw"),
+        ("module", {"raw/src": "../module"}, "raw/src"),
+        ("module", {"raw/src": "../module/inbox"}, "raw/src"),
+        ("module", {"raw/src": "../module/inbox/a.md"}, "raw/src"),
+        ("module", {"raw": "module/inbox"}, "raw"),
+        ("module", {"raw/src": "../middle/inbox", "middle": "module"}, "raw/src"),
+        ("module", {"raw/src": "../module/elsewhere/../src"}, "raw/src"),
+        ("intake/notes", {"raw/src": "../intake"}, "raw/src/notes"),
+    ],
+)
+def test_doctor_names_a_submodule_as_not_read(
+    open_test_store, tmp_path: Path, at: str, links: dict[str, str], named: str
+) -> None:
+    """athenaeum#4600: nothing was found behind it, and the row said ``ok``."""
+    from athenaeum import doctor
+
+    cfg, kb = _module_history(tmp_path, at, links)
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn"
+    assert result.detail == (
+        "1 raw folder(s) or link(s) are a submodule or lead into one, and what it holds was not "
+        f"read: {named}"
+    )
+    assert "submodule" in result.fix and "leads out of the repository" not in result.fix
+
+
+def test_doctor_names_a_raw_folder_inside_a_submodule(
+    open_test_store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import doctor
+    from athenaeum.storage import raw_hold
+
+    cfg, kb = _module_history(tmp_path, "module", {})
+    monkeypatch.setattr(raw_hold, "EXTRA_RAW_ROOTS", {kb.resolve(): {"module/inbox"}})
+    result = doctor.check_raw_values_in_history(cfg, open_test_store(kb))
+    assert result.status == "warn" and result.detail.endswith("not read: module/inbox")
+
+
+@pytest.mark.parametrize(
+    "links", [{}, {"raw/src": "../intake/src"}, {"raw/src": "../module/../intake/src"}]
+)
+def test_a_submodule_that_no_raw_folder_leads_into_is_not_named(
+    open_test_store, tmp_path: Path, links: dict[str, str]
+) -> None:
+    from athenaeum import doctor
+
+    cfg, kb = _module_history(tmp_path, "module", links)
+    assert doctor.check_raw_values_in_history(cfg, open_test_store(kb)).status == "ok"
+
+
+@pytest.mark.parametrize(
+    ("links", "processes"), [({}, 3), ({"raw/src": "../intake/src"}, 10)], ids=["none", "link"]
+)
+def test_a_store_without_submodules_starts_no_more_git(
+    open_test_store,
+    tmp_path: Path,
+    links: dict[str, str],
+    processes: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The numbers are those from before athenaeum#4600."""
+    from athenaeum import doctor
+
+    cfg, kb = _linked_history(tmp_path, links)
+    store = open_test_store(kb)
+    ran: list[object] = []
+    real = subprocess.Popen.__init__
+
+    def counted(self, args, *rest, **options):
+        ran.append(args)
+        return real(self, args, *rest, **options)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", counted)
+    doctor.check_raw_values_in_history(cfg, store)
+    assert len(ran) <= processes, ran
 
 
 @pytest.mark.parametrize("which", ["target", "link"])
