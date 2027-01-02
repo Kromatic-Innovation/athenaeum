@@ -40,6 +40,7 @@ from athenaeum.intake_destination import (
     destination_for_new_entity,
     store_away_for,
     vault_page_exists,
+    without_public_companies,
 )
 from athenaeum.models import (
     EntityAction,
@@ -88,6 +89,7 @@ from athenaeum.storage import (
     compile_wiki,
     content_reader_for,
     discarded_page_types,
+    gave_to_private_page,
     hold_counts,
     load_config,
     note_vault_page,
@@ -326,6 +328,8 @@ def _apply_tier3_results(
     if away is not None:
         _retain_raw_on_read_only(result, away)
         return
+    # Asked before the next line says so of this run.
+    gave = raw is not None and gave_to_private_page(store, raw.ref)
     hold = hold_for_private_page(
         raw, new_entities, asked_openly(guard, escalations), private_names, store, settings,
         location=_wres.location, constraints=True, apart=kept_apart(guard),
@@ -488,6 +492,7 @@ def _apply_tier3_results(
                 else {*private_names, *progress.private_names},
                 index=index,
                 location=_wres.location,
+                gave=gave,
             )
         if items:
             # The caller's resolved config, or the one of the knowledge root, so that the
@@ -1234,6 +1239,8 @@ def process_one(
     address_escalations: list[EscalationItem]
     hint_decisions: dict[str, tuple[str, str]]
     private_names: set[str] = set()
+    #: Those of them that hide the questions of the note.
+    hiding: set[str] = set()
     if uid_bound_action is not None:
         actions = [uid_bound_action]
         address_escalations = left_out_escalations(actions, uid_left_out, raw.ref)
@@ -1452,6 +1459,9 @@ def process_one(
         # page (below) does not relabel that page from this one raw file.
         keep_note_access(classified, sticky_access)
         do_not_log(private_names := private_pages(classified, config), only=True)
+        hiding = without_public_companies(
+            private_names, store, config, index, location=_wres.location
+        )
 
         # Issue athenaeum#680: a candidate whose name is a filename/path (a code artifact)
         # must NOT become a wiki entity — the repo is the source of truth for its own
@@ -1684,7 +1694,7 @@ def process_one(
             raw,
             actions,
             asked_openly(guard, address_escalations),
-            private_names,
+            hiding,
             index,
             config,
             apart=kept_apart(guard),
@@ -1733,7 +1743,7 @@ def process_one(
                     raw=raw,
                     excluded_index=excluded_index,
                     guard=guard,
-                    private_names=private_names,
+                    private_names=hiding,
                 )
             return result
 
@@ -1827,7 +1837,7 @@ def process_one(
             raw=raw,
             excluded_index=excluded_index,
             guard=guard,
-            private_names=private_names,
+            private_names=hiding,
         )
         raise
 
@@ -1862,6 +1872,6 @@ def process_one(
         raw=raw,
         excluded_index=excluded_index,
         guard=guard,
-        private_names=private_names,
+        private_names=hiding,
     )
     return result

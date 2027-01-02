@@ -105,6 +105,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- **A question about "a private page" says what to do, and `dismiss` closes it (athenaeum#4583).** A
+  question raised by a note that gave text to a private page said neither where to act nor that an
+  answer changes no page, and `athenaeum ingest-answers` held every answer to it, `dismiss` too. It
+  now says both, and `dismiss` closes it, also one that an older release held. Any other answer is
+  held and written nowhere. A note gets one such question instead of one for each thing it raised;
+  the private file lists them all under its id. And when the model takes a company that has a public
+  page for a person, the questions of that note stay in the public queue. See
+  [Privacy rules](docs/guides/privacy-rules.md).
 - A private location on a disk that is not connected is no longer made anew, with a second page for a
   person or a second key. While the folder of a location that held something is missing or empty,
   nothing is written there, the notes that need it stay in `raw/`, and `athenaeum doctor` names it.

@@ -110,7 +110,7 @@ from athenaeum.decision_framing import (
 from athenaeum.decision_ids import stored_id
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.note_rights import where_the_rest_is
-from athenaeum.page_labels import QUESTION_PREFIX
+from athenaeum.page_labels import PUBLIC_REF_PREFIX, QUESTION_PREFIX
 from athenaeum.queue_privacy import QueuePrivacy
 from athenaeum.request_context import internal_listing
 from athenaeum.storage import local
@@ -2118,7 +2118,7 @@ def _apply_question_answer(
     if result["ok"]:
         rest = result["not_taken_up"]
         archive = pending_path.with_name("_pending_questions_archive.md")
-        on_a_card = matched_pq is not None and matched_pq.source.startswith(QUESTION_PREFIX)
+        source = "" if matched_pq is None else matched_pq.source
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -2128,7 +2128,10 @@ def _apply_question_answer(
             error_code=None,
             message=(
                 "question marked answered; this writes nothing to a page, read the card of the note"
-                if on_a_card
+                if source.startswith(QUESTION_PREFIX)
+                else "question marked answered; this writes nothing to a page, the full question "
+                "is in the private store"
+                if source.startswith(PUBLIC_REF_PREFIX)
                 else "question marked answered; `ingest-answers` writes it to pages, "
                 "or holds it for a correction"
                 f"{'; ' + where_the_rest_is(archive, rest) if rest else ''}"
