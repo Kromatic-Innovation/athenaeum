@@ -24,9 +24,8 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.rule_proposals import run_rule_proposal_detection
 from athenaeum.rules import _shape_rule_disposition_row, append_shape_rule_disposition_row
 from athenaeum.storage import local, note_is_private, place_of_new_page
-from tests.privacy_support import Model, compile_store, opened
+from tests.privacy_support import LIVE_AND_BATCH, Model, compile_store, once_each, opened
 from tests.test_ledger_rows import (
-    BATCH,
     FILE,
     OPEN,
     PICKED,
@@ -40,6 +39,7 @@ from tests.test_ledger_rows import (
     _store,
 )
 from tests.test_note_rights import _ask, _serve
+from tests.test_private_people_in_questions import BATCH
 from tests.test_rule_proposals import _fake_client
 
 LABELS = [
@@ -122,9 +122,38 @@ def _placed(root: Path, place: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-@BATCH
 @RULED
 @pytest.mark.parametrize("place", PLACES)
+def test_a_file_that_no_run_takes_has_an_id(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, kind: str, text: str, place: str
+) -> None:
+    """Each place with each rule, by the one function that names such a file in a question."""
+    root = _store(tmp_path, monkeypatch, kind, text)
+    _placed(root, place, text)
+    assert main(["intake", "unrecognised", "--path", str(root)]) == 0
+    (line, count) = capsys.readouterr().out.splitlines()
+    assert line.startswith(f"raw/{PLACES[place]}  ") and count.startswith("1 file(s)")
+    assert note_names.is_note_id(line.rpartition("  ")[2])
+
+
+#: Each place and each rule once, and a run of each kind for a memory file and another one.
+#: The whole product is in the test above: a run names the file with the same function.
+_RUNS = [
+    ("deep", "label", PICKED["label"], False),
+    ("loose", "type", TEXT, False),
+    ("text", "route", PICKED["route"], True),
+    ("memory", "type", PICKED["type"], True),
+    ("memory", "label", TEXT, False),
+    ("memory text", "route", TEXT, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("place", "kind", "text", "batch"),
+    _RUNS,
+    ids=[f"{p}-{k}-{'says nothing' if t == TEXT else 'picked'}-{'batch' if b else 'live'}"
+         for p, k, t, b in _RUNS],
+)  # fmt: skip
 def test_a_file_that_no_run_takes(
     tmp_path: Path, monkeypatch: Any, capsys: Any, kind: str, text: str, place: str, batch: bool
 ) -> None:
@@ -195,8 +224,19 @@ def _migrate(root: Path, monkeypatch: Any) -> None:
     compile_store(root, Model({}), monkeypatch)
 
 
-@pytest.mark.parametrize("gone", [True, False], ids=["gone", "there"])
-@RULED
+#: A note that is gone says nothing, whatever it said: once for each rule.
+_MOVED = [
+    pytest.param(kind, text, gone, id=f"{kind}-{said}-{'gone' if gone else 'there'}")
+    for kind in PICKED
+    for said, text, gone in (
+        ("picked", PICKED[kind], False),
+        ("says nothing", TEXT, False),
+        ("says nothing", TEXT, True),
+    )
+]
+
+
+@pytest.mark.parametrize(("kind", "text", "gone"), _MOVED)
 def test_older_drops_are_moved_without_names(
     tmp_path: Path, monkeypatch: Any, capsys: Any, kind: str, text: str, gone: bool
 ) -> None:
@@ -365,8 +405,7 @@ def test_without_a_key_no_other_note_is_given_back(tmp_path: Path, monkeypatch: 
         assert set(note_names.removed_notes(store, {REF: 0.0})) == {REF}
 
 
-@BATCH
-@pytest.mark.parametrize("kind", [*PICKED, "nothing"])
+@once_each(kind=[*PICKED, "nothing"], batch=LIVE_AND_BATCH)
 def test_a_correction_for_a_page_that_is_not_found(
     tmp_path: Path, monkeypatch: Any, kind: str, batch: bool
 ) -> None:
