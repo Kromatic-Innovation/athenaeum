@@ -102,8 +102,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 # parametrizes an expensive module-scoped fixture by its FIRST param id, and
 # one of them alone outlasted every other worker. `ci_sharding.unit_key`
 # splits such a module's work unit by that leading param id, so each instance
-# builds on its own worker, still exactly once. The shard filter above uses
-# the same key.
+# builds on its own worker, still exactly once. The modules in
+# `ci_sharding.SPLIT_BY_FUNCTION` have no such fixture and are split by test
+# function. The shard filter above uses the same key.
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_make_scheduler(config: Any, log: Any) -> Any:
     if config.getoption("dist") != "loadfile":
@@ -113,6 +114,16 @@ def pytest_xdist_make_scheduler(config: Any, log: Any) -> Any:
     class _SplitHeavyModules(LoadFileScheduling):
         def _split_scope(self, nodeid: str) -> str:
             return ci_sharding.unit_key(nodeid)
+
+        def _assign_work_unit(self, node: Any) -> None:
+            # Longest first. xdist's own order is by number of tests, which leaves a long
+            # unit of few tests to the end, where one worker runs it while the others wait.
+            longest = max(
+                self.workqueue,
+                key=lambda unit: ci_sharding.unit_seconds(unit, len(self.workqueue[unit])),
+            )
+            self.workqueue.move_to_end(longest, last=False)
+            super()._assign_work_unit(node)
 
     return _SplitHeavyModules(config, log)
 
