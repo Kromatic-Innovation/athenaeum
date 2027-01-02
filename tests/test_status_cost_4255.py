@@ -142,7 +142,7 @@ def test_a_wiki_that_shows_no_page_measures_nothing(
     for label in ("page_relations", "merge_rejected_with_targets:"):
         line = _lines(checks, label)
         assert "could not be measured" in line and "[OK]" not in line
-    assert "2 check(s) not measured" in checks and "All checks passed" not in checks
+    assert "3 check(s) not measured" in checks and "All checks passed" not in checks
     assert _kept_files(kb) == []
 
 
@@ -150,7 +150,7 @@ def test_the_last_line_counts_the_unmeasured_checks(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = _doctor(kb, capsys)
-    assert "2 check(s) not measured" in out and "All checks passed" not in out
+    assert "3 check(s) not measured" in out and "All checks passed" not in out
     assert "not measured" not in _doctor(kb, capsys, "--scan")
 
 
@@ -474,7 +474,7 @@ def test_the_last_line_says_results_are_from_an_earlier_measurement(
 ) -> None:
     assert "earlier measurement" not in _doctor(kb, capsys, "--scan").strip().splitlines()[-1]
     last = _doctor(kb, capsys).strip().splitlines()[-1]
-    assert "2 result(s) are from an earlier measurement" in last
+    assert "3 result(s) are from an earlier measurement" in last
 
 
 @pytest.mark.parametrize(

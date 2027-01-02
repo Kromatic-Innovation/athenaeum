@@ -138,6 +138,7 @@ dimension_proposals,default_dimension_proposals_ledger_path,1
 do_not_email_divergence,_scan_wiki_for_do_not_email,1
 doctor,_explicit_search_backend,1
 doctor,check_deferred_journals,1
+doctor,check_folded_page_text,1
 doctor,check_intake_roots,1
 doctor,check_merge_rejected_with_targets,1
 doctor,check_multi_target_divergence,1

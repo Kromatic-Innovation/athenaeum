@@ -81,7 +81,7 @@ import sys
 import time
 import urllib.request
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -2359,6 +2359,78 @@ def check_merge_rejected_with_targets(
     )
 
 
+def _merged_on(meta: Mapping[str, object]) -> str:
+    """The day the text of a page was last merged into by a run, ``""`` when it never was."""
+    sources = meta.get("field_sources")
+    body = str(sources.get("body") or "") if isinstance(sources, Mapping) else ""
+    return body.rpartition(":")[2] if body.startswith("claude:tier3-merge:") else ""
+
+
+def check_folded_page_text(
+    store: StorageFacade, text_of: Callable[[str], str | None] | None = None
+) -> CheckResult:
+    """Folded pages with text that a run added after the fold (athenaeum#4598).
+
+    Up to 0.40.1 a note about a folded page could add its text to that page, which no
+    reader is shown. A folded page has no text of its own once the fold put it in the undo
+    area, so any text there came later. An older fold left the text in place: there the day
+    of the last merge is compared with the day of the fold. When they are the same, or no
+    record says when the fold was, it cannot be told.
+    """
+    from athenaeum.fold_bodies import FOLD_BODY_UNDO_FIELD
+    from athenaeum.merge_provenance import NO_MERGE_KINDS, read_merge_provenance
+    from athenaeum.models import parse_frontmatter
+    from athenaeum.tombstone_sources import is_folded
+
+    name = "folded_page_text"
+    wiki_dir = store.directory("wiki")
+    wiki_view = dir_view(wiki_dir)
+    folded_on: dict[str, str] = {}
+    added: list[str] = []
+    unknown: list[str] = []
+    if wiki_view.present():
+        for record in read_merge_provenance(wiki_dir):
+            if record.get("applied", True) and record.get("write_kind") not in NO_MERGE_KINDS:
+                for source in record.get("folded_sources") or []:
+                    folded_on[Path(str(source)).name] = str(record.get("ts") or "")[:10]
+    listed = wiki_view.pages.list() if wiki_view.present() else []
+    for page in sorted(m.key.name for m in listed if "/" not in m.key.name):
+        try:
+            text = None if text_of is None else text_of(page)
+            if text is None:
+                raw = wiki_view.pages.read(page)
+                if raw is None:
+                    continue
+                text = raw.decode("utf-8")
+            if "folded" not in text:
+                continue
+            meta, body = parse_frontmatter(text)
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+            continue
+        if not is_folded(meta) or not body.strip():
+            continue
+        merged, folded = _merged_on(meta), folded_on.get(page, "")
+        if meta.get(FOLD_BODY_UNDO_FIELD) or (folded and merged > folded):
+            added.append(page)
+        elif merged and merged >= folded:
+            unknown.append(page)
+    found = (
+        f"{len(added)} folded page(s) with text added after the fold, "
+        f"{len(unknown)} where that cannot be told"
+    )
+    if not added and not unknown:
+        return CheckResult(name, "ok", found)
+    return CheckResult(
+        name,
+        "warn",
+        f"{found}: {_named(added + unknown)}",
+        fix=(
+            "no reader is shown a folded page. Move what the page named in `folded_into` "
+            "does not say to that page by hand, and take the text off the folded page"
+        ),
+    )
+
+
 def check_interval_schedule_state(
     *, home: Path | None = None, loader: LoaderFn | None = None
 ) -> CheckResult:
@@ -4521,10 +4593,11 @@ FIGURES_LIMIT_UNDER_LOCK_SEC = 300
 
 _UNMEASURED = ("not measured yet", "could not be measured")
 
-#: The two checks that read every page, by row name.
+#: The checks that read every page, by row name.
 _PAGE_CHECKS: tuple[tuple[str, str], ...] = (
     ("page_relations", "check_page_relations"),
     ("merge_rejected_with_targets", "check_merge_rejected_with_targets"),
+    ("folded_page_text", "check_folded_page_text"),
 )
 
 
@@ -4724,7 +4797,7 @@ def run_checks(
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
-    With *scan* false the two checks that read every page report their last
+    With *scan* false the checks that read every page report their last
     measurement instead (athenaeum#4255).
 
     Read-only on the store (AC5): every argument is resolved exactly the way the
@@ -4810,6 +4883,12 @@ def run_checks(
                 wiki_view,
                 check_merge_rejected_with_targets,
                 scan,
+            ),
+        ),
+        _refusable(
+            "folded_page_text",
+            lambda: _page_check(
+                "folded_page_text", store, wiki_view, check_folded_page_text, scan
             ),
         ),
         _refusable("name_comparison", lambda: check_name_comparison(store)),

@@ -891,6 +891,11 @@ store, the body is kept beside it there, and `decisions unfold` says where
 who decided what, when and why, and drops the proposed draft body. The pending
 questions archive holds no draft bodies and is unchanged.
 
+A later note about a folded page adds its text to the page it was folded into, also after several
+folds. When that page is gone, you are asked. Up to 0.40.1 such a note could add its text to the
+folded page itself, which no reader is shown: `athenaeum doctor` names those pages in the row
+`folded_page_text`.
+
 **Migrating folds from before this change.** `athenaeum fold-migrate` (a dry run
 by default) lists every fold tombstone that still holds a body and every archived
 merge block that still holds a draft, with counts, and prints a fingerprint. Run

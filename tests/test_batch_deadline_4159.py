@@ -261,6 +261,30 @@ class TestFinalizeLoop:
         text = acme.read_text(encoding="utf-8")
         assert "Edited overnight." in text and "Merged note from" in text
 
+    def test_a_page_folded_before_the_collect_is_not_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        """The note stays, and a later run reads it against the pages of then
+        (athenaeum#4598)."""
+        _patch_uids(monkeypatch)
+        notes = [_CONTENTS[0], "Acme Corp shipped a WidgetZ gadget.\n"]
+        root = _seed_root(tmp_path, "m", notes, with_acme=True)
+        clock = _Clock(monkeypatch)
+        client = _FakeClient(_scripted_responder, allow_sync=False)
+        clock.slow(monkeypatch, "remove_file", 100.0)
+        _apply(root, client, TokenUsage(), content_reader, deadline=time.monotonic() + 50)
+        acme = root / "wiki" / "acme1234-acme-corp.md"
+        folded = acme.read_text(encoding="utf-8").replace(
+            "\nname:", "\nstatus: folded\nfolded_into: bbbb0000-other\nname:", 1
+        )
+        assert "status: folded" in folded
+        acme.write_text(folded, encoding="utf-8")
+
+        _collect(root, client, TokenUsage(), content_reader)
+
+        assert acme.read_text(encoding="utf-8") == folded
+        assert len(_raws(root)) == 1
+
 
 class TestParseLoop:
     def test_every_run_makes_progress_and_classifies_once(

@@ -253,6 +253,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "local_drops",
         "page_relations",
         "merge_rejected_with_targets",
+        "folded_page_text",
         "name_comparison",
         "page_dedup",
         "removed_config_keys",

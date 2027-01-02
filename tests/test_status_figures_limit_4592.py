@@ -224,8 +224,9 @@ def test_the_next_measurement_begins_with_what_was_not_reached(
         nights.append(list(begun))
         clock[0] += 86400
     # Cut off as the second, it is the first of the next one; cut off as the first, the last.
-    assert nights == [[relations, rejected], [rejected], ["corpus", relations, rejected]]
-    assert sorted(_kept(root)) == ["", relations]
+    third = ["folded_page_text", "corpus", relations, rejected]
+    assert nights == [[relations, rejected], [rejected], third]
+    assert sorted(_kept(root)) == ["", "folded_page_text", relations]
 
 
 def test_each_figure_is_measured_when_one_night_has_time_for_one(
@@ -261,11 +262,11 @@ def test_each_figure_is_measured_when_one_night_has_time_for_one(
     monkeypatch.setattr(status_mod, "_top_level_page_text", read)
     monkeypatch.setattr(doctor, "_page_check", check)
     monkeypatch.setattr(status_mod, "refresh_corpus_figures", corpus)
-    for night in range(7):
+    for night in range(8):
         clock[0] = night * 86400.0
         _refresh(root)
-    assert sum(done.values()) == 7
-    assert len(done) == 3
+    assert sum(done.values()) == 8
+    assert len(done) == 4
     assert min(done.values()) >= 2
 
 
@@ -350,7 +351,7 @@ def test_pages_may_come_and_go_while_they_are_read(
     monkeypatch.setattr(status_mod.WikiPages, "in_time", staticmethod(change))
     _refresh(root)
     kept = _kept(root)
-    assert len(kept) == 3
+    assert len(kept) == 4
     assert kept[""]["entity_count"] == PAGES - 1
 
 

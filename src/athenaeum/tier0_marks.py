@@ -112,6 +112,14 @@ def _pinned(
     )
 
 
+def _page_called(name: str, index: EntityIndex) -> tuple[str, Path] | None:
+    """The uid and file of the page *name* is, which for a folded page is the page it was
+    folded into (athenaeum#4598)."""
+    found = index.lookup(name)
+    page = None if found is None else index.page_for_update(found.uid)
+    return None if found is None or page is None else (index.uid_for_update(found.uid), page)
+
+
 def tier0_handle_upsert(
     raw: RawFile,
     index: EntityIndex,
@@ -222,11 +230,12 @@ def tier0_handle_upsert(
         )
 
     if uid:
+        uid = index.uid_for_update(uid)
         if target_registry is not None:
             _entry = target_registry.get_by_uid(uid)
             existing_path = _entry.path if _entry is not None else None
         else:
-            existing_path = index.get_by_uid(uid)
+            existing_path = index.page_for_update(uid)
         if existing_path is None or not path_exists(existing_path):
             # New entity — tier0_passthrough owns it; nothing to upsert onto.
             return None
@@ -250,7 +259,8 @@ def tier0_handle_upsert(
                     sorted(incoming),
                 )
                 return None
-            uid, existing_path = registry_resolved.uid, registry_resolved.path
+            uid = index.uid_for_update(registry_resolved.uid)
+            existing_path = (target_registry.get_by_uid(uid) or registry_resolved).path
             if not path_exists(existing_path):
                 log.warning(
                     "  T0 handle-upsert: seed for %r (%s) matched person-registry "
@@ -263,7 +273,7 @@ def tier0_handle_upsert(
                 )
                 return None
         else:
-            resolved = index.lookup(name)
+            resolved = _page_called(name, index)
             if resolved is None:
                 # Names no existing entity — this deterministic path only UPSERTS
                 # onto an existing page (creating a new entity is tier0_passthrough's
@@ -278,7 +288,7 @@ def tier0_handle_upsert(
                     sorted(incoming),
                 )
                 return None
-            resolved_uid, existing_path = resolved.uid, resolved.path
+            resolved_uid, existing_path = resolved
             if (
                 not resolved_uid
                 or not path_exists(existing_path)
@@ -560,7 +570,7 @@ def tier0_bounce_verdict_mark(
         meta, lambda wanted: index.get_by_uid(wanted) is not None, store, config, location
     )
     if pinned_uid:
-        existing_path = index.get_by_uid(pinned_uid)
+        existing_path = index.page_for_update(pinned_uid)
         if existing_path is None or not path_exists(existing_path):
             log.warning(
                 "  T0 bounce-verdict: note pins uid %r but it does not "
@@ -570,9 +580,9 @@ def tier0_bounce_verdict_mark(
                 pinned_uid,
             )
             return None
-        resolved_uid = pinned_uid
+        resolved_uid = index.uid_for_update(pinned_uid)
     else:
-        resolved = index.lookup(fact.identifier)
+        resolved = _page_called(fact.identifier, index)
         if resolved is None:
             # Names no existing entity — this deterministic path only
             # UPSERTS onto an existing page; a brand-new address is left to
@@ -583,7 +593,7 @@ def tier0_bounce_verdict_mark(
                 mask_contact_address(fact.identifier),
             )
             return None
-        resolved_uid, existing_path = resolved.uid, resolved.path
+        resolved_uid, existing_path = resolved
         if (
             not resolved_uid
             or not path_exists(existing_path)
@@ -755,7 +765,7 @@ def tier0_do_not_email_mark(
         meta, lambda wanted: index.get_by_uid(wanted) is not None, store, config, location
     )
     if pinned_uid:
-        existing_path = index.get_by_uid(pinned_uid)
+        existing_path = index.page_for_update(pinned_uid)
         if existing_path is None or not path_exists(existing_path):
             log.warning(
                 "  T0 do-not-email: statement pins uid %r but it does not "
@@ -765,14 +775,14 @@ def tier0_do_not_email_mark(
                 pinned_uid,
             )
             return None
-        resolved_uid = pinned_uid
+        resolved_uid = index.uid_for_update(pinned_uid)
     else:
         if request.instead:
             # It is where to write to, so it does not say whose page is meant.
             raw.names_another = True
             raw.address_page = _shown_pages(address, index, store, config)
             return None
-        resolved = index.lookup(address)
+        resolved = _page_called(address, index)
         if resolved is None:
             # Names no existing entity — this deterministic path only
             # UPSERTS onto an existing page; a brand-new address is left to
@@ -784,7 +794,7 @@ def tier0_do_not_email_mark(
                 mask_contact_address(address),
             )
             return None
-        resolved_uid, existing_path = resolved.uid, resolved.path
+        resolved_uid, existing_path = resolved
         if (
             not resolved_uid
             or not path_exists(existing_path)
@@ -1626,7 +1636,7 @@ def _all_marked(
             excluded_index=excluded_index,
             entity_index=index,
         )
-        path = index.get_by_uid(found.uid) if found and found.resolved and found.uid else None
+        path = index.page_for_update(found.uid) if found and found.resolved and found.uid else None
         if path is None or not path_exists(path):
             return False
         if not parse_frontmatter(read_text(path))[0].get("do_not_email"):
