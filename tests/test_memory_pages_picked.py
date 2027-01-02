@@ -114,6 +114,21 @@ def test_a_page_compiled_before_the_rule_is_listed_while_its_file_waits(
     assert found(root) == PickedPages(listed=[f"wiki/{page.name}"])
 
 
+@pytest.mark.parametrize("retire", [True, False], ids=["retired", "waiting"])
+def test_a_compiled_page_of_a_file_no_rule_picks_is_not_listed(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, retire: bool
+) -> None:
+    if not retire:
+        monkeypatch.setattr("athenaeum.librarian.run_retire", lambda *a, **k: None)
+    root = seed(tmp_path / "k", config(), pages={})
+    text = f"{PLAIN}\n\nWrite to orders@example.com or call 555 0100.\n\n## Hours\n\n- Fridays"
+    raw = put(root, "reference_catalogue.md", memory(text, name="catalogue"))
+    assert compile_store(root, Model({}), monkeypatch) == 0
+    assert list((root / "wiki").glob("auto-*.md")) and raw.exists() is not retire
+    add_rule(root)
+    assert found(root) == PickedPages()
+
+
 # -- which pages --------------------------------------------------------------------------
 
 

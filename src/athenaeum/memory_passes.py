@@ -37,6 +37,7 @@ from athenaeum.config_core import resolve_cache_dir as _resolve_cache_dir_config
 from athenaeum.delta import _relpath_for, compute_affected_clusters, splice_cluster_report
 from athenaeum.intake import memory_is_picked
 from athenaeum.merge import (
+    _SOURCES_RE,
     AUTO_WIKI_PREFIX,
     _is_filled,
     _page_sections,
@@ -321,7 +322,9 @@ def memory_pages_with_picked_files(
             continue
         said, body = parse_frontmatter(text)
         meta: dict[str, Any] = said if isinstance(said, dict) else {}
-        sections = _page_sections(body)
+        # Behind the last section come the sources; a claim there can be many lines long.
+        ends = [match.start() for match in _SOURCES_RE.finditer(body)]
+        sections = _page_sections(body[: ends[-1]] if ends else body)
         if meta and meta.get("type") != "auto-memory" and not sections:
             continue
         picked = unknown = False
