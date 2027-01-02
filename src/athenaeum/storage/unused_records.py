@@ -258,8 +258,8 @@ def _declared_places(
         elif name in declared or os.path.islink(root):
             reading.problems.append(f"location {name!r} is not there")
     status = intake_roots_status(config, home)
-    for found in (*(item for item, _why in status.unusable), *status.unlinked):
-        reading.problems.append(f"an intake folder is not there or not usable ({found.link})")
+    for _ in (*status.unusable, *status.unlinked):
+        reading.problems.append("an intake folder is not there or not usable")
     if status.undeclared or status.nested:
         reading.problems.append("a linked folder under raw/ is not a declared intake folder")
     for extra in resolve_extra_intake_roots(home, config, include_missing=True):
