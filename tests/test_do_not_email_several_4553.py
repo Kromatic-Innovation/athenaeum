@@ -406,10 +406,12 @@ REQUESTS = {
 def test_an_ordinary_note_holds_no_request_near_an_address(name: str) -> None:
     """Each wording, by the detector a run asks; whole runs of some of them are below."""
     request = find_do_not_email_request(ORDINARY[name])
-    assert (request is None) == (name == "you can opt out")
+    if name == "you can opt out":
+        assert request is None
+        return
+    assert request is not None and not request.near
     # One address that is only where to write to instead is asked about too (athenaeum#4589).
-    assert request is None or not request.near
-    assert request is None or len(request.addresses) > 1 or not request.instead
+    assert not (request.instead and len(request.addresses) == 1)
 
 
 #: A note with one address and with two, each sent both ways; one with no phrase like a
