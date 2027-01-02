@@ -660,6 +660,7 @@ class TestEntityLoopIntegration:
         classify_entities: list,
         cache_dir: Path,
         extra_env: dict | None = None,
+        exit_code: int = 0,
     ) -> Path:
         import anthropic as anthropic_mod
 
@@ -684,7 +685,7 @@ class TestEntityLoopIntegration:
             monkeypatch.setenv(key, value)
 
         held = _store_at(root)
-        run(held)
+        assert run(held) == exit_code
         return root
 
     def test_classify_empty_writes_drop_row_and_deletes_file(
@@ -827,8 +828,7 @@ class TestEntityLoopIntegration:
 
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         held = _store_at(root)
-        with pytest.raises(OSError, match="simulated"):
-            run(held)
+        assert run(held) == 1  # that note failed, the run did not stop (athenaeum#4562)
 
         # The raw file was never touched -- disposal failed before anything
         # else happened to it.
@@ -853,14 +853,15 @@ class TestEntityLoopIntegration:
             raise RuntimeError("simulated: the store refused the row")
 
         monkeypatch.setattr(drops_module, "record_drop", _refused)
-        with pytest.raises(RuntimeError, match="simulated"):
-            self._run_with_classify_response(
-                tmp_path,
-                monkeypatch,
-                "Nothing worth keeping here.\n",
-                classify_entities=[],
-                cache_dir=tmp_path / "cache",
-            )
+        # That note failed, and the run did not stop (athenaeum#4581).
+        self._run_with_classify_response(
+            tmp_path,
+            monkeypatch,
+            "Nothing worth keeping here.\n",
+            classify_entities=[],
+            cache_dir=tmp_path / "cache",
+            exit_code=1,
+        )
         raw_path = tmp_path / "knowledge" / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         assert raw_path.read_text(encoding="utf-8") == "Nothing worth keeping here.\n"
 

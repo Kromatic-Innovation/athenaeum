@@ -111,6 +111,12 @@ PRIVATE_PAGE_EXISTS = "private-page-exists"
 #: could not be read (athenaeum#4534). It waits, at no cost, until the queue can be read.
 QUEUE_UNREADABLE = "QueueUnreadable"
 
+#: The ``last_error`` of a note whose page somebody else changed while the run worked on it
+#: (athenaeum#4593). It waits as after a batch request error, longer each time.
+PAGE_CHANGED = "PageChanged"
+#: After this many runs in a row with such a change the owner is told, once.
+PAGE_CHANGED_TRIES = 3
+
 #: Every label of such a note: the second is that of one with the ``uid`` of the page.
 PRIVATE_PAGE_LABELS = (PRIVATE_PAGE_EXISTS, "structured-upsert-private-store")
 
@@ -747,7 +753,7 @@ def notes_waiting(
 def _last_failure_of(entry: dict[str, Any]) -> tuple[str, Any, Any] | None:
     """``(when, error, detail)`` of the last attempt that failed, or ``None``."""
     found = []
-    if isinstance(entry.get("last_failed"), str):
+    if isinstance(entry.get("last_failed"), str) and entry.get("last_error") != PAGE_CHANGED:
         found.append(
             (entry["last_failed"], entry.get("last_error"), entry.get("last_error_detail"))
         )
