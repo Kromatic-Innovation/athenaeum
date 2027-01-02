@@ -568,7 +568,7 @@ def enumerate_entities(
     once: dict[Any, Any] = {}
     found_at: dict[int, tuple[Path, str]] = {}
     raw_shown = raw_files_shown(
-        store, config, indexed_roots_list, private_notes=private_notes
+        store, config, indexed_roots_list, private_notes=private_notes, cache_dir=cache_dir
     )
     intake = {s.prefix for s in map(as_indexed_surface, indexed_roots_list) if s.intake}
     tellable = tellable_name(config)

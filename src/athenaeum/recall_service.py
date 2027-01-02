@@ -1862,7 +1862,9 @@ def _recall_via_backend(
     may_show = (
         _readable_hits(store, indexed_roots, _refused, location=location) if _refused else None
     )
-    raw_shown = raw_files_shown(store, config, indexed_roots, private_notes=private_notes)
+    raw_shown = raw_files_shown(
+        store, config, indexed_roots, private_notes=private_notes, cache_dir=effective_cache
+    )
     if raw_shown is not None:
         may_show = functools.partial(_both_show, may_show, raw_shown)
 

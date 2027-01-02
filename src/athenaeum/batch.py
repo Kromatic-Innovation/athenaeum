@@ -3870,6 +3870,8 @@ class BatchCollectResult:
     #: ARE files drained this run, even though they were never in this run's
     #: claim — the athenaeum#470 backlog-drain advisor must see them.
     collected_refs: list[str] = field(default_factory=list)
+    #: Of those, the refs whose raw file stays in ``raw/`` (athenaeum#4526).
+    retained_refs: list[str] = field(default_factory=list)
     #: Refs whose application failed; raw stays on disk, re-claimed next run.
     #: athenaeum#4222: ``ref -> (raw, error type, message, fault group)`` per
     #: file whose request got no message (see
@@ -4804,6 +4806,7 @@ def collect_pending_batches(
         out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)
         out.kept_notes.update(applied.kept_notes)
+        out.retained_refs.extend(applied.retained_refs)
         out.page_changed.update(applied.page_changed)
         unresolved = (
             set(applied.failed_refs)

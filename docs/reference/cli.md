@@ -118,6 +118,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum pii-restore`](#athenaeum-pii-restore) (command) — Anchored PII-restore: recover non-PII tokens a [contact redacted -> excluded surface] marker replaced, via rename-following and retro-filename history lookup. Default is dry-run; pass --apply to write fixes.
 - [`athenaeum privacy`](#athenaeum-privacy) (group) — Values the privacy rules flag: decide about those pages already have, and see which page writes were held. No value is ever printed.
 - [`athenaeum privacy holds`](#athenaeum-privacy-holds) (command) — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
+- [`athenaeum privacy prune`](#athenaeum-privacy-prune) (command) — Remove the private record of a withheld value that nothing points to any more, after a wait. Counts only, unless --apply is given.
 - [`athenaeum privacy scrub`](#athenaeum-privacy-scrub) (command) — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you said is not private. Counts only, unless --apply is given.
 - [`athenaeum privacy settle`](#athenaeum-privacy-settle) (command) — Have the librarian decide about the flagged values on pages that are already there. Each of them that you have not cleared moves to its private place and a pointer stays, also when the librarian is not sure or calls it harmless.
 - [`athenaeum provenance`](#athenaeum-provenance) (group) — Read-only provenance-ledger lookups. `adapter --uid <uid>` prints which adapter/source produced a compiled page, from the adapter-provenance ledger.
@@ -1546,6 +1547,7 @@ Values the privacy rules flag: decide about those pages already have, and see wh
 Subcommands:
 
 - `athenaeum privacy holds` — The page writes held on this machine because a value was not decided, by page and rule, newest first, and how many withheld values nobody has decided about.
+- `athenaeum privacy prune` — Remove the private record of a withheld value that nothing points to any more, after a wait. Counts only, unless --apply is given.
 - `athenaeum privacy scrub` — For pages compiled before the check before a write: take email addresses and phone numbers off them and keep each off the wiki. Asks no model. Leaves what you said is not private. Counts only, unless --apply is given.
 - `athenaeum privacy settle` — Have the librarian decide about the flagged values on pages that are already there. Each of them that you have not cleared moves to its private place and a pointer stays, also when the librarian is not sure or calls it harmless.
 
@@ -1558,6 +1560,20 @@ The page writes held on this machine because a value was not decided, by page an
 | `--cache-dir` | — | — | Cache directory the record is kept in (default: ~/.cache/athenaeum). |
 | `--json` | off (flag absent) | — | Emit JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum privacy prune`
+
+Remove the private record of a withheld value that nothing points to any more, after a wait. Counts only, unless --apply is given.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Mark the records found unused, and remove those marked long enough ago. |
+| `--cache-dir` | — | — | Cache directory the marks and undo copies are in (default: ~/.cache/athenaeum). |
+| `--dry-run` | off (flag absent) | — | Count only (the default). |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--json` | off (flag absent) | — | Emit JSON instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum privacy scrub`
 

@@ -7662,7 +7662,10 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     _unplaced = [r for r in outcome.unplaced if r.ref not in outcome.kept_notes]
     _done = {r.ref for r in [*_unplaced, *outcome.refused]} | set(outcome.kept_notes)
     record_request_errors(
-        ctx, outcome.request_errors, [r for r in outcome.collected_refs if r not in _done]
+        ctx,
+        outcome.request_errors,
+        [r for r in outcome.collected_refs if r not in _done],
+        retained=set(outcome.retained_refs),
     )
     record_batch_holds(ctx, outcome.privacy_held)
     record_unplaced(ctx, _unplaced)
@@ -8269,6 +8272,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             for r in ctx.raw_files
                             if r.ref not in _unfinished | _kept and r.ref not in _kept_notes
                         ],
+                        retained=set(outcome.retained_refs),
                     )
                     record_batch_holds(ctx, outcome.privacy_held)
                     record_unplaced(ctx, _unplaced)

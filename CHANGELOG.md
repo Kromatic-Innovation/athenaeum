@@ -94,6 +94,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   ship on a Friday and that the release notes do go out then, in any of the usual wordings. It now
   refuses "not published" and "no longer published" as it refused "never published" (athenaeum#4619).
 
+### Added
+
+- `athenaeum privacy prune` counts the private records of withheld values that nothing points to, and
+  `--apply` removes those found unused for 30 days (`librarian.unused_record_days`). When a place that
+  can hold a pointer cannot be read, it removes nothing and says so (athenaeum#4516).
+- `athenaeum doctor` and the dry run of `athenaeum storage move-private` count and name the memory
+  pages that have a file a privacy rule picks among their sources, such as those made before the rule.
+  A second list has the pages where this cannot be told (athenaeum#4524).
+
 ### Fixed
 
 - An edit you save while a run merges a note into that page is no longer written over. The page stays
@@ -115,6 +124,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   removed after its rows are written (athenaeum#4581).
 - A batch run goes on as well when that row is of a note that changed on disk while it was compiled
   (athenaeum#4581).
+- A note once found to belong to a private page stays hidden from callers who may not read that page,
+  also when a later try fails for another reason or the list of such notes is damaged
+  (athenaeum#4526).
+- The first `recall` after a server start no longer reads every raw file: what the privacy rules need
+  of each is kept with the search index (athenaeum#4526).
+- `athenaeum doctor` names the memory files that a privacy rule picks because their frontmatter
+  cannot be read (athenaeum#4526).
 
 ## [0.40.1] - 2027-01-01
 

@@ -418,7 +418,8 @@ since, the next run starts anew and the value still goes where the pointer is. W
 merged the page into another, or split it, your answer went along and the value goes back there.
 Text you moved to another page yourself gets a question there. If the page or the pointer is gone,
 there is no place to put the value: you are told, and the value stays in its private record.
-It goes back when the page returns. The record of a deleted page stays for now.
+It goes back when the page returns. The record of a deleted page stays until you
+[remove it](#removing-records-nothing-points-to).
 
 In the text of a page nothing but the pointer changes. When the pointer is in the frontmatter,
 the frontmatter is written anew, as when a note is merged into the page: comments go, and a
@@ -439,6 +440,41 @@ pages, that takes up to half a minute.
 Your answer waits when the page or its pointer is away, or the page could not be changed just
 then. Every run tries it again, and `athenaeum privacy holds` lists each such answer by page and
 rule. While it waits, no command takes it back.
+
+### Removing records nothing points to
+
+When the last page with a pointer is deleted, the private record stays. Nothing removes it at
+that moment, and no run does: a page can be moved, restored or synced back. To remove such
+records:
+
+```bash
+athenaeum privacy prune          # counts only, writes nothing
+athenaeum privacy prune --apply  # marks unused records, removes those marked long enough ago
+```
+
+The first `--apply` that finds a record in no place notes the time. A later `--apply` removes it
+when it is still in no place and 30 days have passed. `librarian.unused_record_days` (or
+`ATHENAEUM_UNUSED_RECORD_DAYS`) changes that. The wait is never shorter than the undo window.
+When the pointer is found again, the note is dropped and the wait starts anew. So does it when
+the notes, kept in the cache directory, are lost.
+
+A record counts as used when its id is anywhere in the files of the knowledge directory, of a
+location or of an intake folder, even in a pointer that was cut short or wrapped over lines.
+That takes in pages, private stores, raw notes, waiting questions and merges and their
+archives, quarantine, suspects and logs, and also undo copies and requests of a batch that is
+under way. These are kept too:
+
+- a record that names a person's contact record which has the same value;
+- a record whose value waits to go back on a page, or whose question is open.
+
+If any file or folder cannot be read, or a location or intake folder is not there, nothing is
+removed and nothing is noted, and the command exits `1`. This also holds for a compressed file,
+for one that is not UTF-8 text (pictures and other known binary files aside), and for a private
+folder that held files and is empty or gone. If you emptied such a folder yourself, delete
+`unused-records-*.json` in the cache directory; the wait then starts anew.
+
+The command sees this machine only. Before `--apply`, let a synced store finish syncing. The
+history of the store and the undo copy of a removed record still have the value.
 
 ### If you change your mind
 
@@ -1080,14 +1116,21 @@ Memory files under `raw/auto-memory/` are different, because what they say goes 
 have no `uid` and that no rule moves:
 
 - A memory file that a rule picks, by its label or its type, is compiled into no page. It stays
-  in `raw/`, is not committed, and `athenaeum doctor` counts it. `recall` still finds the file
+  in `raw/`, is not committed, and `athenaeum doctor` counts it, and names those whose
+  frontmatter cannot be read. `recall` still finds the file
   itself for someone who may read the private location, and for nobody else. The same goes for a
   note that waits in `raw/`. One without a label is found by everybody who may use `recall`, until
   a run finds that it is about a page in a private location, or needs one that is away: from then
   on, only by those who may read every private location. What runs find out is kept in the cache
   folder of the machine. Until a run has finished there, only those who may read every private
   location find any waiting note. A server that uses a cache folder of its own never shows them
-  to anybody else. All this holds with only a rule for a label too.
+  to anybody else. All this holds with only a rule for a label too. Once a run has found that a
+  note is about a private page, a later try that fails for another reason does not change that:
+  the note stays hidden until it is compiled, or until you change it and it is tried again. A
+  list that is damaged counts as none.
+- So that a server that has just started does not read every raw file, building or refreshing
+  the search index saves, in the cache folder, which private locations each raw file belongs in.
+  A file that changed since, and every file after a change of these settings, is read again.
 - The label must be at the top level of the file: `access:` inside `metadata:` is not seen.
 - Blank lines, a byte order mark or an HTML comment before the frontmatter do not matter. When the
   frontmatter of a note cannot be read, its label is not known: while a rule selects pages by
@@ -1101,8 +1144,17 @@ have no `uid` and that no rule moves:
   rule.
 - **A memory page that was written before you added the rule stays public**, with what it says
   and its name, which can come from the name of such a file. The files that no rule picks can
-  get a new page beside it. Look through `wiki/auto-*.md` once and delete what should not be
-  there.
+  get a new page beside it. `athenaeum storage move-private` (a dry run without `--apply`) and
+  `athenaeum doctor` count and name these pages. Neither moves nor deletes one. Look at each
+  page. If it should not be public, copy what you want to keep, then delete it: text from a file
+  that is gone from `raw/` is not made again.
+- A page is listed when a file it names as a source is picked, as the file is now in `raw/` or
+  as a copy kept for undo has it. A file that is gone from `raw/` is also picked when a rule
+  picks the kind its name starts with.
+- A second list has the pages where nobody can tell: a source file is gone and no copy for undo
+  is left (`librarian.undo_window_days`), or the page has text that no version of the file at
+  hand says, or the page names no source file. Look at these too. A file of which only the
+  label or type was changed is judged by what it says now.
 - The list of memory groups that athenaeum commits, `raw/_librarian-clusters.jsonl`, does not
   name such a file. After you add a rule, the next run takes it out. A file that was removed
   from `raw/` because its page has all it says can no longer be asked for its label: its name

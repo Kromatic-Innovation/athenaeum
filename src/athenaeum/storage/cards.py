@@ -456,22 +456,7 @@ class Cards:
         ]
         if not going:
             return
-        backend = self._store._locations[self.location].backend
-        index = Key("pages", f"{self._folder}/{_INDEX_FILENAME}")
-        there = backend.stat(index)
-        lines = b"" if there is None else backend.read(index)
-        if lines and not lines.endswith(b"\n"):
-            lines += b"\n"
-        txn = self._store.transaction()
-        said = txn.put(
-            self.location,
-            index,
-            lines + "".join(gone_line(one) for one, _, _ in going).encode("utf-8"),
-            expect=None if there is None else there.version,
-        )
-        for _, key, version in going:
-            txn.delete(self.location, key, expect=version, needs=(said,))
-        txn.commit()
+        remove_records(self._store, self.location, self._folder, going)
 
     def _stored(self, record_id: str) -> tuple[Key, str, bytes, Card]:
         """The card as it is now, for a step of a transaction."""
@@ -621,6 +606,43 @@ class Cards:
             if not any(span and span[0] < end and start < span[1] for span in hits):
                 break
         return record_id
+
+
+def remove_records(
+    store: StorageFacade,
+    location: str,
+    folder: str,
+    going: list[tuple[str, Key, str]],
+    *,
+    cards: bool = True,
+) -> None:
+    """Delete the records *going*, ``(id, key, version)``, of *folder* in one step.
+
+    The index beside them says first which go, so that they are not looked for as lost. When
+    they are not *cards*, one is not made where there is none.
+
+    Raises:
+        ConflictError: another process wrote one of them, or the index, at this moment.
+    """
+    backend = store._locations[location].backend
+    index = Key("pages", f"{folder}/{_INDEX_FILENAME}")
+    there = backend.stat(index)
+    lines = b"" if there is None else backend.read(index)
+    if lines and not lines.endswith(b"\n"):
+        lines += b"\n"
+    txn = store.transaction()
+    after: tuple[int, ...] = ()
+    if there is not None or cards:
+        said = txn.put(
+            location,
+            index,
+            lines + "".join(gone_line(one) for one, _, _ in going).encode("utf-8"),
+            expect=None if there is None else there.version,
+        )
+        after = (said,)
+    for _, key, version in going:
+        txn.delete(location, key, expect=version, needs=after)
+    txn.commit()
 
 
 def every_cards(

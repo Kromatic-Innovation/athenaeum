@@ -38,6 +38,8 @@ __all__ = [
     "NO_POINTER",
     "NO_VALUE",
     "PointedTo",
+    "UnusedRecords",
+    "clean_unused_records",
     "is_back",
     "put_value_back",
     "Cards",
@@ -430,6 +432,7 @@ __all__ = [
     "append_file",
     "dir_view",
     "scan_checks",
+    "RACY_WINDOW_NS",
     "facade_for",
     "MISSING",
     "compile_wiki",
@@ -758,6 +761,13 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ),
         ("athenaeum.storage.cards", ""),
     ),
+    **dict.fromkeys(
+        (
+            "UnusedRecords",
+            "clean_unused_records",
+        ),
+        ("athenaeum.storage.unused_records", ""),
+    ),
     # athenaeum#4001: a value goes back on its page.
     **dict.fromkeys(
         (
@@ -883,6 +893,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ("athenaeum.storage.place", ""),
     ),
     "deferred_journals": ("athenaeum.storage.txn", "deferred_journals"),
+    "RACY_WINDOW_NS": ("athenaeum.storage.backends.files", "RACY_WINDOW_NS"),
     "WikiView": ("athenaeum.storage.wiki_dir", "WikiView"),
     "wiki_view": ("athenaeum.storage.wiki_dir", "wiki_view"),
     "CapabilityError": ("athenaeum.storage.facade", "CapabilityError"),
