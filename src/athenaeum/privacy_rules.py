@@ -946,9 +946,9 @@ def _equivalent_rule(
 def _covers(keep: str) -> str:
     """Said with every printed rule: what it covers, and what to do first (athenaeum#4561)."""
     return (
-        "A rule covers what the class route does: the text and frontmatter fields of pages, "
-        "raw notes, and the lists of questions and merges. Raw notes are kept out of commits "
-        f"instead of being rewritten. Add the rule first, and keep {keep} until you did."
+        "A rule covers what routing by pattern does: the text and frontmatter fields of "
+        "pages, raw notes, and the lists of questions and merges. Raw notes are kept out of "
+        f"commits instead of being rewritten. Add the rule first, and keep {keep} until you did."
     )
 
 

@@ -549,7 +549,7 @@ def test_class_route_warns_and_still_routes(
         "routing on a pattern match will be refused in 0.42.0. Use a privacy rule instead"
         in caplog.text
     )
-    advice = "Rules act only on the text of pages so far, so keep the class route"
+    advice = "Add the rule first, and keep the class route until you did."
     assert advice in caplog.text
     (row,) = check_class_route_deprecation(cfg)
     assert row.status == "warn" and "'pii'" in row.detail
