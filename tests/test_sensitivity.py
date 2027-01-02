@@ -28,6 +28,7 @@ from athenaeum.sensitivity import (
     register_recognizer,
 )
 from athenaeum.storage_settings import resolve_sensitivity_classes
+from tests.environ_support import child_environ
 from tests.fixtures.phone_2027_fixtures import FALSE_POSITIVES, STILL_MATCHES
 from tests.fixtures.phone_2031_fixtures import (
     FALSE_POSITIVES as FALSE_POSITIVES_2031,
@@ -525,7 +526,7 @@ print("OK")
         capture_output=True,
         text=True,
         timeout=30,
-        env={"PYTHONPATH": str(src_root), "PATH": "/usr/bin:/bin"},
+        env=child_environ({"PYTHONPATH": str(src_root), "PATH": "/usr/bin:/bin"}),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "OK" in result.stdout
@@ -575,7 +576,7 @@ print("CAUGHT")
         capture_output=True,
         text=True,
         timeout=30,
-        env={"PYTHONPATH": str(src_root), "PATH": "/usr/bin:/bin"},
+        env=child_environ({"PYTHONPATH": str(src_root), "PATH": "/usr/bin:/bin"}),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "CAUGHT" in result.stdout

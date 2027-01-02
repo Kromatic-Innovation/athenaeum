@@ -22,6 +22,7 @@ from athenaeum.context import (
     build_context_for_turn,
     split_injected_text,
 )
+from tests.environ_support import child_environ
 
 SRC = str(Path(__file__).resolve().parent.parent / "src")
 
@@ -161,7 +162,9 @@ def test_adapter_end_to_end_pseudo_prompt(cache: Path) -> None:
         input=payload,
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin", "ATHENAEUM_CACHE_DIR": str(cache)},
+        env=child_environ(
+            {"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin", "ATHENAEUM_CACHE_DIR": str(cache)}
+        ),
         timeout=60,
     )
     assert r.returncode == 0

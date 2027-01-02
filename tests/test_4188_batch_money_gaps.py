@@ -26,6 +26,7 @@ import pytest
 from athenaeum import batch, batch_state, librarian, spend
 from athenaeum.librarian import run
 from athenaeum.models import TokenUsage
+from tests.environ_support import child_environ
 from tests.test_4188_batch_orphan_spend import (
     _assert_settled_and_booked_once,
     _batch_entries,
@@ -255,7 +256,7 @@ def test_the_ledger_lock_holds_across_processes(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
-        env={**os.environ, "PYTHONPATH": str(Path(batch.__file__).parents[1])},
+        env=child_environ({**os.environ, "PYTHONPATH": str(Path(batch.__file__).parents[1])}),
     )
     try:
         assert holder.stdout is not None and holder.stdout.readline() == "held\n"

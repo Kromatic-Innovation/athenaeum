@@ -116,6 +116,7 @@ import pytest
 from athenaeum.recall_service import recall_search
 from athenaeum.recall_settings import resolve_recall_cap_ceiling
 from athenaeum.search import get_backend
+from tests.environ_support import child_environ
 from tests.evals.corpus import Corpus, Probe, _content_terms, build_corpus
 from tests.evals.relevance_metrics import (
     CAP_SIGNAL_EPS,
@@ -281,7 +282,7 @@ def _hook_session_ready(knowledge_root: Path, hook_home: Path) -> bool:
     try:
         subprocess.run(
             ["bash", str(SESSION_START_HOOK)],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             timeout=60.0,
@@ -308,7 +309,7 @@ def _hook_breadcrumb_names(knowledge_root: Path, hook_home: Path, query: str) ->
     result = subprocess.run(
         argv,
         input=json.dumps({"prompt": query, "session_id": f"cov-{uuid.uuid4().hex}"}),
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=30.0,

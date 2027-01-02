@@ -47,6 +47,7 @@ from athenaeum.note_corrections import (
     section_id,
 )
 from athenaeum.storage import runlock
+from tests.environ_support import child_environ
 
 SOURCE_UID = "src00001"
 TARGET_UID = "tgt00001"
@@ -694,12 +695,12 @@ class TestNoLLM:
             capture_output=True,
             text=True,
             check=False,
-            env={
+            env=child_environ({
                 "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
                 "PATH": "/usr/bin:/bin",
                 "HOME": str(workspace.parent),
                 "ATHENAEUM_CACHE_DIR": str(workspace.parent / "cache"),
-            },
+            }),
         )
         assert proc.returncode == 0, proc.stderr
         result = json.loads(proc.stdout.strip().splitlines()[-1])

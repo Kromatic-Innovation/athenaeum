@@ -40,6 +40,7 @@ from athenaeum import (
 from athenaeum.cli import main
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config, local, page_changes
+from tests.environ_support import child_environ
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -455,7 +456,7 @@ def test_a_tick_during_a_long_command_does_not_hide_its_later_pages(
     nothing says that the second page waits once the command is killed."""
     command = subprocess.Popen(
         [sys.executable, "-c", _LONG, str(root)],
-        env={**os.environ, "PYTHONPATH": str(_SRC)},
+        env=child_environ({**os.environ, "PYTHONPATH": str(_SRC)}),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -518,7 +519,7 @@ def test_an_idle_tick_repairs_what_a_killed_command_left(
     new.write_bytes(_NEW)
     killed = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(_KILLED), str(root), when, str(new)],
-        env={**os.environ, "PYTHONPATH": str(_SRC)},
+        env=child_environ({**os.environ, "PYTHONPATH": str(_SRC)}),
         capture_output=True,
         timeout=120,
     )

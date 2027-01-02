@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.environ_support import child_environ
+
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
@@ -37,7 +39,7 @@ def _run(code: str) -> str:
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"},
+        env=child_environ({"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"}),
         timeout=30,
     )
     assert result.returncode == 0, (
@@ -172,7 +174,7 @@ def _time_subprocess(script: Path) -> float:
         [sys.executable, str(script)],
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"},
+        env=child_environ({"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"}),
         timeout=30,
     )
     elapsed_ms = (time.monotonic() - t0) * 1000
@@ -900,7 +902,7 @@ def test_cli_session_dedup_excludes_a_previously_pushed_candidate(tmp_path: Path
             ],
             capture_output=True,
             text=True,
-            env={"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"}),
             timeout=30,
         )
         assert result.returncode == 0, result.stderr
@@ -953,7 +955,7 @@ def test_cli_session_dedup_is_scoped_per_session(tmp_path: Path) -> None:
             ],
             capture_output=True,
             text=True,
-            env={"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"}),
             timeout=30,
         )
         assert result.returncode == 0, result.stderr

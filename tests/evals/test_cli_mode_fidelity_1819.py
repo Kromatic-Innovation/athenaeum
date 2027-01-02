@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from tests.environ_support import child_environ
 from tests.evals.corpus import build_corpus
 from tests.evals.rollout import (
     PULL_ALLOWED_TOOLS,
@@ -114,7 +115,7 @@ def test_build_breadcrumb_hook_env_python_can_import_athenaeum(tmp_path: Path) -
     assert Path(env["PYTHONPATH"]).is_absolute()
     proc = subprocess.run(
         [env["PYTHON"], "-c", "import athenaeum"],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=30,

@@ -53,6 +53,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests.environ_support import child_environ
 from tests.evals.corpus import build_corpus
 from tests.evals.rollout import (
     SESSION_START_HOOK,
@@ -222,7 +223,7 @@ def build_index(knowledge_root: Path, hook_home: Path, *, backend: str) -> None:
     env = _hook_env(knowledge_root, hook_home, backend=backend)
     result = subprocess.run(
         ["bash", str(SESSION_START_HOOK)],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=900,
@@ -245,7 +246,7 @@ def _query(
     result = subprocess.run(
         argv,
         input=json.dumps({"prompt": query, "session_id": f"divergence-{uuid.uuid4().hex}"}),
-        env=_hook_env(knowledge_root, hook_home, backend=backend),
+        env=child_environ(_hook_env(knowledge_root, hook_home, backend=backend)),
         capture_output=True,
         text=True,
         timeout=timeout,

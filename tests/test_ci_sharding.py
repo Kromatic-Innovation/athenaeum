@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests import ci_sharding
+from tests.environ_support import child_environ
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -86,7 +87,7 @@ def test_assignment_is_identical_across_processes() -> None:
             capture_output=True,
             text=True,
             check=True,
-            env={"PYTHONHASHSEED": seed},
+            env=child_environ({"PYTHONHASHSEED": seed}),
         ).stdout
         for seed in ("1", "2")
     }

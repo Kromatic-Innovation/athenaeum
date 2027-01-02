@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -824,7 +825,7 @@ class TestFallbackEmbedder:
         for seed in ("0", "1"):
             proc = subprocess.run(
                 [sys.executable, "-c", script],
-                env={**os.environ, "PYTHONHASHSEED": seed},
+                env=child_environ({**os.environ, "PYTHONHASHSEED": seed}),
                 capture_output=True,
                 text=True,
                 check=True,

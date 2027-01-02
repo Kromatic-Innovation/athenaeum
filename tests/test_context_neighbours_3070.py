@@ -32,6 +32,7 @@ from athenaeum.context import (
     build_context_for_turn,
     estimate_tokens,
 )
+from tests.environ_support import child_environ
 
 _REPO = Path(__file__).resolve().parent.parent
 SRC = str(_REPO / "src")
@@ -500,7 +501,7 @@ def test_adapter_output_carries_the_block_within_the_cap(tmp_path: Path) -> None
         input=json.dumps({"prompt": f"tell me about {QUERY} please", "session_id": "s1"}),
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
         timeout=60,
     )
     assert result.returncode == 0
@@ -544,7 +545,7 @@ def _run_hook_with_knowledge_root(
         input=json.dumps({"prompt": f"tell me about {QUERY} please", "session_id": "s1"}),
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
         timeout=60,
     )
     assert result.returncode == 0

@@ -33,6 +33,8 @@ from tests.offline_embeddings import OfflineONNXMiniLMStub
 pytest.importorskip("chromadb", exc_type=ImportError)
 from chromadb.api.models.Collection import Collection
 
+from tests.environ_support import child_environ
+
 REPO = Path(__file__).resolve().parent.parent
 SESSION_START = REPO / "examples" / "claude-code" / "session-start-recall.sh"
 
@@ -338,7 +340,7 @@ def test_session_start_hook_retries_a_failed_refresh(tmp_path: Path, root: Path)
         for args in ([], ["--run-background-build"]):
             result = subprocess.run(
                 ["bash", str(SESSION_START), *args],
-                env={**env, **extra},
+                env=child_environ({**env, **extra}),
                 capture_output=True,
                 text=True,
                 timeout=120,
@@ -723,12 +725,12 @@ def test_a_build_killed_between_delete_and_add_survives_a_revert(
         """)
     result = subprocess.run(
         [sys.executable, "-c", killed],
-        env={
+        env=child_environ({
             "HOME": os.environ["HOME"],
             "ATHENAEUM_CACHE_DIR": str(cache),
             "PATH": os.environ.get("PATH", ""),
             "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
-        },
+        }),
         capture_output=True,
         text=True,
         timeout=120,
@@ -822,7 +824,7 @@ def test_session_start_announces_a_retry_only_for_a_failed_refresh(
 
     result = subprocess.run(
         ["bash", str(SESSION_START)],
-        env={
+        env=child_environ({
             "HOME": str(home),
             "ATHENAEUM_CACHE_DIR": str(cache),
             "PATH": os.environ.get("PATH", ""),
@@ -834,7 +836,7 @@ def test_session_start_announces_a_retry_only_for_a_failed_refresh(
             ),
             "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
             "ATHENAEUM_TEST_NO_AUTOFORK": "1",
-        },
+        }),
         capture_output=True,
         text=True,
         timeout=120,

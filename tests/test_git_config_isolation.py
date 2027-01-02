@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
+
 REPO_ROOT = Path(__file__).parent.parent
 
 _PROBE = '''
@@ -64,7 +66,7 @@ def hostile_env(tmp_path: Path) -> dict[str, str]:
 def _run_probe(
     tmp_path: Path, hostile: dict[str, str], *, isolated: bool
 ) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    env = child_environ({k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")})
     env.update(hostile)
     run_dir = tmp_path / ("with-isolation" if isolated else "without-isolation")
     run_dir.mkdir()
@@ -74,7 +76,7 @@ def _run_probe(
         cmd += ["-p", "tests.conftest"]
     cmd += [str(run_dir / "test_probe.py")]
     return subprocess.run(
-        cmd, cwd=run_dir, env=env, capture_output=True, text=True, timeout=300
+        cmd, cwd=run_dir, env=child_environ(env), capture_output=True, text=True, timeout=300
     )
 
 

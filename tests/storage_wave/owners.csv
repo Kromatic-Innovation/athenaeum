@@ -212,6 +212,7 @@ wx-shared,tests/test_4559_environ_in_asserts.py
 wl1-wl3-librarian,tests/test_4562_note_tried_again.py
 wl1-wl3-librarian,tests/test_4573_two_updates_of_one_page.py
 wl1-wl3-librarian,tests/test_4581_drop_row_not_written.py
+wx-shared,tests/test_4587_child_environ.py
 wa2-models,tests/test_4588_address_of_the_sender.py
 wb02-pii,tests/test_4589_do_not_email_somebody_else.py
 wx-shared,tests/test_4618_short_digits_and_ids.py

@@ -43,6 +43,7 @@ from athenaeum.provider import (
     response_text,
 )
 from athenaeum.tiers import _record_usage
+from tests.environ_support import child_environ
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -765,13 +766,13 @@ class TestHermeticSpawnSuppressesOperatorHooks:
         client = ClaudeCliClient(cwd=str(spawn_cwd), timeout=30.0)
         argv = client._build_argv("claude-haiku-4-5", "hermetic-spawn-contract probe")
 
-        base_env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir)}
+        base_env = child_environ({**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir)})
 
         # --- Positive control: the SAME argv, with no suppression env at
         # all. The sentinels MUST appear here, or the suppressed arm below
         # would be green by absence (e.g. this container's `claude` ignoring
         # hooks entirely, proving nothing about the fix).
-        control_env = dict(base_env)
+        control_env = child_environ(base_env)
         control_env.pop("CLAUDE_CODE_SAFE_MODE", None)
         subprocess.run(
             argv,
@@ -780,7 +781,7 @@ class TestHermeticSpawnSuppressesOperatorHooks:
             text=True,
             timeout=30.0,
             cwd=str(spawn_cwd),
-            env=control_env,
+            env=child_environ(control_env),
             check=False,
         )
         missing = [event for event, path in sentinels.items() if not path.exists()]

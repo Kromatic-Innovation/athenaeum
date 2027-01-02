@@ -38,6 +38,7 @@ from athenaeum.access import authorization as authz
 from athenaeum.cli import main
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, local
+from tests.environ_support import child_environ
 from tests.store_support import run_roots
 
 RESEAL = "athenaeum access log reseal"
@@ -662,9 +663,9 @@ def test_two_processes_append_while_unsealed(
         "    except AuditUnsealed:\n"
         "        pass\n"
     )
-    env = {**os.environ, "PYTHONPATH": str(Path(audit_mod.__file__).parents[2])}
+    env = child_environ({**os.environ, "PYTHONPATH": str(Path(audit_mod.__file__).parents[2])})
     procs = [
-        subprocess.Popen([sys.executable, "-c", script, str(cache)], env=env)
+        subprocess.Popen([sys.executable, "-c", script, str(cache)], env=child_environ(env))
         for _ in range(2)
     ]
     assert [p.wait(timeout=120) for p in procs] == [0, 0]

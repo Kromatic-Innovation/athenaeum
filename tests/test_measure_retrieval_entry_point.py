@@ -44,6 +44,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
+
 _REPO = Path(__file__).resolve().parent.parent
 _SCRIPT = _REPO / "scripts" / "measure_retrieval_entry_point.py"
 
@@ -153,20 +155,20 @@ class TestMeasuresRealProcesses:
         counter-example the acceptance criterion names, made executable.
         """
         elapsed = harness._time_once(
-            [sys.executable, "-c", "import time; time.sleep(0.15)"], "", dict(**_env())
+            [sys.executable, "-c", "import time; time.sleep(0.15)"], "", child_environ(_env())
         )
         assert elapsed >= 150.0
 
     def test_includes_interpreter_start_not_just_the_body(self):
         """Timing a no-op process still costs interpreter start, so it is nonzero."""
-        elapsed = harness._time_once([sys.executable, "-c", "pass"], "", dict(**_env()))
+        elapsed = harness._time_once([sys.executable, "-c", "pass"], "", child_environ(_env()))
         assert elapsed > 1.0
 
 
 def _env() -> dict[str, str]:
     import os
 
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env["ATHENAEUM_SRC_ROOT"] = str(_REPO / "src")
     return env
 
@@ -213,7 +215,7 @@ class TestCandidates:
                 {"prompt": "recall architecture note", "session_id": "s"}
             ).encode(),
             capture_output=True,
-            env=_env(),
+            env=child_environ(_env()),
             check=True,
         )
         emitted = json.loads(proc.stdout.decode())

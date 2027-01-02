@@ -36,6 +36,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
+
 _REPO = Path(__file__).resolve().parent.parent
 
 # Third-party packages that must not appear on a retrieval-path import. Each is
@@ -99,7 +101,7 @@ def _probe(target: str, *, extra_path: Path | None = None) -> dict[str, list[str
         capture_output=True,
         text=True,
         check=False,
-        env={"PYTHONPATH": ":".join(env_path), "PATH": "/usr/bin:/bin"},
+        env=child_environ({"PYTHONPATH": ":".join(env_path), "PATH": "/usr/bin:/bin"}),
     )
     assert proc.returncode == 0, f"probe failed for {target}:\n{proc.stderr}"
     return json.loads(proc.stdout)
@@ -204,7 +206,7 @@ class TestCliParserStaysOffTheLlmChain:
             capture_output=True,
             text=True,
             check=False,
-            env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"}),
         )
         assert proc.returncode == 0, proc.stderr
         loaded = json.loads(proc.stdout)
@@ -231,7 +233,7 @@ class TestPublicApiSurvivesLazyReExport:
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             capture_output=True, text=True, check=False,
-            env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"}),
         )
         assert proc.returncode == 0, proc.stderr
         # 32 -> 35: issue athenaeum#2470 added `deliverability_for_page`,
@@ -249,7 +251,7 @@ class TestPublicApiSurvivesLazyReExport:
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             capture_output=True, text=True, check=False,
-            env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"}),
         )
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "ok"
@@ -264,7 +266,7 @@ class TestPublicApiSurvivesLazyReExport:
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             capture_output=True, text=True, check=False,
-            env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"}),
         )
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "True"
@@ -284,7 +286,7 @@ class TestPublicApiSurvivesLazyReExport:
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             capture_output=True, text=True, check=False,
-            env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"}),
         )
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "ok"
@@ -306,7 +308,7 @@ class TestPublicApiSurvivesLazyReExport:
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             capture_output=True, text=True, check=False,
-            env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"}),
         )
         assert proc.returncode == 0, proc.stderr
         # The root installs the store-rights provider in this leaf, which imports
@@ -327,7 +329,7 @@ class TestPublicApiSurvivesLazyReExport:
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             capture_output=True, text=True, check=False,
-            env={"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"},
+            env=child_environ({"PYTHONPATH": str(_REPO / "src"), "PATH": "/usr/bin:/bin"}),
         )
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "ok"

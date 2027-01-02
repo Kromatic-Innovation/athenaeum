@@ -50,6 +50,7 @@ from athenaeum.storage import (
 )
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import TrustGraphConfigError, parse_edge
+from tests.environ_support import child_environ
 from tests.reader_support import reader_over
 from tests.store_support import unopened_store, wiki_index
 
@@ -2960,7 +2961,7 @@ class TestRetirement:
         subprocess.run(
             ["git", "-C", str(tmp_path), "commit", "-q", "-m", "seed"],
             check=True,
-            env={"ALLOW_PROTECTED_BRANCH_COMMIT": "1", "PATH": "/usr/bin:/bin"},
+            env=child_environ({"ALLOW_PROTECTED_BRANCH_COMMIT": "1", "PATH": "/usr/bin:/bin"}),
         )
         assert retire_batch(_store(tmp_path), batch) is True
         assert not batch.exists()

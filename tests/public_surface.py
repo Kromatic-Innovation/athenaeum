@@ -89,6 +89,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from tests.environ_support import child_environ
+
 #: The four dimensions, in the order reports render them.
 SURFACE_DIMENSIONS: tuple[str, ...] = (
     "cli_subcommands",
@@ -236,7 +238,7 @@ def dir_attrs(source_root: Path | None = None) -> list[str]:
     ``scripts/snapshot_public_surface.py`` already snapshots dimensions
     against a tree that isn't the one currently installed.
     """
-    env = os.environ.copy()
+    env = child_environ(os.environ)
     if source_root is not None:
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = str(source_root) + (os.pathsep + existing if existing else "")
@@ -246,7 +248,7 @@ def dir_attrs(source_root: Path | None = None) -> list[str]:
         capture_output=True,
         text=True,
         check=True,
-        env=env,
+        env=child_environ(env),
     )
     return list(json.loads(result.stdout))
 

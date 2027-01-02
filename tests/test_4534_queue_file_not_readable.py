@@ -29,6 +29,7 @@ from athenaeum.pending_merges import ingest_resolved_merges
 from athenaeum.queue_file import QueueUnreadable
 from athenaeum.stricter_note import NotPlacedError
 from tests import test_stricter_note as stricter
+from tests.environ_support import child_environ
 from tests.store_support import wiki_index
 from tests.test_batch_mode import (
     DEFAULT_CLASSIFY_MODEL as CLASSIFY,
@@ -418,7 +419,7 @@ def test_a_remote_caller_gets_neither_the_path_nor_the_text(tmp_path: Path) -> N
     proc = subprocess.Popen(
         [sys.executable, "-c", "import sys; from athenaeum.cli import main; main(sys.argv[1:])"]
         + [*serve, "--host", "127.0.0.1"],
-        env={**os.environ, "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache")},
+        env=child_environ({**os.environ, "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache")}),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         text=True,

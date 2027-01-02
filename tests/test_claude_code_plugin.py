@@ -45,6 +45,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.storage.local import STORE_MARKER_CONFIG
+from tests.environ_support import child_environ
 
 _REPO = Path(__file__).resolve().parent.parent
 _PLUGIN_DIR = _REPO / "examples" / "claude-code-plugin"
@@ -388,7 +389,7 @@ def _run_launcher(
         env.update(extra_env)
     return subprocess.run(
         [str(_LAUNCHER), *args],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=10,
@@ -974,7 +975,7 @@ def test_real_uv_does_not_take_an_athenaeum_from_the_python_on_path(tmp_path: Pa
 
     result = subprocess.run(
         [str(_LAUNCHER), "status"],
-        env={
+        env=child_environ({
             "PATH": f"{system / 'bin'}:{Path(uv).parent}:/usr/bin:/bin",
             "HOME": str(home),
             "XDG_CONFIG_HOME": str(home / ".config"),
@@ -983,7 +984,7 @@ def test_real_uv_does_not_take_an_athenaeum_from_the_python_on_path(tmp_path: Pa
             "UV_PYTHON_PREFERENCE": "only-system",
             "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
             "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
-        },
+        }),
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -1032,7 +1033,7 @@ def test_real_uv_ignores_the_current_folder(tmp_path: Path, project: str) -> Non
     }
     result = subprocess.run(
         [str(_LAUNCHER), "status"],
-        env=env,
+        env=child_environ(env),
         cwd=folder,
         capture_output=True,
         text=True,
@@ -1178,7 +1179,7 @@ class _PluginOnly:
         return subprocess.run(
             ["sh", "-c", command],
             input=json.dumps(payload),
-            env=env,
+            env=child_environ(env),
             cwd=self.cwd,
             capture_output=True,
             text=True,
@@ -1694,12 +1695,12 @@ def test_the_server_replaces_the_launcher_process(tmp_path: Path) -> None:
     (tmp_path / "kb").mkdir()
     process = subprocess.Popen(
         [str(_LAUNCHER), "serve", "--path", str(tmp_path / "kb")],
-        env={
+        env=child_environ({
             "PATH": str(bin_dir),
             "HOME": str(tmp_path),
             "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
             "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
-        },
+        }),
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -1729,12 +1730,12 @@ def _fail_a_shell_hook(
     return subprocess.run(
         [str(_LAUNCHER), "--shell-hook", str(script)],
         input=payload,
-        env={
+        env=child_environ({
             "PATH": os.environ["PATH"],
             "HOME": str(tmp_path),
             "ATHENAEUM_CACHE_DIR": str(cache),
             "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
-        },
+        }),
         capture_output=True,
         text=True,
         timeout=30,
@@ -1788,12 +1789,12 @@ def test_uv_starts_from_the_root_and_the_command_from_the_folder(tmp_path: Path)
     (bin_dir / "uv").write_text('#!/bin/sh\npwd\necho "$@"\n', encoding="utf-8")
     result = subprocess.run(
         [str(_LAUNCHER), "status"],
-        env={
+        env=child_environ({
             "PATH": str(bin_dir),
             "HOME": str(tmp_path),
             "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
             "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
-        },
+        }),
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -1818,12 +1819,12 @@ def test_a_starting_folder_that_is_gone_is_not_an_error(tmp_path: Path) -> None:
             str(gone),
             str(_LAUNCHER),
         ],
-        env={
+        env=child_environ({
             "PATH": str(bin_dir),
             "HOME": str(tmp_path),
             "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
             "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_DIR),
-        },
+        }),
         capture_output=True,
         text=True,
         timeout=10,
