@@ -261,6 +261,13 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
     return run_git(repo, "rev-parse", "HEAD", text=True).stdout.strip()
 
 
+def uncommitted_paths(repo: Path) -> list[str]:
+    """Repository-relative paths of the files git reports as changed; ``[]`` with no ``.git``."""
+    if not (repo / ".git").exists():
+        return []
+    return [entry[3:] for entry in _git_z(repo, *_STATUS_ARGV)]
+
+
 def held_raw_paths_for_commit(repo: Path, rel_paths: Sequence[str]) -> list[str]:
     """The subset of *rel_paths* the registered raw-hold keeps out of a commit.
 

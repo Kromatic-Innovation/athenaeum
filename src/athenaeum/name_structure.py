@@ -682,6 +682,7 @@ def propose_qualified_name_merges(
     ``splits == queued + unfoldable + ruled_out`` on a real one.
     """
     from athenaeum.audit_on_touch import audit_on_touch
+    from athenaeum.merge_privacy import merge_texts
     from athenaeum.name_collisions import union_page_text
     from athenaeum.pending_merges import write_pending_merge
 
@@ -771,6 +772,7 @@ def propose_qualified_name_merges(
         written = write_pending_merge(
             merges_path,
             audit=audit_on_touch,
+            withhold=merge_texts,
             merge_target_name=split.bare_path.stem,
             display_name=split.bare_name,
             sources=split.sources,

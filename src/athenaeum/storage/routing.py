@@ -2695,7 +2695,8 @@ def raw_hold_for(
 ) -> RawHold | None:
     """The hold *config* asks for over *root_view* (see
     :func:`athenaeum.storage.raw_hold.make_raw_hold`), or ``None``."""
-    if hold_active(config) or labelled(config):  # athenaeum#4490
+    # athenaeum#4490, athenaeum#4561
+    if hold_active(config) or labelled(config) or privacy_rules.own_rules(config):
         return make_raw_hold(root_view, config)
     return None
 

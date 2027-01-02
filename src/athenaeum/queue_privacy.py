@@ -23,7 +23,7 @@ from __future__ import annotations
 import functools
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -34,7 +34,14 @@ from athenaeum import contact_patterns, pii_attribution, queue_ids, storage
 from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.note_rights import NOT_LOOKED_UP, OPT_OUT, answered_by_name, question_answered_by
 from athenaeum.pii import PII_ENTITY_CLASS
-from athenaeum.privacy_decide import Opened, Standing, deciding, masked_text, settle_text
+from athenaeum.privacy_decide import (
+    Flagged,
+    Opened,
+    Standing,
+    deciding,
+    masked_text,
+    settle_text,
+)
 from athenaeum.privacy_rules import active_rules, awake_rules, default_rule, detect
 from athenaeum.shown_text import text_view
 
@@ -226,12 +233,7 @@ class QueuePrivacy:
         """
         if not flagged(text, self._config):
             return text
-        if self._context is None:
-            self._context = pii_attribution.value_context(
-                self._store, self._config, location=self._location
-            )
-        context = self._context
-        assert context is not None
+        context = self._ready()
 
         def settled(part: str) -> str:
             return settled_piece("".join(settled_piece(piece) for piece in _pieces(part)))
@@ -263,6 +265,69 @@ class QueuePrivacy:
         if not self.list_later:
             self.flush()
         return "".join(out)
+
+    def _ready(self) -> pii_attribution.AttributionContext:
+        if self._context is None:
+            self._context = pii_attribution.value_context(
+                self._store, self._config, location=self._location
+            )
+        assert self._context is not None
+        return self._context
+
+    def field(self, text: str, named: str, *, page: str, page_type: str | None) -> str:
+        """The value *text* of a frontmatter field as a page has it: a pointer stands for the
+        whole of it (:func:`~athenaeum.privacy_decide.flagged_fields` gives *named*)."""
+        with deciding(None, self._config, None):
+            done = settle_text(
+                text,
+                page=page or NO_PAGE,
+                page_type=page_type,
+                page_name=None,
+                source_ref="",
+                context=self._ready(),
+                fields={(0, len(text)): named},
+                on_page=False,
+                opened=self._opened,
+            )
+        self.discarded |= done.discarded
+        return done.text
+
+    def cleared_places(
+        self, text: str, pages: Iterable[str], standing: Standing | None
+    ) -> Spans:
+        """Where *text* has a value that was cleared for one of *pages*."""
+        items = self._items(text)
+        cleared = self._cleared(items, pages, standing)
+        left = [item.spans[0] for item in items if item.id not in cleared]
+        return [
+            (start, end)
+            for start, end in {item.spans[0] for item in items if item.id in cleared}
+            if not any(a < end and start < b for a, b in left)
+        ]
+
+    def all_cleared(self, text: str, pages: Iterable[str], standing: Standing | None) -> bool:
+        """Whether *text*, the value of a field, may stay on one of *pages*."""
+        items, pages = self._items(text), list(pages)
+        whole = [replace(item, value=text, spans=((0, len(text)),)) for item in items]
+        return bool(items) and any(
+            len(self._cleared(given, pages, standing)) == len(items) for given in (items, whole)
+        )
+
+    def _items(self, text: str) -> list[Flagged]:
+        hits = [hit for hit in detect(awake_rules(self._config), text) if hit.span is not None]
+        return [
+            Flagged(str(n), text[slice(*hit.span)], hit.rule, hit.detector, (hit.span,))
+            for n, hit in enumerate(hits)
+            if hit.span is not None
+        ]
+
+    @staticmethod
+    def _cleared(
+        items: list[Flagged], pages: Iterable[str], standing: Standing | None
+    ) -> set[str]:
+        if standing is None or not items:
+            return set()
+        return {found for page in pages if page for found in standing.of(page, items)}
 
     def note(self, text: str) -> str:
         """A refused page, with the text of its frontmatter fields and its body settled."""

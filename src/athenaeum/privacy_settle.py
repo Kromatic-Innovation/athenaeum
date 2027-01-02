@@ -16,26 +16,30 @@ Layering: tier 6 (routines).
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
 from athenaeum import contact_patterns, pii
-from athenaeum.models import parse_frontmatter, resolve_page_type
+from athenaeum.config_core import ConfigFileError
+from athenaeum.models import parse_frontmatter, render_frontmatter, resolve_page_type
 from athenaeum.pii_attribution import (
     AttributionContext,
+    build_attribution_context,
     recorded_value_key,
     scrub_compiled_contact_tokens,
 )
-from athenaeum.privacy_decide import UndecidedText, settle_text
-from athenaeum.privacy_rules import active_rules, default_rule
+from athenaeum.privacy_decide import UndecidedText, flagged_fields, settle_note, settle_text
+from athenaeum.privacy_rules import active_rules, default_rule, own_rules
 from athenaeum.storage import (
     ANY_PAGE,
     BY_ALLOWLIST,
     BY_OPERATOR,
     DEFAULT_ADAPTER_NAME,
     OUTCOME_CLEAR,
+    READ_ERRORS,
     ClearsUnreadable,
     ConflictError,
     Held,
@@ -61,6 +65,7 @@ __all__ = [
     "plan_scrub",
     "said_not_private",
     "scrub_page",
+    "settle_fields",
     "settle_page",
     "undecided",
 ]
@@ -69,6 +74,8 @@ log = logging.getLogger(__name__)
 
 SETTLED = "settled"
 UNDECIDED = "undecided"
+#: What leaves a page as it is until the next run.
+_NOT_NOW = (*READ_ERRORS, UndecidedText, HeldPublicWrite, NotFoundError)
 
 
 @dataclass(frozen=True)
@@ -225,6 +232,74 @@ def settle_page(store: StorageFacade, page: PageValues, context: AttributionCont
         log.warning("privacy: page %s is left as it is (%s)", page.shown, type(exc).__name__)
         return UNDECIDED
     return UNDECIDED if undecided(store, page.name) else SETTLED
+
+
+# ---------------------------------------------------------------------------
+# The fields of pages that are there (athenaeum#4561)
+# ---------------------------------------------------------------------------
+
+
+def settle_fields(store: StorageFacade, config: dict[str, Any] | None) -> int:
+    """Settle the flagged values in the frontmatter fields of every page of the wiki, as those
+    a new note brings; how many pages were written.
+
+    Call it inside :func:`~athenaeum.privacy_decide.deciding`. A value on record as public
+    stays. Nothing for a store without privacy rules of its own. A page that cannot be read or
+    written now is left for the next run.
+    """
+    if not own_rules(config):
+        return 0
+    context = functools.cache(lambda: build_attribution_context(store, config))
+    written = left = 0
+    for name in listed_pages(store):
+        try:
+            written += _settle_fields_of(store, name, config, context)
+        except ConfigFileError:
+            raise
+        except _NOT_NOW as exc:
+            left += 1
+            log.debug("privacy: fields of a page are left (%s)", type(exc).__name__)
+    if left:
+        log.warning("privacy: the fields of %d page(s) could not be settled this time", left)
+    return written
+
+
+def _settle_fields_of(
+    store: StorageFacade,
+    name: str,
+    config: dict[str, Any] | None,
+    context: Callable[[], AttributionContext],
+) -> bool:
+    found = store.pages.meta(name, location=DEFAULT_ADAPTER_NAME)
+    data = _read(store, name)
+    if found is None or data is None:
+        return False
+    text = data.decode("utf-8")
+    meta, body = parse_frontmatter(text)
+    page_type = resolve_page_type(meta) or None
+    if not flagged_fields(meta, page_type, config):
+        return False
+    changed, _ = settle_note(
+        meta,
+        "",
+        store=store,
+        page=_page_ref(name, data),
+        page_type=page_type,
+        page_name=str(meta.get("name") or "") or None,
+        source_ref=f"wiki/{name}",
+        context=context,
+    )
+    if changed == meta:
+        return False
+    head = text[: len(text) - len(body)]
+    gap = head[len(head.rstrip("\n")) + 1 :]
+    store.pages.put(
+        name,
+        (render_frontmatter(changed) + gap + body).encode("utf-8"),
+        expect=found.version,
+        location=DEFAULT_ADAPTER_NAME,
+    )
+    return True
 
 
 # ---------------------------------------------------------------------------

@@ -272,6 +272,7 @@ memory_passes 6 routines
 merge 6 routines
 merge_drop_guard 4 records
 merge_provenance 4 records
+merge_privacy 6 routines
 merge_resolution 6 routines
 merge_settings 1 settings
 merge_type_gate 2 policy

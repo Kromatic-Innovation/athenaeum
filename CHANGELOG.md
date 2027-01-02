@@ -97,6 +97,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   pages that have a file a privacy rule picks among their sources, such as those made before the rule.
   A second list has the pages where this cannot be told (athenaeum#4524).
 
+### Changed
+
+- **In a store with a privacy rule of its own** (`privacy: rules:` or `privacy-rules/`), rules now also
+  cover raw notes, the frontmatter fields of pages that are there, and the lists of questions and
+  merges (athenaeum#4561). A raw note with a flagged value, or one that cannot be screened, is in no
+  commit athenaeum makes. A full run asks the librarian about each flagged value in a field, so the
+  first run after upgrading can cost more. Values that nobody cleared are withheld in
+  `wiki/_pending_questions.md`, `wiki/_pending_merges.md` and their archives. With such a rule in
+  place a class route can now be removed; the guide says
+  [how](docs/guides/privacy-rules.md#routing-by-sensitivity-class-is-deprecated). Other stores
+  behave as before.
+
 ### Fixed
 
 - A private location on a disk that is not connected is no longer made anew, with a second page for a

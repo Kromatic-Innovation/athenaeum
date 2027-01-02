@@ -61,7 +61,7 @@ from athenaeum.config_core import StorageConfigError
 from athenaeum.intake_settings import resolve_raw_file_max_bytes
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_labels import held_back
-from athenaeum.privacy_rules import PageRules
+from athenaeum.privacy_rules import PageRules, own_rules
 from athenaeum.storage import (
     ConflictError,
     HistoryError,
@@ -82,6 +82,7 @@ from athenaeum.storage import (
     rules_configured,
     set_raw_hold,
     type_needs_processing,
+    uncommitted_paths,
 )
 from athenaeum.storage_settings import resolve_storage_mapping
 
@@ -96,6 +97,7 @@ __all__ = [
     "RawScreenReport",
     "hold_messages",
     "mark_processed",
+    "note_rule_holds",
     "raw_screen_ledger_path",
     "register_raw_root",
     "screen_raw_intake",
@@ -1057,6 +1059,47 @@ def emit_hold_messages(
         _EMITTED.add(key)
         log.warning("%s", message.text)
     return messages
+
+
+def note_rule_holds(config: dict[str, Any] | None, store: storage.StorageFacade) -> int:
+    """Say which raw files the privacy rules of *config* keep out of this run's commits
+    (athenaeum#4561), and return how many. Nothing for a store without rules of its own."""
+    if not own_rules(config):
+        return 0
+    screen = raw_hold.note_screen(config)
+    excluded, prefixes = raw_hold.out_of_scope_sources(config), _prefixes(store)
+    view = dir_view(storage.side_view(store, "raw").root.parent)
+    found: dict[str, list[str]] = {raw_hold.NOTE_FLAGGED: [], raw_hold.NOTE_UNSCREENED: []}
+    for rel in uncommitted_paths(view.root):
+        if not raw_hold.in_scope(raw_hold.raw_name_of(rel), excluded, prefixes):
+            continue
+        here = local.probe(view.root / rel)
+        if here.is_symlink or not here.is_file:
+            continue
+        try:
+            data = view.files.read(rel)
+            said = raw_hold.NOTE_UNSCREENED if data is None else screen(data)
+        except raw_hold.STORAGE_ERRORS:
+            said = raw_hold.NOTE_UNSCREENED
+        if said:
+            found[said].append(rel)
+    flagged, unscreened = found[raw_hold.NOTE_FLAGGED], found[raw_hold.NOTE_UNSCREENED]
+    if flagged:
+        log.info(
+            "privacy: %d note(s) in raw/ have a value a privacy rule flags and stay out of "
+            "commits",
+            len(flagged),
+        )
+    if unscreened:
+        tellable = storage.tellable_name(config)
+        names = (rel if tellable(rel) else "(a name with a private value)" for rel in unscreened)
+        log.warning(
+            "privacy: %d note(s) in raw/ cannot be screened for private values and stay out "
+            "of commits: %s",
+            len(unscreened),
+            ", ".join(names),
+        )
+    return len(flagged) + len(unscreened)
 
 
 def install_raw_hold(

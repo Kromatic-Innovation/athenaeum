@@ -1790,10 +1790,30 @@ def settle_note(
     a field, nor a field athenaeum reads itself or a setting keeps anywhere else.
     """
     decider = _DECIDER.get()
-    config = None if decider is None else decider.config
-    leaves: list[tuple[tuple[Any, ...], str, str]] = []
-    rules = awake_rules(config) if decider is not None else ()
-    for name, value in meta.items() if decider is not None else ():
+    leaves = [] if decider is None else flagged_fields(meta, page_type, decider.config)
+    text, *values = settle_parts(
+        [body, *(written for _, written, _ in leaves)],
+        store=store,
+        page_type=page_type,
+        fields={n: named for n, (_, _, named) in enumerate(leaves, start=1)},
+        **page,
+    )
+    changed = dict(meta)
+    for (path, before, _), after in zip(leaves, values, strict=True):
+        if after != before:
+            changed = with_field(changed, path, after)
+    return changed, text
+
+
+def flagged_fields(
+    meta: Mapping[str, Any], page_type: str | None, config: dict[str, Any] | None
+) -> list[tuple[tuple[Any, ...], str, str]]:
+    """The texts and numbers in the fields *meta* of a page that a rule flags: where each is,
+    what it says, and what a card calls its field. Without those :func:`settle_note` passes
+    over."""
+    found: list[tuple[tuple[Any, ...], str, str]] = []
+    rules = awake_rules(config)
+    for name, value in meta.items():
         if (
             isinstance(name, str)
             and may_be_private(name)
@@ -1807,19 +1827,8 @@ def settle_note(
                 # Only what is flagged goes into the question, so a long list costs nothing.
                 if flagged_spans(rules, _lead(shown, rules, config) + written, page_type, config):
                     kind = WHOLE_FIELD if isinstance(leaf, str) else NUMBER_FIELD
-                    leaves.append((path, written, f"{kind}{shown}"))
-    text, *values = settle_parts(
-        [body, *(written for _, written, _ in leaves)],
-        store=store,
-        page_type=page_type,
-        fields={n: named for n, (_, _, named) in enumerate(leaves, start=1)},
-        **page,
-    )
-    changed = dict(meta)
-    for (path, before, _), after in zip(leaves, values, strict=True):
-        if after != before:
-            changed = _with_leaf(changed, path, after)
-    return changed, text
+                    found.append((path, written, f"{kind}{shown}"))
+    return found
 
 
 def _as_one_text(
@@ -1865,10 +1874,10 @@ def _leaves(
         yield path, value
 
 
-def _with_leaf(within: Any, path: tuple[Any, ...], value: str) -> Any:
-    """A copy of *within* that has *value* at *path*."""
+def with_field(within: Any, path: tuple[Any, ...], value: str) -> Any:
+    """A copy of *within* that has *value* at *path*, as :func:`flagged_fields` gives it."""
     if not path:
         return value
     copied = list(within) if isinstance(within, list) else dict(within)
-    copied[path[0]] = _with_leaf(within[path[0]], path[1:], value)
+    copied[path[0]] = with_field(within[path[0]], path[1:], value)
     return copied

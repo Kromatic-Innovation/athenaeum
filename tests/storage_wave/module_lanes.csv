@@ -152,6 +152,7 @@ wb05-mcp-memory,memory_discovery
 wl1-wl3-librarian,memory_passes
 wb10-merge-dedupe,merge
 wb10-merge-dedupe,merge_provenance
+wb04-pending-merges,merge_privacy
 wb04-pending-merges,merge_resolution
 wa1-config,merge_settings
 wb10-merge-dedupe,merge_type_gate

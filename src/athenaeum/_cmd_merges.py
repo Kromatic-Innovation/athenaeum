@@ -219,6 +219,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     path is introduced.
     """
     from athenaeum.audit_on_touch import audit_on_touch
+    from athenaeum.merge_privacy import merge_texts
     from athenaeum.models import is_tombstone, parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         classify_write_kind,
@@ -579,6 +580,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         write_pending_merge(
             merges_path,
             audit=audit_on_touch,
+            withhold=merge_texts,
             merge_target_name=merge_target_name,
             sources=sources,
             rationale=rationale,

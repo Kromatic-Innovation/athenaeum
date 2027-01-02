@@ -105,6 +105,7 @@ from athenaeum import (
     pii_attribution,
     privacy_decide,
     privacy_questions,
+    privacy_settle,
     push_state,
     queue_file,
     raw_screening,
@@ -263,6 +264,7 @@ from athenaeum.pii import (
     PLACEMENT_MERGE_PROPOSED,
     ExcludedRecordIndex,
 )
+from athenaeum.privacy_rules import own_rules
 from athenaeum.progress import DeadlineWatch, PhaseHeartbeat
 from athenaeum.provider import (
     ClaudeCliNotLoggedInError,
@@ -276,6 +278,7 @@ from athenaeum.provider import (
     resolve_provider,
 )
 from athenaeum.provider_gate import store_allowed_providers
+from athenaeum.queue_scrub import withhold_in_lists
 from athenaeum.recall_settings import (
     resolve_person_registry_root,
     resolve_search_backend,
@@ -4262,6 +4265,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     raw_screening.install_raw_hold(config, run_knowledge_store(ctx))
     _note_private_locations(ctx, say=True)
     _move_attribution_files(run_knowledge_store(ctx), ctx.config)
+    _keep_values_out_of_commits(ctx)
     if not _storage.rules_configured(config):
         raw_screening.forget_pages_looked_at(run_knowledge_store(ctx), config)
         return
@@ -4291,6 +4295,46 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
             len(report.unscreened),
             " (held out of commits)" if report.hold_on else " (staged as they are)",
         )
+
+
+def _keep_values_out_of_commits(ctx: RunContext) -> None:
+    """What a store with privacy rules of its own does before the first commit of a run
+    (athenaeum#4561): withhold what is in the lists of questions and merges, and say which
+    raw notes stay out. Nothing for any other store.
+
+    Values that cannot be put away now stay where they are, and the next run tries again.
+    """
+    if not own_rules(ctx.config):
+        return
+    from athenaeum.store_decisions import open_store_scope
+
+    store = run_knowledge_store(ctx)
+    try:
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            changed = withhold_in_lists(store, ctx.config)
+        if changed:
+            log.info("privacy: withheld values in %s", ", ".join(sorted(changed)))
+    except ConfigFileError:
+        raise
+    except (*_storage.READ_ERRORS, privacy_decide.UndecidedText) as exc:
+        log.warning(
+            "privacy: values in the lists of questions and merges could not be withheld (%s)",
+            type(exc).__name__,
+        )
+    raw_screening.note_rule_holds(ctx.config, store)
+
+
+def _run_page_fields_phase(ctx: RunContext) -> None:
+    """Settle the flagged values in the fields of the pages that are there (athenaeum#4561).
+
+    Before anything copies a page into a merge proposal. The questions about them are raised
+    with those of the run (:func:`_run_privacy_review_phase`)."""
+    if ctx.dry_run or not own_rules(ctx.config):
+        return
+    with _deciding_privacy(ctx):
+        written = privacy_settle.settle_fields(run_knowledge_store(ctx), ctx.config)
+    if written:
+        log.info("privacy: %d page(s) had a flagged value in a field", written)
 
 
 def _run_git_vcs_io(ctx: RunContext) -> None:
@@ -12374,6 +12418,10 @@ def _run_pipeline(
     if install_signal_handlers and not dry_run:
         _install_interrupt_guard(ctx)
     _reconcile_batch_spend(ctx)  # athenaeum#4188: before any ceiling check
+
+    # Phase: the fields of pages that are there, for a store with its own privacy rules.
+    if not narrow:
+        _timed_phase(ctx, "page_fields", _run_page_fields_phase)
 
     # Phase: shape-rule engine (issue athenaeum#901) -- deterministic, LLM-free,
     # own runtime share. Ordered BEFORE the field-correction phase (next):

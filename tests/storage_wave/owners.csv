@@ -786,6 +786,7 @@ wa2-models,tests/test_privacy_put_back.py
 wx-shared,tests/test_privacy_put_back_races.py
 wb06-answers,tests/test_privacy_questions.py
 wb19-sync-federation,tests/test_privacy_questions_remote.py
+wb04-pending-merges,tests/test_privacy_rule_coverage.py
 wa1-config,tests/test_privacy_rules.py
 wx-shared,tests/test_privacy_seam_inventory.py
 wb06-answers,tests/test_privacy_settle.py

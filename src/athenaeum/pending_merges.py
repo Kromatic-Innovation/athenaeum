@@ -1460,6 +1460,22 @@ def parse_pending_merges(merges_path: Path) -> list[PendingMerge]:
 AuditStep = Callable[..., Any]
 
 
+@dataclass(frozen=True)
+class MergeTexts:
+    """The texts of a proposal somebody else wrote: all but its sources and target name."""
+
+    draft: str
+    rationale: str
+    display_name: str | None = None
+
+
+#: The step that withholds private values from a new proposal (athenaeum#4561), called with
+#: its texts, sources, store and location. ``None`` from it means: queue nothing now.
+WithholdStep = Callable[
+    [MergeTexts, "list[str]", storage.StorageFacade, "str | None"], "MergeTexts | None"
+]
+
+
 def write_pending_merge(
     merges_path: Path,
     *,
@@ -1482,6 +1498,7 @@ def write_pending_merge(
     location: str | None = None,
     replace_open: bool = False,
     for_rejection: bool = False,
+    withhold: WithholdStep | None = None,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
 
@@ -1507,6 +1524,11 @@ def write_pending_merge(
     if a block with the same id already exists in the file (resolved or
     not), nothing is appended. A merge that was undone does not count: it is
     proposed under a new id (:func:`merge_proposal_id`, athenaeum#4462).
+
+    ``withhold`` (athenaeum#4561) is the step that takes private values out of the texts;
+    the caller passes it, as it passes ``audit``, and every caller in ``src/`` passes
+    ``merge_texts``. When a value cannot be put away now, nothing is queued and ``""`` is
+    returned.
 
     ``replace_open`` (athenaeum#4152): when an UNRESOLVED name-collision block
     with the same id already exists and its rationale or draft differs, rewrite
@@ -1608,6 +1630,14 @@ def write_pending_merge(
             freshness_hours=audit_freshness_hours,
             now=audit_now,
         )
+    if withhold is not None:
+        texts = withhold(
+            MergeTexts(draft_merged_body, rationale, display_name), sources, store, location
+        )
+        if texts is None:
+            return ""
+        draft_merged_body, rationale = texts.draft, texts.rationale
+        display_name = texts.display_name
     block_id, undone_before = merge_proposal_id(merges_path.parent, sources, merge_target_name)
     block = render_block(
         merge_target_name=merge_target_name,

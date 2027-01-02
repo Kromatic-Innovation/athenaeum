@@ -34,8 +34,10 @@ from athenaeum.answers import (
     split_question_blocks,
 )
 from athenaeum.fingerprint import RESOLVED_CONTRADICTIONS_RELPATH
+from athenaeum.merge_privacy import withhold_in_merges
 from athenaeum.models import parse_frontmatter
 from athenaeum.privacy_decide import Standing
+from athenaeum.privacy_rules import own_rules
 from athenaeum.queue_privacy import (
     NO_PAGE,
     QueuePrivacy,
@@ -47,7 +49,7 @@ from athenaeum.queue_privacy import (
 )
 from athenaeum.sidecar_blocks import GENERIC_FENCE_OPEN_RE, scan_fence_state
 
-__all__ = ["QueueScrub", "queue_path", "scrub_queue"]
+__all__ = ["QueueScrub", "queue_path", "scrub_queue", "withhold_in_lists"]
 
 QUESTION_FILES = ("_pending_questions.md", "_pending_questions_archive.md")
 #: Files with a JSON object on each line.
@@ -453,3 +455,26 @@ def scrub_queue(
         list_pending_decisions(store, location=location, include_held=True)
     result.take(scrubber.derived())
     return result
+
+
+def withhold_in_lists(
+    store: storage.StorageFacade, config: dict[str, Any] | None, *, location: str | None = None
+) -> dict[str, int]:
+    """Withhold the values nobody cleared in the lists of questions and merges; how many, by
+    file (athenaeum#4561). A run does it before its first commit.
+
+    Only for a store with privacy rules of its own. What :func:`scrub_queue` leaves in a
+    question is left here too, such as an answer a person typed.
+    """
+    if not own_rules(config):
+        return {}
+    scrubber = _Scrubber(store, config, location, apply=True, progress=lambda _line: None)
+    result = QueueScrub(applied=True)
+    for name in QUESTION_FILES:
+        result.take(scrubber.rewrite(name, scrubber.questions(name)))
+    changed = {**result.values, **withhold_in_merges(store, config, location=location)}
+    if changed:
+        from athenaeum.decisions import list_pending_decisions
+
+        list_pending_decisions(store, location=location, include_held=True)
+    return changed
