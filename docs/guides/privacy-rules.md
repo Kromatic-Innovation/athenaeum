@@ -1090,8 +1090,17 @@ have no `uid` and that no rule moves:
   rule.
 - **A memory page that was written before you added the rule stays public**, with what it says
   and its name, which can come from the name of such a file. The files that no rule picks can
-  get a new page beside it. Look through `wiki/auto-*.md` once and delete what should not be
-  there.
+  get a new page beside it. `athenaeum storage move-private` (a dry run without `--apply`) and
+  `athenaeum doctor` count and name these pages. Neither moves nor deletes one. Look at each
+  page. If it should not be public, copy what you want to keep, then delete it: text from a file
+  that is gone from `raw/` is not made again.
+- A page is listed when a file it names as a source is picked, as the file is now in `raw/` or
+  as a copy kept for undo has it. A file that is gone from `raw/` is also picked when a rule
+  picks the kind its name starts with.
+- A second list has the pages where nobody can tell: a source file is gone and no copy for undo
+  is left (`librarian.undo_window_days`), or the page has text that no version of the file at
+  hand says, or the page names no source file. Look at these too. A file of which only the
+  label or type was changed is judged by what it says now.
 - The list of memory groups that athenaeum commits, `raw/_librarian-clusters.jsonl`, does not
   name such a file. After you add a rule, the next run takes it out. A file that was removed
   from `raw/` because its page has all it says can no longer be asked for its label: its name
