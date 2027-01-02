@@ -97,6 +97,7 @@ from athenaeum.merge import (
     settle_entry,
 )
 from athenaeum.models import DEFAULT_SOURCE_TYPE, parse_frontmatter
+from athenaeum.page_text import member_sections
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.privacy_decide import UndecidedText
 from athenaeum.queue_file import QueueUnreadable
@@ -548,7 +549,7 @@ def _member_landed(member: Path, body: str) -> bool:
     the deterministic ``## From `<scope>/<filename>` `` form.
     """
     header = f"## From `{member.parent.name}/{member.name}`"
-    return (header + "\n") in body
+    return any(s.startswith(header + "\n") for s in member_sections(body))
 
 
 def _member_claim(am_path: Path, fallback: str) -> str:
@@ -584,7 +585,7 @@ def _attach_inline_markers(
     Members whose section was dropped (empty / all-duplicate paragraphs) are
     skipped silently.
     """
-    body = entry.body
+    sections = member_sections(entry.body)
     for am in entry.resolved_members:
         key = (str(am.origin_session_id or ""), am.origin_turn)
         idx = index_map.get(key)
@@ -593,9 +594,11 @@ def _attach_inline_markers(
         header = f"## From `{am.origin_scope}/{am.path.name}`"
         marked = f"{header} [^src-{idx}]"
         # Replace only the header line (followed by a newline) once.
-        if header + "\n" in body:
-            body = body.replace(header + "\n", marked + "\n", 1)
-    return body
+        for at, section in enumerate(sections):
+            if section.startswith(header + "\n"):
+                sections[at] = marked + section[len(header) :]
+                break
+    return "".join(sections)
 
 
 # Issue athenaeum#262 (slice C of athenaeum#259): the contradiction rationales that represent a

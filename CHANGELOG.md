@@ -132,6 +132,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   of each is kept with the search index (athenaeum#4526).
 - `athenaeum doctor` names the memory files that a privacy rule picks because their frontmatter
   cannot be read (athenaeum#4526).
+- A memory that joins a cluster no longer leaves a second `wiki/auto-*.md` page (athenaeum#4582). The cluster keeps the file name of its own page, and text added to that page is kept when its members change. A page that records only other memories is no longer written over. A ``## From `` heading in a code block is now text.
 
 ## [0.40.1] - 2027-01-01
 

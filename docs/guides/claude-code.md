@@ -420,7 +420,12 @@ the rest. Five steps, all existing code:
    consolidated wiki entry per cluster at `wiki/auto-<topic-slug>.md`,
    propagating `origin_scope` per source and union-ing `sources[]` with
    `(session, turn)` dedupe. Size-1 clusters still produce an entry.
-   Source frontmatter stays untouched.
+   Source frontmatter stays untouched. A cluster that already has a page
+   keeps that page's file name when memories join it: a page counts as the
+   cluster's own only when every member its headings record is in the
+   cluster. A page that records mostly other memories is not written over.
+   When the members change, text on the page that no memory says is kept
+   under `## Kept from the earlier page`.
 4. **Detect contradictions.** `athenaeum.contradictions.detect_contradictions`
    (C4) flags clusters where the consolidated wiki makes claims that
    disagree with one or more source files. Flagged clusters surface in

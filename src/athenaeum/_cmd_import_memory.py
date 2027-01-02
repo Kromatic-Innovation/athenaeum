@@ -137,6 +137,7 @@ from athenaeum.memory_discovery import (
     discover_project_memories,
     estimate_cost,
 )
+from athenaeum.page_text import member_refs
 from athenaeum.storage import (
     ANY,
     BackendKeyError,
@@ -516,10 +517,6 @@ def _relevance_refusal(staged: Path, policy: Any) -> str | None:
     return refused[0][1].reason if refused else None
 
 
-#: Merged-page section header :func:`athenaeum.merge.synthesize_body` writes
-#: per member: ``## From `<scope>/<filename>```.
-_MEMBER_HEADER_RE = re.compile(r"^## From `([^`\n]+)`", re.MULTILINE)
-
 #: Recorded on a held-but-compiled file's state entry (athenaeum#2734).
 HELD_REASON = (
     "content compiled into a wiki page; raw file kept queued by the "
@@ -578,7 +575,7 @@ class _CompiledPages:
                 text = _decode_text(data)
             except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
                 continue
-            self.refs.update(_MEMBER_HEADER_RE.findall(text))
+            self.refs.update(member_refs(text))
             self.paragraphs |= _canonical_paragraphs(text)
 
     def holds(self, key: str, staged: Path) -> bool:

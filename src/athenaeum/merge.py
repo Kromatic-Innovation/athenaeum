@@ -139,7 +139,13 @@ from athenaeum.page_names import (
     repeatable_id,
     with_cut_values,
 )
-from athenaeum.page_text import FENCE_RE, advance_fence
+from athenaeum.page_text import (
+    FENCE_RE,
+    advance_fence,
+    member_refs,
+    member_sections,
+    open_fence,
+)
 from athenaeum.pii_attribution import AttributionContext, build_attribution_context
 from athenaeum.privacy_decide import (
     UndecidedText,
@@ -808,6 +814,9 @@ def synthesize_body(
         if not kept_paragraphs:
             continue
         header = f"## From `{scope}/{filename}`"
+        # A code block left open would take in the headings and footnotes behind it.
+        if closer := open_fence("\n\n".join(kept_paragraphs)):
+            kept_paragraphs.append(closer)
         sections.append(header + "\n\n" + "\n\n".join(kept_paragraphs))
     return "\n\n".join(sections) + ("\n" if sections else "")
 
@@ -921,7 +930,6 @@ def _latest_until(notes: Iterable[ExpiryNote], horizon: int, today: date) -> str
     return max((note.until or undated for note in notes), default="")
 
 
-_SECTION_START = "## From `"
 _VALUE_HINT_RE = re.compile(r"[\d@]")  # a number, a street, an address
 _VALUE_MAX = 80
 _SENTENCE_END_RE = re.compile(r"[.!?]\s+[A-Z]")  # no value goes on past one
@@ -994,9 +1002,7 @@ def _without_comments(line: str, commented: bool, *, more: bool) -> tuple[str, b
 def _page_sections(body: str) -> dict[str, list[str]]:
     """The paragraphs of each member's section of *body*, by the section's header."""
     sections: dict[str, list[str]] = {}
-    for chunk in re.split(rf"(?m)^(?={_SECTION_START})", body):
-        if not chunk.startswith(_SECTION_START):
-            continue
+    for chunk in member_sections(body)[1:]:
         header, _, text = chunk.partition("\n")
         paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", _said(text)))
         # Memories whose file names were cut out share one heading.
@@ -1126,6 +1132,215 @@ def _edited_sections(old: str, new: str) -> set[str]:
         if (not shown and not paragraphs) or any(p not in same for p in (*gone, *come)):
             edited.add(header)  # with no paragraph there is only the heading to go by
     return edited
+
+
+# ---------------------------------------------------------------------------
+# The page a cluster already has (athenaeum#4582)
+# ---------------------------------------------------------------------------
+
+#: Heads the text of a page that no memory says, kept when the page takes more memories.
+_KEPT_HEADING = "## Kept from the earlier page"
+_NUMBERED_NOTE_RE = re.compile(r"(?m)^\[\^src-\d+\]: .*$")
+
+
+def _row_refs(row: dict[str, Any]) -> set[str]:
+    """The members of a cluster row as a page heading names them."""
+    return {f"{Path(str(m)).parent.name}/{Path(str(m)).name}" for m in row.get("member_paths", [])}
+
+
+def _paragraphs_of(ref: str, indexed_roots: list[Path], rows: list[dict[str, Any]]) -> set[str]:
+    """The paragraphs a page section has from the member *ref* of one of *rows*."""
+    for row in rows:
+        for member in map(str, row.get("member_paths", [])):
+            if f"{Path(member).parent.name}/{Path(member).name}" != ref:
+                continue
+            path = resolve_member_path(member, indexed_roots)
+            if path is None:
+                return set()
+            try:
+                _, body = parse_frontmatter(_read_member_text(path))
+            except (*_REFUSALS, OSError, UnicodeDecodeError):
+                return set()
+            said = _page_sections(synthesize_body([(ref.partition("/")[0], path.name, body)]))
+            return {p for paragraphs in said.values() for p in paragraphs}
+    return set()
+
+
+def _is_said(paragraph: str, said: set[str]) -> bool:
+    """Whether *paragraph* is in *said*, also with values where it has pointers."""
+    if paragraph in said:
+        return True
+    pieces = _split_at_stand_ins(paragraph)
+    return len(pieces) > 1 and any(_is_filled(pieces, own) for own in said)
+
+
+def _heading_ref(header: str) -> str:
+    """What the heading of a page section names; see :func:`~athenaeum.page_text.member_refs`."""
+    return (member_refs(f"{header}\n") or [""])[0]
+
+
+class _Pages:
+    """What the ``wiki/auto-*.md`` pages record about their members, read when first asked."""
+
+    def __init__(
+        self, view: storage.DirView, rows: list[dict[str, Any]], indexed_roots: list[Path]
+    ) -> None:
+        self.view = view
+        self.rows = rows
+        self.indexed_roots = indexed_roots
+        self.clusters = [_row_refs(row) for row in rows]
+        self.refs = set().union(*self.clusters)
+        self._read: dict[str, tuple[dict[str, Any], dict[str, list[str]]] | None] = {}
+        self._said: dict[str, set[str]] = {}
+
+    def read(self, name: str) -> tuple[dict[str, Any], str] | None:
+        """Frontmatter and body of the page *name*, ``None`` for none or one not readable."""
+        if self.view.files.meta(name) is None:
+            return None
+        try:
+            data = self.view.pages.read(name)
+        except (*_REFUSALS, OSError):
+            return None
+        if data is None:
+            return None
+        meta, body = parse_frontmatter(data.decode("utf-8", errors="replace"))
+        return meta if isinstance(meta, dict) else {}, body
+
+    def members(self, name: str) -> tuple[dict[str, Any], dict[str, list[str]]] | None:
+        """Frontmatter and member sections of the page *name*."""
+        if name not in self._read:
+            page = self.read(name)
+            self._read[name] = None if page is None else (page[0], _page_sections(page[1]))
+        return self._read[name]
+
+    @functools.cached_property
+    def by_member(self) -> dict[str, set[str]]:
+        """Memory pages by what a heading of theirs names."""
+        found: dict[str, set[str]] = {}
+        if not self.view.present():
+            return found
+        pattern = f"{AUTO_WIKI_PREFIX}*.md"
+        for each in self.view.files.list("", recursive=False, pattern=pattern):
+            page = self.members(each.key.name)
+            if page is None or page[0].get("type") != "auto-memory":
+                continue
+            if page[0].get("superseded_by") or page[0].get("deprecated"):
+                continue
+            for header in page[1]:
+                found.setdefault(_heading_ref(header), set()).add(each.key.name)
+        return found
+
+    def said(self, ref: str) -> set[str]:
+        if ref not in self._said:
+            self._said[ref] = _paragraphs_of(ref, self.indexed_roots, self.rows)
+        return self._said[ref]
+
+    def recorded(
+        self, sections: dict[str, list[str]], mine: set[str]
+    ) -> tuple[set[str], set[str]]:
+        """The members of *mine* that a page with *sections* records, and the others it does.
+
+        A heading without a file name stands for a member of that scope that says one of its
+        paragraphs. One that a member of another cluster says too is something else.
+        """
+        found: set[str] = set()
+        other: set[str] = set()
+        for header, paragraphs in sections.items():
+            ref = _heading_ref(header)
+            if "/" in ref:
+                (found if ref in mine else other).add(ref)
+                continue
+            for paragraph in paragraphs:
+                saying = {
+                    m
+                    for m in self.refs
+                    if m.startswith(f"{ref}/") and _is_said(paragraph, self.said(m))
+                }
+                found |= saying & mine
+                other |= saying - mine
+        return found, other
+
+    def own_page(self, entry: MergedWikiEntry, mine: set[str]) -> str:
+        """The name, without ``auto-``, of the one page that is this cluster's own, or ``""``.
+
+        A memory page is when it records members of *mine* and nothing else. With several,
+        the one that records all that the others do. The page at the name the cluster's
+        files give stays in the running when it records something else too.
+        """
+        derived = self.members(entry.filename)
+        if derived and self.recorded(derived[1], mine) == (mine, set()):
+            return entry.topic_slug
+        index = self.by_member
+        keys = mine | {m.partition("/")[0] for m in mine}
+        pool: dict[str, set[str]] = {}
+        for name in sorted(set().union(*(index.get(key, set()) for key in keys))):
+            page = self.members(name)
+            assert page is not None  # the index holds pages that were read
+            found, other = self.recorded(page[1], mine)
+            if found and (not other or name == entry.filename):
+                pool[name] = found
+        best = [name for name, found in pool.items() if all(found >= o for o in pool.values())]
+        if len(best) != 1:
+            best = [entry.filename] if entry.filename in pool else []
+        return best[0][len(AUTO_WIKI_PREFIX) : -len(".md")] if best else ""
+
+    def may_write(self, entry: MergedWikiEntry, mine: set[str]) -> bool:
+        """Whether *entry* may replace the page at its name: there is none that names a
+        member, the page is of the very same cluster, or it records more members of *mine*
+        than of any other cluster."""
+        page = self.members(entry.filename)
+        if page is None or not page[1]:
+            return True
+        meta, sections = page
+        if meta.get("cluster_id") in (entry.cluster_id, entry.shown_id or entry.cluster_id):
+            return True
+        found, other = self.recorded(sections, mine)
+        return bool(found) and all(len(other & theirs) < len(found) for theirs in self.clusters)
+
+
+def _kept_text(
+    entry: MergedWikiEntry, meta: dict[str, Any], body: str, said: set[str] | None
+) -> str:
+    """The text of a page's *body* that *entry*, which replaces it, has to keep, or ``""``.
+
+    What is under :data:`_KEPT_HEADING` stays. With *said*, what the members of the cluster
+    say, every other block that neither they nor *entry* say is kept too.
+    """
+    body = body.replace("\r\n", "\n")
+    footnotes = render_source_footnotes(list(meta.get("sources") or []))
+    if footnotes:
+        body = body.replace(footnotes.rstrip("\n"), "\n")
+    first, *sections = member_sections(body)
+    first, marked, kept = f"\n{first}".partition(f"\n{_KEPT_HEADING}\n")
+    blocks = [kept.strip("\n")] if marked else []
+    if said is not None:
+        said = said.union(*_page_sections(entry.body).values())
+        rest = [first, *(section.partition("\n")[2] for section in sections)]
+        for text in rest:
+            for block in _blocks(_NUMBERED_NOTE_RE.sub("", text)):
+                plain = _FOOTNOTE_RE.sub("", block)
+                paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", _said(plain)))
+                if all(_is_said(p, said) for p in paragraphs if p):
+                    continue
+                if plain.strip() not in blocks:
+                    blocks.append(plain.strip("\n"))
+    text = "\n\n".join(b for b in blocks if b)
+    if closer := open_fence(text):
+        text = f"{text}\n{closer}"
+    return text
+
+
+def _blocks(text: str) -> list[str]:
+    """*text* cut at its blank lines, a code block kept whole."""
+    blocks: list[list[str]] = [[]]
+    fence: tuple[str, int] | None = None
+    for line in text.split("\n"):
+        if fence is None and not line.strip():
+            blocks.append([])
+            continue
+        fence = advance_fence(line, fence)
+        blocks[-1].append(line)
+    return ["\n".join(block) for block in blocks if block]
 
 
 def _settle_expiry(entry: MergedWikiEntry, view: Any, config: dict[str, Any] | None) -> None:
@@ -1971,6 +2186,7 @@ def merge_clusters_to_wiki(
         log.info("merge pass: no clusters at %s — nothing to merge", cluster_path)
         return []
 
+    all_rows = rows  # which members another cluster has (athenaeum#4582)
     # Issue athenaeum#370 PR2: delta-scoped merge. Filter to the affected cluster rows
     # BEFORE building any entry so unaffected entries are neither rebuilt nor
     # rewritten (proving the "untouched entries stay byte + mtime identical"
@@ -2017,6 +2233,7 @@ def merge_clusters_to_wiki(
     operational_markers = resolve_operational_markers(resolved_config)
 
     entries: list[MergedWikiEntry] = []
+    members_of: dict[str, set[str]] = {}
     for row in rows:
         # Issue athenaeum#396: wall-clock deadline check at the C3 cluster-merge
         # boundary. Cheap (a monotonic read) and only active when the run
@@ -2037,6 +2254,7 @@ def merge_clusters_to_wiki(
         )
         if entry is None:
             continue
+        members_of[entry.cluster_id] = _row_refs(row)
         entries.append(entry)
 
     # Issue athenaeum#278: cluster-cohesion floor. Refuse to materialize a low-cohesion
@@ -2074,18 +2292,28 @@ def merge_clusters_to_wiki(
             kept.append(entry)
         entries = kept
 
-    pages_now = dir_view(out_wiki_root if out_wiki_root is not None else knowledge_path / "wiki")
+    wiki_root = out_wiki_root if out_wiki_root is not None else knowledge_path / "wiki"
+    existing_pages = dir_view(wiki_root)
+    pages = _Pages(existing_pages, all_rows, indexed_roots)
     for entry in entries:
+        mine = members_of[entry.cluster_id]
+        # athenaeum#4582: a cluster that has a page keeps its name, and links to it hold.
+        entry.topic_slug = pages.own_page(entry, mine) or entry.topic_slug
         # A page that exists keeps its name, a new one gets one without a flagged value.
         try:
             _make_names_public(
                 entry,
                 store,
                 resolved_config,
-                named=pages_now.files.meta(entry.filename) is not None,
+                named=existing_pages.files.meta(entry.filename) is not None
+                and pages.may_write(entry, mine),
             )
         except UndecidedText:
             entry.names_unread = True
+        # athenaeum#4582: a page that records other members only is not written over.
+        if not pages.may_write(entry, mine):
+            shown = entry.shown_id or entry.cluster_id
+            entry.topic_slug = f"{entry.topic_slug}-{slugify(shown)}"
 
     # Topic-slug collisions: if two clusters derive the same slug, suffix
     # each after the first with a short cluster_id tail so filenames stay
@@ -2103,8 +2331,21 @@ def merge_clusters_to_wiki(
         else:
             slug_counts[base] = 1
 
-    wiki_root = out_wiki_root if out_wiki_root is not None else knowledge_path / "wiki"
-    existing_pages = dir_view(wiki_root)
+    # athenaeum#4582: what the page being replaced holds and no memory says.
+    for entry in entries:
+        page = pages.read(entry.filename)
+        if page is None:
+            continue
+        meta, body = page
+        said: set[str] | None = None
+        if meta.get("cluster_id") not in (entry.cluster_id, entry.shown_id):
+            mine = members_of[entry.cluster_id]
+            found, other = pages.recorded(_page_sections(body), mine)
+            # With a member gone, its text goes with it. Else the cluster grew or split.
+            if all("/" not in ref or ref in pages.refs for ref in other):
+                said = set().union(*map(pages.said, mine | found | (other & pages.refs)))
+        if carried := _kept_text(entry, meta, body, said):
+            entry.body = f"{_KEPT_HEADING}\n\n{carried}\n\n{entry.body}"
 
     # Issue athenaeum#462 / athenaeum#1256: write the deterministic C3 merge
     # output to disk. This used to be the FIRST of two writes -- the page was
