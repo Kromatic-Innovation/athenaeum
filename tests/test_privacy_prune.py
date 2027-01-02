@@ -268,7 +268,7 @@ def test_a_record_that_names_a_contact_record_with_the_value_is_kept(root: Path)
     _, record = make(root, held_in=held)
     prune(root, START)
     result = prune(root, LATER)
-    assert (result.on_contact, record.exists()) == (1, True)
+    assert (result.held_elsewhere, record.exists()) == (1, True)
 
 
 def test_an_answer_that_waits_keeps_the_record(root: Path) -> None:
@@ -400,4 +400,13 @@ def test_a_record_a_run_made_goes_when_its_page_is_deleted(
         storage.purge_undo(now=(datetime.now(tz=timezone.utc) + timedelta(days=30)).timestamp())
     prune(root, START)
     result = prune(root, LATER)
-    assert (result.problems, result.removed, result.on_contact) == ([], 1 - held, int(held))
+    assert (result.problems, result.removed, result.held_elsewhere) == ([], 1 - held, int(held))
+
+
+def test_a_half_written_undo_copy_is_read_and_left_there(root: Path) -> None:
+    pointer, record = make(root)
+    folder = Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo"
+    head = json.dumps({"ref": None, "path": "/x/page.md"}).encode()
+    temp = write(folder, ".000000000000001-0000000a.undo.123." + "a" * 32, "")
+    temp.write_bytes(head + b"\n" + pointer.encode())
+    assert (gone_after_wait(root, record), temp.exists()) == (False, True)
