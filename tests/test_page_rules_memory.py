@@ -22,6 +22,7 @@ from tests.privacy_support import (
     LIVE_AND_BATCH,
     Model,
     compile_store,
+    half_of,
     once_each,
     opened,
     seed,
@@ -83,28 +84,12 @@ def _memory_pages(root: Path) -> list[Path]:
     return list((root / "wiki").glob("auto-*.md"))
 
 
-def _half(*axes: dict[str, Any]) -> list[Any]:
-    """Half of the product of *axes* of two values each (``{id: value}``): the cases where an
-    even number of second values is chosen. Every two values of different axes are together in
-    one of them, and with four axes every three."""
-    rows: list[Any] = [((), ())]
-    for axis in axes:
-        rows = [
-            ((*at, i), (*ids, name)) for at, ids in rows for i, name in enumerate(axis)
-        ]
-    return [
-        pytest.param(*(axis[name] for axis, name in zip(axes, ids, strict=True)), id="-".join(ids))
-        for at, ids in rows
-        if sum(at) % 2 == 0
-    ]
-
-
 _SENT = {"live": False, "batch": True}
 
 
 @pytest.mark.parametrize(
     ("routes", "kind", "batch"),
-    _half({"values": (), "whole-type": (WHOLE_ROUTE,)}, {kind: kind for kind in KINDS}, _SENT),
+    half_of({"values": (), "whole-type": (WHOLE_ROUTE,)}, {kind: kind for kind in KINDS}, _SENT),
 )
 def test_a_memory_file_no_rule_picks_is_treated_as_without_page_rules(
     tmp_path: Path,
@@ -181,7 +166,7 @@ REPORT = "raw/_librarian-clusters.jsonl"
 
 @pytest.mark.parametrize(
     ("before", "all_picked", "groups", "batch"),
-    _half(
+    half_of(
         {"rule-first": False, "report-first": True},
         {"one-of-two": False, "both": True},
         {"one-group": 1, "two-groups": 2},

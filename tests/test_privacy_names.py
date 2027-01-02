@@ -1082,13 +1082,23 @@ def _desk_codes(
     return _rule("desk", ["desk-code"])
 
 
-@TRANSPORTS
-@pytest.mark.parametrize(
-    "today",
-    ["flagged", "listed before", "listed after", "rule removed", "digits alone", "like our own"],
-)
-@pytest.mark.parametrize("store_is", ["there", "away"])
-@pytest.mark.parametrize("name", ["Moss Works", "Lichen Trading"], ids=["same", "other"])
+#: What is flagged today, whether the private store is there and the name, each with each: the
+#: one function that places a new page reads all three. Each such case is sent one way, so
+#: that every one of those values is sent both ways.
+_TODAY = ["flagged", "listed before", "listed after", "rule removed", "digits alone"]
+_TODAY.append("like our own")
+_FLAGGED_TODAY = [
+    pytest.param(
+        today, store_is, name, bool((a + b + c) % 2),
+        id=f"{said}-{store_is}-{today}-{'batch' if (a + b + c) % 2 else 'live'}",
+    )
+    for a, today in enumerate(_TODAY)
+    for b, store_is in enumerate(("there", "away"))
+    for c, (said, name) in enumerate((("same", "Moss Works"), ("other", "Lichen Trading")))
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("today", "store_is", "name", "batch"), _FLAGGED_TODAY)
 def test_a_note_for_a_private_page_starts_no_public_page_whatever_is_flagged_today(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

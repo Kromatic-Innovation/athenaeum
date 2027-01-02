@@ -87,6 +87,22 @@ def once_each(**axes: Any) -> pytest.MarkDecorator:
     return pytest.mark.parametrize(",".join(axes), rows)
 
 
+def half_of(*axes: dict[str, Any]) -> list[Any]:
+    """Half of the product of *axes* of two values each (``{id: value}``): the cases where an
+    even number of second values is chosen. Every two values of different axes are together in
+    one of them, and with four axes every three."""
+    rows: list[Any] = [((), ())]
+    for axis in axes:
+        rows = [
+            ((*at, i), (*ids, name)) for at, ids in rows for i, name in enumerate(axis)
+        ]
+    return [
+        pytest.param(*(axis[name] for axis, name in zip(axes, ids, strict=True)), id="-".join(ids))
+        for at, ids in rows
+        if sum(at) % 2 == 0
+    ]
+
+
 #: Live and through the batch API, for :func:`once_each`.
 LIVE_AND_BATCH = [pytest.param(False, id="live"), pytest.param(True, id="batch")]
 
