@@ -165,6 +165,26 @@ def test_a_deleted_page_in_the_undo_area_keeps_the_record_and_comes_back(root: P
     assert pointer in (root / "wiki" / FIRST).read_text(encoding="utf-8")
 
 
+def test_a_page_that_comes_back_between_the_two_readings_keeps_the_record(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage import unused_records
+
+    pointer, record = make(root)
+    prune(root, START)  # marked
+    read_places, readings = unused_records._one_reading, []
+
+    def one_reading(*args: Any) -> Any:
+        found = read_places(*args)
+        readings.append(found[1].in_use)
+        wiki_page(root, pointer)  # a sync puts it back after this reading
+        return found
+
+    monkeypatch.setattr(unused_records, "_one_reading", one_reading)
+    result = prune(root, LATER)
+    assert (readings, result.removed, record.exists()) == ([0, 1], 0, True)
+
+
 def test_two_pages_that_share_a_value(root: Path) -> None:
     pointer, record = make(root)
     first, second = wiki_page(root, pointer), wiki_page(root, pointer, SECOND)
