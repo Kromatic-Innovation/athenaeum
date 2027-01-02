@@ -197,7 +197,7 @@ pytest==9.2.0
 pytest-github-actions-annotate-failures==0.4.3
 pytest-xdist==3.8.0
 python-bitcoinlib==0.12.2
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
 python-dotenv==1.2.4
 python-multipart==0.0.34
 PyYAML==6.0.4
