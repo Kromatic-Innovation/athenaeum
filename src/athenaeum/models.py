@@ -2042,6 +2042,9 @@ class RawFile:
     #: Whether such a request names somebody else than the person of the one address in the
     #: note (athenaeum#4589), set by the step that would mark a page.
     names_another: bool = field(default=False, repr=False, compare=False)
+    #: Whether the page such a note gives by its ``uid`` was not marked because the words do not
+    #: say who is not to be emailed (athenaeum#4595). Its owner is asked.
+    unclear_request: bool = field(default=False, repr=False, compare=False)
     #: The page with that address as its name or alias, as a question says it, or ``""``.
     address_page: str = field(default="", repr=False, compare=False)
     #: Why nobody is asked about such a request, for the drop ledger; ``""``: no such case.

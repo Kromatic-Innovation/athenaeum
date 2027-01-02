@@ -132,6 +132,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A note that gives the `uid` of a page and asks not to email somebody is now asked about in a live run as in a batch run, when the request could not be applied. Before, the live run used the note up and asked nothing (athenaeum#4589).
 - "Do not email Ada Quill, write to bo.lark@example.com instead" marked the page that has that address, and nobody was asked. An address that is only where to write to no longer counts as the one the request is about, and neither does the address of somebody other than the person the request names. No page is marked then, and one question shows the note and whose the address is (athenaeum#4589).
 - "Stop emailing" and "never email" are recognised as requests not to be emailed. The guide lists the wordings that are, and what to do with others (athenaeum#4589).
+- "Don't email passwords to anybody" in a note with the `uid` of a person's page marked that person as
+  not to be emailed. A sentence about a thing now marks no page, and where the words do not say who
+  is meant, you are asked (athenaeum#4595).
 - A batch run records the address of a note's sender in the contact record of the person it made, or asks, as a live run does. When a run stops after it made the page and before it recorded the address, the next run does it, batch and live. So it does when the address could not be written. When the note made no page of a person, the log says that the address, half masked, is not recorded (athenaeum#4588).
 - A note that names its sender waits in `raw/` in a batch run too while the decision queue cannot be read (athenaeum#4588).
 - A live run goes on when a row of the drop ledger cannot be written: only that note fails, stays in

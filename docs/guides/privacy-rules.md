@@ -762,6 +762,9 @@ on that page, and so whose the address is.**
   bo.lark@example.com instead". No page is marked when the address is only where to write to,
   or when the request names somebody other than the person of the page. You get one question
   with the note, whose the address is, and the same answers as for several addresses.
+- A sentence about a thing ("don't email passwords to anybody") marks no page, also when the note
+  gives the `uid` of one. When such a note says "do not email the new client" and no address is near
+  that sentence, you are asked whom it means.
 - When several pages have the name you answer with, none is marked. Answer with the uid, or with
   both as the listing writes them: `Ada Quill (aaaa0001)`.
 - You are not asked when the page of each address is marked already, or when the note does not say
