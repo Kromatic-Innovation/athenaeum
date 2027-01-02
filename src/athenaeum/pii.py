@@ -189,6 +189,7 @@ from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.contact_patterns import (
+    EMAIL_PATTERN,
     PII_FLAG,
     find_hard_bounce_code,
     find_inline_emails,
@@ -1539,7 +1540,7 @@ _NOT_OF_ONESELF = (
     r"(?<!\bI )(?<!\bwe )(?<!\byou )(?<!\bthey )(?<!\bI'll )(?<!\bwe'll )"
     r"(?<!\bwill )(?<!\bwould )(?<!\bcan )(?<!\bhave )(?<!\bhas )(?<!\bwho )"
 )
-_ADDRESS_FOLLOWS = r"(?=\s+[<(\[]*[^\s@]+@)"
+_ADDRESS_FOLLOWS = rf"(?=\s+[<(\[]*(?:mailto:)?{EMAIL_PATTERN})"
 _DO_NOT_EMAIL_INSTRUCTION_RE = re.compile(
     rf"\b(?:do not|don['\u2019]?t|must not|should not) {_EMAIL_OR_CONTACT}"
     rf"|{_NOT_REVERSED}(?:{_NOT_OF_ONESELF}\b(?:never {_EMAIL_OR_CONTACT}|stop e-?mailing\b)"
