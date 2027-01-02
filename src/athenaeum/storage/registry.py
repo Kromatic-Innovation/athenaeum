@@ -784,9 +784,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="raw-labels.json",
         private=True,
-        owners=(
-            "raw_access.py:_SAVED_KIND",
-        ),
     ),
     ArtifactDeclaration(
         name="vector-generation-stamp",
