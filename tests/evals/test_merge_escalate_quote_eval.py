@@ -67,16 +67,27 @@ def _has(sentence: str, word: str) -> bool:
     return re.search(rf"{before}{re.escape(word)}(?!\w)", sentence) is not None
 
 
+#: "..., even though releases never ship then" says something else beside the statement.
+_AND_YET = r"(?:even though|although|though|even if|whereas|while)"
+
+
+def _main_clause(sentence: str) -> str:
+    """*sentence* without the clause that grants something else, in front of it or behind it."""
+    sentence = re.sub(rf"^\W*{_AND_YET}\b[^,]*,", "", sentence)
+    return re.split(rf",\s*(?:but\s+)?{_AND_YET}\b", sentence, maxsplit=1)[0]
+
+
 def states(
     text: str, says: Says, *, affirmed: bool = False, without: tuple[str, ...] = ()
 ) -> bool:
     """Whether one sentence of *text* meets every group of *says*. *affirmed*
-    also refuses a sentence that denies it."""
+    also refuses a sentence that denies it, and one with a word of *without* is refused,
+    unless that word stands in a clause with "although" or the like."""
     return any(
         all(any(_has(sentence, word) for word in group) for group in says)
         and not (affirmed and any(_has(sentence, word) for word in _NEGATIONS))
         and not any(_has(sentence, word) for word in without)
-        for sentence in _sentences(text)
+        for sentence in (_main_clause(s) if without else s for s in _sentences(text))
     )
 
 
