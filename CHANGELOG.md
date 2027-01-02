@@ -120,6 +120,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   Nor is a second key made when the settings choose another location and the key is still in the old
   one: the log gives the command that moves the files. After you emptied a location on purpose, run
   `athenaeum storage forget-location <name>` (athenaeum#4580).
+- A note about a page that was folded into another adds its text to that other page, also after
+  several folds, and not to the folded page, which no reader is shown. When the page it was folded
+  into is gone, you are asked and the question has the text. A request not to email, a bounce and
+  source handles go to that other page too. `athenaeum doctor` names the folded
+  pages that got text this way before, or may have (athenaeum#4598).
 - A note about a page whose private disk is not connected waits (athenaeum#4580).
 - An edit you save while a run merges a note into that page is no longer written over. The page stays
   as you saved it, and the note waits in `raw/` for a later run (athenaeum#4593).

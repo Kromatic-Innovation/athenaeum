@@ -229,6 +229,7 @@ from athenaeum.tiers import (
     classify_read_end,
     existing_body_needs_full_echo,
     first_names,
+    follow_folds,
     for_answered_page,
     gate_create_name_classifications,
     hint_claim_cap,
@@ -268,6 +269,7 @@ from athenaeum.tiers import (
     unwritten_update_escalation,
     without_addresses,
 )
+from athenaeum.tombstone_sources import is_folded
 from athenaeum.wiki_write_guard import guard_entity_write_type
 
 if TYPE_CHECKING:
@@ -2445,6 +2447,7 @@ def process_batch_run(
             )
         if not is_owner_only_raw(parse_frontmatter(st.raw.content)[0]):
             st.actions.extend(past_cap_updates(st.actions, st.hint_set.past_cap))
+        follow_folds(st.actions, index)
         mark_namesakes(st.actions, st.raw.content, index, person_registry)
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
         # page), shared with ``compile_file.process_one``.
@@ -4227,8 +4230,8 @@ def _states_for_write_handle(
                     continue
                 page = Path(page_path)
                 page_text = _read_page_text(page)
-                if page_text is None:
-                    # The page was moved, renamed or removed since. The note is still
+                if page_text is None or is_folded(parse_frontmatter(page_text)[0]):
+                    # The page was moved, renamed, folded or removed since. The note is still
                     # there: keep all of it, and a later run reads it against the pages of
                     # then. What it says about other pages waits too, or they would get
                     # it twice. No copy goes into a question.

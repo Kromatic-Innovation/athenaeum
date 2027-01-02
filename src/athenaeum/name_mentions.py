@@ -508,20 +508,32 @@ class Namesakes:
         self._names: PersonNames | None = None
 
     def _read(self) -> list[tuple[str, str, Hashable]]:
-        """``(name or alias, uid, page)``, a page being its uid, or its path without one."""
+        """``(name or alias, uid, page)``, a page being its uid, or its path without one.
+
+        The names of a folded page are names of the page it was folded into.
+        """
         entries = [
-            (key, entry[0], entry[0] or entry[1])
+            (key, self._live(entry[0]), self._live(entry[0]) or entry[1])
             for key, entry in self._index.items()
             if getattr(entry, "type", None) == "person"
         ]
         if self._registry is not None:
-            entries += [(k, e.uid, e.uid or e.path) for k, e in self._registry.items()]
+            entries += [
+                (k, self._live(e.uid), self._live(e.uid) or e.path)
+                for k, e in self._registry.items()
+            ]
         return list(dict.fromkeys(entries))
+
+    def _live(self, uid: str) -> str:
+        """*uid*, or that of the page it was folded into."""
+        ask = getattr(self._index, "uid_for_update", None)
+        return ask(uid) if uid and ask is not None else uid
 
     def of(self, uid: str) -> tuple[str, ...]:
         """The longer names in the note that have a one-word name or alias of page *uid*."""
         if self._people is None:
             self._people = self._read()
+        uid = self._live(uid)
         single = [(k, page) for k, u, page in self._people if u == uid and len(k.split()) == 1]
         if not single:
             return ()

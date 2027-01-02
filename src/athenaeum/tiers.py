@@ -1614,18 +1614,15 @@ def _find_short_name_matches(
     new user-facing behaviour this issue never asked for, and the
     conservative choice — same as a zero-match token — is to escalate, not
     to guess a page the fold machinery itself did not settle before this
-    scan runs. :meth:`EntityIndex.read_page_record`'s *keys* must therefore
-    include ``status``/``folded_into`` (added to :attr:`EntityIndex._INDEX_KEYS`
-    here, since that constant's own selective set has no reason to carry
-    them for ITS callers — see its docstring) or :func:`is_tombstone` would
-    always see an empty, stripped-down ``meta`` and never fire.
+    scan runs. (An update of a folded page does follow its folds since
+    athenaeum#4598: :meth:`EntityIndex.page_for_update`.)
 
     Returns matches sorted by path, for determinism.
     """
     wiki = store.directory("wiki", location=location)
     token_key = token.strip().lower()
     entity_type_key = entity_type.strip().lower() if entity_type else ""
-    read_keys = EntityIndex._INDEX_KEYS | {"status", "folded_into"}
+    read_keys = EntityIndex._INDEX_KEYS
     from athenaeum.storage import content_reader_for
 
     reader = content_reader_for(Path(wiki).parent)
@@ -5682,7 +5679,8 @@ def unwritten_update_escalation(
         conflict_type="principled",
         description=(
             f"The page this note updates ({action.existing_uid or 'no id'}) could not be "
-            "found or read, or more than one page carries that name, so nothing was "
+            "found or read, or was folded into a page that cannot be found, or more than "
+            "one page carries that name, so nothing was "
             "written. Answering this question writes nothing to a page: a person must add "
             "the note to the right page by hand. The note follows in full:\n\n"
             f"{note.strip()}"
@@ -6539,6 +6537,14 @@ NAMESAKE_NOTE = (
     "Other people in this note who are not the page's subject: {names}. "
     "Leave out what the note says about them."
 )
+
+
+def follow_folds(actions: Sequence[EntityAction], index: EntityIndex) -> None:
+    """Make each update of a folded page one of the page it was folded into
+    (athenaeum#4598)."""
+    for action in actions:
+        if action.kind == "update" and action.existing_uid:
+            action.existing_uid = index.uid_for_update(action.existing_uid)
 
 
 def mark_namesakes(

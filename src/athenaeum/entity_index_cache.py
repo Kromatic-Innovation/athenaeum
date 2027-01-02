@@ -109,7 +109,7 @@ log = logging.getLogger(__name__)
 
 #: Bump when the on-disk shape or the per-page indexing rules change, so an
 #: old cache is discarded instead of being read under new rules.
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2
 
 #: Subdirectory of the athenaeum cache dir that holds the cache files.
 CACHE_SUBDIR = "entity-index"
@@ -184,14 +184,16 @@ def _read_cache(
                 raise ValueError("bad stamp")
             record: PageIndexRecord | None = None
             if rec_raw is not None:
-                uid, rname, rtype, aliases = rec_raw
+                uid, rname, rtype, aliases, folded_into = rec_raw
                 if not all(isinstance(v, str) for v in (uid, rname, rtype)) or not rname:
                     raise ValueError("bad record")
                 if not isinstance(aliases, list) or not all(
                     isinstance(a, str) and a for a in aliases
                 ):
                     raise ValueError("bad aliases")
-                record = PageIndexRecord(uid, rname, rtype, tuple(aliases))
+                if not isinstance(folded_into, str | None):
+                    raise ValueError("bad folded_into")
+                record = PageIndexRecord(uid, rname, rtype, tuple(aliases), folded_into)
             pages[name] = (stamp, record)
         return pages
     except (KeyError, TypeError, ValueError) as exc:
@@ -208,7 +210,7 @@ def _write_cache(
         "pages": {
             name: [
                 list(stamp),
-                None if rec is None else [rec.uid, rec.name, rec.type, list(rec.aliases)],
+                None if rec is None else [*rec[:3], list(rec.aliases), rec.folded_into],
             ]
             for name, (stamp, rec) in pages.items()
         },

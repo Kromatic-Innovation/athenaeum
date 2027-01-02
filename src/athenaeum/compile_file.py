@@ -131,6 +131,7 @@ from athenaeum.tiers import (
     attach_contradiction_writeback_copy,
     capped_claim_escalations,
     first_names,
+    follow_folds,
     gate_create_name_classifications,
     hint_claim_cap,
     hold_past_cap,
@@ -1217,6 +1218,7 @@ def process_one(
             )
             _excerpt, _left = note_excerpt(raw.content, bound_name or file_name)
             uid_bound_action.observations = _excerpt
+            follow_folds([uid_bound_action], index)
             mark_namesakes([uid_bound_action], raw.content, index, person_registry)
             uid_left_out = {uid_bound_action.name: _left}
         else:
@@ -1642,6 +1644,7 @@ def process_one(
 
         if not _owner_only:
             actions.extend(past_cap_updates(actions, hint_set.past_cap))
+        follow_folds(actions, index)
         mark_namesakes(actions, raw.content, index, person_registry)
 
         # Issue athenaeum#2647: a fact landing on an EXISTING page is judged by

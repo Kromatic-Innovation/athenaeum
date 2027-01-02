@@ -4135,13 +4135,15 @@ class PageIndexRecord(NamedTuple):
     :func:`resolve_page_type` result (``""`` when the page has none);
     ``aliases`` holds only the truthy entries, in frontmatter order. Small and
     JSON-friendly on purpose: :mod:`athenaeum.entity_index_cache` persists
-    exactly these fields.
+    exactly these fields. ``folded_into`` is what a folded page says of where it went,
+    ``""`` when it says nothing usable, and ``None`` for a page that is not folded.
     """
 
     uid: str
     name: str
     type: str
     aliases: tuple[str, ...]
+    folded_into: str | None = None
 
     def meta(self) -> dict[str, object]:
         """The identity-only frontmatter view a cached index stores in ``_entities``."""
@@ -4262,6 +4264,13 @@ class EntityIndex:
         self._pages_named: dict[str, set[Path]] = {}
         self._uidless_keys: set[str] = set()
         self._entity_format_paths: set[Path] = set()
+        #: The uid of each page an update can be written to, ``""`` for one without.
+        self._page_uids: dict[Path, str] = {}
+        #: What each folded page says of where it went (athenaeum#4598).
+        self._folded: dict[Path, str] = {}
+        #: The pages by file name, whole and without the uid. Made when a fold is followed.
+        self._by_stem: dict[str, list[Path]] = {}
+        self._by_short_stem: dict[str, list[Path]] = {}
 
     def wiki_directory(self) -> Path:
         """The folder of the wiki this index covers, for a caller that needs a path.
@@ -4286,12 +4295,13 @@ class EntityIndex:
     #: NOT a safe default for :meth:`read_page_record` in general:
     #: :func:`athenaeum.contact_record_repair._read_wiki_facts` (among other
     #: direct callers) unpacks the same ``(record, meta)`` return and reads
-    #: ``meta`` keys OUTSIDE this set (``status``/``folded_into``, via
-    #: :func:`is_tombstone`/:func:`tombstone_target`) -- which is why
+    #: ``meta`` keys OUTSIDE this set -- which is why
     #: :meth:`read_page_record`'s own *keys* parameter defaults to ``None``
     #: (full parse) rather than to this constant. Only a caller that has
     #: checked its OWN ``meta`` usage against this set may pass it.
-    _INDEX_KEYS = frozenset({"uid", "name", "type", "metadata", "aliases"})
+    _INDEX_KEYS = frozenset(
+        {"uid", "name", "type", "metadata", "aliases", "status", FOLDED_INTO_FIELD}
+    )
 
     @staticmethod
     def read_page_record(
@@ -4361,7 +4371,10 @@ class EntityIndex:
         # explicit IndexEntry.type=None sentinel in _apply_record.
         page_type = resolve_page_type(meta)
 
-        record = PageIndexRecord(uid_raw, name_raw, page_type, tuple(aliases))
+        folded_into = tombstone_target(meta)
+        if folded_into is None and meta.get("status") == TOMBSTONE_STATUS:
+            folded_into = ""
+        record = PageIndexRecord(uid_raw, name_raw, page_type, tuple(aliases), folded_into)
         return record, meta
 
     def _apply_record(self, fpath: Path, record: "PageIndexRecord", meta: dict) -> None:
@@ -4369,6 +4382,11 @@ class EntityIndex:
         uid = record.uid
         name = record.name
         entry_type = record.type if record.type else None
+
+        if record.folded_into is not None:
+            self._folded[fpath] = record.folded_into
+        if entry_type not in GENERATED_PAGE_TYPES:
+            self._page_uids[fpath] = uid
 
         entry = IndexEntry(uid or name, fpath, entry_type)
         self._set_name_key(name.lower(), entry, uidless=not uid)
@@ -4397,6 +4415,8 @@ class EntityIndex:
         that several pages carry, one of them with no uid, gets the key itself
         as its id, which :meth:`get_by_uid` answers for no page: whichever was
         read last would otherwise be a guess.
+
+        athenaeum#4598: nor does a folded page displace one that is not folded.
         """
         existing = self._by_name.get(key)
         if entry.type in GENERATED_PAGE_TYPES:
@@ -4415,6 +4435,13 @@ class EntityIndex:
             self._uidless_keys.add(key)
         if key in self._uidless_keys and len(self._pages_named[key]) > 1:
             entry = IndexEntry(key, entry.path, entry.type)
+        elif (
+            entry.path in self._folded
+            and existing is not None
+            and existing.type not in GENERATED_PAGE_TYPES
+            and existing.path not in self._folded
+        ):
+            return
         self._by_name[key] = entry
 
     @classmethod
@@ -4476,18 +4503,58 @@ class EntityIndex:
         it. With a second page of that name there is no telling which is meant,
         so neither is. A generated page takes no update. Only the writing of an
         update asks this; every other caller wants a uid.
+
+        athenaeum#4598: an update of a folded page is one of the page it was folded
+        into. ``None`` when that page cannot be told.
         """
         found = self._by_uid.get(uid)
-        if found is None:
-            entry = self._by_name.get(uid.lower())
-            if (
-                entry is not None
-                and entry.uid == uid
-                and entry.type not in GENERATED_PAGE_TYPES
-                and len(self._pages_named.get(uid.lower(), ())) == 1
-            ):
-                return entry.path
-        return found
+        if found is not None:
+            return self._after_folds(found)
+        entry = self._by_name.get(uid.lower())
+        if entry is None or entry.uid != uid or entry.type in GENERATED_PAGE_TYPES:
+            return None
+        pages = {self._after_folds(path) for path in self._pages_named.get(uid.lower(), ())}
+        return pages.pop() if len(pages) == 1 else None
+
+    def uid_for_update(self, uid: str) -> str:
+        """The uid of the page an update of *uid* is written to, or *uid* when it has none
+        or cannot be told (athenaeum#4598)."""
+        page = self.page_for_update(uid)
+        return uid if page is None else self._page_uids.get(page) or uid
+
+    def _after_folds(self, page: Path) -> Path | None:
+        """*page*, or the page that its folds end at; ``None`` when they end at none."""
+        seen: set[Path] = set()
+        current: Path | None = page
+        while current is not None and current in self._folded:
+            if current in seen:
+                return None
+            seen.add(current)
+            current = self._folded_to(current)
+        return current
+
+    def _add_stem(self, page: Path, uid: str) -> None:
+        self._by_stem.setdefault(page.stem, []).append(page)
+        if uid and page.stem.startswith(f"{uid}-"):
+            self._by_short_stem.setdefault(page.stem[len(uid) + 1 :], []).append(page)
+
+    def _folded_to(self, page: Path) -> Path | None:
+        """The one page that ``folded_into`` of *page* names: by uid, by file name, or by
+        the file name without the uid, as older folds wrote it."""
+        named = self._folded[page].strip()
+        by_uid = self._by_uid.get(named)
+        if by_uid is not None and by_uid != page:
+            return by_uid if by_uid in self._page_uids else None
+        if not self._by_stem:
+            for path, uid in self._page_uids.items():
+                self._add_stem(path, uid)
+        found = [other for other in self._by_stem.get(named, ()) if other != page]
+        if not found:
+            short = self._by_short_stem.get(slugify(named), ())
+            found = [other for other in short if other != page]
+        live = [other for other in found if other not in self._folded]
+        found = live or found
+        return found[0] if len(found) == 1 else None
 
     def pages_by_uid(self, uid: str) -> list[Path]:
         """Every indexed page carrying *uid*, in path order."""
@@ -4522,6 +4589,9 @@ class EntityIndex:
             "name": entity.name,
         }
         self._by_uid[entity.uid] = path
+        if self._by_stem and path not in self._page_uids:
+            self._add_stem(path, entity.uid)
+        self._page_uids[path] = entity.uid
         for carried in (entity.name, *entity.aliases):
             if carried:
                 self._pages_named.setdefault(carried.lower(), set()).add(path)

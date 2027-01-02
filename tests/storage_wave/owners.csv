@@ -215,6 +215,7 @@ wl1-wl3-librarian,tests/test_4581_drop_row_not_written.py
 wx-shared,tests/test_4587_child_environ.py
 wa2-models,tests/test_4588_address_of_the_sender.py
 wb02-pii,tests/test_4589_do_not_email_somebody_else.py
+wb26-ops-health,tests/test_4598_note_about_a_folded_page.py
 wx-shared,tests/test_4618_short_digits_and_ids.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
