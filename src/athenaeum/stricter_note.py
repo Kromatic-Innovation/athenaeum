@@ -64,6 +64,7 @@ from athenaeum.privacy_rules import active_rules, default_rule, detect
 from athenaeum.relevance_policy import gate_raw_content
 from athenaeum.storage import (
     ConflictError,
+    PageChanged,
     StorageFacade,
     clear_page_ref,
     dir_view,
@@ -864,6 +865,12 @@ def log_failure(logger: logging.Logger, raw: RawFile) -> None:
     failure of the note, and its message says all there is to know."""
     if isinstance(failure := sys.exc_info()[1], queue_file.QueueUnreadable):
         logger.error("%s waits in raw/: %s", raw.ref, failure)
+        return
+    if isinstance(failure, PageChanged):  # athenaeum#4593: no fault of anybody
+        strict = raw.note_guard is not None and raw.note_guard.restricted
+        # Which page a stricter note is about is not told either.
+        what = "a page it is about changed since this run read it" if strict else failure
+        logger.warning("%s waits in raw/: %s", raw.ref, what)
         return
     if raw.note_guard is None or not raw.note_guard.restricted:
         logger.exception("Failed to process %s", raw.ref)

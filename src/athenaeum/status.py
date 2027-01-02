@@ -118,9 +118,11 @@ from athenaeum.storage import (
     repository,
 )
 from athenaeum.stuck_ledger import (
+    PAGE_CHANGED,
     held_stuck_summary,
     latest_failure,
     load_stuck_ledger,
+    notes_waiting,
 )
 from athenaeum.tiers import schema_fragment_state
 from athenaeum.zero_yield import load_state as load_zero_yield_state
@@ -277,6 +279,8 @@ class StatusInfo(TypedDict):
     # (``stuck_ledger.latest_failure``: ref/failed_at/error/detail/
     # files_failing), or ``None`` when no pending raw file is failing.
     last_compile_failure: dict[str, Any] | None
+    # athenaeum#4593: notes whose page somebody changed while the last run worked on it.
+    notes_held_by_an_edit: int
     # Issue athenaeum#716: repair-debt instrumentation for the five-verdict
     # comparator's reversible-operation auto-apply loan (see
     # docs/design/conflict-resolution.md §15) — "reversible => auto" is a
@@ -1237,8 +1241,10 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
     # break status, same discipline as the other advisory sections below.
     stuck_backlog_warning: dict[str, object] | None = None
     last_compile_failure: dict[str, Any] | None = None
+    held_by_an_edit = 0
     try:
         ledger = load_stuck_ledger(store)
+        held_by_an_edit = notes_waiting(ledger, raw_files, PAGE_CHANGED)
         last_compile_failure = latest_failure(ledger, raw_files)
         if ledger and raw_files:
             summary = held_stuck_summary(ledger, raw_files)
@@ -1691,6 +1697,7 @@ def status(store: storage.StorageFacade, *, scan: bool = True) -> StatusInfo:
         "cluster_embedder_snapshot": cluster_embedder_snapshot,
         "stuck_backlog_warning": stuck_backlog_warning,
         "last_compile_failure": last_compile_failure,
+        "notes_held_by_an_edit": held_by_an_edit,
         "repair_debt": repair_debt,
         "decision_budget": decision_budget,
         "hook_degradation": hook_degradation,
@@ -1855,6 +1862,12 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
             "permanently held (stuck) and cannot occupy the entity phase's "
             f"slot budget; dominant last_error={dominant_error} "
             f"({dominant_count} file(s)) — issue athenaeum#1597"
+        )
+
+    if edited := info.get("notes_held_by_an_edit"):
+        lines.append(
+            f"Waiting for a page:   {edited} note(s), because their page was changed while the "
+            "run worked on it"
         )
 
     last_failure = info.get("last_compile_failure")

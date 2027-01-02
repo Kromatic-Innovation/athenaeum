@@ -90,6 +90,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- An edit you save while a run merges a note into that page is no longer written over. The page stays
+  as you saved it, and the note waits in `raw/` for a later run (athenaeum#4593).
 - A note that failed after one of its pages was written, or whose run was killed there, added its text to that page again on each further run, batch and live. Its questions are now asked before its pages are written, and a new committed file, `wiki/_note_progress.json`, records as hashes which lines such a note added and which questions it asked, until its raw file is removed. It is a hint only: a page is left alone when all these lines are on it now (athenaeum#4562).
 - A question about a page that the same note is about to make says that the page did not exist yet (athenaeum#4562).
 - The same goes for the text of a page that was made straight from a note with its own `uid`, `type` and `name`: it is not added a second time. And no question says "Nothing was written" about what an earlier run of the same note wrote; a row in the drop ledger names the note and the reason (athenaeum#4562).

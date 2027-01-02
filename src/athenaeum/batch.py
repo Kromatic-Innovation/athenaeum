@@ -1011,6 +1011,9 @@ class BatchRunResult:
     #: ``ref -> (raw, label, whether a page was written)`` of notes kept for a private store
     #: (athenaeum#4486), for the ledger a live run keeps of them.
     kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
+    #: ``ref -> what happened to the page`` of those whose page somebody changed meanwhile
+    #: (athenaeum#4593). They are in ``kept_notes`` and ``failed_refs`` too.
+    page_changed: dict[str, str] = field(default_factory=dict)
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
@@ -1388,6 +1391,10 @@ def _note_held(
     """
     if isinstance(failure, queue_file.QueueUnreadable):
         queue_file.note_waits(raw.ref)
+    if isinstance(failure, storage.PageChanged):
+        result.kept_notes[raw.ref] = (raw, stuck_ledger_mod.PAGE_CHANGED, written)
+        result.page_changed[raw.ref] = str(failure)
+        return
     if not privacy_decide.was_held():
         return
     other |= failure is not None and not isinstance(
@@ -3879,6 +3886,9 @@ class BatchCollectResult:
     kept_refs: list[str] = field(default_factory=list)
     #: As :attr:`BatchRunResult.kept_notes`.
     kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
+    #: ``ref -> what happened to the page`` of those whose page somebody changed meanwhile
+    #: (athenaeum#4593). They are in ``kept_notes`` and ``failed_refs`` too.
+    page_changed: dict[str, str] = field(default_factory=dict)
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
@@ -4794,6 +4804,7 @@ def collect_pending_batches(
         out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)
         out.kept_notes.update(applied.kept_notes)
+        out.page_changed.update(applied.page_changed)
         unresolved = (
             set(applied.failed_refs)
             | set(applied.kept_notes)
