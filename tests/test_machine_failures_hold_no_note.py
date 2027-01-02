@@ -203,7 +203,7 @@ def test_the_wait_grows_to_twenty_hours_and_counts_nothing(
             ledger, raw, _oserror(errno.ENOSPC), threshold=3, now=T0
         )
         assert crossed is None
-        ends = run_bookkeeping._stuck_backoff_ends(ledger[raw.ref], base_seconds=3600, now=T0)
+        ends = run_bookkeeping.stuck_backoff_ends(ledger[raw.ref], base_seconds=3600, now=T0)
         assert ends is not None
         hours.append((ends - T0).total_seconds() / 3600)
     assert hours == [1, 2, 4, 8, 16, 20, 20, 20]

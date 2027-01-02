@@ -157,6 +157,7 @@ from athenaeum.storage import (
     note_discard,
     read_file,
 )
+from athenaeum.stuck_ledger import is_machine_failure
 from athenaeum.vault_declaration import require_declared_vault_data
 
 if TYPE_CHECKING:
@@ -519,6 +520,8 @@ class AttributionContext:
     #: The contacts root, except when that is ``wiki/``: these files never go there. ``None``
     #: for a context made without :func:`build_attribution_context`.
     attribution_root: Path | None = None
+    #: Why :attr:`value_key_secret` is empty, when the machine refused to write the key.
+    value_key_refused: OSError | None = field(default=None, repr=False)
 
     @property
     def contacts_place(self) -> "storage.Destination | Path":
@@ -629,6 +632,16 @@ def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
         files.put(name, (minted.hex() + "\n").encode("utf-8"), expect=None, mode=0o600)
     except ConflictError:
         pass  # another process minted first: its key wins, read back below
+    except OSError as exc:
+        if not is_machine_failure(exc):
+            raise
+        # athenaeum#4596: name the folder that refused, and what to do about it.
+        folder = next((p for p in path.parents if dir_view(p).present()), path.parent)
+        raise OSError(
+            exc.errno,
+            f"the store's key cannot be made ({exc.strerror}): let athenaeum write in this folder",
+            str(folder),
+        ) from exc
     # Read back what is on disk rather than trust the bytes in memory: that keeps the key
     # stable across a race, not only within this process.
     kept = storage.read_attribution_key(contacts_root)
@@ -649,6 +662,20 @@ def _secret_in(
         return _load_or_mint_value_key_secret(root)
     except storage.PrivateStoreAway:
         return b""
+
+
+def _key_or_refusal(
+    store: storage.StorageFacade, config: dict[str, Any] | None, root: Path
+) -> tuple[bytes, OSError | None]:
+    """:func:`_secret_in` for a context: when the machine refuses to write the key, ``b""``
+    and the refusal, so that only what needs the key fails (athenaeum#4596)."""
+    try:
+        return _secret_in(store, config, root), None
+    except OSError as exc:
+        if not is_machine_failure(exc):
+            raise
+        log.error("%s. Notes that need the key stay in raw/; the others are compiled", exc)
+        return b"", exc
 
 
 def recorded_value_key(
@@ -697,6 +724,13 @@ def value_key_secret_of(store: storage.StorageFacade, config: dict[str, Any] | N
     return _secret_in(store, config, root)
 
 
+def raise_key_refusal(context: AttributionContext) -> None:
+    """Raise what kept the store's key from being written; nothing when nothing did."""
+    refused = context.value_key_refused
+    if refused is not None:  # a new one each time: a caller notes things on it
+        raise OSError(refused.errno, refused.strerror, refused.filename)
+
+
 def value_key_for(context: AttributionContext, value: str) -> str:
     """The keyed hash of *value* for logs and suspect filenames (design §4.3).
 
@@ -707,9 +741,10 @@ def value_key_for(context: AttributionContext, value: str) -> str:
     attribution log alone.
 
     Raises :class:`~athenaeum.storage.PrivateStoreAway` when the key is on a disk that is not
-    connected.
+    connected, and ``OSError`` when it could not be written where it belongs.
     """
     if not context.value_key_secret:
+        raise_key_refusal(context)
         raise storage.PrivateStoreAway(
             "the store's key is in a private location that is not there, so nothing can be "
             "decided about a value"
@@ -798,7 +833,7 @@ def build_attribution_context(
         given=contacts_destination or resolved_contacts_root,
     )
     attribution_root = place.root if isinstance(place, storage.Destination) else place
-    value_key_secret = _secret_in(store, config, attribution_root)
+    value_key_secret, value_key_refused = _key_or_refusal(store, config, attribution_root)
     inline_elsewhere_index, person_name_index = _cached_child_c_indexes(ent_idx, value_key_secret)
     return AttributionContext(
         contacts_root=resolved_contacts_root,
@@ -812,6 +847,7 @@ def build_attribution_context(
         operator_mailer_domains=attribution_settings.resolve_operator_mailer_domains(config),
         relay_domains=attribution_settings.resolve_relay_domains(config),
         value_key_secret=value_key_secret,
+        value_key_refused=value_key_refused,
         context_labels=BUILTIN_CONTEXT_LABELS
         | attribution_settings.resolve_attribution_context_labels(config),
         context_window_chars=attribution_settings.resolve_attribution_context_window_chars(config),
@@ -859,13 +895,13 @@ def value_context(
             store, config, surface_class=pii.PII_ENTITY_CLASS, given=dest
         )
         root = place.root if isinstance(place, storage.Destination) else place
-        secret = _secret_in(store, config, root)
+        secret, refused = _key_or_refusal(store, config, root)
     else:
         found = stored_key(store, config)
         if found is None:
             return None
         root = _key_root(store, config)
-        secret = found
+        secret, refused = found, None
     return AttributionContext(
         contacts_root=dest.root,
         excluded_index=pii.ExcludedRecordIndex(dest.root, filing=True),
@@ -877,6 +913,7 @@ def value_context(
         operator_mailer_domains=frozenset(),
         relay_domains=frozenset(),
         value_key_secret=secret,
+        value_key_refused=refused,
         store=store,
         location=location,
         config=config,

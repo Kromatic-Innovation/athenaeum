@@ -83,6 +83,7 @@ from athenaeum.storage import (
 )
 from athenaeum.store_links import admit_page_write
 from athenaeum.strict_notes import declared_location, own_page
+from athenaeum.stuck_ledger import is_machine_failure
 
 __all__ = [
     "WITHHELD",
@@ -873,7 +874,12 @@ def log_failure(logger: logging.Logger, raw: RawFile) -> None:
         logger.warning("%s waits in raw/: %s", raw.ref, what)
         return
     if raw.note_guard is None or not raw.note_guard.restricted:
-        logger.exception("Failed to process %s", raw.ref)
+        if failure is not None and is_machine_failure(failure):
+            # athenaeum#4596: the machine refused; the message says where, a traceback no more.
+            logger.error("Failed to process %s: %s", raw.ref, failure)
+            logger.debug("Traceback of %s", raw.ref, exc_info=True)
+        else:
+            logger.exception("Failed to process %s", raw.ref)
         return
     error = sys.exc_info()[0]
     logger.error("Failed to process %s (%s)", raw.ref, getattr(error, "__name__", "error"))

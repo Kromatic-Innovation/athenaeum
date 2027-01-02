@@ -17,6 +17,7 @@ import yaml
 
 from athenaeum import doctor, storage
 from athenaeum.cli import main
+from athenaeum.pii_attribution import build_attribution_context, value_key_for
 from athenaeum.storage import local, place, presence
 from athenaeum.storage.backends import files as files_backend
 from athenaeum.storage.loading import load_config
@@ -861,3 +862,114 @@ def test_a_folder_that_cannot_be_listed_is_there(tmp_path: Path) -> None:
         assert presence.missing_or_empty(folder) == ""
     finally:
         folder.chmod(0o700)
+
+
+#: Root writes where it likes, so no folder refuses it.
+not_as_root = pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 0)() == 0, reason="needs a folder that refuses a write"
+)
+
+
+@pytest.fixture()
+def closed() -> Any:
+    """Takes away the right to write in a folder, and gives it back after the test."""
+    folders: list[Path] = []
+
+    def close(folder: Path) -> None:
+        folders.append(folder)
+        folder.chmod(0o500)
+
+    yield close
+    for folder in folders:
+        folder.chmod(0o700)
+
+
+@not_as_root
+@both
+@pytest.mark.parametrize("made", [True, False], ids=["unwritable", "cannot-be-made"])
+def test_a_folder_that_takes_no_key_holds_only_the_notes_that_need_it(
+    tmp_path: Path,
+    cache: Path,
+    closed: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    batch: bool,
+    made: bool,
+) -> None:
+    """athenaeum#4596: the run names the folder, keeps those notes, and compiles them once
+    it can write there."""
+    root = seed(tmp_path / "k", MAPPED)
+    if made:
+        (root / "vault").mkdir(exist_ok=True)
+    refusing = root / "vault" if made else root
+    model = two_page_model()
+    model.merge["# Larkspur Press"] = "It moved to the harbour."
+    note(root, 0, "Ada Quill gave a personal address today.\n")
+    note(root, 1, "Larkspur Press moved.\n")
+    closed(refusing)
+
+    assert _run(root, monkeypatch, batch, model) == 1
+
+    assert "It moved to the harbour." in text_of(root, COMPANY_PAGE)
+    assert _notes(root) == ["20240410T120000Z-aabbccd0.md"]
+    assert f"let athenaeum write in this folder: '{refusing}'" in caplog.text
+    assert not [r for r in caplog.records if r.exc_info and r.levelname != "DEBUG"]
+    assert not (root / "vault" / "_attribution").exists()
+
+    refusing.chmod(0o700)
+    if not batch:  # a live run pauses first, and status says until when
+        assert main(["status", "--path", str(root)]) == 0
+        assert "next try: the first run after " in capsys.readouterr().out
+        _again_at_once(root, cache)
+    assert _run(root, monkeypatch, batch, model) == 0
+    assert _notes(root) == []
+    assert (root / "vault" / "_attribution" / "_key").is_file()
+
+
+@not_as_root
+def test_asking_for_a_hash_without_a_key_names_the_folder(
+    tmp_path: Path, cache: Path, closed: Any
+) -> None:
+    root = seed(tmp_path / "k", MAPPED)
+    folder = root / "vault" / "_attribution"
+    folder.mkdir(parents=True)
+    closed(folder)
+    with opened(root) as store:
+        context = build_attribution_context(store, load_config(root))
+        with pytest.raises(PermissionError) as refused:
+            value_key_for(context, PRIVATE_EMAIL)
+    assert refused.value.filename == str(folder)
+    assert "cannot be made" in str(refused.value)
+
+
+@not_as_root
+@both
+def test_a_key_folder_that_takes_no_write_makes_a_note_wait_with_no_card(
+    tmp_path: Path,
+    cache: Path,
+    closed: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: bool,
+) -> None:
+    """athenaeum#4596: the rest of the private place takes a write, and still no card is made
+    under a key that stands in for the store's."""
+    root = seed(tmp_path / "k", MAPPED)
+    folder = root / "vault" / "_attribution"
+    folder.mkdir(parents=True)
+    note(root, 0, f"Ada Quill gave {PRIVATE_EMAIL} as her own address.\n")
+    model = two_page_model()
+    closed(folder)
+
+    assert _run(root, monkeypatch, batch, model) == 1
+
+    assert _notes(root) == ["20240410T120000Z-aabbccd0.md"]
+    assert _files(root / "vault") == []
+    assert PRIVATE_EMAIL not in text_of(root, PERSON_PAGE)
+
+    folder.chmod(0o700)
+    _again_at_once(root, cache)
+    assert _run(root, monkeypatch, batch, model) == 0
+    assert _notes(root) == []
+    assert (folder / "_key").is_file()
+    assert any((root / "vault" / "sensitivity").rglob("*.md"))

@@ -154,6 +154,11 @@ storage:
   `wiki/` instead. A note that waits for the vault is tried again by itself; one that is itself
   at fault is tried three times and then left until you change it. `athenaeum doctor` counts
   both.
+- **A private folder that cannot be written holds only what needs it.** When the store's key
+  has not been made yet and athenaeum may not write where it belongs, the log names the folder.
+  The notes that need the key stay in `raw/`, the others are compiled, and the run ends with an
+  error. Give the user that runs athenaeum the right to write in the folder. A batch run then
+  compiles the notes; a live run may first pause, and `athenaeum status` says until when.
 - **A vault on a disk that is not connected is not made anew.** athenaeum remembers, in its cache
   on this computer, that a location named in the settings held something. While its folder is then
   missing, or empty as an unmounted disk leaves it, nothing is written there, by no command: no page,
