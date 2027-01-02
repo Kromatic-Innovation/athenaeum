@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import functools
+import os
 import subprocess
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -29,13 +30,14 @@ class ChildEnviron(dict[str, str]):
         return ChildEnviron({**other, **self})
 
 
-def child_environ(base: Mapping[str, str], **more: str) -> ChildEnviron:
+def child_environ(base: Mapping[str, str] | None, **more: str) -> ChildEnviron:
     """*base* and *more* as an environment for a child process.
 
+    ``None`` is the environment of this process, as it is for ``subprocess``.
     The one way a test builds such an environment: ``tests/test_4587_child_environ.py``
     finds any other.
     """
-    return ChildEnviron({**base, **more})
+    return ChildEnviron({**(os.environ if base is None else base), **more})
 
 
 def hide_spawned_environs(init: Callable[..., None]) -> Callable[..., None]:

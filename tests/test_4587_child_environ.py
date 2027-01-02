@@ -124,6 +124,14 @@ def test_a_child_still_gets_its_environment() -> None:
     assert done.stdout.split() == ["1", "3"]
 
 
+def test_no_base_is_the_environment_of_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INVENTED_TOKEN", VALUE)
+    env = child_environ(None, B="1")
+
+    inherited = env["INVENTED_TOKEN"] == VALUE
+    assert inherited and env["B"] == "1"
+
+
 def test_what_is_made_from_one_prints_names_too() -> None:
     env = child_environ({"INVENTED_TOKEN": VALUE})
     made = [env, env.copy(), env | {"B": VALUE}, {"B": VALUE} | env, child_environ(env, B=VALUE)]
