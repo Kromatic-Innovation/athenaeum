@@ -110,6 +110,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A batch run goes on as well when that row is of a note that changed on disk while it was compiled
   (athenaeum#4581).
 
+### Security
+
+- Internal: the CI test job and the packaging check install uv, twine and pyroma by version and sha256 hash. What `pip install athenaeum` resolves is unchanged (athenaeum#4512).
+
 ## [0.40.1] - 2027-01-01
 
 **Summary.** 0.40.1 is a security release, and it makes 0.40.0 faster on large stores.
