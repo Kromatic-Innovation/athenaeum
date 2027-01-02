@@ -110,7 +110,7 @@ def _public_question_of(kept: str, note: str) -> str | None:
     """The id of the last public question that stands for questions of *note* in *kept*."""
     found = re.findall(
         rf"^## \[[^\]\n]*\] Entity: .* \(from {re.escape(note)}\)\n\n"
-        r"The public question is ([0-9a-f]{8})\.$",
+        r"The public question is ([0-9a-f]+)\.$",
         kept,
         re.MULTILINE,
     )
