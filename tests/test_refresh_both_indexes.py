@@ -35,6 +35,7 @@ from athenaeum.mcp_server import _refresh_extra_root_index, recall_search
 from athenaeum.models import audience_index_string, parse_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_config, local
+from tests.environ_support import child_environ
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -1002,7 +1003,7 @@ def test_a_script_newer_than_the_package_says_so_in_one_line(
     cache = home / "cache"
     done = subprocess.run(
         ["bash", str(_SRC.parents[1] / "examples" / "claude-code" / script)],
-        env={
+        env=child_environ({
             "HOME": str(home),
             "PATH": os.environ.get("PATH", ""),
             "KNOWLEDGE_ROOT": str(root),
@@ -1010,7 +1011,7 @@ def test_a_script_newer_than_the_package_says_so_in_one_line(
             "ATHENAEUM_PYTHON": str(python),
             "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
             "ATHENAEUM_TEST_NO_AUTOFORK": "1",
-        },
+        }),
         capture_output=True,
         text=True,
         timeout=120,
@@ -1075,7 +1076,7 @@ def test_a_hook_script_keeps_never_notes_out_of_the_index(
         command.append("--run-background-build")  # the hook's own detached vector build
     done = subprocess.run(
         command,
-        env={
+        env=child_environ({
             "HOME": str(home),
             "PATH": os.environ.get("PATH", ""),
             "KNOWLEDGE_ROOT": str(root),
@@ -1084,7 +1085,7 @@ def test_a_hook_script_keeps_never_notes_out_of_the_index(
             "ATHENAEUM_PYTHON": str(python),
             "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
             "ATHENAEUM_TEST_NO_AUTOFORK": "1",
-        },
+        }),
         capture_output=True,
         text=True,
         timeout=120,

@@ -27,6 +27,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.environ_support import child_environ
+
 REPO_ROOT = Path(__file__).parent.parent
 RUNNER = REPO_ROOT / "scripts" / "run-tests.sh"
 
@@ -57,7 +59,7 @@ def _run_runner(
         # Use the interpreter running *this* test (which has pytest
         # installed) rather than the runner's own `python3` default,
         # which on a bare system PATH may have no pytest at all.
-        env={**os.environ, "ATHENAEUM_PYTHON": sys.executable},
+        env=child_environ({**os.environ, "ATHENAEUM_PYTHON": sys.executable}),
     )
 
 
@@ -130,7 +132,7 @@ def test_missing_pytest_is_reported_as_a_failure_not_masked(tmp_path: Path) -> N
         cwd=project,
         capture_output=True,
         text=True,
-        env={**os.environ, "ATHENAEUM_PYTHON": "athenaeum-python-does-not-exist"},
+        env=child_environ({**os.environ, "ATHENAEUM_PYTHON": "athenaeum-python-does-not-exist"}),
     )
     assert result.returncode != 0, result.stdout + result.stderr
     assert "no FAILED nodeids parsed" in (result.stdout + result.stderr)
@@ -156,13 +158,13 @@ def test_piped_invocation_still_reports_a_nonzero_exit_code_via_pipestatus(
         f'bash "{RUNNER}" --baseline "{baseline}" tests/ | tee "{tmp_path}/piped.log" '
         '>/dev/null; echo "PIPESTATUS0=${PIPESTATUS[0]}"'
     )
-    env = {**os.environ, "ATHENAEUM_PYTHON": sys.executable}
+    env = child_environ({**os.environ, "ATHENAEUM_PYTHON": sys.executable})
     result = subprocess.run(
         ["bash", "-c", script],
         cwd=project,
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
     )
     assert "PIPESTATUS0=1" in result.stdout, result.stdout + result.stderr
 
@@ -179,6 +181,6 @@ def test_piped_invocation_still_reports_a_nonzero_exit_code_via_pipestatus(
         cwd=project,
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
     )
     assert "BARE=0" in bare_result.stdout, bare_result.stdout + bare_result.stderr

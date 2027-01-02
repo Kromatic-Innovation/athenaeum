@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import _cmd_viewer, push_metrics
+from tests.environ_support import child_environ
 
 
 def _seed_push(cache_dir: Path, *, session_id: str, uid: str, source: str = "") -> None:
@@ -950,14 +951,14 @@ def test_viewer_json_cli_subprocess_end_to_end(tmp_path: Path) -> None:
     import sys
 
     knowledge, cache_dir = _json_fixture(tmp_path)
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env["PYTHONPATH"] = str(Path(_cmd_viewer.__file__).resolve().parents[1])
     proc = subprocess.run(
         [
             sys.executable, "-m", "athenaeum.cli", "viewer", "--json", "--session", "s1",
             "--path", str(knowledge), "--cache-dir", str(cache_dir),
         ],
-        capture_output=True, text=True, env=env, timeout=60, check=False,
+        capture_output=True, text=True, env=child_environ(env), timeout=60, check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["schema_version"] == 1

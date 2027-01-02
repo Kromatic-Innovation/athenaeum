@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
+
 _REPO_ROOT = Path(__file__).parent.parent
 
 #: An absolute path inside a hint: starts with ``/`` not preceded by a word
@@ -108,7 +110,9 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def _hints(installed_wheel: Path, tmp_path: Path) -> list[str]:
-    env = {k: v for k, v in os.environ.items() if k not in {"ANTHROPIC_API_KEY", "PYTHONPATH"}}
+    env = child_environ(
+        {k: v for k, v in os.environ.items() if k not in {"ANTHROPIC_API_KEY", "PYTHONPATH"}}
+    )
     env["ATHENAEUM_CACHE_DIR"] = str(tmp_path / "cache")
     env["ATHENAEUM_CLAUDE_CLI_BIN"] = str(tmp_path / "no-such-claude")
     env["HOME"] = str(tmp_path / "home")
@@ -118,7 +122,7 @@ def _hints(installed_wheel: Path, tmp_path: Path) -> list[str]:
         capture_output=True,
         text=True,
         cwd=tmp_path,
-        env=env,
+        env=child_environ(env),
     )
     assert probe.returncode == 0, f"probe failed:\n{probe.stdout}\n{probe.stderr}"
     return json.loads(probe.stdout.strip().splitlines()[-1])

@@ -66,6 +66,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
 from tests.evals.corpus import build_corpus
 from tests.evals.rollout import (
     HOOK_INDEX_BUILD_TIMEOUT_SECONDS,
@@ -129,11 +130,11 @@ def embedding_model_cache(tmp_path_factory: pytest.TempPathFactory) -> Path | No
             "from chromadb.utils import embedding_functions as e; "
             "e.DefaultEmbeddingFunction()(['warm'])",
         ],
-        env={
+        env=child_environ({
             "HOME": str(home),
             "ATHENAEUM_CACHE_DIR": str(home / ".cache" / "athenaeum"),
             "PATH": os.environ.get("PATH", ""),
-        },
+        }),
         capture_output=True,
         text=True,
         timeout=HOOK_INDEX_BUILD_TIMEOUT_SECONDS,
@@ -187,7 +188,7 @@ def _hand_built_hook_env(knowledge_root: Path, home: Path) -> dict[str, str]:
     so this test's "expected" side cannot share a bug with the
     implementation under test."""
     athenaeum_src = Path(__file__).resolve().parent.parent.parent
-    return {
+    return child_environ({
         "HOME": str(home),
         "ATHENAEUM_CACHE_DIR": str(home / ".cache" / "athenaeum"),
         "PATH": os.environ.get("PATH", ""),
@@ -225,7 +226,7 @@ def _hand_built_hook_env(knowledge_root: Path, home: Path) -> dict[str, str]:
         # synchronously, and know for certain the index is complete before
         # the query half runs.
         "ATHENAEUM_TEST_NO_AUTOFORK": "1",
-    }
+    })
 
 
 def _build_hook_index_directly(
@@ -248,10 +249,10 @@ def _build_hook_index_directly(
     a budget constant, not ranking logic, so sharing it cannot let a bug
     in the implementation leak into the expected side.
     """
-    env = {**_hand_built_hook_env(knowledge_root, home), **(extra_env or {})}
+    env = child_environ({**_hand_built_hook_env(knowledge_root, home), **(extra_env or {})})
     start = subprocess.run(
         ["bash", str(SESSION_START_HOOK)],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=HOOK_INDEX_BUILD_TIMEOUT_SECONDS,
@@ -267,7 +268,7 @@ def _build_hook_index_directly(
     # build this helper used to get for free.
     background = subprocess.run(
         ["bash", str(SESSION_START_HOOK), "--run-background-build"],
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=HOOK_INDEX_BUILD_TIMEOUT_SECONDS,
@@ -288,7 +289,7 @@ def _query_hook_directly(knowledge_root: Path, home: Path, query: str, session_i
     result = subprocess.run(
         ["bash", str(SHELL_USER_PROMPT_HOOK)],
         input=json.dumps({"prompt": query, "session_id": session_id}),
-        env=env,
+        env=child_environ(env),
         capture_output=True,
         text=True,
         timeout=HOOK_QUERY_TIMEOUT_SECONDS,

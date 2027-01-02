@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import strip_git_config_env
+from tests.environ_support import child_environ
 
 REPO_ROOT = Path(__file__).parent.parent
 GATE = REPO_ROOT / "scripts" / "public-safe-lint-gate.sh"
@@ -166,15 +167,25 @@ def bare_repo_and_clone(tmp_path: Path) -> tuple[Path, Path]:
     remote = tmp_path / "remote.git"
     work = tmp_path / "work"
     subprocess.run(
-        ["git", "init", "--bare", "-q", "-b", "develop", str(remote)], check=True, env=env
+        ["git", "init", "--bare", "-q", "-b", "develop", str(remote)],
+        check=True,
+        env=child_environ(env),
     )
-    subprocess.run(["git", "init", "-q", "-b", "develop", str(work)], check=True, env=env)
     subprocess.run(
-        ["git", "-C", str(work), "config", "user.email", "t@example.com"], check=True, env=env
+        ["git", "init", "-q", "-b", "develop", str(work)], check=True, env=child_environ(env)
     )
-    subprocess.run(["git", "-C", str(work), "config", "user.name", "Test"], check=True, env=env)
     subprocess.run(
-        ["git", "-C", str(work), "remote", "add", "origin", str(remote)], check=True, env=env
+        ["git", "-C", str(work), "config", "user.email", "t@example.com"],
+        check=True,
+        env=child_environ(env),
+    )
+    subprocess.run(
+        ["git", "-C", str(work), "config", "user.name", "Test"], check=True, env=child_environ(env)
+    )
+    subprocess.run(
+        ["git", "-C", str(work), "remote", "add", "origin", str(remote)],
+        check=True,
+        env=child_environ(env),
     )
 
     # Bring in the real, current scripts under test.
@@ -189,14 +200,20 @@ def bare_repo_and_clone(tmp_path: Path) -> tuple[Path, Path]:
     (work / ".githooks" / "pre-push").write_bytes(PRE_PUSH_HOOK.read_bytes())
     (work / ".githooks" / "pre-push").chmod(0o755)
     subprocess.run(
-        ["git", "-C", str(work), "config", "core.hooksPath", ".githooks"], check=True, env=env
+        ["git", "-C", str(work), "config", "core.hooksPath", ".githooks"],
+        check=True,
+        env=child_environ(env),
     )
 
     (work / "README.md").write_text("hello\n")
-    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, env=env)
-    subprocess.run(["git", "-C", str(work), "commit", "-q", "-m", "init"], check=True, env=env)
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, env=child_environ(env))
     subprocess.run(
-        ["git", "-C", str(work), "push", "-q", "-u", "origin", "develop"], check=True, env=env
+        ["git", "-C", str(work), "commit", "-q", "-m", "init"], check=True, env=child_environ(env)
+    )
+    subprocess.run(
+        ["git", "-C", str(work), "push", "-q", "-u", "origin", "develop"],
+        check=True,
+        env=child_environ(env),
     )
 
     return remote, work
@@ -205,18 +222,20 @@ def bare_repo_and_clone(tmp_path: Path) -> tuple[Path, Path]:
 def test_pre_push_hook_blocks_seeded_leak(bare_repo_and_clone: tuple[Path, Path]) -> None:
     _remote, work = bare_repo_and_clone
     (work / "leak.md").write_text(f"refs {_HASH}{_ISSUE_DIGITS_B} in prose\n")
-    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, env=_clean_git_env())
+    subprocess.run(
+        ["git", "-C", str(work), "add", "-A"], check=True, env=child_environ(_clean_git_env())
+    )
     subprocess.run(
         ["git", "-C", str(work), "commit", "-q", "-m", "add leaking doc"],
         check=True,
-        env=_clean_git_env(),
+        env=child_environ(_clean_git_env()),
     )
 
     result = subprocess.run(
         ["git", "-C", str(work), "push", "origin", "develop"],
         capture_output=True,
         text=True,
-        env=_clean_git_env(),
+        env=child_environ(_clean_git_env()),
     )
     assert result.returncode != 0
     assert "bare-issue-ref" in (result.stdout + result.stderr)
@@ -227,22 +246,24 @@ def test_pre_push_hook_bypass_is_recorded_and_allows_push(
 ) -> None:
     _remote, work = bare_repo_and_clone
     (work / "leak.md").write_text(f"refs {_HASH}{_ISSUE_DIGITS_B} in prose\n")
-    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, env=_clean_git_env())
+    subprocess.run(
+        ["git", "-C", str(work), "add", "-A"], check=True, env=child_environ(_clean_git_env())
+    )
     subprocess.run(
         ["git", "-C", str(work), "commit", "-q", "-m", "add leaking doc"],
         check=True,
-        env=_clean_git_env(),
+        env=child_environ(_clean_git_env()),
     )
 
     result = subprocess.run(
         ["git", "-C", str(work), "push", "origin", "develop"],
         capture_output=True,
         text=True,
-        env={
+        env=child_environ({
             **_clean_git_env(),
             "SKIP_PUBLIC_LINT": "1",
             "SKIP_PUBLIC_LINT_REASON": "no-doc-change",
-        },
+        }),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "BYPASSED (recorded)" in result.stderr
@@ -259,18 +280,20 @@ def test_pre_push_hook_rejects_bypass_without_valid_reason(
 ) -> None:
     _remote, work = bare_repo_and_clone
     (work / "leak.md").write_text(f"refs {_HASH}{_ISSUE_DIGITS_B} in prose\n")
-    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, env=_clean_git_env())
+    subprocess.run(
+        ["git", "-C", str(work), "add", "-A"], check=True, env=child_environ(_clean_git_env())
+    )
     subprocess.run(
         ["git", "-C", str(work), "commit", "-q", "-m", "add leaking doc"],
         check=True,
-        env=_clean_git_env(),
+        env=child_environ(_clean_git_env()),
     )
 
     result = subprocess.run(
         ["git", "-C", str(work), "push", "origin", "develop"],
         capture_output=True,
         text=True,
-        env={**_clean_git_env(), "SKIP_PUBLIC_LINT": "1"},
+        env=child_environ({**_clean_git_env(), "SKIP_PUBLIC_LINT": "1"}),
     )
     assert result.returncode != 0
     assert "ambiguous bypass" in (result.stdout + result.stderr)
@@ -291,21 +314,23 @@ def test_push_wrapper_survives_hostile_hookspath_override(
     catches a seeded leak."""
     _remote, work = bare_repo_and_clone
     (work / "leak.md").write_text(f"refs {_HASH}{_ISSUE_DIGITS_B} in prose\n")
-    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, env=_clean_git_env())
+    subprocess.run(
+        ["git", "-C", str(work), "add", "-A"], check=True, env=child_environ(_clean_git_env())
+    )
     subprocess.run(
         ["git", "-C", str(work), "commit", "-q", "-m", "add leaking doc"],
         check=True,
-        env=_clean_git_env(),
+        env=child_environ(_clean_git_env()),
     )
 
-    hostile_env = {
+    hostile_env = child_environ({
         **_clean_git_env(),
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "core.hooksPath",
         # Points somewhere with no pre-push hook at all -- the same shape
         # as the real collision (an unrelated, existing hooks directory).
         "GIT_CONFIG_VALUE_0": str(work.parent / "elsewhere-hooks"),
-    }
+    })
     (work.parent / "elsewhere-hooks").mkdir(exist_ok=True)
 
     # Sanity: plain `git push` under the hostile override does NOT run our
@@ -315,7 +340,7 @@ def test_push_wrapper_survives_hostile_hookspath_override(
         ["git", "-C", str(work), "push", "origin", "develop"],
         capture_output=True,
         text=True,
-        env=hostile_env,
+        env=child_environ(hostile_env),
     )
     assert unguarded.returncode == 0, unguarded.stdout + unguarded.stderr
 
@@ -324,14 +349,14 @@ def test_push_wrapper_survives_hostile_hookspath_override(
     subprocess.run(
         ["git", "-C", str(work), "push", "origin", "--force", "HEAD~1:refs/heads/develop"],
         check=True,
-        env=hostile_env,
+        env=child_environ(hostile_env),
     )
 
     guarded = subprocess.run(
         ["bash", str(work / "scripts" / "git-push-safe.sh"), "origin", "develop"],
         capture_output=True,
         text=True,
-        env=hostile_env,
+        env=child_environ(hostile_env),
     )
     assert guarded.returncode != 0, guarded.stdout + guarded.stderr
     assert "bare-issue-ref" in (guarded.stdout + guarded.stderr)

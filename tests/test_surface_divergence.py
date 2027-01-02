@@ -59,6 +59,7 @@ from athenaeum.surface_divergence import (
     get_field,
 )
 from tests.env_contract import require
+from tests.environ_support import child_environ
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -635,12 +636,12 @@ class TestInstalledCli:
         athenaeum_bin = venv_dir / "bin" / "athenaeum"
         assert athenaeum_bin.is_file(), "console-script entry point was not installed"
 
-        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env = child_environ({k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
         run_result = subprocess.run(
             [str(athenaeum_bin), "surface-divergence", "--help"],
             capture_output=True,
             text=True,
-            env=env,
+            env=child_environ(env),
         )
         assert run_result.returncode == 0, (
             f"installed console script could not reach surface-divergence:\n"

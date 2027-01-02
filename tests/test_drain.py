@@ -23,7 +23,7 @@ from athenaeum import drain, drain_advisor, spend
 from athenaeum.cli import main
 from athenaeum.models import TokenUsage
 from athenaeum.run_settings import resolve_drain_warn_days
-from tests.environ_support import changed_names
+from tests.environ_support import changed_names, child_environ
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -39,7 +39,7 @@ def _restore_environ() -> None:
     writes itself, so this fixture no longer carries the isolation (an
     unguarded caller elsewhere in the suite was the leak, and the fix had to be
     at the source). Kept because the tests below assert on the env directly."""
-    saved = dict(os.environ)
+    saved = child_environ(os.environ)
     yield
     os.environ.clear()
     os.environ.update(saved)
@@ -601,7 +601,7 @@ class TestRunDrainLoop:
         per_window = [(0, 0.0)] if scenario == "zero-progress" else [(50, 0.0)]
         kwargs, _calls, _ = self._harness(tmp_path, 100 if scenario != "done" else 50, per_window)
         scripted = kwargs["run_fn"]
-        before = dict(os.environ)
+        before = child_environ(os.environ)
         inside: list[list[str]] = []  # names that differ, per window
 
         def recording_run(*args: object, **call_kwargs):

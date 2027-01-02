@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.environ_support import child_environ
+
 GUARD = Path(__file__).resolve().parent.parent / "scripts" / "deploy-guard.sh"
 
 pytestmark = pytest.mark.skipif(
@@ -84,7 +86,7 @@ def _stamp(repo: Path, sha: str) -> None:
 
 
 def _run(args: list[str], env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env.pop("ATHENAEUM_DEPLOY_DIR", None)
     env.pop("LOCAL_DEPLOYS_DIR", None)
     # A caller shell that exports ATHENAEUM_GUARD_PYTHON (a real operator
@@ -98,7 +100,7 @@ def _run(args: list[str], env_extra: dict[str, str]) -> subprocess.CompletedProc
     env["ATHENAEUM_GUARD_VERIFY_CMD"] = "true"
     env.update(env_extra)
     return subprocess.run(
-        ["bash", str(GUARD), *args], capture_output=True, text=True, env=env
+        ["bash", str(GUARD), *args], capture_output=True, text=True, env=child_environ(env)
     )
 
 
@@ -361,12 +363,12 @@ def test_local_deploy_dir_contract(tmp_path: Path) -> None:
     # proving the contract without a real checkout.
     root = tmp_path / "local-deploys"
     root.mkdir()
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env.pop("ATHENAEUM_DEPLOY_DIR", None)
     env["ATHENAEUM_GUARD_FETCH"] = "0"
     env["LOCAL_DEPLOYS_DIR"] = str(root)
     r = subprocess.run(
-        ["bash", str(GUARD), "--check"], capture_output=True, text=True, env=env
+        ["bash", str(GUARD), "--check"], capture_output=True, text=True, env=child_environ(env)
     )
     assert r.returncode == 0
     assert str(root / "athenaeum") in r.stdout
@@ -384,7 +386,7 @@ _BASH = shutil.which("bash") or "/bin/bash"
 
 def _source_and_eval(func_call: str, env_extra: dict[str, str]) -> str:
     """Source the guard (entrypoint is source-guarded) and echo one helper's output."""
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env.pop("ATHENAEUM_DEPLOY_EXTRAS", None)
     # Same caller-leak scrub as _source_and_eval_rc/_run below (athenaeum#2256):
     # a real ATHENAEUM_GUARD_PYTHON in the invoking shell must not silently
@@ -395,7 +397,7 @@ def _source_and_eval(func_call: str, env_extra: dict[str, str]) -> str:
         [_BASH, "-c", f'. "{GUARD}"; {func_call}'],
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
     )
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
@@ -403,7 +405,7 @@ def _source_and_eval(func_call: str, env_extra: dict[str, str]) -> str:
 
 def _source_and_eval_rc(func_call: str, env_extra: dict[str, str]) -> tuple[int, str]:
     """_source_and_eval's variant for helpers that signal failure via exit status."""
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env.pop("ATHENAEUM_DEPLOY_EXTRAS", None)
     env.pop("ATHENAEUM_GUARD_PYTHON", None)
     env.update(env_extra)
@@ -411,7 +413,7 @@ def _source_and_eval_rc(func_call: str, env_extra: dict[str, str]) -> tuple[int,
         [_BASH, "-c", f'. "{GUARD}"; {func_call}'],
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
     )
     return r.returncode, r.stdout.strip()
 
@@ -1064,7 +1066,7 @@ def _fake_interpreter(path: Path, version: str) -> Path:
 def _rebuild(
     tree: Path, py: Path, env_extra: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env["ATHENAEUM_VERIFY_FN"] = "true"  # the install check has its own tests
     env.update(env_extra)
     return subprocess.run(
@@ -1075,7 +1077,7 @@ def _rebuild(
         ],
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
     )
 
 
@@ -1138,14 +1140,14 @@ def _guard_rebuild_repo(tmp_path: Path, old_version: str) -> tuple[Path, Path]:
 
 
 def _guard_env(repo: Path, new_py: Path) -> dict[str, str]:
-    return {
+    return child_environ({
         "ATHENAEUM_DEPLOY_DIR": str(repo),
         "ATHENAEUM_GUARD_REF_SHA": _head(repo),
         "ATHENAEUM_GUARD_PYTHON": str(new_py),
         "ATHENAEUM_GUARD_STAMP_CMD": "true",
         "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
         "ATHENAEUM_VERIFY_FN": "true",  # the install check has its own tests
-    }
+    })
 
 
 def test_guard_end_to_end_rebuilds_below_the_floor(tmp_path: Path) -> None:
@@ -1285,7 +1287,7 @@ def test_restore_parked_takes_no_lock_on_a_clean_tree(tmp_path: Path) -> None:
         [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_restore_parked "{tree}"'],
         capture_output=True,
         text=True,
-        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+        env=child_environ({**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"}),
     )
     assert r.returncode == 0, r.stderr
     assert not marker.exists()
@@ -1345,7 +1347,7 @@ def test_sync_during_a_guard_rebuild_never_leaves_no_venv(tmp_path: Path) -> Non
     repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
     new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
     hold = tmp_path / "release-pip"
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     for k in ("ATHENAEUM_DEPLOY_DIR", "LOCAL_DEPLOYS_DIR", "ATHENAEUM_GUARD_PYTHON"):
         env.pop(k, None)
     env.update(
@@ -1357,16 +1359,20 @@ def test_sync_during_a_guard_rebuild_never_leaves_no_venv(tmp_path: Path) -> Non
         }
     )
     guard = subprocess.Popen(
-        ["bash", str(GUARD)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ["bash", str(GUARD)],
+        env=child_environ(env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     try:
         _wait_for(Path(f"{hold}.started"), guard)
         assert (repo / ".venv.old" / "marker").exists()  # mid-rebuild
-        sync_env = {
+        sync_env = child_environ({
             k: v
             for k, v in os.environ.items()
             if not k.startswith(("ATHENAEUM_", "FAKE_PIP_"))
-        }
+        })
         sync_env.update(
             {
                 "ATHENAEUM_DEPLOY_DIR": str(repo),
@@ -1376,7 +1382,7 @@ def test_sync_during_a_guard_rebuild_never_leaves_no_venv(tmp_path: Path) -> Non
         )
         sync = subprocess.run(
             ["bash", str(GUARD.parent / "deploy-sync.sh")],
-            env=sync_env,
+            env=child_environ(sync_env),
             capture_output=True,
             text=True,
         )
@@ -1396,7 +1402,9 @@ def test_sync_during_a_guard_rebuild_never_leaves_no_venv(tmp_path: Path) -> Non
 
 
 def _plain_sync_env(repo: Path, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ATHENAEUM_", "FAKE_"))}
+    env = child_environ(
+        {k: v for k, v in os.environ.items() if not k.startswith(("ATHENAEUM_", "FAKE_"))}
+    )
     env.update(
         {
             "ATHENAEUM_DEPLOY_DIR": str(repo),
@@ -1413,7 +1421,10 @@ def _plain_sync_env(repo: Path, **extra: str) -> dict[str, str]:
 
 def _run_sync(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(GUARD.parent / "deploy-sync.sh")], env=env, capture_output=True, text=True
+        ["bash", str(GUARD.parent / "deploy-sync.sh")],
+        env=child_environ(env),
+        capture_output=True,
+        text=True,
     )
 
 
@@ -1443,7 +1454,7 @@ def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> 
     repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
     new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
     hold = tmp_path / "release-pip"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ATHENAEUM_")}
+    env = child_environ({k: v for k, v in os.environ.items() if not k.startswith("ATHENAEUM_")})
     env.update(
         {
             "ATHENAEUM_GUARD_FETCH": "0",
@@ -1453,7 +1464,10 @@ def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> 
         }
     )
     guard = subprocess.Popen(
-        ["bash", str(GUARD)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ["bash", str(GUARD)],
+        env=child_environ(env),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     lock = repo / ".venv.lock"
     try:
@@ -1557,11 +1571,11 @@ def test_a_signalled_rebuild_stops_pip_and_releases_the_lock(
     (tree / ".venv" / "marker").write_text("old\n")
     new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
     hold = tmp_path / "release-pip"
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env["FAKE_PIP_HOLD"] = str(hold)
     proc = subprocess.Popen(
         [_BASH, "-c", f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild "{new_py}" -q -e .'],
-        env=env,
+        env=child_environ(env),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -1868,13 +1882,13 @@ def _verify(
     cwd: Path | None = None,
     bash: str | None = None,
 ) -> tuple[int, str]:
-    env = dict(os.environ)
+    env = child_environ(os.environ)
     env.update(env_extra or {})
     r = subprocess.run(
         [bash or _BASH, "-c", f'. "{GUARD}"; athenaeum_verify_venv "{venv}" "{extras}"'],
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
         cwd=cwd,
     )
     return r.returncode, r.stderr
@@ -2318,11 +2332,11 @@ def test_a_live_holder_stays_live_under_another_locale_or_time_zone(
     repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
     new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
     hold = tmp_path / "release-pip"
-    env = {
+    env = child_environ({
         k: v
         for k, v in os.environ.items()
         if not k.startswith("ATHENAEUM_") and k not in ("LC_ALL", "LANG", "TZ")
-    }
+    })
     env.update(
         {
             "ATHENAEUM_GUARD_FETCH": "0",
@@ -2332,7 +2346,10 @@ def test_a_live_holder_stays_live_under_another_locale_or_time_zone(
         }
     )
     guard = subprocess.Popen(
-        ["bash", str(GUARD)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ["bash", str(GUARD)],
+        env=child_environ(env),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     try:
         _wait_for(Path(f"{hold}.started"), guard)  # type: ignore[arg-type]
@@ -2417,7 +2434,7 @@ def _restore_parked_with_path(tree: Path, shims: Path) -> subprocess.CompletedPr
         [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_restore_parked "{tree}"'],
         capture_output=True,
         text=True,
-        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+        env=child_environ({**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"}),
     )
 
 
@@ -2500,7 +2517,7 @@ def test_runner_survives_set_e_when_ps_cannot_see_the_child(tmp_path: Path) -> N
         ],
         capture_output=True,
         text=True,
-        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+        env=child_environ({**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"}),
     )
     assert r.returncode == 3, r.stderr  # the command's status, from wait
     assert not list((tree / ".venv.lock").glob("w.*"))  # the record was dropped
@@ -2565,7 +2582,7 @@ def _base_python(tree: Path, env_extra: dict[str, str]) -> tuple[int, str]:
         [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_base_python "{tree}"'],
         capture_output=True,
         text=True,
-        env={**os.environ, **env_extra},
+        env=child_environ({**os.environ, **env_extra}),
     )
     return r.returncode, r.stdout
 
@@ -2656,7 +2673,7 @@ def _under_set_e(body: str, shims: Path) -> subprocess.CompletedProcess[str]:
         [_BASH, "-c", f'. "{GUARD}"; set -euo pipefail; {body}'],
         capture_output=True,
         text=True,
-        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+        env=child_environ({**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"}),
     )
 
 

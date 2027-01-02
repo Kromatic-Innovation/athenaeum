@@ -25,6 +25,7 @@ import pytest
 
 import tests.evals.corpus as corpus_module
 from athenaeum import search
+from tests.environ_support import child_environ
 from tests.evals.corpus import (
     CONDITION_2_ENROLLED,
     GENERATOR_VERSION,
@@ -1723,7 +1724,7 @@ def test_generation_is_deterministic_ACROSS_processes() -> None:
         "from tests.evals.corpus import build_corpus; "
         "print(build_corpus(scale='small', seed=4242).fingerprint())"
     )
-    env = {**os.environ, "PYTHONPATH": "src"}
+    env = child_environ({**os.environ, "PYTHONPATH": "src"})
     seen = {
         subprocess.run(
             [sys.executable, "-c", script],
@@ -1731,7 +1732,7 @@ def test_generation_is_deterministic_ACROSS_processes() -> None:
             text=True,
             check=True,
             cwd=Path(__file__).resolve().parent.parent,
-            env=env,
+            env=child_environ(env),
         ).stdout.strip()
         for _ in range(3)
     }

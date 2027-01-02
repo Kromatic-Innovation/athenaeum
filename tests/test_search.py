@@ -30,6 +30,7 @@ from athenaeum.search import (
 )
 from athenaeum.storage.filestore import FilesystemStore
 from tests.env_contract import require
+from tests.environ_support import child_environ
 
 _OPENER = None
 
@@ -551,7 +552,7 @@ class TestOrtTelemetryEnvDefault:
         import os
         import subprocess
 
-        env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+        env = child_environ({k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"})
         if env_value is not None:
             env["ORT_DISABLE_TELEMETRY"] = env_value
         out = subprocess.run(
@@ -561,7 +562,7 @@ class TestOrtTelemetryEnvDefault:
                 "import os, athenaeum.search; "
                 "print(os.environ.get('ORT_DISABLE_TELEMETRY', '<unset>'))",
             ],
-            env=env,
+            env=child_environ(env),
             capture_output=True,
             text=True,
             check=True,

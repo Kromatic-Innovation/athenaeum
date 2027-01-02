@@ -34,6 +34,7 @@ from athenaeum.recall_settings import (
     PUSH_EXCERPT_CHARS_MAX,
     resolve_push_excerpt_chars,
 )
+from tests.environ_support import child_environ
 
 _REPO = Path(__file__).resolve().parent.parent
 SRC = str(_REPO / "src")
@@ -397,7 +398,7 @@ def test_adapter_output_carries_the_excerpt_within_the_cap(tmp_path: Path) -> No
         input=json.dumps({"prompt": f"tell me about {QUERY} supply", "session_id": "s1"}),
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environ(env),
         timeout=60,
     )
     assert result.returncode == 0
@@ -449,6 +450,6 @@ class TestRecallInstructionLine:
             "EXAMPLES": str(EXAMPLE_CLAUDE_MD.parent),
         }
         for _ in range(2):
-            subprocess.run(["bash", "-c", script], env=env, check=True, timeout=30)
+            subprocess.run(["bash", "-c", script], env=child_environ(env), check=True, timeout=30)
         installed = (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
         assert installed == RECALL_INSTRUCTION_LINE + "\n"

@@ -24,6 +24,7 @@ from athenaeum.request_context import REMOTE_CALL
 from athenaeum.storage import IndexedSurface, facade_for, load_config, local, write_raw_intake
 from athenaeum.storage.config_file import settings_notes
 from athenaeum.storage.local import SETTINGS_RECORD_RELPATH, merge_settings_records, settings_record
+from tests.environ_support import child_environ
 from tests.privacy_support import VAULT_ADAPTER, Model, compile_store, note, opened, seed
 
 FERN = {"name": "fern", "select": {"page_type": "person"}, "to": {"store": "vault"}}
@@ -336,12 +337,13 @@ def test_a_session_hook_writes_no_page_and_shows_no_note(
     said = {"hook_event_name": event, "session_id": "s1", "cwd": str(root),
             "prompt": "What does Fern Ash say, the zzprivate words?"}  # fmt: skip
     module = "claude_code_lifecycle" if event == "SessionEnd" else "claude_code_adapter"
-    env = {**os.environ, "KNOWLEDGE_ROOT": str(root), "ATHENAEUM_KNOWLEDGE_ROOT": str(root),
-           "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"), "HOME": str(tmp_path)}  # fmt: skip
+    env = child_environ({**os.environ, "KNOWLEDGE_ROOT": str(root),
+           "ATHENAEUM_KNOWLEDGE_ROOT": str(root),
+           "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"), "HOME": str(tmp_path)})  # fmt: skip
     argv = [sys.executable, "-m", f"athenaeum.{module}"]
     done = subprocess.run(
         [*argv, *(["rebuild", "--force"] if event == "SessionEnd" else [])],
-        input=json.dumps(said), capture_output=True, text=True, env=env, timeout=90,
+        input=json.dumps(said), capture_output=True, text=True, env=child_environ(env), timeout=90,
     )  # fmt: skip
     assert "zzprivate" not in done.stdout + done.stderr
     assert not list((root / "wiki").glob("*.md"))

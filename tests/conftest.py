@@ -45,6 +45,7 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 # (`ci_sharding` is the CI shard partition used by the hooks below.)
 from athenaeum import preload
 from tests import ci_sharding, ledger_opens
+from tests.environ_support import child_environ, hide_spawned_environs
 from tests.evals.harness import RecordingClient  # noqa: F401
 from tests.storage_wave.seam import facade_io_counts  # noqa: F401  (athenaeum#3602)
 
@@ -303,13 +304,13 @@ def strip_git_config_env(env: dict[str, str] | None = None) -> dict[str, str]:
     below and by tests that build a subprocess env by hand.
     """
     source = os.environ if env is None else env
-    return {
+    return child_environ({
         k: v
         for k, v in source.items()
         if k != "GIT_CONFIG_COUNT"
         and not k.startswith("GIT_CONFIG_KEY_")
         and not k.startswith("GIT_CONFIG_VALUE_")
-    }
+    })
 
 
 @pytest.fixture(scope="session")
@@ -805,6 +806,11 @@ def pytest_configure(config: pytest.Config) -> None:
     """
     cache_dir = Path(tempfile.mkdtemp(prefix="athenaeum-suite-cache-"))
     config._athenaeum_suite_cache_dir = cache_dir  # type: ignore[attr-defined]
+    # A spawn that raises prints the environment it was given (athenaeum#4587).
+    config._athenaeum_popen_init = subprocess.Popen.__init__  # type: ignore[attr-defined]
+    subprocess.Popen.__init__ = hide_spawned_environs(  # type: ignore[method-assign]
+        subprocess.Popen.__init__
+    )
     os.environ["ATHENAEUM_CACHE_DIR"] = str(cache_dir)
     os.environ["ATHENAEUM_SPEND_LEDGER"] = str(cache_dir / "spend.jsonl")
 
@@ -814,6 +820,9 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     cache_dir = getattr(config, "_athenaeum_suite_cache_dir", None)
     if cache_dir is not None:
         shutil.rmtree(cache_dir, ignore_errors=True)
+    popen_init = getattr(config, "_athenaeum_popen_init", None)
+    if popen_init is not None:
+        subprocess.Popen.__init__ = popen_init  # type: ignore[method-assign]
 
 
 @pytest.fixture(autouse=True)
