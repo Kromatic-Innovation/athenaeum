@@ -162,6 +162,7 @@ from athenaeum.storage.backend import (
     Meta,
     NotFoundError,
     Page,
+    PageChanged,
     check_data,
     check_delete_expect,
     check_limit,
@@ -169,6 +170,7 @@ from athenaeum.storage.backend import (
     check_put_expect,
     line_break,
     logical_name,
+    page_bases,
     page_changes,
     page_names,
 )
@@ -1054,6 +1056,57 @@ class FilesBackend:
         with self._target(key) as t:
             return t.parent_fd is not None and self._matches(t, expect)
 
+    # -- pages a run is working on (athenaeum#4593) ------------------------------------------
+
+    @staticmethod
+    def _page_place(t: _Target) -> tuple[int, int, str] | None:
+        """Where the page *t* is, for :data:`page_bases`; ``None`` when no run is watching, and
+        for a file that is no page."""
+        if t.parent_fd is None or not page_bases.active():
+            return None
+        if not t.leaf.endswith(".md") or t.leaf[0] in "._":
+            return None
+        return (*paths.identity(t.parent_fd), t.leaf)
+
+    def _watched(self, t: _Target) -> _Watched | None:
+        """The page *t* as it is now, when the run that watches has read it before."""
+        place = self._page_place(t)
+        if place is None or (mark := page_bases.known(place)) is None:
+            return None
+        return _Watched(place, mark, self._read_state(t))
+
+    @staticmethod
+    def note_removal(parent_fd: int, leaf: str) -> None:
+        """This process is about to remove the page *leaf* of the open folder *parent_fd*."""
+        if not page_bases.active():
+            return
+        place = (*paths.identity(parent_fd), leaf)
+        if page_bases.known(place) is None:
+            return
+        try:
+            fd = os.open(leaf, _READ_FLAGS, dir_fd=parent_fd)
+        except OSError:
+            return
+        with os.fdopen(fd, "rb") as fh:
+            page_bases.wrote(place, fh.read(), None)
+
+    def _refuse_if_changed(self, t: _Target, watched: _Watched) -> None:
+        if page_bases.same(watched.mark, watched.data):
+            return
+        name = "a page in a private location" if self._sensitive else t.leaf
+        what = "was removed or renamed" if watched.state is None else "changed"
+        raise PageChanged(f"{name} {what} since this run read it, and is left as it is")
+
+    def _refuse_if_changed_since(self, t: _Target, watched: _Watched) -> None:
+        """The same again right before the replace: writing and syncing the new text takes
+        time. The bytes are read again only when the file is not the one that was compared."""
+        now, then = self._stat_regular(t), watched.state
+        if now is not None and then is not None and _same_file(now, then[0]):
+            return
+        if now is None and then is None:
+            return
+        self._refuse_if_changed(t, _Watched(watched.place, watched.mark, self._read_state(t)))
+
     # -- locking --------------------------------------------------------------------------
 
     @contextmanager
@@ -1083,6 +1136,8 @@ class FilesBackend:
         limit = check_max_bytes(max_bytes)
         with self._target(key) as t:
             state = self._read_state(t, limit=limit)
+            if limit is None and (place := self._page_place(t)) is not None:
+                page_bases.saw(place, None if state is None else state[1])
         if state is None:
             raise NotFoundError(f"{key} does not exist")
         return state[1]
@@ -1294,6 +1349,10 @@ class FilesBackend:
                     raise ConflictError(
                         f"put({key}, expect={expect!r}) refused: current is {self._describe(t)!r}"
                     )
+                watched = self._watched(t)
+                unversioned = expect is ANY
+                if watched is not None and unversioned:
+                    self._refuse_if_changed(t, watched)
                 page_changes.note(t.leaf)
                 existing_mode = self._existing_mode(t)
                 tmp = self._temp_name(t.leaf)
@@ -1314,6 +1373,8 @@ class FilesBackend:
                             os.fchmod(fh.fileno(), existing_mode)
                         st = os.fstat(fh.fileno())
                     version = self._version(st, payload)
+                    if watched is not None and unversioned:
+                        self._refuse_if_changed_since(t, watched)
                     _replace(tmp, t.leaf, parent)
                 except BaseException:
                     try:
@@ -1321,6 +1382,8 @@ class FilesBackend:
                     except FileNotFoundError:
                         pass
                     raise
+                if watched is not None:
+                    page_bases.wrote(watched.place, watched.data, payload)
                 _fsync_fd(parent)
                 return version
 
@@ -1356,6 +1419,7 @@ class FilesBackend:
                         f"current is {self._describe(t)!r}"
                     )
                 page_changes.note(t.leaf)
+                self.note_removal(t.parent_fd, t.leaf)
                 os.unlink(t.leaf, dir_fd=t.parent_fd)
                 _fsync_fd(t.parent_fd)
                 return True
@@ -1600,6 +1664,7 @@ class FilesBackend:
             dfd, name = t.parent_fd, t.leaf
             refusal = f"{key} is a symlink: append never writes through one"
             page_changes.note(name)
+            watched = self._watched(t)
             try:
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
                 existed = True
@@ -1635,6 +1700,8 @@ class FilesBackend:
                 os.fsync(fd)
             finally:
                 os.close(fd)
+            if watched is not None:
+                page_bases.wrote(watched.place, watched.data, (watched.data or b"") + payload)
             if not existed:
                 _fsync_fd(dfd)
 
@@ -1651,7 +1718,13 @@ class FilesBackend:
                         raise NotFoundError(f"move source {src} does not exist")
                     page_changes.note(s.leaf)
                     page_changes.note(d.leaf)
+                    left, taken = self._watched(s), self._watched(d)
+                    moved = self._read_state(s) if taken is not None else None
                     os.rename(s.leaf, d.leaf, src_dir_fd=s.parent_fd, dst_dir_fd=d.parent_fd)
+                    if left is not None:
+                        page_bases.wrote(left.place, left.data, None)
+                    if taken is not None and moved is not None:
+                        page_bases.wrote(taken.place, taken.data, moved[1])
                     _fsync_fd(d.parent_fd)
                     if paths.identity(s.parent_fd) != paths.identity(d.parent_fd):
                         _fsync_fd(s.parent_fd)
@@ -1659,6 +1732,25 @@ class FilesBackend:
 
 class _ReadOnlyRoot(paths.PathRefused):
     """A write, or a directory call, addressed through a declared read-only intake link."""
+
+
+def _same_file(one: os.stat_result, other: os.stat_result) -> bool:
+    """Whether nothing was written between the two: the modified time alone can be set back."""
+    fields = ("st_mtime_ns", "st_ctime_ns", "st_size", "st_ino")
+    return all(getattr(one, name) == getattr(other, name) for name in fields)
+
+
+@dataclass(frozen=True)
+class _Watched:
+    """A page a run has read: where it is, the mark of what it held, and what is there now."""
+
+    place: tuple[int, int, str]
+    mark: bytes
+    state: tuple[os.stat_result, bytes] | None
+
+    @property
+    def data(self) -> bytes | None:
+        return None if self.state is None else self.state[1]
 
 
 @dataclass

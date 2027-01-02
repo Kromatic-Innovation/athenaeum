@@ -447,8 +447,8 @@ def guard_entity_field_constraints(
         return True, ()
 
     files = storage.dir_view(wiki_path).files
-    # athenaeum#4490: for a stricter note no copy is parked and each record names its
-    # ref, not the page, its file or the value; the caller keeps the raw file.
+    # athenaeum#4490: for a stricter note no copy is parked and each record has its id,
+    # not the page, its file or the value; the caller keeps the raw file.
     withheld = QueuePrivacy(store, None, location=location)
 
     def shown(value: Any) -> Any:

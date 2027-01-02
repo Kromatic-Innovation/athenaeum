@@ -869,7 +869,7 @@ def is_within_path(path: str | os.PathLike[str], root: str | os.PathLike[str]) -
         os.close(root_dir)
 
 
-def _ancestor_ids(fd: int) -> list[tuple[int, int]]:
+def ancestor_ids(fd: int) -> list[tuple[int, int]]:
     """Identity of the directory *fd* and of each ancestor, nearest first."""
     ids: list[tuple[int, int]] = []
     cur = os.dup(fd)
@@ -1027,7 +1027,7 @@ def names_within(
                 path_rest = [_stored_name(path_dir, path_rest[0], st)]
             except OSError:
                 pass
-        ids = _ancestor_ids(path_dir)
+        ids = ancestor_ids(path_dir)
         folded = {_fold(name) for name in path_rest}
         # A caller may name one root several times (as a live store and as a recorded one):
         # each spelling is looked at once per call, and the answer is never kept longer.

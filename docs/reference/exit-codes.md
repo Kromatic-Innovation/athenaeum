@@ -292,6 +292,10 @@ are not set aside; after `librarian.batch_failure_report_after` such errors in a
 row the segment counts them as `request_error_needs_person`, and
 `athenaeum doctor` warns.
 
+A note whose page somebody changed while the run worked on it waits too, and is no
+failure: the run exits `0` when nothing else is wrong, and the summary counts such
+notes as `page_changed`.
+
 A triggered `ingest` tick that exits `0` or `75` advances the trigger stamp if
 it compiled something or no file is left that a tick could take now. A tick
 that compiled nothing while such files wait does not advance it.

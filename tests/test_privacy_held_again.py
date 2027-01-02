@@ -659,7 +659,7 @@ def test_the_note_of_a_page_held_when_its_batch_is_collected_is_in_no_commit(
 
 
 @TRANSPORTS
-def test_a_page_that_was_written_gets_the_note_three_times_at_most(
+def test_a_page_that_was_written_gets_the_note_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     from athenaeum import batch as batch_module
@@ -688,7 +688,7 @@ def test_a_page_that_was_written_gets_the_note_three_times_at_most(
         compile_store(root, model, monkeypatch, batch=batch)
         page_now[0] = ""
     assert PRIVATE_EMAIL not in text_of(root, PERSON_PAGE)
-    assert text_of(root, COMPANY_PAGE).count("General enquiries") == 3
+    assert text_of(root, COMPANY_PAGE).count("General enquiries") == 1  # athenaeum#4562
 
 
 def test_a_held_memory_costs_no_other_call_either(

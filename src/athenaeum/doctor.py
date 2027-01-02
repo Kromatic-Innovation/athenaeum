@@ -102,6 +102,7 @@ from athenaeum.storage import (
 
 if TYPE_CHECKING:
     from athenaeum.schedule import LoaderFn
+    from athenaeum.status import WikiPages
     from athenaeum.storage import DirView, StorageFacade
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
@@ -2176,7 +2177,9 @@ def check_schedule_state(
     )
 
 
-def check_page_relations(store: StorageFacade) -> CheckResult:
+def check_page_relations(
+    store: StorageFacade, text_of: Callable[[str], str | None] | None = None
+) -> CheckResult:
     """Count of one-sided parent/child page relation pairs (issue
     athenaeum#2535 AC7) -- a ``parent:`` key with no matching ``related``
     row on the named parent, or the reverse. Counts only, no further
@@ -2185,14 +2188,14 @@ def check_page_relations(store: StorageFacade) -> CheckResult:
 
     A missing ``wiki/`` directory reports zero -- there is nothing to
     check, not a broken install (that is :func:`check_last_compile`'s and
-    friends' job, not this one's).
+    friends' job, not this one's). A page *text_of* gives the text of is not read again.
     """
     wiki_dir = store.directory("wiki")
     from athenaeum.page_relations import count_one_sided_relations
 
     if not dir_view(wiki_dir).present():
         return CheckResult(name="page_relations", status="ok", detail="0 one-sided pair(s)")
-    count = count_one_sided_relations(store)
+    count = count_one_sided_relations(store, text_of=text_of)
     if count == 0:
         return CheckResult(name="page_relations", status="ok", detail="0 one-sided pair(s)")
     return CheckResult(
@@ -2238,7 +2241,9 @@ def check_name_comparison(store: StorageFacade) -> CheckResult:
     )
 
 
-def check_merge_rejected_with_targets(store: StorageFacade) -> CheckResult:
+def check_merge_rejected_with_targets(
+    store: StorageFacade, text_of: Callable[[str], str | None] | None = None
+) -> CheckResult:
     """A ``merge_rejected_with:`` entry naming no live page (issue
     athenaeum#2546 AC4) -- e.g. the page it named was removed by hand
     outside the fold/rename primitives (both of which keep an old identity
@@ -2251,7 +2256,8 @@ def check_merge_rejected_with_targets(store: StorageFacade) -> CheckResult:
     entry matching ANY live page's ``name:`` OR one of its ``aliases:``
     counts as resolved -- via
     :func:`athenaeum.declared_relationships.unresolved_merge_rejected_with`,
-    so this reuses the one primitive rather than re-deriving the match.
+    so this reuses the one primitive rather than re-deriving the match. A page *text_of*
+    gives the text of is not read again.
     """
     wiki_dir = store.directory("wiki")
     from athenaeum.declared_relationships import (
@@ -2270,10 +2276,13 @@ def check_merge_rejected_with_targets(store: StorageFacade) -> CheckResult:
     top_level = sorted(m.key.name for m in wiki_view.pages.list() if "/" not in m.key.name)
     for page_name in top_level:
         try:
-            raw = wiki_view.pages.read(page_name)
-            if raw is None:
-                continue
-            meta, _ = parse_frontmatter(raw.decode("utf-8"))
+            text = None if text_of is None else text_of(page_name)
+            if text is None:
+                raw = wiki_view.pages.read(page_name)
+                if raw is None:
+                    continue
+                text = raw.decode("utf-8")
+            meta, _ = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         if not isinstance(meta, dict):
@@ -3107,6 +3116,35 @@ def check_pages_kept_elsewhere(config: dict, wiki: Path) -> CheckResult:
             if otherwise
             else ""
         ),
+    )
+
+
+def check_drop_rows(store: StorageFacade, config: dict) -> CheckResult:
+    """WARN about rows of the drop ledger that name or quote a note a rule keeps, or may keep,
+    in a private place. Counts only."""
+    from athenaeum.config_core import UnusableConfig
+    from athenaeum.drops import count_open_rows
+    from athenaeum.storage import StorageConfigError
+
+    name = "drop_ledger_private_notes"
+    if isinstance(config, UnusableConfig):
+        return CheckResult(name, "skip", "the settings cannot be used, so the rules are not known")
+    try:
+        found = count_open_rows(store)
+    except (OSError, BackendKeyError, local.LocalRefusal, StorageConfigError) as exc:
+        return CheckResult(
+            name, "skip", f"wiki/_drops.jsonl cannot be read ({type(exc).__name__})"
+        )
+    if not found:
+        return CheckResult(name, "ok", "no row of wiki/_drops.jsonl quotes such a note")
+    return CheckResult(
+        name,
+        "warn",
+        f"{found} row(s) of wiki/_drops.jsonl name or quote a note that belongs, or may belong, "
+        "in a private place",
+        fix="read wiki/_drops.jsonl and delete the lines you do not want in the wiki. New rows "
+        "leave such notes out. Earlier commits keep the old lines, and so does every copy they "
+        "were pushed to",
     )
 
 
@@ -4397,6 +4435,12 @@ def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
         )
 
 
+#: How many seconds the figures may take after a ``run`` or ``ingest``, which then holds no
+#: lock (athenaeum#4592).
+FIGURES_LIMIT_SEC = 900
+#: The same where the run lock is held: before the work of an ``ingest``.
+FIGURES_LIMIT_UNDER_LOCK_SEC = 300
+
 _UNMEASURED = ("not measured yet", "could not be measured")
 
 #: The two checks that read every page, by row name.
@@ -4410,12 +4454,15 @@ def _page_check(
     name: str,
     store: StorageFacade,
     pages: DirView | None,
-    check: Callable[[StorageFacade], CheckResult],
+    check: Callable[..., CheckResult],
     scan: bool,
+    texts: WikiPages | None = None,
 ) -> CheckResult:
     """A check that reads every page: run with *scan*, else what it last found
-    (athenaeum#4255). Over a wiki with no readable page it measures nothing."""
+    (athenaeum#4255). Over a wiki with no readable page it measures nothing. *texts* are
+    the pages when the caller has read them."""
     from athenaeum.status import (
+        OutOfTime,
         corpus_figures_age,
         figure_age,
         keep_check_figure,
@@ -4444,19 +4491,24 @@ def _page_check(
             fix="check that the wiki folder is the one meant (an unmounted volume?)",
         )
     if scan:
-        read = wiki_pages_read(pages, names or [])
+        began = time.time() if texts is None else texts.began
+        if texts is None:
+            read = wiki_pages_read(pages, names or [])
+        else:  # a page that came since is no page this measurement is about
+            names = [each for each, _text in texts]
+            read = sum(text is not None for _name, text in texts)
         if not read:
             return CheckResult(name, "skip", "could not be measured: no wiki page could be read")
         try:
-            result = check(store)
-        except PermissionError:
+            result = check(store) if texts is None else check(store, texts.text)
+        except (PermissionError, OutOfTime):
             raise
         except Exception as exc:  # noqa: BLE001 - one bad page never ends the report
             return CheckResult(name, "skip", f"could not be measured: {type(exc).__name__}")
         # A check skips a page it cannot read, so its answer is then not kept.
         # the count before the colon: what follows it names pages
         if read == len(names or []):
-            keep_check_figure(pages.root, name, result.status, result.detail.split(": ")[0])
+            keep_check_figure(pages.root, name, result.status, result.detail.split(": ")[0], began)
         return result
     kept = kept_check_figure(pages.root, name)
     if kept is None:
@@ -4487,8 +4539,16 @@ def refresh_kept_figures(
     *before_work* (a tick about to compile) only figures older than three days are
     measured, and only when the time left covers the work after them too. A tick
     that did not save everything waits a day before it measures again. Never raises.
+
+    The pages are read once for all figures. The measurement stops between two pages after
+    :data:`FIGURES_LIMIT_SEC`, with *before_work* :data:`FIGURES_LIMIT_UNDER_LOCK_SEC`, or at
+    *deadline*. The figures it has not reached stay as they were, ``status`` names them, and
+    the next measurement begins with them.
     """
     from athenaeum.status import (
+        CORPUS_FIGURES,
+        OutOfTime,
+        _top_level_page_text,
         clear_refresh_attempt,
         corpus_figures_age,
         figure_is_stale,
@@ -4496,6 +4556,7 @@ def refresh_kept_figures(
         record_refresh_attempt,
         refresh_attempted,
         refresh_corpus_figures,
+        unreached_figures,
         wiki_page_names,
     )
 
@@ -4526,16 +4587,43 @@ def refresh_kept_figures(
 
         if out_of_time():
             return False
+        checks = dict(_PAGE_CHECKS)
+        before = [name for name in unreached_figures(wiki) if name in (*checks, CORPUS_FIGURES)]
+        # the short ones first: the limit then costs the fewest figures
+        left = list(dict.fromkeys([*before, *checks, CORPUS_FIGURES]))
         # recorded first, so a measurement that fails part way also waits a day
-        if not record_refresh_attempt(wiki) and a_tick:
+        if not record_refresh_attempt(wiki, before) and a_tick:
             return False
-        refresh_corpus_figures(store, wiki)
-        for name, check in _PAGE_CHECKS:
-            if out_of_time():
-                return True
-            _page_check(name, store, pages, globals()[check], True)
+        started = time.monotonic()
+        stop = started + (FIGURES_LIMIT_UNDER_LOCK_SEC if before_work else FIGURES_LIMIT_SEC)
+        if deadline is not None:
+            stop = min(stop, deadline)
+        first, under_way = left[0], ""
+        try:
+            texts = _top_level_page_text(store, stop=stop)
+            while left:
+                under_way = left.pop(0)
+                if under_way == CORPUS_FIGURES:
+                    refresh_corpus_figures(store, wiki, texts, started)
+                else:
+                    check = globals()[checks[under_way]]
+                    _page_check(under_way, store, pages, check, True, texts)
+        except OutOfTime:
+            # The one cut off is the next to begin with. But one that had all the time goes
+            # last: it must not keep out the others.
+            if under_way:
+                left.insert(len(left) if first == under_way else 0, under_way)
+            record_refresh_attempt(wiki, left)
+            logging.getLogger(__name__).info(
+                "status figures stopped after %.0f s; `athenaeum status --scan` and "
+                "`athenaeum doctor --scan` measure them without a limit",
+                time.monotonic() - started,
+            )
+            return True
         at, _ = corpus_figures_age(wiki)
-        if not due():
+        if due():
+            record_refresh_attempt(wiki)
+        else:
             clear_refresh_attempt(wiki)
         return True
     except Exception as exc:  # noqa: BLE001 - a figure never fails a run
@@ -4655,6 +4743,7 @@ def run_checks(
         _refusable("privacy_questions", lambda: check_privacy_questions(config, store)),
         check_unmarked_vault_locations(config),
         check_pages_kept_elsewhere(config, knowledge_dir / "wiki"),
+        _refusable("drop_ledger_private_notes", lambda: check_drop_rows(store, config)),
         long("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
         long(
             "contact_record_owner", lambda: check_contact_record_owner(config, store)

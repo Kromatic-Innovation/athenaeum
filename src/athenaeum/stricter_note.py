@@ -47,6 +47,7 @@ from athenaeum.models import (
     render_frontmatter,
     text_start,
 )
+from athenaeum.note_names import new_id
 from athenaeum.page_labels import (
     NOTE_FILE_HEADING,
     QUESTION_PREFIX,
@@ -63,6 +64,7 @@ from athenaeum.privacy_rules import active_rules, default_rule, detect
 from athenaeum.relevance_policy import gate_raw_content
 from athenaeum.storage import (
     ConflictError,
+    PageChanged,
     StorageFacade,
     clear_page_ref,
     dir_view,
@@ -358,6 +360,10 @@ class NoteGuard:
         if self._questions or self._named:
             text = f"{text.rstrip()}\n\n## {NOTE_FILE_HEADING}\n\n{self.ref}\n"
         return text
+
+    def public_id(self) -> str:
+        """The id of this note in the records of the wiki; it writes no card."""
+        return new_id(self._store, self.ref)
 
     def public_name(self) -> str:
         """What a file that is kept or committed calls this note: its own ref, or, for a
@@ -847,9 +853,10 @@ def kept_apart(guard: NoteGuard | None) -> bool:
 
 
 def private_ref(guard: NoteGuard | None) -> str | None:
-    """The ref that stands for the note of *guard* where names are kept or served; ``None``
-    for a note no stricter than text with no label."""
-    return guard.ref if guard is not None and guard.restricted else None
+    """What stands for the note of *guard* where names are kept or served: an id
+    (:mod:`athenaeum.note_names`), never the name of its file. ``None`` for a note no stricter
+    than text with no label."""
+    return guard.public_id() if guard is not None and guard.restricted else None
 
 
 def log_failure(logger: logging.Logger, raw: RawFile) -> None:
@@ -858,6 +865,12 @@ def log_failure(logger: logging.Logger, raw: RawFile) -> None:
     failure of the note, and its message says all there is to know."""
     if isinstance(failure := sys.exc_info()[1], queue_file.QueueUnreadable):
         logger.error("%s waits in raw/: %s", raw.ref, failure)
+        return
+    if isinstance(failure, PageChanged):  # athenaeum#4593: no fault of anybody
+        strict = raw.note_guard is not None and raw.note_guard.restricted
+        # Which page a stricter note is about is not told either.
+        what = "a page it is about changed since this run read it" if strict else failure
+        logger.warning("%s waits in raw/: %s", raw.ref, what)
         return
     if raw.note_guard is None or not raw.note_guard.restricted:
         logger.exception("Failed to process %s", raw.ref)

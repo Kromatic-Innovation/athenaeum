@@ -83,15 +83,17 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import note_names
 from athenaeum.clock import now_iso
 from athenaeum.contact_patterns import (
     find_inline_emails,
 )
+from athenaeum.models import note_blocks
 from athenaeum.page_labels import QUESTION_PREFIX, STRICTER_NOTE, WITHHELD, split_note_card
 from athenaeum.pii import (
     find_inline_phones,
@@ -99,7 +101,7 @@ from athenaeum.pii import (
     mask_contact_address,
 )
 from athenaeum.queue_privacy import QueuePrivacy, cut_text
-from athenaeum.storage import withheld_marker
+from athenaeum.storage import note_is_private, raw_text, withheld_marker
 
 log = logging.getLogger(__name__)
 
@@ -255,6 +257,7 @@ def record_drop(
     reason: str | None,
     run_id: str,
     now: datetime | None = None,
+    note: str = "",
 ) -> DropRecord:
     """Append one drop row to *store*'s drop ledger and return it (issue athenaeum#2609).
 
@@ -268,20 +271,26 @@ def record_drop(
     has no opinion about the off switch, matching every other ledger
     writer in this codebase: the resolve_*_enabled check lives at the call
     site, not duplicated into every writer).
-    """
-    from athenaeum.storage import note_is_private
 
+    A note that belongs in a private place, or may, is neither named nor quoted
+    (:mod:`athenaeum.note_names`). *note* is its whole text, for a *content* that is a part of
+    it, when the file is gone already: a part says neither label nor type.
+    """
     if stage not in DROP_STAGES:
         raise ValueError(f"stage={stage!r} not in {DROP_STAGES}")
+    # A card, or a memory file with no name, says nothing of the note.
+    named = not raw_ref.startswith(QUESTION_PREFIX) and not raw_ref.endswith(f"/{WITHHELD}")
+    text = (note or raw_text(store, raw_ref) or content) if named else ""
+    shown = note_names.public_ref(store, raw_ref, text) if named else raw_ref
     record = DropRecord(
         ts=now_iso(now),
         run_id=run_id,
-        raw_ref=raw_ref,
+        raw_ref=shown,
         stage=stage,
         reason=_withheld(store, lambda t, withhold: withhold(t), reason) if reason else reason,
         excerpt=(
-            "(withheld: the note's type is kept in a private place)"
-            if note_is_private(store, raw_ref, content)
+            note_names.WITHHELD_TEXT
+            if note_names.is_note_id(shown)
             else _withheld(store, safe_excerpt, content)
         ),
     )
@@ -322,6 +331,39 @@ def find_drop(store: Any, raw_ref: str) -> DropRecord | None:
         if rec.raw_ref == raw_ref:
             match = rec
     return match
+
+
+def with_notes(store: Any, records: list[DropRecord]) -> list[DropRecord]:
+    """*records*, each for a private note with the note's name and the start of its text, for
+    the owner of this machine, while there is an undo copy of the note."""
+    at = {r.raw_ref: note_names.epoch(r.ts) for r in records if note_names.is_note_id(r.raw_ref)}
+    found = note_names.removed_notes(store, at) if at else {}
+    return [
+        replace(r, raw_ref=note[0], excerpt=cut_text(note[1], DROP_EXCERPT_MAX_CHARS))
+        if (note := found.get(r.raw_ref)) is not None
+        else r
+        for r in records
+    ]
+
+
+def row_is_open(store: Any, raw_ref: str, excerpt: str) -> bool:
+    """Whether a row with *raw_ref* and *excerpt* names or quotes a note that belongs in a
+    private place, or may. The note itself says so while it is in ``raw/``. Without it the
+    excerpt does, and what an excerpt does not say is not known."""
+    if raw_ref.startswith((QUESTION_PREFIX, note_names.NOTE_ID)) or raw_ref.endswith(
+        f"/{WITHHELD}"
+    ):
+        return False
+    text = raw_text(store, raw_ref)
+    if text:
+        return note_is_private(store, raw_ref, text)
+    return note_is_private(store, raw_ref, excerpt, whole=bool(note_blocks(excerpt)[0]))
+
+
+def count_open_rows(store: Any) -> int:
+    """How many rows name or quote a note that belongs in a private place, or may. Written
+    before such notes were left out, or before the rule was set."""
+    return sum(row_is_open(store, rec.raw_ref, rec.excerpt) for rec in iter_drops(store))
 
 
 def latest_run_id(store: Any) -> str | None:
@@ -422,6 +464,7 @@ def _restorable(store: Any, raw_ref: str) -> tuple[DropRecord, str, str | None]:
             "and every run looks at it again"
         )
     found: tuple[DropRecord, str, str | None] | None = None
+    hidden = note_names.id_of(store, raw_ref)
     unread = False
     for record in iter_drops(store):
         if record.raw_ref.startswith(QUESTION_PREFIX):
@@ -436,7 +479,7 @@ def _restorable(store: Any, raw_ref: str) -> tuple[DropRecord, str, str | None]:
                     )
             elif raw_ref in (record.raw_ref, card[0]):
                 found = (record, card[0], card[1])
-        elif record.raw_ref == raw_ref:
+        elif record.raw_ref in (raw_ref, hidden):
             found = (record, raw_ref, None)
     if found is None:
         more = "; the card of another drop cannot be read, so it may be that one" if unread else ""
@@ -485,6 +528,16 @@ def restore_drop(
     undelete. Returns the new file's path.
     """
     record, raw_ref, card_text = _restorable(store, raw_ref)
+    if note_names.is_note_id(record.raw_ref):
+        at = {raw_ref: note_names.epoch(record.ts)}
+        copy = note_names.removed_notes(store, at, cache_dir=cache_dir).get(raw_ref)
+        if copy is None:
+            raise LookupError(
+                f"{raw_ref!r} belongs, or may belong, in a private place, so the ledger has "
+                "neither its name nor its text, and this machine has no copy of it: none was "
+                "made here, or the undo window is over. Nothing was written"
+            )
+        raw_ref, card_text = copy
 
     source = raw_ref.split("/", 1)[0]
     raw_dir = store.directory("raw")

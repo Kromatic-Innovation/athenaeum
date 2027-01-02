@@ -92,6 +92,7 @@ from athenaeum.batch_transport import (
     execute_batch,
 )
 from athenaeum.compile_routing import (
+    PERSON_ENTITY_TYPE,
     classify_route,
     correspondent_from_raw,
     resolved_correspondent_uid,
@@ -117,6 +118,7 @@ from athenaeum.models import (
     EntityAction,
     EntityIndex,
     EscalationItem,
+    ProcessingResult,
     RawFile,
     TokenUsage,
     WikiEntity,
@@ -127,6 +129,7 @@ from athenaeum.models import (
     shown_name,
 )
 from athenaeum.never_ingest import NEVER_INGEST_TIER_ENTITY, check_and_refuse
+from athenaeum.note_progress import ALREADY_WRITTEN, NoteProgress, note_finished, progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.owner_memory_bridge import is_owner_only_raw, restrict_to_owner
 from athenaeum.page_labels import labelled
@@ -149,7 +152,7 @@ from athenaeum.provider import (
     text_or_truncated,
     with_retry,
 )
-from athenaeum.questions_aside import for_the_public_queue
+from athenaeum.questions_aside import about_pages_to_come, for_the_public_queue
 from athenaeum.queue_privacy import answered_page
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
@@ -209,6 +212,7 @@ from athenaeum.structured_upsert import (
     STATUS_REFUSED,
     tier0_structured_upsert,
 )
+from athenaeum.tier0_marks import record_correspondent_contact
 from athenaeum.tiers import (
     PREAMBLE_ONLY_WHY,
     TIER2_ADDRESS_RESOLVED_MARKER,
@@ -241,9 +245,11 @@ from athenaeum.tiers import (
     partition_code_artifact_classifications,
     past_cap_updates,
     person_aliases,
+    put_update,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     stamp_merge_provenance,
+    text_so_far,
     tier1_programmatic_match,
     tier2_classify,
     tier2_reclassify_larger_budget,
@@ -1005,6 +1011,9 @@ class BatchRunResult:
     #: ``ref -> (raw, label, whether a page was written)`` of notes kept for a private store
     #: (athenaeum#4486), for the ledger a live run keeps of them.
     kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
+    #: ``ref -> what happened to the page`` of those whose page somebody changed meanwhile
+    #: (athenaeum#4593). They are in ``kept_notes`` and ``failed_refs`` too.
+    page_changed: dict[str, str] = field(default_factory=dict)
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
@@ -1382,6 +1391,10 @@ def _note_held(
     """
     if isinstance(failure, queue_file.QueueUnreadable):
         queue_file.note_waits(raw.ref)
+    if isinstance(failure, storage.PageChanged):
+        result.kept_notes[raw.ref] = (raw, stuck_ledger_mod.PAGE_CHANGED, written)
+        result.page_changed[raw.ref] = str(failure)
+        return
     if not privacy_decide.was_held():
         return
     other |= failure is not None and not isinstance(
@@ -2211,12 +2224,18 @@ def process_batch_run(
                     st.failed = True
                     continue
                 t2_stats.unwritten.extend(late_stats.unwritten)
-            st.address_escalations.extend(
-                unwritten_claim_escalation(
-                    name, st.raw.ref, why, text.strip() or st.raw.content
+            for name, text, why in t2_stats.unwritten:
+                progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
+                if progress.has_text_about(name, index):
+                    log.info("  Not asked about: %s (%s)", ALREADY_WRITTEN, st.raw.ref)
+                    st.relevance_drops.append((ALREADY_WRITTEN, ""))
+                    st.handled_no_op = True
+                    continue
+                st.address_escalations.append(
+                    unwritten_claim_escalation(
+                        name, st.raw.ref, why, text.strip() or st.raw.content
+                    )
                 )
-                for name, text, why in t2_stats.unwritten
-            )
             log.info(
                 "  T2 classified %d new entities (%s)", len(classified), st.raw.ref
             )
@@ -2484,24 +2503,24 @@ def process_batch_run(
             log.warning("  %s; the note stays in raw/", exc)
             st.failed = True
             continue
-        if not st.actions:
+        # The address of a sender is recorded, asked about or logged below (athenaeum#4588).
+        if not st.actions and not correspondent_from_raw(st.raw).address:
             log.info("  No actions needed for %s", st.raw.ref)
             st.done = True
 
     # --- Phase 2 assembly: creates + unique-target merges ---
-    # Group merges by target page uid: a page touched by exactly one merge
+    # Group merges by target page: a page touched by exactly one merge
     # this run can be batched (its body is stable until the result lands);
     # a page touched by 2+ merges keeps the synchronous path, serialized
-    # in intake order during finalization below.
-    merge_uid_counts: dict[str, int] = {}
+    # in intake order during finalization below. Two updates of one note are such a group.
+    merges_of: dict[Path | None, int] = {}
     for st in states:
         if st.failed or st.done or st.deferred or st.in_flight:
             continue
         for action in st.actions:
             if action.kind == "update" and action.existing_uid:
-                merge_uid_counts[action.existing_uid] = (
-                    merge_uid_counts.get(action.existing_uid, 0) + 1
-                )
+                target = index.page_for_update(action.existing_uid)
+                merges_of[target] = merges_of.get(target, 0) + 1
 
     t3_requests: list[BatchRequest] = []
     # Re-check the run budget per file before assembling its tier-3
@@ -2570,9 +2589,7 @@ def process_batch_run(
                             unwritten_update_escalation(action, st.raw.ref, st.raw.content)
                         )
                         continue
-                    if not batch_write or merge_uid_counts.get(
-                        action.existing_uid, 0
-                    ) > 1:
+                    if not batch_write or merges_of.get(existing_path, 0) > 1:
                         # Issue athenaeum#1175: an unbatched ``write`` knob routes
                         # EVERY merge down the path same-page groups already
                         # take, so there is one synchronous merge
@@ -2857,6 +2874,7 @@ def process_batch_run(
                 facade_for(wiki_dir.parent, config),
                 raw_ref=ledger_ref(guard, st.raw.ref),
                 content=ledger_text(guard, text),
+                note=st.raw.content,
                 stage=stage,
                 reason=reason,
                 run_id=run_id_var.get(),
@@ -2876,15 +2894,17 @@ def process_batch_run(
         raw = st.raw
         notes = facade_for(wiki_dir.parent, config)
         settings = cast("dict[str, Any] | None", config)
-        dropped = nothing_made and not st.handled_no_op
+        done = progress_of(raw, wiki_res.store, wiki_res.location)
+        dropped = nothing_made and not st.handled_no_op and not done.has_written
+        quote = "" if done.private_names else raw.content
         rows = _item_rows(st)
         if dropped:
             # One row for the whole note; the policy's reason when only it left items out.
             if rows and not st.skipped:
-                rows = [(drops_mod.DROP_STAGE_OTHER, st.relevance_drops[-1][0], raw.content)]
+                rows = [(drops_mod.DROP_STAGE_OTHER, st.relevance_drops[-1][0], quote)]
             else:
                 stage = drops_mod.DROP_STAGE_OTHER if st.skipped else drops_mod.DROP_STAGE_CLASSIFY
-                rows.append((stage, st.skipped[-1] if st.skipped else None, raw.content))
+                rows.append((stage, st.skipped[-1] if st.skipped else None, quote))
         if not resolve_drop_log(settings):
             rows = []
         try:
@@ -2908,6 +2928,7 @@ def process_batch_run(
         except Exception:  # noqa: BLE001 -- logged below
             log_failure(log, raw)
             return False
+        note_finished(raw)
         return True
 
     def _rows_of_the_kept(st: _FileState) -> None:
@@ -2919,6 +2940,9 @@ def process_batch_run(
                 _record(st, _item_rows(st), _guard(st.raw))
             except NotPlacedError as exc:
                 log.warning("  %s; no drop row", exc)
+            except Exception:  # noqa: BLE001 -- logged below (athenaeum#4581)
+                log_failure(log, st.raw)
+                result.failed_refs.append(st.raw.ref)
 
     finalized_any = False
     for st in _in_order():
@@ -2984,15 +3008,17 @@ def process_batch_run(
                     for _e in st.address_escalations
                     if _e.conflict_type == "oversize_log_demote"
                 )
+                progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
                 try:
+                    fresh = progress.unasked(st.address_escalations)
                     st.address_escalations = for_the_public_queue(
                         parent_store,
                         resolved_config,
-                        st.address_escalations,
+                        fresh,
                         note=st.raw.ref,
                         made=st.created,
                         changed=st.updated_uids,
-                        private_names=st.private_names,
+                        private_names=st.private_names | progress.private_names,
                         index=index,
                         location=location,
                     )
@@ -3001,6 +3027,9 @@ def process_batch_run(
                         wiki_dir / "_pending_questions.md",
                         config=resolved_config,
                         store=parent_store,
+                    )
+                    progress.asked(
+                        fresh, st.address_escalations, private=st.address_escalations != fresh
                     )
                 except Exception:
                     # Such as a private place that cannot be written: this note waits,
@@ -3110,6 +3139,9 @@ def process_batch_run(
                 msg = t3_results.get(cid)
                 if msg is None:
                     raise _BatchItemError(cid)
+                so_far = text_so_far(pending_updates, page_path)
+                if so_far is not None:  # sent by a version that batched both
+                    meta, existing_body = parse_frontmatter(so_far)
                 # Issue athenaeum#469: apply the batched patch-mode ops deterministically;
                 # a live full-echo fallback runs only when the patch response is
                 # unparseable, truncated, or fails to apply.
@@ -3178,10 +3210,13 @@ def process_batch_run(
                     escalations.append(esc)
                 if updated_body:
                     stamp_merge_provenance(meta, config=config)
-                    pending_updates.append(
-                        (page_path, render_frontmatter(meta) + "\n" + updated_body)
+                    put_update(
+                        pending_updates,
+                        updated_uids,
+                        page_path,
+                        render_frontmatter(meta) + "\n" + updated_body,
+                        action.existing_uid or "",
                     )
-                    updated_uids.append(action.existing_uid or "")
 
             if st.sync_merges or st.sync_creates:
                 sync_merges_started = True
@@ -3226,7 +3261,11 @@ def process_batch_run(
                 new_entities.append(new_entity)
             for action in st.sync_merges:
                 existing_path = index.page_for_update(action.existing_uid or "")
-                page_text = _read_page_text(existing_path) if existing_path else None
+                page_text = None
+                if existing_path is not None:
+                    page_text = text_so_far(pending_updates, existing_path)
+                    if page_text is None:
+                        page_text = _read_page_text(existing_path)
                 if existing_path is None or page_text is None:
                     # It was there when the batch was sent.
                     raise _PageGone(action.existing_uid or "")
@@ -3322,13 +3361,13 @@ def process_batch_run(
                     escalations.append(esc)
                 if updated_body:
                     stamp_merge_provenance(meta, config=config)
-                    pending_updates.append(
-                        (
-                            existing_path,
-                            render_frontmatter(meta) + "\n" + updated_body,
-                        )
+                    put_update(
+                        pending_updates,
+                        updated_uids,
+                        existing_path,
+                        render_frontmatter(meta) + "\n" + updated_body,
+                        action.existing_uid or "",
                     )
-                    updated_uids.append(action.existing_uid or "")
 
             # Issue athenaeum#1949: the same routing guard
             # `compile_file._apply_tier3_results` applies on the synchronous
@@ -3393,6 +3432,11 @@ def process_batch_run(
                     )
                     _shrunk.conflicting_claims = _kept
                     escalations.append(_shrunk)
+            _sender_index = (
+                excluded_indexes.get(wiki_res.store, resolved_config)
+                if correspondent_from_raw(st.raw).address
+                else None
+            )
             _route = classify_route(
                 correspondent_uid=resolved_correspondent_uid(
                     st.raw,
@@ -3400,9 +3444,7 @@ def process_batch_run(
                     store=wiki_res.store,
                     location=wiki_res.location,
                     config=resolved_config,
-                    excluded_index=excluded_indexes.get(wiki_res.store, resolved_config)
-                    if correspondent_from_raw(st.raw).address
-                    else None,
+                    excluded_index=_sender_index,
                 ),
                 pending_updates=pending_updates,
                 updated_uids=updated_uids,
@@ -3438,8 +3480,55 @@ def process_batch_run(
 
             # athenaeum#4490: the card gets the questions before any page is written, so
             # that a card that cannot be written leaves every page as it was.
-            if guard is not None:
-                escalations = guard.redact(escalations)
+            # athenaeum#4562: and they are asked before any page is written, so that a
+            # question that cannot be saved leaves every page as it was.
+            progress = progress_of(st.raw, wiki_res.store, wiki_res.location)
+
+            def _ask(
+                items: list[EscalationItem],
+                to_come: Sequence[WikiEntity] = (),
+                *,
+                st: _FileState = st,
+                guard: NoteGuard | None = guard,
+                progress: NoteProgress = progress,
+                made: list[WikiEntity] = new_entities,
+                changed: list[str] = updated_uids,
+                private: set[str] = st.private_names | set(_private_names),
+            ) -> int:
+                """Ask those of *items* that no earlier run asked. Returns how many. The
+                pages of *to_come* are not written yet."""
+                fresh = progress.unasked(items)
+                asked = about_pages_to_come(fresh, to_come)
+                if guard is not None:
+                    # The one question that stands for them may have been asked as well.
+                    asked = progress.unasked(guard.redact(asked))
+                items = asked
+                if items:
+                    items = for_the_public_queue(
+                        parent_store,
+                        resolved_config,
+                        items,
+                        note=st.raw.ref,
+                        made=[*st.created, *made],
+                        changed=[*st.updated_uids, *changed],
+                        private_names=private | progress.private_names,
+                        index=index,
+                        location=location,
+                    )
+                    tier4_escalate(
+                        items,
+                        wiki_dir / "_pending_questions.md",
+                        config=resolved_config,
+                        store=parent_store,
+                    )
+                progress.asked([*fresh, *asked], items, private=items != asked)
+                # athenaeum#1248: counted by conflict_type, as on the synchronous transport.
+                result.oversize_log_demoted += sum(
+                    1 for item in asked if item.conflict_type == "oversize_log_demote"
+                )
+                return len(items)
+
+            _asked = _ask(escalations, new_entities)
 
             # All calls for this file succeeded — apply writes (updates
             # first, then creates, matching the synchronous order).
@@ -3459,6 +3548,10 @@ def process_batch_run(
                     result.misrouted_prevented += 1
                     if _update_idx < len(updated_uids):
                         _prevented_uids.append(str(updated_uids[_update_idx]).strip())
+                    continue
+                if progress.has_text(path):
+                    log.info("  An earlier run wrote this note to its page: %s", path.name)
+                    st.handled_no_op = True  # so the note is not taken for a dropped one
                     continue
                 _ro_refusal = refuse_read_only_write(
                     path, wiki_dir.parent, resolved_config, op="compile update"
@@ -3485,7 +3578,9 @@ def process_batch_run(
                     continue
                 if guard is not None:
                     content = keep_pointers(_read_page_text(path), content)
+                progress.writing(path, content)
                 dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
+                progress.wrote(path)
                 _wrote = True
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
@@ -3596,9 +3691,11 @@ def process_batch_run(
                     if private_ref(guard) is not None and hold_counts() == _held:
                         result.refused.append(st.raw)  # no privacy hold covers it
                     continue
+                progress.writing(_create_root / entity.filename, rendered)
                 dir_view(_create_root).pages.put(
                     entity.filename, rendered.encode("utf-8")
                 )
+                progress.wrote(_create_root / entity.filename)
                 _wrote = True
                 if _create_vault is None:
                     index.register(entity, root=_create_root)
@@ -3610,42 +3707,36 @@ def process_batch_run(
                 else:  # athenaeum#3174: a vault page's title and file name are not logged
                     log.info("  Created: 1 page in vault %s", _create_vault)
 
-            if guard is not None:  # any raised by a refusal while writing
-                escalations = guard.redact(escalations)
-            _demoted = sum(1 for _e in escalations if _e.conflict_type == "oversize_log_demote")
-            if escalations:
-                escalations = for_the_public_queue(
-                    parent_store,
-                    resolved_config,
-                    escalations,
-                    note=st.raw.ref,
-                    made=[*st.created, *new_entities],
-                    changed=[*st.updated_uids, *updated_uids],
-                    private_names=st.private_names | set(_private_names),
-                    index=index,
-                    location=location,
-                )
-                tier4_escalate(
-                    escalations,
-                    wiki_dir / "_pending_questions.md",
-                    config=resolved_config,
-                    store=parent_store,
-                )
+            # athenaeum#4588: the address of the note's sender, as on the synchronous path.
+            _sender = ProcessingResult(st.raw)
+            _late: list[EscalationItem] = []
+            record_correspondent_contact(
+                _sender,
+                raw=st.raw,
+                created_people=[
+                    e for e in written_entities
+                    if str(e.type).strip().casefold() == PERSON_ENTITY_TYPE
+                ],
+                escalations=_late,
+                store=wiki_res.store,
+                location=wiki_res.location,
+                knowledge_store=parent_store,
+                index=index,
+                config=resolved_config,
+                excluded_index=_sender_index,
+            )
+            st.handled_no_op |= _sender.handled_no_op
+            if _sender.retain_raw:
+                st.retain_raw = True
+                result.refused.append(st.raw)
+            _asked += _ask(_late)
 
             result.created += len(written_entities)
             # Issue athenaeum#1949: a refused misroute is never counted as an
             # update — it never reached disk, same posture as the synchronous
             # transport's `result.updated` exclusion.
             result.updated += len(_applied_updated_uids) + len(st.updated_uids)
-            result.escalated += len(escalations)
-            # Issue athenaeum#1248: derived from `escalations` by conflict_type,
-            # mirroring athenaeum.compile_file._apply_tier3_results on the
-            # synchronous transport — covers BOTH this file's batched merge_ids
-            # escalations and its finalize-time sync_merges escalations, since
-            # both were folded into the same `escalations` list above. Issue
-            # athenaeum#2550 removed the sibling oversize_suppressed/
-            # oversize_split counting that used to sit here.
-            result.oversize_log_demoted += _demoted
+            result.escalated += _asked
             result.skipped += len(st.skipped)
             if _private_exists:
                 result.kept_notes[st.raw.ref] = (
@@ -3795,6 +3886,9 @@ class BatchCollectResult:
     kept_refs: list[str] = field(default_factory=list)
     #: As :attr:`BatchRunResult.kept_notes`.
     kept_notes: dict[str, tuple[RawFile, str, bool]] = field(default_factory=dict)
+    #: ``ref -> what happened to the page`` of those whose page somebody changed meanwhile
+    #: (athenaeum#4593). They are in ``kept_notes`` and ``failed_refs`` too.
+    page_changed: dict[str, str] = field(default_factory=dict)
     #: athenaeum#4002: the notes that stay in ``raw/`` because a page of them was held for
     #: privacy, by ref. One that also failed is in ``failed_refs`` too.
     privacy_held: dict[str, HeldNote] = field(default_factory=dict)
@@ -4710,6 +4804,7 @@ def collect_pending_batches(
         out.privacy_held.update(applied.privacy_held)
         out.in_flight_refs.extend(applied.in_flight_refs)
         out.kept_notes.update(applied.kept_notes)
+        out.page_changed.update(applied.page_changed)
         unresolved = (
             set(applied.failed_refs)
             | set(applied.kept_notes)
