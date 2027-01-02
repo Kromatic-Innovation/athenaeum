@@ -330,6 +330,7 @@ privacy_decide 6 routines
 privacy_questions 6 routines
 privacy_rules 2 policy
 privacy_settle 6 routines
+privacy_withhold 6 routines
 progress 0 foundation
 prompt_registry 7 orchestration
 prompt_safety 0 foundation

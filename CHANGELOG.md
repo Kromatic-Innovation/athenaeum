@@ -102,6 +102,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum doctor` and the dry run of `athenaeum storage move-private` count and name the memory
   pages that have a file a privacy rule picks among their sources, such as those made before the rule.
   A second list has the pages where this cannot be told (athenaeum#4524).
+- `athenaeum privacy withhold <page>` takes a value off a page again after you answered `not private`, also while that answer waits to be carried out; a later note with the value leaves a pointer and asks nobody (athenaeum#4584).
 
 ### Fixed
 
