@@ -88,6 +88,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Added
+
+- `athenaeum privacy prune` counts the private records of withheld values that nothing points to, and
+  `--apply` removes those found unused for 30 days (`librarian.unused_record_days`). When a place that
+  can hold a pointer cannot be read, it removes nothing and says so (athenaeum#4516).
+
 ## [0.40.1] - 2027-01-01
 
 **Summary.** 0.40.1 is a security release, and it makes 0.40.0 faster on large stores.
