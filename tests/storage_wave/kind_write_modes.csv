@@ -60,6 +60,7 @@ notify_config,umask,baseline
 pending_batches,private,athenaeum#3174
 pii_hazard_shadow,private,baseline
 place_counts,private,born in answer_targets (athenaeum#4304: no pre-storage writer)
+unused_records,private,born in storage.unused_records (athenaeum#4516: no pre-storage writer)
 push_failure_state,private,baseline
 push_records,umask,baseline
 push_references,umask,baseline
@@ -85,6 +86,7 @@ signal_mining_progress,umask,born in storage (resumable signal-mining pass)
 spend_ledger,umask,baseline
 spend_limit_notice,umask,baseline
 spend_ledger_lock,umask,born in athenaeum.spend (athenaeum#4188: no pre-storage writer)
+raw_labels,private,born in raw_access (athenaeum#4526: no pre-storage writer)
 status_corpus,private,born in status (athenaeum#4255: no pre-storage writer)
 stopwords_cache,umask,baseline
 storage_moves,private,baseline

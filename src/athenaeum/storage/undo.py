@@ -94,6 +94,7 @@ __all__ = [
     "UndoError",
     "UndoFiled",
     "find_undo",
+    "every_copy",
     "find_undo_for_path",
     "forget_matching",
     "forget_undo",
@@ -569,7 +570,10 @@ def _read_entry(undo_id: str, cache_dir: Path | str | None) -> tuple[dict[str, A
     name = _entry_id(undo_id) + _SUFFIX
     if not area.present(name):
         raise UndoError(f"no undo entry {undo_id!r} (purged, or never written)")
-    raw = area.read(name)
+    return _parse_entry(undo_id, area.read(name))
+
+
+def _parse_entry(undo_id: str, raw: bytes) -> tuple[dict[str, Any], bytes]:
     head, sep, body = raw.partition(b"\n")
     if not sep:
         raise UndoError(f"undo entry {undo_id!r} is damaged: no header")
@@ -587,6 +591,46 @@ def _read_entry(undo_id: str, cache_dir: Path | str | None) -> tuple[dict[str, A
         raise UndoError(f"undo entry {undo_id!r} is damaged: bad header") from exc
     header["ref"] = ref_fields
     return header, body
+
+
+def every_copy(*, cache_dir: Path | str | None = None) -> Iterator[tuple[str, bytes] | None]:
+    """``(the name it was made from, bytes)`` of every copy in the area, also of one half
+    written by a process that was killed; ``None`` for each that is damaged or cannot be
+    read, so that a caller who must see them all knows it has not (athenaeum#4516).
+
+    Raises ``OSError`` or a local refusal when the area itself cannot be listed.
+    """
+    area = _area(cache_dir)
+    temps: list[bytes] = []
+
+    def keep(data: bytes) -> bool:
+        temps.append(data)
+        return False  # nothing is removed
+
+    def copy(undo_id: str, raw: bytes) -> tuple[str, bytes] | None:
+        try:
+            header, body = _parse_entry(undo_id, raw)
+        except UndoError:
+            return None
+        ref = header["ref"]
+        return str(ref["name"] if ref else header["path"]), body
+
+    for name in area.list():
+        undo_id = name.removesuffix(_SUFFIX)
+        if not name.endswith(_SUFFIX) or _ID.match(undo_id) is None:
+            yield None
+            continue
+        try:
+            raw = area.read(name)
+        except FileNotFoundError:
+            continue  # purged since the listing
+        except (OSError, local.LocalRefusal):
+            yield None
+            continue
+        yield copy(undo_id, raw)
+    area.sweep_temps(keep)
+    for raw in temps:
+        yield copy("a half-written copy", raw)
 
 
 def find_undo(ref: Ref, *, cache_dir: Path | str | None = None) -> list[str]:

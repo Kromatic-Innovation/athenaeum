@@ -131,6 +131,24 @@ def resolve_undo_window_days(config: dict[str, Any] | None) -> int:
     )
 
 
+def resolve_unused_record_days(config: dict[str, Any] | None) -> int:
+    """Resolve how long a private record waits before ``athenaeum privacy prune`` removes it.
+
+    The days that must pass, after the record was first found with nothing pointing to it,
+    before ``--apply`` removes it (athenaeum#4516). Never less than the undo window
+    (:func:`resolve_undo_window_days`), so that a page which can still be undone keeps its
+    value.
+
+    Precedence: ``ATHENAEUM_UNUSED_RECORD_DAYS`` env > yaml
+    ``librarian.unused_record_days`` > ``30``, then raised to the undo window. See
+    :func:`_resolve_positive_int_knob` for the coercion contract.
+    """
+    days = _resolve_positive_int_knob(
+        config, "unused_record_days", "ATHENAEUM_UNUSED_RECORD_DAYS", 30
+    )
+    return max(days, resolve_undo_window_days(config))
+
+
 # Issue athenaeum#2204: the SHARED foreground time budget (whole seconds) for
 # every shipped Claude Code hook that still does synchronous work in its own
 # critical path -- today that is `session-start-recall.sh`'s cheap residual
