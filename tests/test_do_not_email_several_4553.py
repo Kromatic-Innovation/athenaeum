@@ -15,7 +15,7 @@ import pytest
 from athenaeum import tier0_marks
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter
-from athenaeum.pii import detect_do_not_email_fact
+from athenaeum.pii import detect_do_not_email_fact, find_do_not_email_request
 from athenaeum.storage import ReadOnlySurfaceError
 from tests.privacy_support import (
     COMPANY_PAGE,
@@ -24,6 +24,7 @@ from tests.privacy_support import (
     PERSON_UID,
     Model,
     compile_store,
+    once_each,
     page,
     text_of,
 )
@@ -47,6 +48,7 @@ INSTEAD = f"Do not email Ada Quill at {V}, write to Cal Rook at {BO} instead."
 MAIL = f"From: Ada <{V}>\nTo: Bo <{BO}>\n\n"
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
 WRITERS = pytest.mark.parametrize("remote", [False, True], ids=["owner", "remote"])
+OWNER_AND_REMOTE = [pytest.param(False, id="owner"), pytest.param(True, id="remote")]
 
 
 def _compile(
@@ -74,15 +76,28 @@ def _ingest(root: Path) -> None:
     main(["ingest-answers", "--path", str(root)])
 
 
-@TRANSPORTS
-@WRITERS
-@pytest.mark.parametrize(
-    ("text", "count"),
-    [(BOTH, 2), (INSTEAD, 2), (f"Do not email {V}, {BO} or {OTHER_EMAIL}.", 3)],
-)
-@pytest.mark.parametrize(
-    "found", [[], [{"name": V}, {"name": BO}]], ids=["nothing", "the addresses"]
-)
+#: Each wording for each writer in each transport: "instead" leaves one address the request
+#: can be about, and whether that one's page is marked already is read with the writer's
+#: rights. What the classifier finds alternates, so that each transport and writer has both.
+_ONE_QUESTION = [
+    pytest.param(
+        batch, remote, text, count, [{"name": V}, {"name": BO}] if (t + b + r) % 2 else [],
+        id=f"{said}-{'batch' if batch else 'live'}-{'remote' if remote else 'owner'}-"
+        f"{'the addresses' if (t + b + r) % 2 else 'nothing'}",
+    )
+    for t, (said, text, count) in enumerate(
+        [
+            ("both", BOTH, 2),
+            ("instead", INSTEAD, 2),
+            ("three", f"Do not email {V}, {BO} or {OTHER_EMAIL}.", 3),
+        ]
+    )
+    for b, batch in enumerate((False, True))
+    for r, remote in enumerate((False, True))
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("batch", "remote", "text", "count", "found"), _ONE_QUESTION)
 def test_one_question_for_the_note(
     tmp_path: Path, batch: bool, remote: bool, text: str, count: int, found: list[dict[str, Any]]
 ) -> None:
@@ -124,17 +139,20 @@ def test_the_drop_log_still_lists_the_note(tmp_path: Path, batch: bool, remote: 
     assert json.loads(row)["stage"] == "classify" and V not in row and BO not in row
 
 
-@WRITERS
-@pytest.mark.parametrize(
-    ("says", "pages"),
-    [
-        ("Ada Quill", [PERSON_PAGE]),
-        ("Ada Quill\nCal Rook", [PERSON_PAGE, THIRD_PAGE]),
-        ("ada quill and Cal Rook.", [PERSON_PAGE, THIRD_PAGE]),
-        ("Ada Quill\nAda Quill", [PERSON_PAGE]),
-        ("dismiss", []),
-        ("Dismiss, we settled it by phone", []),
-    ],
+#: Each answer once; the writer of the note, whom reading an answer does not depend on, goes
+#: round beside them.
+@once_each(
+    **{
+        "says,pages": [
+            pytest.param("Ada Quill", [PERSON_PAGE], id="one"),
+            pytest.param("Ada Quill\nCal Rook", [PERSON_PAGE, THIRD_PAGE], id="two lines"),
+            pytest.param("ada quill and Cal Rook.", [PERSON_PAGE, THIRD_PAGE], id="and"),
+            pytest.param("Ada Quill\nAda Quill", [PERSON_PAGE], id="twice"),
+            pytest.param("dismiss", [], id="dismiss"),
+            pytest.param("Dismiss, we settled it by phone", [], id="dismiss with words"),
+        ],
+        "remote": OWNER_AND_REMOTE,
+    }
 )
 def test_the_answer_marks_the_pages_it_names(
     tmp_path: Path, remote: bool, says: str, pages: list[str]
@@ -384,8 +402,38 @@ REQUESTS = {
 }
 
 
-@pytest.mark.parametrize("text", ORDINARY.values(), ids=list(ORDINARY))
-@TRANSPORTS
+@pytest.mark.parametrize("name", ORDINARY)
+def test_an_ordinary_note_holds_no_request_near_an_address(name: str) -> None:
+    """Each wording, by the detector a run asks; whole runs of some of them are below."""
+    request = find_do_not_email_request(ORDINARY[name])
+    if name == "you can opt out":
+        assert request is None
+        return
+    assert request is not None and not request.near
+    # One address that is only where to write to instead is asked about too (athenaeum#4589).
+    assert not (request.instead and len(request.addresses) == 1)
+
+
+#: A note with one address and with two, each sent both ways; one with no phrase like a
+#: request; and what a message quotes, a signature and a list of people.
+_ORDINARY_RUNS = {
+    "newsletter, one": [False, True],
+    "passwords, two": [False, True],
+    "you can opt out": [False],
+    "thread": [True],
+    "signature": [False],
+    "people who": [True],
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "batch"),
+    [
+        pytest.param(ORDINARY[name], batch, id=f"{name}-{'batch' if batch else 'live'}")
+        for name, sent in _ORDINARY_RUNS.items()
+        for batch in sent
+    ],
+)
 def test_an_ordinary_note_is_not_asked_about_and_is_in_the_drop_log(
     tmp_path: Path, text: str, batch: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -414,8 +462,22 @@ def test_it_is_in_the_drop_log_when_the_rest_went_to_a_page(tmp_path: Path, batc
     assert "not clearly one of the addresses" in json.loads(row)["reason"]
 
 
-@pytest.mark.parametrize("text", REQUESTS.values(), ids=list(REQUESTS))
-@WRITERS
+@pytest.mark.parametrize("name", REQUESTS)
+def test_a_request_stands_near_an_address(name: str) -> None:
+    """Each wording, by the detector a run asks; whole runs of some of them are below."""
+    request = find_do_not_email_request(REQUESTS[name])
+    assert request is not None and request.near and len(request.addresses) == 2
+
+
+#: Runs of the shapes that saving and reading a note could change: a message with its header, a
+#: list, a heading, a blank line between the request and the addresses, a typographic apostrophe.
+#: A writer who speaks of themself twice: for a remote one their address is not looked up.
+_ASKED = ["by the writer", "by the writer", "list", "heading", "above", "opted out", "curly"]
+
+
+@once_each(
+    text=[pytest.param(REQUESTS[name], id=name) for name in _ASKED], remote=OWNER_AND_REMOTE
+)
 def test_a_request_is_asked_about(tmp_path: Path, text: str, remote: bool) -> None:
     root = _store(tmp_path / "store", V)
     _compile(root, text, remote=remote)

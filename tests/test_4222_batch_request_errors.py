@@ -229,14 +229,24 @@ def test_the_second_wait_is_longer_than_the_first() -> None:
     assert (open_after(1), open_after(2)) == (False, True)
 
 
+NOT_ABOUT_THE_FILE = [
+    ("overloaded_error", "busy"),
+    ("rate_limit_error", "slow down"),
+    ("api_error", "server"),
+    ("invalid_request_error", "Your credit balance is too low"),
+]
+
+
+@pytest.mark.parametrize(("error_type", "message"), NOT_ABOUT_THE_FILE)
+def test_each_such_error_is_not_about_the_request(error_type: str, message: str) -> None:
+    """The one question a run asks of a request error; whole runs of two are below."""
+    assert not batch_state.is_about_the_request(error_type, message)
+    assert batch_state.is_about_the_request("invalid_request_error", "a field is missing")
+
+
+# One told by its type and one told by its message; five rounds of two runs each.
 @pytest.mark.parametrize(
-    ("error_type", "message"),
-    [
-        ("overloaded_error", "busy"),
-        ("rate_limit_error", "slow down"),
-        ("api_error", "server"),
-        ("invalid_request_error", "Your credit balance is too low"),
-    ],
+    ("error_type", "message"), [NOT_ABOUT_THE_FILE[0], NOT_ABOUT_THE_FILE[3]]
 )
 def test_an_error_that_is_not_about_the_file_never_sets_it_aside(
     error_type: str, message: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

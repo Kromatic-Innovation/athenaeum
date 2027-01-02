@@ -16,21 +16,31 @@ FIRST = "feedback_kettle_shed_blue"
 FLAGGED = (f"{FIRST}_4155550134.md", f"{FIRST}_4155550187.md")
 
 
+_STEPS: dict[str, list[dict[str, bool]]] = {
+    "live": [{}],
+    "batch": [{"batch": True}],
+    "merge-only": [{"cluster_only": True}, {"merge_only": True}],
+}
+_NAMES = {
+    "plain-name": ((f"{FIRST}.md",), f"{FIRST}_extra.md"),
+    "flagged-name": ((f"{FIRST}.md",), FLAGGED[0]),
+    "second-flagged-name": ((f"{FIRST}.md", FLAGGED[0]), FLAGGED[1]),
+}
+
+
+#: Each name with each way to run, and a note that joins or is edited in turn, so that every
+#: two of the three are together in a case. The date is worked out in one place for all of them.
 @pytest.mark.parametrize(
-    "steps",
-    [[{}], [{"batch": True}], [{"cluster_only": True}, {"merge_only": True}]],
-    ids=["live", "batch", "merge-only"],
-)
-@pytest.mark.parametrize("edit", [False, True], ids=["joins", "edited"])
-@pytest.mark.parametrize(
-    ("before", "joins"),
+    ("before", "joins", "edit", "steps"),
     [
-        ((f"{FIRST}.md",), f"{FIRST}_extra.md"),
-        ((f"{FIRST}.md",), FLAGGED[0]),
-        ((f"{FIRST}.md", FLAGGED[0]), FLAGGED[1]),
+        pytest.param(
+            *names, bool((n + s) % 2), steps,
+            id=f"{named}-{'edited' if (n + s) % 2 else 'joins'}-{run}",
+        )
+        for n, (named, names) in enumerate(_NAMES.items())
+        for s, (run, steps) in enumerate(_STEPS.items())
     ],
-    ids=["plain-name", "flagged-name", "second-flagged-name"],
-)
+)  # fmt: skip
 def test_an_undated_memory_counts_from_the_day_it_joins_or_changes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

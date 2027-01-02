@@ -62,6 +62,52 @@ MAPPED: dict[str, Any] = {
 UNMAPPED: dict[str, Any] = {"storage": {"history": "none"}}
 
 
+def once_each(**axes: Any) -> pytest.MarkDecorator:
+    """A parametrize mark with every value of every axis at least once, and not their product.
+
+    For axes that meet in no code under test: the shortest list of cases that still has each
+    value is as long as the longest axis, and the other axes go round beside it. Axes whose
+    lengths have a common factor go round in step, so some of their values never meet. An axis is
+    ``name=[values]``, or ``"a,b"=[(a, b), ...]`` (given as ``**{"a,b": ...}``) for arguments
+    that go together; a value may be a ``pytest.param`` with an id.
+    """
+    length = max(len(values) for values in axes.values())
+    rows = []
+    for at in range(length):
+        values: list[Any] = []
+        ids: list[str] = []
+        for names, given in axes.items():
+            each = given[at % len(given)]
+            if isinstance(each, type(pytest.param())):
+                ids.append(str(each.id))
+                each = each.values if "," in names else each.values[0]
+            else:
+                ids.append("-".join(map(str, each)) if "," in names else str(each))
+            values.extend(each if "," in names else [each])
+        rows.append(pytest.param(*values, id="-".join(ids)))
+    return pytest.mark.parametrize(",".join(axes), rows)
+
+
+def half_of(*axes: dict[str, Any]) -> list[Any]:
+    """Half of the product of *axes* of two values each (``{id: value}``): the cases where an
+    even number of second values is chosen. With three axes or more every two values of
+    different axes are together in one of them, and with four every three."""
+    rows: list[Any] = [((), ())]
+    for axis in axes:
+        rows = [
+            ((*at, i), (*ids, name)) for at, ids in rows for i, name in enumerate(axis)
+        ]
+    return [
+        pytest.param(*(axis[name] for axis, name in zip(axes, ids, strict=True)), id="-".join(ids))
+        for at, ids in rows
+        if sum(at) % 2 == 0
+    ]
+
+
+#: Live and through the batch API, for :func:`once_each`.
+LIVE_AND_BATCH = [pytest.param(False, id="live"), pytest.param(True, id="batch")]
+
+
 def page(uid: str, page_type: str, name: str, body: str = "Original body line.") -> str:
     return f"---\nuid: {uid}\ntype: {page_type}\nname: {name}\n---\n\n# {name}\n\n{body}\n"
 
