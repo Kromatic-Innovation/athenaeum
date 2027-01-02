@@ -1329,11 +1329,11 @@ def record_correspondent_contact(
         ]
         if places:
             made = "\n".join(f"- {e.name} (uid {e.uid})" for e in created_people)
-            item = without_names(
+            hidden = without_names(
                 identity_store,
                 config,
                 next(filter(None, places), None),
-                item,
+                [item],
                 said=(
                     f"Correspondent address {masked} was not recorded: {why}. The person's page "
                     "is kept in a private store, so nobody is named here."
@@ -1343,7 +1343,12 @@ def record_correspondent_contact(
                     "their contact record in this store by hand. An answer to the public "
                     "question does not do that."
                 ),
+                queue_at=location,
+                beside={other.raw_ref for other in escalations},
             )
+            if hidden is None:  # the open question of this note stands for it too
+                return
+            item = hidden
         escalations.append(item)
 
     if not rights_of(raw).may_read():

@@ -193,17 +193,21 @@ def _the_owner_can_close_it(root: Path, why: str, uid: str) -> None:
     assert f"The public question is {key}." in full and f"under {key}" in text
     assert "Neo Newcomer" in full and uid in full and "sessions/20240410" in full
 
+    assert "changes no page" in text and "answer `dismiss`" in text
+    _dismissed(root)
+
+
+def _dismissed(root: Path) -> None:
+    """`dismiss` closes the one question in the queue, and nothing else is written."""
     queue = root / "wiki" / "_pending_questions.md"
+    (question,) = parse_pending_questions(queue)
     before = sorted((root / "raw").rglob("*.md"))
     assert resolve_by_id(queue, question.id, "dismiss")["ok"]
     assert main(["ingest-answers", "--path", str(root)]) == 0
-    held = _queue(root)
-    if "**Write-back**: held" in held:  # its source is no file: the owner says that is fine
-        queue.write_text(held.replace("**Write-back**: held", "**Write-back**: waived"), "utf-8")
-        assert main(["ingest-answers", "--path", str(root)]) == 0
     assert "a private page" not in _queue(root)
-    made = [path for path in (root / "raw").rglob("*.md") if path not in before]
-    assert not [path for path in made if "Neo" in path.read_text(encoding="utf-8")], made
+    archive = root / "wiki" / "_pending_questions_archive.md"
+    assert question.source in archive.read_text(encoding="utf-8")
+    assert sorted((root / "raw").rglob("*.md")) == before
 
 
 def _note(root: Path, text: str) -> Path:
@@ -357,6 +361,149 @@ def test_no_public_question_quotes_a_note_that_made_a_private_page(
     assert f"The public question is {key.removeprefix('private-question:')}." in aside
 
 
+SEVERAL = Raises(FIRM, NEO, ("ready", "concept"), ("bo@moss.example.com", "company"), asks=True)
+
+
+@BATCH
+@pytest.mark.parametrize("sender", [False, True], ids=["", "and the address of its sender"])
+def test_a_note_with_several_questions_gives_one(
+    root: Path, monkeypatch: Any, sender: bool, batch: bool
+) -> None:
+    _write(root, "type")
+    (root / "wiki" / PERSON_PAGE).unlink()
+    text = _from("neo@fern.example.com", "Bo Ash").replace("About the boat.", SAID)
+    path = _note(root, text if sender else SAID)
+    path.rename(path.with_name("Neo Newcomer visit.md"))
+    compile_store(root, SEVERAL, monkeypatch, batch=batch)
+    (question,) = parse_pending_questions(root / "wiki" / "_pending_questions.md")
+    assert question.entity == "a private page" and "answer `dismiss`" in question.raw_block
+    public = _queue(root)
+    vault = [p.read_text(encoding="utf-8") for p in (root / "vault").rglob("*.md")]
+    uids = [parse_frontmatter(text)[0].get("uid") for text in vault if text.startswith("---")]
+    assert not [x for x in ("Newcomer", "Joe Brown", JOE, *filter(None, uids)) if x in public]
+    aside = (root / "vault" / "whole-pages" / "_questions.md").read_text(encoding="utf-8")
+    key = question.source.removeprefix("private-question:")
+    wanted = ["differ on what", "was suppressed", "no known entity"]
+    wanted += ["n***@fern.example.com"] * sender
+    assert not [what for what in wanted if what not in aside]
+    assert aside.count(f"The public question is {key}.") == aside.count("The public question is")
+    assert aside.count(f"The public question is {key}.") >= len(wanted)
+    _dismissed(root)
+
+
+def test_a_question_that_comes_later_joins_the_open_one(root: Path) -> None:
+    """Once the owner has closed that one, it is asked anew."""
+    _write(root, "type")
+    (root / "vault").mkdir(exist_ok=True)
+    with opened(root) as store:
+        config, queue = load_config(root), root / "wiki" / "_pending_questions.md"
+
+        def ask(what: str) -> bool:
+            items = [EscalationItem("sessions/x.md", "Neo Newcomer", "ambiguous", what)]
+            one = questions_aside.without_names(store, config, "vault", items, said="Said.")
+            if one is not None:
+                tier4_escalate([one], queue, store=store)
+            return one is not None
+
+        assert ask("First?") and not ask("Second?") and not ask("First?")
+        (question,) = parse_pending_questions(queue)
+        assert resolve_by_id(queue, question.id, "dismiss")["ok"]
+        assert ask("Third?")
+    aside = (root / "vault" / "whole-pages" / "_questions.md").read_text(encoding="utf-8")
+    assert [aside.count(what) for what in ("First?", "Second?", "Third?")] == [1, 1, 1]
+    old, new = parse_pending_questions(queue)
+    assert old.source == question.source != new.source
+
+
+def test_a_run_that_stops_before_it_asks_leaves_no_second_id(root: Path) -> None:
+    _write(root, "type")
+    (root / "vault").mkdir(exist_ok=True)
+    items = [EscalationItem("sessions/x.md", "Neo Newcomer", "ambiguous", "Which?")]
+    with opened(root) as store:
+        asked = [
+            questions_aside.without_names(
+                store, load_config(root), "vault", items, said="Said.", beside=beside
+            )
+            for beside in ((), ())
+        ]
+        assert asked[0] is not None and asked[0] == asked[1]
+        beside = (asked[0].raw_ref,)  # or it is in the list to be asked now
+        assert questions_aside.without_names(
+            store, load_config(root), "vault", items, said="Said.", beside=beside
+        ) is None  # fmt: skip
+
+
+def _public_question(root: Path, answer: str, held: bool = False, ref: str = "") -> None:
+    item = EscalationItem(ref or "private-question:0a1b2c3d", "a private page", "ambiguous", "Hm.")
+    queue = root / "wiki" / "_pending_questions.md"
+    with opened(root) as store:
+        tier4_escalate([item], queue, store=store)
+    (question,) = parse_pending_questions(queue)
+    assert resolve_by_id(queue, question.id, answer)["ok"]
+    if held:  # as an older release left it
+        line = "**Write-back**: held \u2014 no source ref resolved as of 2026-12-01T00:00:00Z"
+        text = queue.read_text(encoding="utf-8").rstrip()
+        queue.write_text(f"{text}\n\n{line}\n", encoding="utf-8")
+        assert "held" in parse_pending_questions(queue)[0].raw_block
+
+
+def test_dismiss_closes_a_question_that_an_older_release_held(root: Path) -> None:
+    _public_question(root, "dismiss", held=True)
+    assert main(["ingest-answers", "--path", str(root)]) == 0
+    assert "a private page" not in _queue(root)
+    assert not list((root / "raw").rglob("*.md"))
+
+
+def test_another_answer_to_it_is_held_and_written_nowhere(root: Path) -> None:
+    _public_question(root, "The boat is red.")
+    for _ in range(2):
+        assert main(["ingest-answers", "--path", str(root)]) == 0
+    assert "**Write-back**: held" in _queue(root)
+    assert "written to no page" in " ".join(_queue(root).split())
+    assert not list((root / "raw").rglob("*.md"))
+
+
+def test_a_question_whose_source_is_not_found_is_still_held(root: Path) -> None:
+    _public_question(root, "dismiss", ref="sessions/never-there.md")
+    assert main(["ingest-answers", "--path", str(root)]) == 0
+    assert "**Write-back**: held" in _queue(root)
+
+
+@BATCH
+@pytest.mark.parametrize("kept_by", ["type", "route"])
+@pytest.mark.parametrize("name", ["Joe Brown", "joe brown"])
+def test_a_public_company_taken_for_a_person_hides_no_question(
+    root: Path, monkeypatch: Any, kept_by: str, name: str, batch: bool
+) -> None:
+    (root / "wiki" / PERSON_PAGE).unlink()
+    _write(root, kept_by)
+    note(root, 0, "Joe Brown sold the boat.")
+    model = Raises((name, "person"), ("bo@moss.example.com", "company"))
+    compile_store(root, model, monkeypatch, batch=batch)
+    assert "no known entity" in _queue(root) and "a private page" not in _queue(root)
+    assert not (root / "vault" / "whole-pages" / "_questions.md").exists()
+
+
+@BATCH
+@pytest.mark.parametrize("case", ["somebody private too", "no public page", "another kind"])
+def test_what_still_hides_a_question_about_it(
+    root: Path, monkeypatch: Any, case: str, batch: bool
+) -> None:
+    (root / "wiki" / PERSON_PAGE).unlink()
+    firm = root / "wiki" / f"{JOE}-joe-brown.md"
+    if case == "no public page":
+        firm.unlink()
+    elif case == "another kind":
+        firm.write_text(page(JOE, "concept", "Joe Brown"), encoding="utf-8")
+    _write(root, "type")
+    note(root, 0, "Joe Brown sold the boat.")
+    found = [("Joe Brown", "person"), ("bo@moss.example.com", "company")]
+    if case == "somebody private too":
+        found.append(NEO)
+    compile_store(root, Raises(*found), monkeypatch, batch=batch)
+    assert "a private page" in _queue(root) and "Joe Brown" not in _queue(root)
+
+
 @BATCH
 def test_a_note_without_a_private_page_is_asked_about_as_before(
     root: Path, monkeypatch: Any, batch: bool
@@ -499,7 +646,7 @@ def test_the_disk_with_the_private_store_is_away_and_comes_back(
     item = EscalationItem("sessions/x.md", "Neo Newcomer", "ambiguous", "Neo Newcomer sold it.")
     with opened(root) as store:
         config = load_config(root)
-        aside = questions_aside.without_names(store, config, "vault", item, said="Said.")
+        aside = questions_aside.without_names(store, config, "vault", [item], said="Said.")
     assert "the full question was not kept" in aside.description
     assert "Newcomer" not in repr(aside) and "sessions/x.md" not in repr(aside)
     note(root, 1, text)

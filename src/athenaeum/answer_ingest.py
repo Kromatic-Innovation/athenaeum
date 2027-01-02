@@ -98,7 +98,7 @@ from athenaeum.note_rights import (
     answered_by_name,
     where_the_rest_is,
 )
-from athenaeum.page_labels import QUESTION_PREFIX
+from athenaeum.page_labels import PUBLIC_REF_PREFIX, QUESTION_PREFIX
 from athenaeum.privacy_decide import UndecidedText
 from athenaeum.queue_privacy import (
     QueuePrivacy,
@@ -2812,7 +2812,9 @@ def ingest_answers(
         acts_on_files = writeback_class in ("source", "reingest")
         # athenaeum#4490: a question about a stricter note names the note's card, not a
         # file. Its note is never "gone", and its answer goes nowhere without the label.
-        kept_off = acts_on_files and pq.source.startswith(QUESTION_PREFIX)
+        # athenaeum#4583: one about a private page names no file either.
+        about_private = acts_on_files and pq.source.startswith(PUBLIC_REF_PREFIX)
+        kept_off = about_private or (acts_on_files and pq.source.startswith(QUESTION_PREFIX))
         if acts_on_files and existing_state != "waived" and answer_body(pq):
             refs = _block_source_refs(pq)
             if writeback_class == "reingest":
@@ -2875,6 +2877,11 @@ def ingest_answers(
         elif kept_off and existing_state != "waived" and answer_body(pq):
             if _is_dismissal(answer_body(pq)):
                 lost_outcome = "closed", "the answer asks for no change"
+            elif about_private:
+                will_hold, dead_hold = True, (
+                    "this question is about a private page, so its answer is written to no page; "
+                    "make the change by hand, then answer `dismiss`"
+                )
             else:
                 will_hold, dead_hold = True, (
                     "the note has a stricter label, so this answer is not written or "
@@ -3113,7 +3120,7 @@ def ingest_answers(
         # A block held before ``**Noted**:`` cannot say, so it is noted again,
         # except a re-ingest, whose own note carries the answer.
         unsaid = reworded or (noted is None and writeback_class != "reingest")
-        if repeated or writeback_class == "privacy":
+        if repeated or about_private or writeback_class == "privacy":
             pass  # the note about the first of them says it; one about a value gets none
         elif existing_state is None or (existing_state == "held" and unsaid and not refreshed):
             slug = _slugify(clean.entity)

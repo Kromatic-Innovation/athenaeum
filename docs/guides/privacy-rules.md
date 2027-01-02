@@ -1030,12 +1030,24 @@ What happens to a page:
   found: **such a question stays in the public queue.** The report names a queue file that still
   quotes the page when the file as a whole names it. Read the queue once after a move.
 - A question that comes up later and has to name a private page, such as whose the address of a
-  sender is, is asked in the public queue without a name. It has a short id, and the full
-  question is under that id in `whole-pages/_questions.md`. When the location is not there, the
-  full question is not kept.
+  sender is, is asked in the public queue as one about "a private page", without a name. It has a
+  short id, and the full question is under that id in `whole-pages/_questions.md`. When the
+  location is not there, the full question is not kept.
 - When a note gives text to a private page, every question it raises is asked that way, also one
   about a public page: the question can quote the note. This works only for people and things the
   model recognised in the note. Somebody it missed can still be named in a question.
+- A note has one such question at a time, however many it raised: the private file lists them all
+  under the same id. One that comes up while it is open is added there. After you close it, a new
+  one gets a new id. When the private file cannot be written, a note can get more than one.
+- **An answer to a question about "a private page" changes no page.** Read the full question, make
+  the change by hand, then answer `dismiss`: the next `athenaeum ingest-answers` closes it. Any
+  other answer is held, and written to no page.
+- The model can take a company for a person. When `wiki/` has a page of the type `company` with
+  exactly that title or alias, upper or lower case, this does not hide the questions of the note:
+  they stay in the public queue and can quote it. The private page is made all the same. The
+  questions are hidden when the company has no page yet or is written in another way, when the note
+  also names somebody private, when an earlier try at the note was stopped, and when the question
+  is whose the address of its sender is.
 
 About a move, the run's log has counts only and names the file with the full report: the pages, the links and
 the records that still quote a page. The file is on this machine, outside the store.
