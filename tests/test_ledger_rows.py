@@ -59,9 +59,9 @@ NOTES = [
     for said, text in (("picked", PICKED[kind]), ("says nothing", TEXT))
 ]
 RULED = pytest.mark.parametrize(("kind", "text"), NOTES)
-#: For a run: each of those once, half of them live and half through the batch API. Whether a
-#: rule keeps the note is one function, which test_every_other_record_of_a_note asks for each of
-#: them; how the note is sent has no part in it.
+#: For a run: each of those once, a note a rule picks live and one that says nothing through the
+#: batch API. Whether a rule keeps the note is one function, which
+#: test_every_other_record_of_a_note asks for each of them; how the note is sent has no part in it.
 RULED_RUNS = once_each(**{"kind,text": NOTES, "batch": LIVE_AND_BATCH})
 #: A note no rule picks, whatever asks.
 OPEN = "---\ntype: concept\naccess: public\nname: Boats\n---\n\n" + TEXT

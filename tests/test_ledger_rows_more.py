@@ -137,12 +137,15 @@ def test_a_file_that_no_run_takes_has_an_id(
 
 
 #: Each place and each rule once, and a run of each kind for a memory file and another one.
-#: The whole product is in the test above: a run names the file with the same function.
+#: The whole product is in the test above: a run names the file with the same function. Whether
+#: a memory file that gives no type stays out of the commits is decided elsewhere
+#: (``raw_screening``), so it has a run with a rule for a type too.
 _RUNS = [
     ("deep", "label", PICKED["label"], False),
     ("loose", "type", TEXT, False),
     ("text", "route", PICKED["route"], True),
     ("memory", "type", PICKED["type"], True),
+    ("memory", "type", TEXT, False),
     ("memory", "label", TEXT, False),
     ("memory text", "route", TEXT, False),
 ]

@@ -104,12 +104,15 @@ def _ledger(root: Path) -> dict[str, dict[str, Any]]:
 
 @pytest.mark.parametrize("cause", sorted(UNREACHABLE))
 def test_each_cause_is_a_missing_login_or_key(cause: str) -> None:
-    """The one question a run asks of a failure; whole runs of two of them are below."""
+    """The question a run asks of a failure; whole runs of some of them are below."""
     assert is_model_access_error(UNREACHABLE[cause]())
 
 
-# One the claude CLI raises and one the API answers; the run asks the same of every cause.
-@pytest.mark.parametrize("cause", ["key-lacks-permission", "not-logged-in"])
+# One the claude CLI raises, the two statuses the API refuses a key with, and the error of the
+# SDK without a key, whose class is one that a fault in the code has too.
+@pytest.mark.parametrize(
+    "cause", ["key-lacks-permission", "key-refused", "no-key", "not-logged-in"]
+)
 def test_no_note_is_held_and_the_next_run_compiles(
     cause: str, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

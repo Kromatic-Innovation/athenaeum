@@ -469,7 +469,8 @@ def test_a_request_stands_near_an_address(name: str) -> None:
 
 #: Runs of the shapes that saving and reading a note could change: a message with its header, a
 #: list, a heading, a blank line between the request and the addresses, a typographic apostrophe.
-_ASKED = ["by the writer", "list", "heading", "above", "opted out", "curly"]
+#: A writer who speaks of themself twice: for a remote one their address is not looked up.
+_ASKED = ["by the writer", "by the writer", "list", "heading", "above", "opted out", "curly"]
 
 
 @once_each(

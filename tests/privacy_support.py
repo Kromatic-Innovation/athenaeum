@@ -66,7 +66,8 @@ def once_each(**axes: Any) -> pytest.MarkDecorator:
     """A parametrize mark with every value of every axis at least once, and not their product.
 
     For axes that meet in no code under test: the shortest list of cases that still has each
-    value is as long as the longest axis, and the other axes go round beside it. An axis is
+    value is as long as the longest axis, and the other axes go round beside it. Axes whose
+    lengths have a common factor go round in step, so some of their values never meet. An axis is
     ``name=[values]``, or ``"a,b"=[(a, b), ...]`` (given as ``**{"a,b": ...}``) for arguments
     that go together; a value may be a ``pytest.param`` with an id.
     """
@@ -89,8 +90,8 @@ def once_each(**axes: Any) -> pytest.MarkDecorator:
 
 def half_of(*axes: dict[str, Any]) -> list[Any]:
     """Half of the product of *axes* of two values each (``{id: value}``): the cases where an
-    even number of second values is chosen. Every two values of different axes are together in
-    one of them, and with four axes every three."""
+    even number of second values is chosen. With three axes or more every two values of
+    different axes are together in one of them, and with four every three."""
     rows: list[Any] = [((), ())]
     for axis in axes:
         rows = [
