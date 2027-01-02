@@ -243,12 +243,12 @@ def _declared_places(
 ) -> list[tuple[str, Path]]:
     """``(what to call it, folder)`` of every folder that is read, and what is away."""
     from athenaeum.config import resolve_extra_intake_roots
+    from athenaeum.storage_settings import resolve_storage_adapters
 
     home = store.directory()
     places: list[tuple[str, Path]] = []
     adapters = available_adapters(config)
-    storage = (config or {}).get("storage") or {}
-    declared = storage.get("adapters") or {}
+    declared = resolve_storage_adapters(config)
     for name, adapter in adapters.items():
         root = adapter.resolve_root(home)
         if in_memory(root):
