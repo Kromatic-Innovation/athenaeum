@@ -41,6 +41,7 @@ The write helpers go through the directory view of the destination's root:
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -178,7 +179,7 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: A uid that can be the start of a file name as it is.
+#: What every uid athenaeum makes itself looks like.
 _SAFE_UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 #: What only this module holds: the constructor of :class:`Destination` refuses without it.
@@ -643,15 +644,20 @@ def _routed_page_with(
 ) -> Path | None:
     """The page with *uid* that a ``storage.routes`` rule for its type sent to a private
     location (athenaeum#3174). Every writer starts the name of such a file with the uid, so
-    only files with that name are read. A contact record beside them is of no such type."""
-    if _SAFE_UID.fullmatch(uid) is None:
-        return None
+    only files with that name are read. The uid is compared as it is and is never part of a
+    pattern (athenaeum#4590). A contact record beside them is of no such type."""
     for location, root in vault_page_roots(config, _knowledge_path(store)).items():
         files = dir_view(root).files
-        for found in files.list(uid, recursive=False, pattern=f"{uid}*.md"):
-            name = found.key.name
-            if name != f"{uid}.md" and not name.startswith(f"{uid}-"):
-                continue
+        try:
+            found = files.list(f"{uid}-", recursive=False, pattern="*.md")
+            names = [each.key.name for each in found]
+            if files.meta(f"{uid}.md") is not None:
+                names.append(f"{uid}.md")
+        except (BackendKeyError, OSError) as exc:
+            if isinstance(exc, OSError) and exc.errno != errno.ENAMETOOLONG:
+                raise
+            return None  # no file can have such a name
+        for name in names:
             data = files.read(name) or b""
             meta, _body = parse_frontmatter(data.decode("utf-8", "replace"))
             kind = str(meta.get("type") or "") if isinstance(meta, dict) else ""

@@ -1747,10 +1747,11 @@ def _advice_for_private(kinds: Iterable[str]) -> list[str]:
     from athenaeum.stuck_ledger import LABEL_NOT_READ, MORE_THAN_ITS_PAGE, TYPE_NOT_READ
 
     known = {
-        "no-private-page": "look for the page of the note in the private store; one whose uid has "
-        "other characters than letters, digits, `_` and `-` is not found by itself. If it is "
-        "there, add by hand what is new and delete the note. If not, give the note a name, and a "
-        "type as wiki/_schema/types.md writes it",
+        "no-private-page": "look for the page of the note in the private store, where its file may "
+        "have been renamed. If it is there, add by hand what is new and delete the note. If not, "
+        "give the note a name, and a type as wiki/_schema/types.md writes it. A note that has both "
+        "was held by an earlier version, which did not find a page by a uid with other characters "
+        "than letters, digits, `_` and `-`",
         MORE_THAN_ITS_PAGE: "split the note: one for the private page and one for the rest",
         TYPE_NOT_READ: "say at the start of the note who or what it is about",
         LABEL_NOT_READ: "",  # has a line of its own
