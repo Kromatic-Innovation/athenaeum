@@ -755,10 +755,12 @@ may request an identity token therefore install from `requirements-evals.txt` or
 `requirements-release.txt`, with `--require-hashes` and `--only-binary :all:`
 (building a source archive would download that build's requirements unchecked),
 and build athenaeum with the locked backend. The other jobs hold nothing worth
-stealing and keep the constraints file.
+stealing and keep the constraints file for their editable installs. Tools that
+two of them add on top are locked by hash as well (athenaeum#4512): uv in
+`requirements-uv.txt`, twine and pyroma in `requirements-checkers.txt`.
 
-The two files repeat versions from `requirements-ci.txt`, the kind of duplicate
-§3.1.1 warns about. It is acceptable here because both are
+These files repeat versions from `requirements-ci.txt`, the kind of duplicate
+§3.1.1 warns about. It is acceptable here because all are
 `requirements*.txt` files in the root directory: Dependabot edits every such
 file that lists the package it is bumping, and refreshes the hashes. The stale
 copies in athenaeum#1922 and athenaeum#2284 were in a `.lock` file, which it does

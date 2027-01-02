@@ -133,6 +133,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum doctor` names the memory files that a privacy rule picks because their frontmatter
   cannot be read (athenaeum#4526).
 
+### Security
+
+- Internal: the CI test job and the packaging check install uv, twine and pyroma by version and sha256 hash. What `pip install athenaeum` resolves is unchanged (athenaeum#4512).
+
 ## [0.40.1] - 2027-01-01
 
 **Summary.** 0.40.1 is a security release, and it makes 0.40.0 faster on large stores.

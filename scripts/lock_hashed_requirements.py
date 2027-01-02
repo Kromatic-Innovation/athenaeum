@@ -9,7 +9,14 @@ known in advance:
 - `requirements-evals.txt`: every job in `.github/workflows/evals.yml`.
 - `requirements-release.txt`: the `build` job in `.github/workflows/release.yml`.
 
-Both are installed with `pip install --require-hashes --only-binary :all: -r`.
+Two more hold the tools that jobs without a sign-in install beside athenaeum
+(athenaeum#4512):
+
+- `requirements-uv.txt`: uv, for the `test` job in `.github/workflows/ci.yml`.
+- `requirements-checkers.txt`: twine and pyroma, for the `pypi-hygiene` job in
+  `.github/workflows/oss-readiness.yml`.
+
+All are installed with `pip install --require-hashes --only-binary :all: -r`.
 `--only-binary` matters: installing a source archive runs its build, and pip
 downloads that build's own requirements without checking any hash.
 
@@ -19,7 +26,7 @@ VERSIONS are never chosen here. They come from `requirements-ci.txt`, or from
 HASHES are the sha256 digests of every file PyPI lists for that version, so the
 result does not depend on the machine that ran this script.
 
-    python scripts/lock_hashed_requirements.py            # rewrite both (network)
+    python scripts/lock_hashed_requirements.py            # rewrite all (network)
     python scripts/lock_hashed_requirements.py --check    # compare versions (offline)
 
 `--check` compares names and versions and requires a sha256 for each entry. It
@@ -47,6 +54,17 @@ from check_exact_pin_parity import canonicalize  # noqa: E402
 
 EVALS_FILE = "requirements-evals.txt"
 RELEASE_FILE = "requirements-release.txt"
+UV_FILE = "requirements-uv.txt"
+CHECKERS_FILE = "requirements-checkers.txt"
+
+# Who installs each file, for its header.
+_USED_BY = {
+    EVALS_FILE: "evals.yml",
+    RELEASE_FILE: "release.yml's build job",
+    UV_FILE: "ci.yml's test job",
+    CHECKERS_FILE: "oss-readiness.yml's pypi-hygiene job",
+}
+_ISSUE = {UV_FILE: "athenaeum#4512", CHECKERS_FILE: "athenaeum#4512"}
 
 # In requirements-ci.txt, but `.[dev,vector]` does not need them on the Linux
 # runner with Python 3.13. `pip install -r` installs every line it is given
@@ -57,11 +75,21 @@ NOT_NEEDED = frozenset(
         "authlib",
         "backports-tarfile",
         "distro",
+        "docutils",
         "httpx-sse",
+        "id",
         "importlib-metadata",
+        "nh3",
         "opentimestamps",
         "pycryptodomex",
+        "pyroma",
         "python-bitcoinlib",
+        "readme-renderer",
+        "requests-toolbelt",
+        "rfc3986",
+        "setuptools",
+        "twine",
+        "uv",
         "zipp",
     }
 )
@@ -82,10 +110,49 @@ RELEASE_PACKAGES = (
     "trove-classifiers",
 )
 
+# One wheel, no requirements of its own.
+UV_PACKAGES = ("uv",)
+
+# `twine`, `pyroma` and what they require on the Linux runner with Python 3.13.
+CHECKERS_PACKAGES = (
+    "build",
+    "certifi",
+    "cffi",
+    "charset-normalizer",
+    "cryptography",
+    "docutils",
+    "id",
+    "idna",
+    "jaraco-classes",
+    "jaraco-context",
+    "jaraco-functools",
+    "jeepney",
+    "keyring",
+    "markdown-it-py",
+    "mdurl",
+    "more-itertools",
+    "nh3",
+    "packaging",
+    "pycparser",
+    "pygments",
+    "pyproject-hooks",
+    "pyroma",
+    "readme-renderer",
+    "requests",
+    "requests-toolbelt",
+    "rfc3986",
+    "rich",
+    "secretstorage",
+    "setuptools",
+    "trove-classifiers",
+    "twine",
+    "urllib3",
+)
+
 # No `name==version` example may appear here: Dependabot edits the first match
 # for a package, so an example would be bumped instead of the real line.
 _HEADER = """\
-# {name} - hash-locked packages for {jobs} (athenaeum#4404)
+# {name} - hash-locked packages for {jobs} ({issue})
 #
 # GENERATED. Do not edit by hand. Versions come from requirements-ci.txt (and
 # pyproject.toml's exact pins); to rebuild this file after changing either:
@@ -145,6 +212,8 @@ def expected_pins(lock_text: str, pyproject_text: str) -> dict[str, Pins]:
     return {
         EVALS_FILE: evals,
         RELEASE_FILE: pick(lock, RELEASE_PACKAGES, "requirements-ci.txt"),
+        UV_FILE: pick(lock, UV_PACKAGES, "requirements-ci.txt"),
+        CHECKERS_FILE: pick(lock, CHECKERS_PACKAGES, "requirements-ci.txt"),
     }
 
 
@@ -200,8 +269,8 @@ def fetch_files(package: str, version: str) -> list[dict]:
 
 def render(name: str, pins: Pins, fetch: Callable[[str, str], list[dict]] = fetch_files) -> str:
     """The text of one hash-locked file."""
-    jobs = "evals.yml" if name == EVALS_FILE else "release.yml's build job"
-    lines = [_HEADER.format(name=name, jobs=jobs)]
+    issue = _ISSUE.get(name, "athenaeum#4404")
+    lines = [_HEADER.format(name=name, jobs=_USED_BY[name], issue=issue)]
     for package, (written, version) in sorted(pins.items()):
         files = fetch(package, version)
         if not any(f["packagetype"] == "bdist_wheel" for f in files):

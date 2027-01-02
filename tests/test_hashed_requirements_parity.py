@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The hash-locked files agree with the pins they are made from (athenaeum#4404).
 
-`requirements-evals.txt` and `requirements-release.txt` are written by
+`requirements-evals.txt`, `requirements-release.txt`, `requirements-uv.txt` and
+`requirements-checkers.txt` (athenaeum#4512) are written by
 `scripts/lock_hashed_requirements.py` from `requirements-ci.txt` and
 `pyproject.toml`'s exact pins. A version changed in one place only would make
 the paid eval jobs run something CI never tested.
@@ -34,7 +35,7 @@ _spec.loader.exec_module(lock)
 
 CI_LOCK = (REPO_ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
 PYPROJECT = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-FILES = [lock.EVALS_FILE, lock.RELEASE_FILE]
+FILES = [lock.EVALS_FILE, lock.RELEASE_FILE, lock.UV_FILE, lock.CHECKERS_FILE]
 
 
 def _text(name: str) -> str:
@@ -74,6 +75,13 @@ def test_release_file_holds_the_build_backend() -> None:
     entries = lock.parse_hashed(_text(lock.RELEASE_FILE))
     for text in ["build", *tomllib.loads(PYPROJECT)["build-system"]["requires"]]:
         assert canonicalize_name(Requirement(text).name) in entries
+
+
+@pytest.mark.parametrize(
+    ("name", "tools"), [(lock.UV_FILE, {"uv"}), (lock.CHECKERS_FILE, {"twine", "pyroma"})]
+)
+def test_tool_files_hold_their_tools(name: str, tools: set[str]) -> None:
+    assert tools <= set(lock.parse_hashed(_text(name)))
 
 
 @pytest.mark.parametrize("name", FILES)
