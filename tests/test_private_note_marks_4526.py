@@ -365,6 +365,19 @@ def test_a_file_time_too_close_to_now_is_not_saved(root: Path, cache: Path) -> N
     assert _reads(root, cache, names)[0] == [Path(names[0]).name]
 
 
+def test_a_list_that_cannot_be_made_does_not_stop_the_index(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(raw_access, "_stores_of", broken)
+    _setup(root)
+    _files(root)
+    _build(root, cache)
+    assert list(cache.glob("raw-labels*")) == []
+
+
 def test_the_vector_build_saves_the_labels(root: Path, cache: Path) -> None:
     pytest.importorskip("chromadb")
     _setup(root)

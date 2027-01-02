@@ -29,7 +29,6 @@ import hashlib
 import logging
 import time
 from collections.abc import Callable, Iterable
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -113,7 +112,9 @@ def _settings(config: dict[str, Any] | None) -> tuple[Any, tuple[Any, ...], Labe
 def _fingerprint(rules: Any, types: tuple[Any, ...], labels: Labels | None) -> str:
     """What the saved stores of a file depend on, besides the file: the settings, and the
     version of athenaeum that read it."""
-    said = repr((version("athenaeum"), rules, types, labels))
+    from athenaeum import __version__
+
+    said = repr((__version__, rules, types, labels))
     return hashlib.sha256(said.encode("utf-8")).hexdigest()
 
 
@@ -190,7 +191,7 @@ def save_raw_labels(
         if files != earlier:
             value = {"format": _SAVED_FORMAT, "settings": fingerprint, "files": files}
             storage.local.state(_SAVED_KIND, cache_dir=cache_dir).put(value, expect=storage.ANY)
-    except (OSError, ValueError, storage.BackendKeyError, storage.local.LocalRefusal) as exc:
+    except Exception as exc:  # noqa: BLE001 - the index is built; without the list files are read
         log.warning("the labels of raw files were not saved (%s)", type(exc).__name__)
 
 
