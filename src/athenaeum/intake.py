@@ -106,6 +106,7 @@ from athenaeum.models import (
     slugify,
     validity_bound_str,
 )
+from athenaeum.note_progress import progress_of
 from athenaeum.note_rights import rights_of
 from athenaeum.page_names import (
     page_uid,
@@ -2084,7 +2085,11 @@ def tier0_passthrough(
             store, out_path, text, index=index, config=config, source="tier0-passthrough"
         ):
             return None
+    # A note that stays after this is merged into its page by the next run (athenaeum#4562).
+    progress = progress_of(raw, store, location)
+    progress.writing(out_path, text)
     target_view.pages.put(filename, text.encode("utf-8"))
+    progress.wrote(out_path)
     if private is not None:
         storage.note_vault_page(private.location)
         return nameless

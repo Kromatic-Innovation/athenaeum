@@ -80,6 +80,8 @@ def write_page_text(path: Path, text: str) -> None:
         return
     try:
         _storage.dir_view(path.parent).pages.put(name, text.encode("utf-8"))
+    except _storage.PageChanged:
+        raise  # an OSError already, and the run has to tell it apart (athenaeum#4593)
     except STORAGE_REFUSALS as exc:
         raise OSError(str(exc)) from exc
 

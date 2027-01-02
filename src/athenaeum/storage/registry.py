@@ -2015,6 +2015,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="note-progress",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="note_progress.py NOTE_PROGRESS_NAME (athenaeum#4562)",
+        face="store",
+        namespace="state",
+        anchor="knowledge-root",
+        path="wiki/_note_progress.json",
+        owners=(
+            "note_progress.py:NOTE_PROGRESS_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="never-ingest-holdouts",
         persistence_class="operational",
         operational_scope="store-durable",

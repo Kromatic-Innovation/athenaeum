@@ -589,15 +589,57 @@ def set_aside_at_once(label: str | None, wrote: bool) -> bool:
     return wrote and label == stuck_ledger_mod.PRIVATE_PAGE_EXISTS
 
 
-def record_kept_notes(ctx: Any, kept: dict[str, tuple[Any, str, bool]]) -> None:
+def record_page_changed(
+    ctx: Any, ledger: dict[str, dict[str, Any]], raw: Any, message: str
+) -> None:
+    """Note that *raw* waits because somebody else changed a page while the run worked on it
+    (athenaeum#4593). That is no fault of the note, so its count of failures stays and it is
+    never set aside: it waits longer each time, up to 20 hours, because each try asks the model
+    again. After a few runs in a row the owner is told, once."""
+    ctx.page_changed_files.append(raw.ref)
+    before = ledger.get(raw.ref)
+    earlier = (
+        before if isinstance(before, dict) and before.get("hash") == stuck_content_hash(raw) else {}
+    )
+    failures, tries = int(earlier.get("failures", 0)), int(earlier.get("page_changed", 0)) + 1
+    record_stuck_failure(
+        ledger,
+        raw,
+        error=stuck_ledger_mod.PAGE_CHANGED,
+        action="page update",
+        threshold=sys.maxsize,
+        now=ctx.now,
+    )
+    entry = ledger[raw.ref]
+    entry |= {"failures": failures, "page_changed": tries, "waits": tries}
+    if tries != stuck_ledger_mod.PAGE_CHANGED_TRIES:
+        return
+    log.warning(
+        "%s: %s waits in raw/: its page changed in %d runs in a row while the run worked on it "
+        "(%s). Is a program saving that page all the time? The note is tried again by itself, "
+        "after longer pauses, up to 20 hours",
+        STUCK_FILE_PREFIX,
+        raw.ref,
+        tries,
+        "a page it is about" if _is_private(raw) else message,
+    )
+
+
+def record_kept_notes(
+    ctx: Any, kept: dict[str, tuple[Any, str, bool]], page_changed: Mapping[str, str]
+) -> None:
     """Put the notes a batch run kept for a private store, ``ref -> (raw, label, whether a
-    page was written)``, into the stuck ledger, as a live run does (athenaeum#4486)."""
+    page was written)``, into the stuck ledger, as a live run does (athenaeum#4486).
+    *page_changed* says of some what somebody did to their page (athenaeum#4593)."""
     ledger_wiki = wiki_res_or_none(ctx)
     if not kept or ctx.dry_run or ledger_wiki is None:
         return
     ledger = load_stuck_ledger(*ledger_wiki)
     threshold = librarian_stuck_file_threshold(ctx.config)
     for raw, label, wrote in kept.values():
+        if raw.ref in page_changed:
+            record_page_changed(ctx, ledger, raw, page_changed[raw.ref])
+            continue
         crossed = record_stuck_failure(
             ledger,
             raw,
