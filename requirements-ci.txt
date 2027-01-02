@@ -141,7 +141,7 @@ jsonschema-path==0.5.0
 jsonschema-specifications==2025.9.1
 jsonschema==4.26.0
 keyring==25.7.0
-kubernetes==36.0.3
+kubernetes==37.0.3
 markdown-it-py==4.3.0
 mcp-types==2.3.0
 mcp==2.3.0
