@@ -596,7 +596,7 @@ def test_following_the_printed_advice_keeps_stored_values_readable(
             "classes": {class_name: {"read_policy": {"access": "open"}}},
         }
     (message,) = _notices(cfg)
-    block, tail = message.split("instead: \n")[1].split("\nRules act only")
+    block, tail = message.split("instead: \n")[1].split("\nA rule covers")
     printed = yaml.safe_load(block)
     # Exactly what the message says, read as YAML text the way an operator pastes it.
     off = tail.split("set sensitivity.routing.classes.")[1].split('"off"')[0]
