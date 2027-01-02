@@ -164,6 +164,21 @@ def set_raw_hold(knowledge_root: Path, hold: RawHold | None) -> None:
         _RAW_HOLDS[key] = hold
 
 
+#: Further changed paths to keep out of commits, by the place they are in.
+_ALSO_HELD: dict[Path, frozenset[str]] = {}
+
+
+def hold_also(place: Path, names: Collection[str]) -> None:
+    """Keep *names*, relative to the repository at *place*, out of its commits too, until the
+    next call for *place*; with no names nothing more is held (athenaeum#4561). A store that
+    is opened meanwhile registers its raw-hold anew, and leaves these alone."""
+    for root in list(_ALSO_HELD):
+        if _same_place(Path(place), root):
+            del _ALSO_HELD[root]
+    if names:
+        _ALSO_HELD[Path(place)] = frozenset(names)
+
+
 _STATUS_ARGV = ("status", "--porcelain=v1", "-z", "--no-renames", "-uall")
 
 
@@ -175,10 +190,12 @@ def _git_z(repo: Path, *args: str) -> list[str]:
 def _held_raw_paths(repo: Path) -> list[str]:
     """Repository-relative paths the registered hold keeps out of a commit (it scopes them)."""
     hold = _raw_hold_for(repo)
-    if hold is None:
+    also = [names for root, names in list(_ALSO_HELD.items()) if _same_place(Path(repo), root)]
+    if hold is None and not also:
         return []
     changed = [entry[3:] for entry in _git_z(repo, *_STATUS_ARGV)]
-    return hold(repo, changed) if changed else []
+    held = hold(repo, changed) if hold is not None and changed else []
+    return [*held, *(p for names in also for p in changed if p in names and p not in held)]
 
 
 def _require_usable_settings(repo: Path) -> None:
@@ -259,6 +276,13 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
             return None
     run_git(repo, "commit", "-m", label)
     return run_git(repo, "rev-parse", "HEAD", text=True).stdout.strip()
+
+
+def uncommitted_paths(repo: Path) -> list[str]:
+    """Repository-relative paths of the files git reports as changed; ``[]`` with no ``.git``."""
+    if not (repo / ".git").exists():
+        return []
+    return [entry[3:] for entry in _git_z(repo, *_STATUS_ARGV)]
 
 
 def held_raw_paths_for_commit(repo: Path, rel_paths: Sequence[str]) -> list[str]:

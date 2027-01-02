@@ -110,6 +110,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.audit_on_touch import audit_on_touch
 from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutcome
+from athenaeum.merge_privacy import merge_texts
 from athenaeum.merge_resolution import resolve_merge, same_file
 from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import parse_pending_merges, resolve_target_page, write_pending_merge
@@ -328,6 +329,7 @@ def enact_verdict_effect(
     write_pending_merge(
         merges_path,
         audit=audit_on_touch,
+        withhold=merge_texts,
         merge_target_name=target_name,
         sources=sources,
         rationale=(

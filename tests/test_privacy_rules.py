@@ -549,7 +549,7 @@ def test_class_route_warns_and_still_routes(
         "routing on a pattern match will be refused in 0.42.0. Use a privacy rule instead"
         in caplog.text
     )
-    advice = "Rules act only on the text of pages so far, so keep the class route"
+    advice = "Add the rule first, and keep the class route until you did."
     assert advice in caplog.text
     (row,) = check_class_route_deprecation(cfg)
     assert row.status == "warn" and "'pii'" in row.detail
@@ -596,7 +596,7 @@ def test_following_the_printed_advice_keeps_stored_values_readable(
             "classes": {class_name: {"read_policy": {"access": "open"}}},
         }
     (message,) = _notices(cfg)
-    block, tail = message.split("instead: \n")[1].split("\nRules act only")
+    block, tail = message.split("instead: \n")[1].split("\nA rule covers")
     printed = yaml.safe_load(block)
     # Exactly what the message says, read as YAML text the way an operator pastes it.
     off = tail.split("set sensitivity.routing.classes.")[1].split('"off"')[0]

@@ -630,6 +630,15 @@ def _default_description() -> str:
     return data.decode("utf-8").strip()
 
 
+def own_rules(config: dict[str, Any] | None) -> bool:
+    """Whether the configuration writes privacy rules of its own; one that cannot be read
+    counts as if it did, so that values stay out of commits (athenaeum#4561)."""
+    try:
+        return bool(_block(config).get("rules"))
+    except StorageConfigError:
+        return True
+
+
 def active_rules(config: dict[str, Any] | None) -> tuple[PrivacyRule, ...]:
     """The rules in effect: the shipped rule (unless replaced), then the written ones.
 
@@ -934,12 +943,12 @@ def _equivalent_rule(
     return yaml.safe_dump(printed, sort_keys=False).strip()
 
 
-def _flags_only(keep: str) -> str:
-    """Said with every printed rule: following it today would stop values being moved."""
+def _covers(keep: str) -> str:
+    """Said with every printed rule: what it covers, and what to do first (athenaeum#4561)."""
     return (
-        f"Rules act only on the text of pages so far, so keep {keep} until a "
-        "release says rules cover notes, questions and frontmatter too. 'in:' already "
-        "applies to the named frontmatter field of new notes."
+        "A rule covers what routing by pattern does: the text and frontmatter fields of "
+        "pages, raw notes, and the lists of questions and merges. Raw notes are kept out of "
+        f"commits instead of being rewritten. Add the rule first, and keep {keep} until you did."
     )
 
 
@@ -1013,7 +1022,7 @@ def deprecation_notices(
                         f"Write the description before using it. When you switch, set {off} and "
                         f"keep storage.mapping.{name}: values already stored are found through it."
                     )
-            out.append(f"{head}: \n{rule}\n{_flags_only(keep)} {tail}")
+            out.append(f"{head}: \n{rule}\n{_covers(keep)} {tail}")
         return out
     except (SensitivityConfigError, ValueError, StorageConfigError):
         return []

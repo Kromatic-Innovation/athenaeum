@@ -1,5 +1,6 @@
 # Storage wave lane WB04: pending merges (athenaeum#3252).
 _cmd_merges
+merge_privacy
 merge_resolution
 pending_merges
 pending_merges_pii

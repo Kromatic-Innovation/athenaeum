@@ -59,7 +59,14 @@ from athenaeum.intake_settings import (
 )
 from athenaeum.models import note_blocks, parse_frontmatter, render_frontmatter
 from athenaeum.page_labels import held_back, labelled
-from athenaeum.privacy_rules import PageRule, PageRules, label_key, labels_under, page_rules
+from athenaeum.privacy_rules import (
+    PageRule,
+    PageRules,
+    label_key,
+    labels_under,
+    own_rules,
+    page_rules,
+)
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.declared_type import (  # the facade reads this name from here
@@ -89,6 +96,7 @@ from athenaeum.storage.raw_hold import (
     STATE_HELD,
     STORE_RAW_DIRNAME,
     is_engine_file,
+    note_screen,
     raw_name_of,
 )
 from athenaeum.storage.routing import (
@@ -885,6 +893,8 @@ class RawScreening:
         """The whole-directory-commit hold the git backend consults (athenaeum#3178)."""
 
         switch = hold_requested(self.config)
+        flagged = note_screen(self.config)
+        always = labelled(self.config) or own_rules(self.config)
 
         def held(repo: Path, rel_paths: list[str]) -> list[str]:
             ledger = self.load()
@@ -901,10 +911,15 @@ class RawScreening:
                     data: bytes | None = path.read_bytes()
                 except OSError:
                     data = None
-                # athenaeum#4490: a stricter note is held whatever the switch says.
-                stricter = data is None or held_back(self.config, data.decode("utf-8", "replace"))
+                # A stricter note (athenaeum#4490) and one with a flagged value
+                # (athenaeum#4561) are held whatever the switch says.
+                keep_out = (
+                    data is None
+                    or held_back(self.config, data.decode("utf-8", "replace"))
+                    or bool(flagged(data))
+                )
                 state = ledger.get(as_raw, {}).get("state")
-                if labelled(self.config) and stricter and self.in_scope(name):
+                if always and keep_out and self.in_scope(name):
                     out.append(rel)
                 elif switch and (state == STATE_HELD or self.is_unadopted(name, data, ledger)):
                     out.append(rel)

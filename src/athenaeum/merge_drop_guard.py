@@ -304,6 +304,11 @@ def digest_sentence(draft: str) -> str:
     return f" Scan draft digest: {draft_digest(draft)}."
 
 
+def digest_places(text: str) -> list[tuple[int, int]]:
+    """Where *text* has a :func:`digest_sentence`: the digest can be all digits."""
+    return [found.span() for found in _DIGEST_RE.finditer(text)]
+
+
 def draft_was_edited(pm: PendingMerge) -> bool:
     """Whether *pm*'s stored draft is no longer what the scan generated.
 

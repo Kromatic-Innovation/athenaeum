@@ -49,6 +49,7 @@ import athenaeum.storage.registry as _registry
 from athenaeum.config import resolve_access_declared
 from athenaeum.config_core import ConfigFileError, UnusableConfig
 from athenaeum.page_labels import STRICTER_NOTE, held_back, labelled
+from athenaeum.privacy_rules import own_rules
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -627,7 +628,9 @@ def open_store(
     )
     modes = _checked_modes(namespace_modes)
     if seed_message is not None and (
-        labelled(config) or RawScreening(config, root, cache_dir=cache_dir).active
+        labelled(config)
+        or own_rules(config)
+        or RawScreening(config, root, cache_dir=cache_dir).active
     ):
         raise ValueError(
             "seed_message is refused while raw screening is configured: it would commit "
@@ -711,7 +714,8 @@ def open_store(
             intake_roots=intake,
         )
         note_private_root(config, Path(root))
-        if (store._screening.active or labelled(config)) and not has_raw_hold(root):
+        holds = store._screening.active or labelled(config) or own_rules(config)
+        if holds and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())

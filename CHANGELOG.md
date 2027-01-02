@@ -90,6 +90,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **In a store with a privacy rule of its own** (`privacy: rules:` or `privacy-rules/`), rules now also
+  cover raw notes, the frontmatter fields of pages that are there, and the lists of questions and
+  merges (athenaeum#4561). A raw note with a flagged value, or one that cannot be screened, is in no
+  commit athenaeum makes. A full run asks the librarian about each flagged value in a field, so the
+  first run after upgrading can cost more. Values that nobody cleared are withheld in
+  `wiki/_pending_questions.md`, `wiki/_pending_merges.md` and their archives. With such a rule in
+  place a class route can now be removed; the guide says
+  [how](docs/guides/privacy-rules.md#routing-by-sensitivity-class-is-deprecated). Other stores
+  behave as before.
 - Eval harness: the escalation quote eval accepts a merge that says in one sentence that releases never
   ship on a Friday and that the release notes do go out then, in any of the usual wordings. It now
   refuses "not published" and "no longer published" as it refused "never published" (athenaeum#4619).

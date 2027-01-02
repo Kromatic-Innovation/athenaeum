@@ -280,13 +280,23 @@ but it is checked, as the next section says.
 
 ## Raw notes in git
 
-Without a setting that asks for it, athenaeum commits the notes in `raw/` as they were written,
-before it reads them, and what is committed stays in the history of the store. What a run does
-with a flagged value changes pages, not that history. A `storage.routes` entry or
-`sensitivity.routing.enabled` screens what it names out of a note before the note is committed,
-and a [label rule](#keep-a-stricter-note-off-a-looser-page) keeps a stricter note out of git. To
-keep all raw notes out, add `raw/` to the `.gitignore` of the store. None of this removes what
-is committed already.
+In a store without a privacy rule of its own, athenaeum commits the notes in `raw/` as they were
+written, before it reads them, and what is committed stays in the history of the store.
+
+A rule you wrote yourself, in `privacy: rules:` or `privacy-rules/`, changes that, also when it
+says the same as the one that ships. A note with a value that any of the rules flags is then in
+no commit athenaeum makes, also when a run stops halfway and whatever
+`librarian.hold_unscreened_raw` says. The note is not rewritten, and it is compiled as always. When it is
+then deleted, you can bring it back only within `librarian.undo_window_days`. A sync does not take
+it to your other computers. No model is asked and the allowlist is followed; a value you cleared for a page still keeps its note out. A note that
+cannot be screened, because it is not UTF-8 text or a detector failed, stays out as well, and the
+log of the run names it. Memory files and the lists athenaeum keeps in `raw/` are treated the
+same way.
+
+A `storage.routes` entry or `sensitivity.routing.enabled` screens what it names out of a note
+before the note is committed, and a [label rule](#keep-a-stricter-note-off-a-looser-page) keeps a
+stricter note out of git. To keep all raw notes out, add `raw/` to the `.gitignore` of the store.
+None of this removes what is committed already, or stops a commit you make yourself.
 
 ## A page titled with a first name alone
 
@@ -565,8 +575,14 @@ looked at. These fields are `apollo_id`, `apollo_organization_id`, `drive_folder
 bare ten-digit number in one of them is taken for an id**, also when it is a phone number, and
 a note can use these names too. With dashes or dots in it, it is looked at.
 
-Pages that are there already are not looked at either, and `emails`, `phones` and the other
-contact fields keep the settings they have.
+In a store with a privacy rule of its own, each full run of `athenaeum run` treats the fields of
+the pages that are there in the same way, before it takes in notes: a private or unclear value
+leaves the field and you are asked once. The librarian is asked about each such value, so the
+first run after you add a rule costs more when many pages have some. When it does not answer, the
+page stays as it is until the next run. In any other store the fields of pages that are there are
+not looked at.
+
+`emails`, `phones` and the other contact fields keep the settings they have.
 
 When a setting names a private location for the values of the rule that flagged the field
 (for `contact-details`, `storage.mapping.pii`), the first question about the field offers a
@@ -697,9 +713,12 @@ what the rule is about.
 
 What is not checked:
 
-- The other fields of the frontmatter, and the lists of questions and merges. Checked are the
-  text under the frontmatter, `name`, `preferred_name`, `description`, the aliases and the
-  file name.
+- The other fields of the frontmatter. This check looks at the text under the frontmatter, `name`,
+  `preferred_name`, `description`, the aliases and the file name. What a note brings into the
+  other fields is [decided about before](#frontmatter-fields), and a store with a privacy
+  rule of its own has the fields of its pages looked at in each run.
+- In the list of merges, the contact fields of a draft and the names and paths of the pages. The
+  rest of that list and the list of questions go through the rules, as the next section says.
 - File names a detector does not know as a value. A page called `ann-example-com.md` is written.
 - Pages set aside, such as the copies in `wiki/_type_rejected/`. Search does not show them.
 - Pages that arrive by git, through a pull or a sync.
@@ -713,6 +732,16 @@ rules, without a model call; only the text of a question that a merge raises get
 stays, and so does one in the allowlist. Any other flagged value is withheld with a
 pointer, also when it is only unsure. If the private place cannot be written, the question
 is not written and the note is tried again.
+
+In a store with a privacy rule of its own the list of merges, `wiki/_pending_merges.md`, follows
+the same rules: a value in the draft or the reason of a proposal is withheld unless it was cleared
+for one of the pages. You approve or reject the proposal as before, and the merged page then has
+the pointer. The draft keeps the fields that [belong on every page](#frontmatter-fields)
+and the contact fields. When the private place cannot be written, the merge is not proposed in
+that run. At the start of each run, before its first commit, athenaeum also withholds what it
+finds in the questions, the proposals and their archives from before. It leaves an answer you
+typed. When it cannot do that, because the private place cannot be written for example, these
+files stay out of the commits of that run, and the log says so. In any other store the list of merges keeps the values.
 
 `athenaeum decisions list --include-sensitive`, `athenaeum drops list --include-sensitive`
 and the `include_sensitive` option of `list_pending_decisions` show the values on the
@@ -866,8 +895,8 @@ Values can still remain in these places:
 
 - `wiki/_corrections_parked.json`: the address, value and note of a field correction that
   waits for its page. The nightly run that tries it again may not look up a withheld value.
-- `wiki/_pending_merges.md`: `scrub-pii` still uses its older check there, which finds email
-  addresses and phone numbers only.
+- `wiki/_pending_merges.md`, in a store without a privacy rule of its own: `scrub-pii` still uses
+  its older check there, which finds email addresses and phone numbers only.
 - `wiki/_triage_recommendations.jsonl`: what the researcher wrote.
 - `wiki/_stuck_files.json`, `wiki/_quarantine.jsonl` and `wiki/_pending_retractions.jsonl`:
   rows from before the upgrade. New rows follow the rules.
@@ -1383,10 +1412,18 @@ A `storage.routes` entry with `sensitivity_class` (with
 that names the class and prints a rule to use instead, and `athenaeum doctor` shows
 the same. From 0.42.0, routing values on a pattern match is refused.
 
-**Do not remove a class route yet.** Rules act on the text of pages, and on the fields new notes
-bring along. A class route also covers raw notes, the fields of pages that are there and the lists
-of questions and merges. Keep the route until a release says rules cover those too. `in:` already
-applies to the named frontmatter field of new notes.
+**Add the rule before you remove the class route.** The printed rule covers the places the route
+covers: the text and the fields of pages, raw notes, and the lists of questions and merges. It does
+so only once it stands in `privacy: rules:` or `privacy-rules/`; the rule that ships does not do it
+by itself. Three things are different:
+
+- A class route takes the value out of a raw note and commits the rest. With a rule the whole
+  note stays out of git; see [Raw notes in git](#raw-notes-in-git).
+- A rule asks the librarian whether a value is private, and leaves one that is not. A class route
+  takes every value its pattern finds.
+- For an unclear value you get a question, and for a class route you did not.
+
+`in:` applies to the named frontmatter field.
 
 When you switch, set the class's action to `"off"`, with the quotes. Without them
 YAML reads `off` as false, which is refused:

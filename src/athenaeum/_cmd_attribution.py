@@ -410,6 +410,7 @@ def _merge_proposer(
     tombstone — and leaves the body alone.
     """
     from athenaeum.audit_on_touch import audit_on_touch
+    from athenaeum.merge_privacy import merge_texts
     from athenaeum.pending_merges import resolve_target_page, write_pending_merge
     from athenaeum.storage import content_reader_for, load_entity_index
 
@@ -441,6 +442,7 @@ def _merge_proposer(
         block = write_pending_merge(
             wiki_dir / "_pending_merges.md",
             audit=audit_on_touch,
+            withhold=merge_texts,
             merge_target_name=owner_name,
             display_name=owner_name,
             sources=sources,

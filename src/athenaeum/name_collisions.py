@@ -54,6 +54,7 @@ from athenaeum.merge_drop_guard import (
     listed,
     value_key,
 )
+from athenaeum.merge_privacy import merge_texts
 from athenaeum.merge_resolution import resolve_merge, same_file
 from athenaeum.merge_settings import (
     resolve_rejected_merge_cooldown_days,
@@ -1081,6 +1082,7 @@ def resolve_name_collisions(
         write_pending_merge(
             merges_path,
             audit=audit_on_touch,
+            withhold=merge_texts,
             merge_target_name=canonical.path.stem,
             # Issue athenaeum#1170 code review: display_name carries the
             # canonical page's actual human-readable name -- the decision
@@ -1352,6 +1354,7 @@ def queue_uncompared_names(
             write_pending_merge(
                 merges_path,
                 audit=audit_on_touch,
+                withhold=merge_texts,
                 merge_target_name=found.path.stem,
                 display_name=found.name,
                 sources=sources,

@@ -21,6 +21,7 @@ from typing import Any
 from athenaeum.config_core import StorageConfigError, resolve_cache_dir
 from athenaeum.intake_settings import resolve_non_intake_sources
 from athenaeum.page_labels import held_back
+from athenaeum.privacy_rules import PrivacyRule, awake_rules, detect, own_rules
 from athenaeum.storage import local
 from athenaeum.storage.backend import BackendKeyError, ConflictError
 from athenaeum.storage.backends.git import RawHold
@@ -30,6 +31,8 @@ from athenaeum.storage_settings import resolve_hold_unscreened_raw
 __all__ = [
     "ANSWERS_SOURCE",
     "EXTRA_RAW_ROOTS",
+    "NOTE_FLAGGED",
+    "NOTE_UNSCREENED",
     "RAW_DIRNAME",
     "STORAGE_ERRORS",
     "STORE_RAW_DIRNAME",
@@ -41,6 +44,7 @@ __all__ = [
     "ledger_object_at",
     "own_list",
     "make_raw_hold",
+    "note_screen",
     "out_of_scope_sources",
     "parse_ledger",
     "prefixes_at",
@@ -173,6 +177,46 @@ def raw_name_of(rel: str) -> str:
     return f"{RAW_DIRNAME}/{rel[len(parked) :]}" if rel.startswith(parked) else rel
 
 
+#: What :func:`note_screen` says of a raw file that is not committed.
+NOTE_FLAGGED = "flagged"
+NOTE_UNSCREENED = "unscreened"
+
+
+def note_screen(config: dict[str, Any] | None) -> Callable[[bytes], str]:
+    """What the privacy rules of *config* say of the bytes of a raw file (athenaeum#4561).
+
+    :data:`NOTE_FLAGGED` for one with a value a rule flags, :data:`NOTE_UNSCREENED` for one
+    that cannot be screened (it is no UTF-8 text, a detector failed, or the rules cannot be
+    read), ``""`` for one to commit. Always ``""`` in a store without rules of its own.
+    """
+    if not own_rules(config):
+        return lambda _data: ""
+    try:
+        rules = awake_rules(config)
+    except StorageConfigError:
+        return lambda _data: NOTE_UNSCREENED
+    seen: dict[str, str] = {}  # every commit asks again about the files it finds
+
+    def screen(data: bytes) -> str:
+        digest = sha(data)
+        if digest not in seen:
+            seen[digest] = _screened(rules, data)
+        return seen[digest]
+
+    return screen
+
+
+def _screened(rules: tuple[PrivacyRule, ...], data: bytes) -> str:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return NOTE_UNSCREENED
+    hits = detect(rules, text)
+    if any(hit.span is None for hit in hits):
+        return NOTE_UNSCREENED
+    return NOTE_FLAGGED if hits else ""
+
+
 def make_raw_hold(
     root_view: Callable[[], DirView],
     config: dict[str, Any] | None,
@@ -191,6 +235,7 @@ def make_raw_hold(
     # athenaeum#4490: a stricter note is held whatever librarian.hold_unscreened_raw says;
     # with that switch off, nothing else is.
     switch = _switch_on(config)
+    flagged = note_screen(config)  # athenaeum#4561: nor does the switch let these through
 
     def hold(repo: Path, rel_paths: list[str]) -> list[str]:
         # *repo* is the place this hold is registered for (the git backend looks a hold
@@ -215,7 +260,7 @@ def make_raw_hold(
             except STORAGE_ERRORS:
                 held.append(rel)  # cannot prove it screened
                 continue
-            if held_back(config, data.decode("utf-8", "replace")):
+            if held_back(config, data.decode("utf-8", "replace")) or flagged(data):
                 held.append(rel)
                 continue
             if not switch:
