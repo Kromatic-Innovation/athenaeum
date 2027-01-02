@@ -115,7 +115,7 @@ CANONICAL_ONLY_KEYS = (
     | PROVENANCE_KEYS
     | PAGE_TIMESTAMP_KEYS
     | EXPIRY_RECORD_KEYS
-    | {"uid", "name", "type", "source", "field_sources"}
+    | {"uid", "name", "type", "source", "field_sources", "text_digest"}
 )
 #: Keys that decide who may see a page. Never merged; a page whose values here
 #: differ from the canonical page's contributes nothing to a draft.

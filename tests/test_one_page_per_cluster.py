@@ -208,6 +208,42 @@ def test_text_the_owner_added_stays_when_a_memory_joins(root: Path, compile_, jo
         assert added not in "".join(member_sections(parse_frontmatter(text)[1])[1:])
 
 
+@pytest.mark.parametrize("gone", [DOOR, PHONE], ids=["plain", "flagged"])
+@pytest.mark.parametrize("edited", [False, True], ids=["not edited", "edited"])
+def test_the_text_of_a_memory_that_is_gone_goes(
+    root: Path, compile_, gone: str, edited: bool
+) -> None:
+    third = "feedback_kettle_door_lid.md"
+    for name, part in ((BLUE, "blue"), (gone, "secret"), (third, "last")):
+        _note_plain(root, name, part)
+    compile_([BLUE, gone])
+    ((name, text),) = _pages(root).items()
+    assert "secret part" in text
+    if edited:
+        head, mark, rest = text.partition("## From `")
+        (root / "wiki" / name).write_text(f"{head}Owner: a lid.\n\n{mark}{rest}", "utf-8")
+    (root / "raw" / "auto-memory" / _SCOPE / gone).unlink()
+
+    compile_([BLUE, third])
+
+    (text,) = (page for page in _pages(root).values() if third in _refs(page))
+    assert "last part" in text and "secret part" not in text
+    assert ("Owner: a lid." in text) == edited
+
+
+def test_what_a_memory_no_longer_says_goes_from_a_page_nobody_edited(root: Path, compile_) -> None:
+    _note(root, BLUE, "The kettle is blue.\n\nThe safe is behind it.")
+    _note(root, DOOR)
+    compile_([BLUE])
+    _note(root, BLUE, "The kettle is blue.")
+
+    compile_([BLUE, DOOR])
+
+    (text,) = _pages(root).values()
+    assert "The kettle is blue." in text and "safe" not in text
+    assert "Kept from" not in text
+
+
 def test_a_memory_heading_in_a_code_block_is_text() -> None:
     def page(quoted: str) -> str:
         return f"## From `s/a.md`\n\nSee:\n\n~~~~\n~~~\n## From `{quoted}`\n~~~~\n\nDone.\n"

@@ -421,11 +421,18 @@ the rest. Five steps, all existing code:
    propagating `origin_scope` per source and union-ing `sources[]` with
    `(session, turn)` dedupe. Size-1 clusters still produce an entry.
    Source frontmatter stays untouched. A cluster that already has a page
-   keeps that page's file name when memories join it: a page counts as the
-   cluster's own only when every member its headings record is in the
-   cluster. A page that records mostly other memories is not written over.
-   When the members change, text on the page that no memory says is kept
-   under `## Kept from the earlier page`.
+   keeps that page's file name when memories join it. A page under another
+   name counts as the cluster's own only when every member its headings
+   record is in the cluster. The page at the name the cluster's files give
+   is also rewritten when it records more members of this cluster than of
+   any other. Any other page is not written over.
+   When the members change, text you added to the page is kept under
+   `## Kept from the earlier page`. The page's `text_digest` tells whether
+   somebody edited it: on a page nobody edited, what a memory no longer
+   says goes, and so does the text of a memory that is gone. When you
+   edited the page and a memory changed as well, its old wording is kept
+   too: remove it under that heading. Text you add inside the section of
+   a memory goes when that memory is deleted.
 4. **Detect contradictions.** `athenaeum.contradictions.detect_contradictions`
    (C4) flags clusters where the consolidated wiki makes claims that
    disagree with one or more source files. Flagged clusters surface in

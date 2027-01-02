@@ -1140,6 +1140,9 @@ def _edited_sections(old: str, new: str) -> set[str]:
 
 #: Heads the text of a page that no memory says, kept when the page takes more memories.
 _KEPT_HEADING = "## Kept from the earlier page"
+#: Frontmatter: the digest of the text a compile wrote, to tell whether somebody edited it.
+TEXT_DIGEST_KEY = "text_digest"
+_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 _NUMBERED_NOTE_RE = re.compile(r"(?m)^\[\^src-\d+\]: .*$")
 
 
@@ -1299,12 +1302,17 @@ class _Pages:
 
 
 def _kept_text(
-    entry: MergedWikiEntry, meta: dict[str, Any], body: str, said: set[str] | None
+    entry: MergedWikiEntry,
+    meta: dict[str, Any],
+    body: str,
+    said: set[str] | None,
+    refs: set[str],
 ) -> str:
     """The text of a page's *body* that *entry*, which replaces it, has to keep, or ``""``.
 
     What is under :data:`_KEPT_HEADING` stays. With *said*, what the members of the cluster
-    say, every other block that neither they nor *entry* say is kept too.
+    say, every other block that neither they nor *entry* say is kept too, but for those in
+    the section of a memory that is gone: its text goes with it.
     """
     body = body.replace("\r\n", "\n")
     footnotes = render_source_footnotes(list(meta.get("sources") or []))
@@ -1315,7 +1323,14 @@ def _kept_text(
     blocks = [kept.strip("\n")] if marked else []
     if said is not None:
         said = said.union(*_page_sections(entry.body).values())
-        rest = [first, *(section.partition("\n")[2] for section in sections)]
+        rest = [first]
+        for section in sections:
+            header, _, text = section.partition("\n")
+            ref = _heading_ref(header)
+            of_it = next(iter(_page_sections(section).values()), [])
+            # A heading without its file name is of a memory that says some of the section.
+            if ref in refs if "/" in ref else any(_is_said(p, said) for p in of_it):
+                rest.append(text)
         for text in rest:
             for block in _blocks(_NUMBERED_NOTE_RE.sub("", text)):
                 plain = _FOOTNOTE_RE.sub("", block)
@@ -1953,7 +1968,20 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
     if footnotes:
         sep = "" if body.endswith("\n") or not body else "\n"
         body = f"{body}{sep}\n{footnotes}"
+    meta[TEXT_DIGEST_KEY] = _text_digest(body)
     return render_frontmatter(meta) + "\n" + body
+
+
+def _text_digest(body: str) -> str:
+    """A digest of the text of a page. In letters only: digits could read as a number."""
+    digest = hashlib.sha256(body.replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()
+    return digest[:16].translate(_LETTERS)
+
+
+def _with_text_digest(rendered: str, text: str) -> str:
+    """*text*, made from the page *rendered*, with the digest of the body it has now."""
+    was, now = (_text_digest(parse_frontmatter(page)[1]) for page in (rendered, text))
+    return text.replace(f"{TEXT_DIGEST_KEY}: {was}\n", f"{TEXT_DIGEST_KEY}: {now}\n", 1)
 
 
 #: The texts of a source that its footnote shows on the page.
@@ -2341,10 +2369,11 @@ def merge_clusters_to_wiki(
         if meta.get("cluster_id") not in (entry.cluster_id, entry.shown_id):
             mine = members_of[entry.cluster_id]
             found, other = pages.recorded(_page_sections(body), mine)
-            # With a member gone, its text goes with it. Else the cluster grew or split.
-            if all("/" not in ref or ref in pages.refs for ref in other):
+            # A page nobody edited holds only what memories said, and one that was changed
+            # since may say less now on purpose.
+            if meta.get(TEXT_DIGEST_KEY) != _text_digest(body):
                 said = set().union(*map(pages.said, mine | found | (other & pages.refs)))
-        if carried := _kept_text(entry, meta, body, said):
+        if carried := _kept_text(entry, meta, body, said, pages.refs):
             entry.body = f"{_KEPT_HEADING}\n\n{carried}\n\n{entry.body}"
 
     # Issue athenaeum#462 / athenaeum#1256: write the deterministic C3 merge
@@ -2434,8 +2463,10 @@ def merge_clusters_to_wiki(
                 if as_of is None:  # a rewound compile derives its own dates
                     _settle_expiry(entry, existing_pages, resolved_config)
                 # athenaeum#4490: a rewrite keeps the page's label and its pointers.
-                text = keep_label_and_pointers(
-                    existing, render_merged_entry(entry), label_rule(resolved_config)
+                rendered = render_merged_entry(entry)
+                text = _with_text_digest(
+                    rendered,
+                    keep_label_and_pointers(existing, rendered, label_rule(resolved_config)),
                 )
                 page_path = _route_merged_entry_write(
                     entry,
