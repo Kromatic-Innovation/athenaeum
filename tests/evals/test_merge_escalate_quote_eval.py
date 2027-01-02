@@ -68,6 +68,9 @@ def _has(sentence: str, word: str) -> bool:
 
 
 #: "..., even though releases never ship then" says something else beside the statement.
+#: A page that kept both facts of ``looks-opposed`` in one such sentence failed for the "never"
+#: of the older one (athenaeum#4629). Only the main clause is judged for the new fact, so a page
+#: that denies it there, or has it nowhere, still fails; the offline tests hold one of each.
 _AND_YET = r"(?:even though|although|though|even if|whereas|while)"
 
 
