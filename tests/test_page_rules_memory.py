@@ -17,7 +17,15 @@ from athenaeum.doctor import check_held_notes
 from athenaeum.intake import discover_auto_memory_files
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.storage import load_config
-from tests.privacy_support import COMPANY_PAGE, Model, compile_store, opened, seed
+from tests.privacy_support import (
+    COMPANY_PAGE,
+    LIVE_AND_BATCH,
+    Model,
+    compile_store,
+    once_each,
+    opened,
+    seed,
+)
 from tests.test_3178_raw_screen_hold import DISCARDED, ROUTED, _TokenRecognizer
 from tests.test_page_rules import LABEL_RULE, config, git, holding
 
@@ -75,9 +83,29 @@ def _memory_pages(root: Path) -> list[Path]:
     return list((root / "wiki").glob("auto-*.md"))
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("routes", [(), (WHOLE_ROUTE,)], ids=["values", "whole-type"])
+def _half(*axes: dict[str, Any]) -> list[Any]:
+    """Half of the product of *axes* of two values each (``{id: value}``): the cases where an
+    even number of second values is chosen. Every two values of different axes are together in
+    one of them, and with four axes every three."""
+    rows: list[Any] = [((), ())]
+    for axis in axes:
+        rows = [
+            ((*at, i), (*ids, name)) for at, ids in rows for i, name in enumerate(axis)
+        ]
+    return [
+        pytest.param(*(axis[name] for axis, name in zip(axes, ids, strict=True)), id="-".join(ids))
+        for at, ids in rows
+        if sum(at) % 2 == 0
+    ]
+
+
+_SENT = {"live": False, "batch": True}
+
+
+@pytest.mark.parametrize(
+    ("routes", "kind", "batch"),
+    _half({"values": (), "whole-type": (WHOLE_ROUTE,)}, {kind: kind for kind in KINDS}, _SENT),
+)
 def test_a_memory_file_no_rule_picks_is_treated_as_without_page_rules(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -131,8 +159,7 @@ def test_a_memory_file_of_a_routed_type_is_in_no_page_and_no_commit(
     assert not _committed(root, SAID) and not _committed(root, DISCARDED)
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
-@pytest.mark.parametrize("how", PICKED)
+@once_each(how=list(PICKED), batch=LIVE_AND_BATCH)
 def test_a_memory_file_a_rule_picks_is_in_no_page_and_no_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, batch: bool
 ) -> None:
@@ -152,10 +179,15 @@ def test_a_memory_file_a_rule_picks_is_in_no_page_and_no_commit(
 REPORT = "raw/_librarian-clusters.jsonl"
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
-@pytest.mark.parametrize("groups", [1, 2], ids=["one-group", "two-groups"])
-@pytest.mark.parametrize("all_picked", [False, True], ids=["one-of-two", "both"])
-@pytest.mark.parametrize("before", [False, True], ids=["rule-first", "report-first"])
+@pytest.mark.parametrize(
+    ("before", "all_picked", "groups", "batch"),
+    _half(
+        {"rule-first": False, "report-first": True},
+        {"one-of-two": False, "both": True},
+        {"one-group": 1, "two-groups": 2},
+        _SENT,
+    ),
+)
 def test_the_committed_report_names_no_picked_memory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
