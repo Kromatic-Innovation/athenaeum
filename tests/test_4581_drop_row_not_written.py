@@ -249,3 +249,68 @@ def test_a_disk_that_takes_no_row_and_no_page_stops_the_run(
         assert run(_store_over(root), batch_mode=False) != 0
     assert len(asked) == 1
     assert len(_notes(root)) == 2
+
+
+# --- auto-memory files (athenaeum#4597) ---
+
+MILK, TEA = (f"auto-memory/_unscoped/user_{name}.md" for name in ("milk", "tea"))
+
+
+def _memory(name: str, text: str, tags: str = "") -> str:
+    return f"---\nname: {name}\ntype: user\n{tags}originSessionId: s1\n---\n{text}\n"
+
+
+@pytest.fixture
+def memories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Two memories that the policy leaves out, and one that it does not."""
+    root = seed_policy(tmp_path)
+    (root / "athenaeum.yaml").write_text(
+        f"{SETTINGS}recall:\n  extra_intake_roots:\n    - raw/auto-memory\n"
+    )
+    folder = root / "raw" / "auto-memory" / "_unscoped"
+    folder.mkdir(parents=True)
+    left_out = "tags: [personal]\n"
+    (folder / "user_milk.md").write_text(_memory("Milk", "Likes oat milk.", left_out))
+    (folder / "user_tea.md").write_text(_memory("Tea", "Likes green tea.", left_out))
+    (folder / "user_garden.md").write_text(_memory("Garden", "Grows tomatoes."))
+    _clean_env(monkeypatch)
+    _patch_uids(monkeypatch)
+    monkeypatch.setattr(librarian, "NAME_MODEL_WAITS", 0)
+    client = _FakeClient(_scripted_responder, allow_sync=True)
+    monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    return root
+
+
+def _rows(root: Path) -> list[str]:
+    return [row.raw_ref for row in iter_drops(facade_for(root))]
+
+
+def _compiled(root: Path) -> bool:
+    return any("Grows tomatoes." in p.read_text() for p in (root / "wiki").glob("auto-*.md"))
+
+
+@both
+def test_the_other_row_and_the_other_files_are_written(
+    memories: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, batch: bool
+) -> None:
+    root = memories
+    with monkeypatch.context() as patch:
+        asked = _fail_first(patch)
+        assert run(_store_over(root), batch_mode=batch) == 1
+    assert asked == [MILK, TEA]
+    assert _rows(root) == [TEA]
+    assert _compiled(root)
+    assert f"No drop row for {MILK} (OSError)" in caplog.text
+    assert "1 drop row(s) about auto-memory files are missing" in caplog.text
+    assert (root / "raw" / MILK).exists() and (root / "raw" / TEA).exists()
+
+    assert run(_store_over(root), batch_mode=batch) == 0
+    assert MILK in _rows(root)
+
+
+def test_a_cluster_only_run_says_so_too(memories: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = memories
+    with monkeypatch.context() as patch:
+        _fail_first(patch)
+        assert run(_store_over(root), cluster_only=True) == 1
+    assert _rows(root) == [TEA]
