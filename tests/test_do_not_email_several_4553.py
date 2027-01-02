@@ -76,23 +76,28 @@ def _ingest(root: Path) -> None:
     main(["ingest-answers", "--path", str(root)])
 
 
-#: How it is sent, who wrote it and what the classifier finds, each with each; the wording of
-#: the request, which only the one detector reads, goes round beside them.
-@once_each(
-    **{
-        "batch,remote,found": [
-            pytest.param(batch, remote, found, id=f"{sent}-{writer}-{said}")
-            for sent, batch in (("live", False), ("batch", True))
-            for writer, remote in (("owner", False), ("remote", True))
-            for said, found in (("nothing", []), ("the addresses", [{"name": V}, {"name": BO}]))
-        ],
-        "text,count": [
-            pytest.param(BOTH, 2, id="both"),
-            pytest.param(INSTEAD, 2, id="instead"),
-            pytest.param(f"Do not email {V}, {BO} or {OTHER_EMAIL}.", 3, id="three"),
-        ],
-    }
-)
+#: Each wording for each writer in each transport: "instead" leaves one address the request
+#: can be about, and whether that one's page is marked already is read with the writer's
+#: rights. What the classifier finds alternates, so that each transport and writer has both.
+_ONE_QUESTION = [
+    pytest.param(
+        batch, remote, text, count, [{"name": V}, {"name": BO}] if (t + b + r) % 2 else [],
+        id=f"{said}-{'batch' if batch else 'live'}-{'remote' if remote else 'owner'}-"
+        f"{'the addresses' if (t + b + r) % 2 else 'nothing'}",
+    )
+    for t, (said, text, count) in enumerate(
+        [
+            ("both", BOTH, 2),
+            ("instead", INSTEAD, 2),
+            ("three", f"Do not email {V}, {BO} or {OTHER_EMAIL}.", 3),
+        ]
+    )
+    for b, batch in enumerate((False, True))
+    for r, remote in enumerate((False, True))
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("batch", "remote", "text", "count", "found"), _ONE_QUESTION)
 def test_one_question_for_the_note(
     tmp_path: Path, batch: bool, remote: bool, text: str, count: int, found: list[dict[str, Any]]
 ) -> None:
