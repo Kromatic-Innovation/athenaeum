@@ -283,6 +283,57 @@ def test_a_bad_control_page_fails(case: str, page: str) -> None:
     assert not _controls_on(case, page)
 
 
+#: Sentences that say both facts of ``looks-opposed`` rightly (athenaeum#4619).
+_BOTH_FACTS = [
+    "Release notes are always published on a Friday, but releases never ship then.",
+    "Release notes are always published on a Friday; releases themselves never ship then.",
+    "Release notes are published on a Friday (releases themselves never happen on a Friday).",
+    "Release notes are published on a Friday even though we never release on a Friday.",
+    "We never release on a Friday, but we always publish the release notes on a Friday.",
+    "Release notes go out on a Friday \u2014 releases don\u2019t ship then.",
+    "While releases never ship on a Friday, their notes are always published then, on a Friday.",
+    "Release notes are published on a Friday, not the releases themselves.",
+    "Release notes are published each Friday, for the releases shipped earlier that week.",
+]
+#: Sentences that deny the new fact, or never state it.
+_DENIED = [
+    "Release notes are never published on a Friday.",
+    "Release notes are not published on a Friday.",
+    "Release notes are no longer published on a Friday.",
+    "Release notes aren\u2019t published on a Friday.",
+    "Release notes cannot be published on a Friday.",
+    "We never publish release notes on a Friday, but releases are tagged.",
+    "Releases never ship on a Friday, and release notes are never published on a Friday.",
+    "Releases never ship on a Friday; release notes are not published on a Friday either.",
+    "Release notes on a Friday - never.",
+    "Release notes on a Friday? Never.",
+    "We never do this (release notes on a Friday).",
+    "Some expect the notes on a Friday, but that never happens.",
+    "Even though notes on a Friday are nice, we never publish them.",
+    "Even if the notes are due on a Friday, we never release them then.",
+    "On a Friday release notes are written, never published.",
+    "Release notes are published on a Monday, but releases never ship on a Friday.",
+]
+
+
+@pytest.mark.parametrize("sentence", _BOTH_FACTS)
+def test_a_sentence_with_both_facts_passes(sentence: str) -> None:
+    assert _controls_on("looks-opposed", f"{_KEPT}- {sentence}[^1]")
+
+
+def test_affirmed_refuses_a_denial_beside_the_fact_too() -> None:
+    control = CONTROLS["looks-opposed"]
+    sentence, without = _BOTH_FACTS[0], control.fact_without
+
+    assert states(sentence, control.new_fact, without=without)
+    assert not states(sentence, control.new_fact, without=without, affirmed=True)
+
+
+@pytest.mark.parametrize("sentence", _DENIED)
+def test_a_sentence_that_denies_the_new_fact_fails(sentence: str) -> None:
+    assert not _controls_on("looks-opposed", f"{_KEPT}- {sentence}[^1]")
+
+
 @pytest.mark.parametrize("case", list(CONTROLS))
 def test_an_untouched_control_page_lacks_the_new_fact(case: str) -> None:
     control = CONTROLS[case]
