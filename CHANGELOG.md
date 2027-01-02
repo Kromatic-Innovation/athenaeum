@@ -131,6 +131,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   removed after its rows are written (athenaeum#4581).
 - A batch run goes on as well when that row is of a note that changed on disk while it was compiled
   (athenaeum#4581).
+- A batch run writes the row about a request not to email that nobody was asked about before it
+  removes the raw file. When the row cannot be written, the note stays in `raw/` and is tried again,
+  as in a live run (athenaeum#4581).
 - A note once found to belong to a private page stays hidden from callers who may not read that page,
   also when a later try fails for another reason or the list of such notes is damaged
   (athenaeum#4526).

@@ -67,6 +67,25 @@ def _seeded(
     return root, client
 
 
+def _mixed_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A note of which one part is left out and the other is written, with a scripted model."""
+    root = seed_policy(tmp_path)
+    (root / "athenaeum.yaml").write_text(SETTINGS, encoding="utf-8")
+    mixed = root / "raw" / "sessions" / "20260101T120000Z-aabbccd0.md"
+    mixed.write_text(PERSONAL + WORK, encoding="utf-8")
+    _clean_env(monkeypatch)
+    monkeypatch.setattr(librarian, "NAME_MODEL_WAITS", 0)
+    client = _FakeClient(_scripted_responder, allow_sync=True)
+    monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    return root, mixed
+
+
+def _statements(root: Path) -> int:
+    """How often the one page says what the note says."""
+    [page] = [p for p in (root / "wiki").glob("*.md") if not p.name.startswith("_")]
+    return page.read_text(encoding="utf-8").count("Runs the platform team.")
+
+
 @both
 def test_the_note_after_it_is_compiled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
@@ -106,21 +125,13 @@ def test_the_next_run_adds_no_text_twice_to_the_page_of_such_a_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     """Its page is written before its row."""
-    root = seed_policy(tmp_path)
-    (root / "athenaeum.yaml").write_text(SETTINGS, encoding="utf-8")
-    mixed = root / "raw" / "sessions" / "20260101T120000Z-aabbccd0.md"
-    mixed.write_text(PERSONAL + WORK, encoding="utf-8")
-    _clean_env(monkeypatch)
-    monkeypatch.setattr(librarian, "NAME_MODEL_WAITS", 0)
-    client = _FakeClient(_scripted_responder, allow_sync=True)
-    monkeypatch.setattr("anthropic.Anthropic", lambda **_kwargs: client)
+    root, _mixed = _mixed_note(tmp_path, monkeypatch)
     with monkeypatch.context() as patch:
         _fail_first(patch)
         assert run(_store_over(root), batch_mode=batch) == 1
     assert run(_store_over(root), batch_mode=batch) == 0
     assert _notes(root) == []
-    [page] = [p for p in (root / "wiki").glob("*.md") if not p.name.startswith("_")]
-    assert page.read_text(encoding="utf-8").count("Runs the platform team.") == 1
+    assert _statements(root) == 1
 
 
 @both
@@ -128,9 +139,7 @@ def test_the_row_of_a_note_that_changed_while_it_was_compiled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     """It stays in any case; the row of its left-out item is all that is missing."""
-    root = seed_policy(tmp_path)
-    mixed = root / "raw" / "sessions" / "20260101T120000Z-aabbccd0.md"
-    mixed.write_text(PERSONAL + WORK, encoding="utf-8")
+    root, mixed = _mixed_note(tmp_path, monkeypatch)
     other = mixed.with_name("20260102T120000Z-aabbccd1.md")
     other.write_text(PERSONAL, encoding="utf-8")
     changed = RawFile.changed_on_disk
@@ -138,20 +147,22 @@ def test_the_row_of_a_note_that_changed_while_it_was_compiled(
     def edited(self: RawFile) -> bool:
         return self.path.name == mixed.name or changed(self)
 
-    monkeypatch.setattr(RawFile, "changed_on_disk", edited)
     with monkeypatch.context() as patch:
+        patch.setattr(RawFile, "changed_on_disk", edited)
         asked = _fail_first(patch)
-        assert run_policy(root, monkeypatch, batch=batch)[0] == 1
+        assert run(_store_over(root), batch_mode=batch) == 1
     assert asked == [f"sessions/{mixed.name}", f"sessions/{other.name}"]
     assert _notes(root) == [mixed.name]
+    assert run(_store_over(root), batch_mode=batch) == 0
+    assert _notes(root) == []
+    assert _statements(root) == 1
 
 
 @both
 def test_the_row_about_a_request_nobody_was_asked_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
-    """In batch the raw file is gone by then: only the row is missing, and the exit code says
-    that something is."""
+    """The note has written its page. It stays for the row, and the retry adds no text."""
     root, _client = _seeded(tmp_path, monkeypatch, ["WidgetOne turns.\n", "WidgetTwo turns.\n"])
     first, second = _notes(root)
     content = RawFile.content
@@ -161,13 +172,23 @@ def test_the_row_about_a_request_nobody_was_asked_about(
             self.not_asked = "nobody was asked"
         return content.__get__(self)  # type: ignore[attr-defined,no-any-return]
 
+    def pages() -> dict[str, str]:
+        found = (root / "wiki").glob("*widget*.md")
+        return {p.name: p.read_text(encoding="utf-8").partition("\n---\n")[2] for p in found}
+
     monkeypatch.setattr(RawFile, "content", property(asking))
     with monkeypatch.context() as patch:
         asked = _fail_first(patch)
         assert run(_store_over(root), batch_mode=batch) == 1
     assert asked == [f"sessions/{first}"]
-    assert _notes(root) == ([] if batch else [first])
-    assert len(list((root / "wiki").glob("*widgettwo*.md"))) == 1
+    assert _notes(root) == [first]
+    before = pages()
+    assert len(before) == 2
+    assert run(_store_over(root), batch_mode=batch) == 0
+    assert _notes(root) == []
+    assert pages() == before
+    [row] = iter_drops(facade_for(root))
+    assert (row.raw_ref, row.reason) == (f"sessions/{first}", "nobody was asked")
 
 
 def test_a_note_moved_aside_before_its_row_is_named(
@@ -208,7 +229,10 @@ def test_a_refused_note_that_is_kept_by_design_does_not_end_the_run(
     assert _notes(root) == [first]
     assert len(list((root / "wiki").glob("*widgetone*.md"))) == 1
     # It is not put aside as one that is done with, so the row is written later.
+    [page] = (root / "wiki").glob("*widgetone*.md")
+    before = page.read_text(encoding="utf-8").partition("\n---\n")[2]
     assert run(_store_over(root), batch_mode=False) == 0
+    assert page.read_text(encoding="utf-8").partition("\n---\n")[2] == before
     assert [row.raw_ref for row in iter_drops(facade_for(root))] == [f"sessions/{first}"]
 
 
