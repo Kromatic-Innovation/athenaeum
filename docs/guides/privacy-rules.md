@@ -439,7 +439,7 @@ pages, that takes up to half a minute.
 
 Your answer waits when the page or its pointer is away, or the page could not be changed just
 then. Every run tries it again, and `athenaeum privacy holds` lists each such answer by page and
-rule. While it waits, no command takes it back.
+rule. `athenaeum privacy withhold` takes such an answer back.
 
 ### Removing records nothing points to
 
@@ -478,19 +478,33 @@ history of the store and the undo copy of a removed record still have the value.
 
 ### If you change your mind
 
-After `not private`, no command takes the value off again yet. By hand, in this order:
+After `not private`, or when you gave that answer by mistake, take the value off again:
 
-1. In `wiki/_privacy_clears.jsonl`, delete the lines that have the page's uid as `page` and
-   `operator` as `by`, on every computer the store is synced to. No line shows a value. While
-   such a line is there, the next note that has the value brings it back. After a merge each
-   of the two pages has its own line.
-2. Take the value out of the page.
+```bash
+athenaeum privacy withhold <page>                      # the uid or file name of the page
+athenaeum privacy withhold <page> --include-sensitive  # also show the values
+```
 
-A later note that brings it in again then leaves a pointer, and you get a new question. Answer
-`private` to that one.
+The command lists what is cleared on the page, each with a number, the rule, the kind of value
+and where it stands: on the page, waiting to be put back, or not on the page now. You pick
+numbers. When the answer was carried to or from another page by a merge or a split, it names
+that page and asks about it too. Nothing changes until you type `yes`.
 
-What was read, copied or synced meanwhile, the history of the store and its undo copies still
-have the value.
+Then a pointer stands in each place of the value, in the text and in the frontmatter, and the
+value is in its private record. The record is written first. The answers file gets a new
+`revoked` row; no row is removed, so an older synced copy does not win. A later note with the
+value leaves a pointer and you are not asked again. It also works when you already took the
+value out by hand, and when the answer still waits to be carried out. If the command is
+stopped in the middle, run it again.
+
+Only you can run it: it needs a terminal, and in a store with an `access:` block the `approve`
+right. An agent is refused, and it is not offered over HTTP or MCP. It does not run while
+compiling is switched off.
+
+It cannot take the value back from the history of the store, from undo copies, from other
+computers it was synced to, or from whoever has read the page. A value in the name of a page
+or in a field athenaeum does not change stays there, and the command says so. A value that is
+let on a page only by `wiki/_pii-allowlist.yml` is not an answer: remove the entry there.
 
 ### Names of pages
 

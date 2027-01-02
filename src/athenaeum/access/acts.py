@@ -146,6 +146,12 @@ ACTS: Mapping[str, Act] = _acts(
     ),
     Act("ingest-merges", Right.APPROVE, "ingest", "apply merge answers recorded in a sidecar"),
     Act(
+        "privacy withhold",
+        Right.APPROVE,
+        "cli",
+        "take a value the owner called not private off its page again",
+    ),
+    Act(
         "writers_accept",
         Right.MANAGE_IDENTITIES,
         "cli",
